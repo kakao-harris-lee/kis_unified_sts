@@ -187,6 +187,7 @@ LONG·SHORT 는 synthetic 이라 **아무것도 송신하지 않고**, 주식 te
 | 세션 아티팩트 | `~/.local/state/tos/cp3-sessions/{long,short}-<YYYYMMDD>/` · 주식은 `stock-r1-<YYYYMMDD>/` (`runner.out` · `session.log` · `producer/` · 렌더본 — 선물은 `config/`, 주식은 `render/` · 주식만 `runner.pid`·`approval.out`) |
 | 그날의 워크트리 | `~/.local/state/tos/measure/wt-cp3-{long,short}-<YYYYMMDD>` · 주식은 `wt-cp3-stock-r1-<YYYYMMDD>` — 다음 거래일 호출이 지운다 |
 | 잠금 | `/tmp/cp3-{long,short,stock}-tenant-daily.wrapper.lock` — 래퍼 **안에서** `flock -n`. 10-22 손 설치 줄이 바깥 flock 으로 잡던 `….lock` 과 **다른 경로**다 — 같은 경로면 바깥·안쪽 잠금이 서로 막아 매일 거부된다 |
+| 운영 구간 고정 | `~/.config/kis-probes/tos-session-ref` — **없는 것이 기본**이고 그때는 `origin/main` 이다. 있으면 그 40자 sha 가 그날 세션의 리비전이다(§7.2-e-1) |
 
 **설치 (PR 머지 뒤, 운영자).** 먼저 dry-run 으로 diff 를 보고, 같은 명령에 `--apply` 를 붙인다.
 
@@ -347,6 +348,61 @@ for d in 2026-11-12 2026-11-13; do for dir in LONG SHORT; do
 교차 시드(#900)가 실제로 접합했는지는 11-13 세션 뒤 `producer/market/stitch.json` 으로 본다(매
 세션 쓰인다). 11-13 저녁에는
 `cold-backup-cp3-{long,short}.log` 에 새 잎이 함께 올라갔는지 본다(§7.7 — 래퍼는 `A0####` 잎을 순회).
+
+##### 7.2-e-1 운영 구간 고정 — 며칠 연속으로 같은 판에서 돌리기
+
+래퍼는 매 아침 `origin/main` 으로 새 워크트리를 만든다. 그래서 머지 하나가 **다음 거래일
+세션**이 되고, entry → exit → 성과를 **같은 판에서** 며칠 연속 확인할 자리가 없었다. 고정
+파일 하나가 그 구간을 만든다 — 개발은 main 에 계속 머지하면서, 세션만 한 리비전에 묶는다.
+
+| 무엇 | 어디 |
+| --- | --- |
+| 고정 파일 | `~/.config/kis-probes/tos-session-ref` (`CP3_DAILY_SESSION_REF` 로 덮어쓴다 — 시험용) |
+| 내용 | **40자 커밋 sha 한 줄.** `#` 주석 줄과 빈 줄은 왜 고정했는지 적는 자리다 |
+| 도구 | `tools/tos_cp3/ops/session_pin.sh show｜set <sha>｜clear` — 그 파일 **하나만** 쓴다 |
+| 누가 읽나 | 래퍼(`cp3_tenant_daily.sh`: 워크트리 · 달력 · 생산자 설정 · 정본 transport 비교 · env 예시 · preflight 의 ref) · 장중 재시작(`restart_stock_tenant.sh` — 래퍼에게 `--session-ref` 로 묻는다) |
+
+**파일이 없는 것이 기본 상태**이고, 그때 동작은 고정이 생기기 전과 같다(`origin/main`, 같은
+로그 줄). 고정은 **다음** 세션부터 적용된다 — 돌고 있는 세션은 그대로다.
+
+```bash
+cd /home/deploy/project/kis_unified_sts && git fetch -q origin
+tools/tos_cp3/ops/session_pin.sh show                            # 지금 고정이 무엇인가
+tools/tos_cp3/ops/session_pin.sh set <40자 sha>                  # 고정 (머지된 커밋만 받는다)
+~/.config/kis-probes/run-cp3-tenant-daily.sh LONG --preflight    # 어느 판으로 뜰 것인가 (읽기 전용)
+tools/tos_cp3/ops/session_pin.sh clear                           # 해제 — 다음 세션부터 origin/main
+```
+
+preflight 가 어느 쪽인지 적는다. 고정됐으면 `origin/main=` 꼴이 **없다**:
+
+```text
+PREFLIGHT date=2026-11-30 market=OPEN (…) revision 1a2b3c4d5e6f (PINNED by /home/deploy/.config/kis-probes/tos-session-ref) instrument=005930
+PREFLIGHT origin/main is 7 commit(s) ahead of the pin
+```
+
+**거부 — 조용히 `origin/main` 으로 돌아가지 않는다.** 셋 다 그날 세션을 시작하지 않고 실패 한
+줄을 보낸다(래퍼) / rc 1 로 멈춘다(재시작 — 아직 아무것도 멈추거나 치우지 않은 자리에서):
+
+| 무엇 | 왜 |
+| --- | --- |
+| 40자 hex 하나가 아니다 (짧다 · 둘이다 · 주석만 있다 · 빈 파일) | 반쯤 읽은 고정으로 세션을 띄우지 않는다 |
+| 그 sha 가 이 저장소의 객체가 아니다 (fetch 뒤에도) | 호스트가 실제로 체크아웃할 수 없다 |
+| 그 sha 가 `origin/main` 의 조상이 아니다 | 고정은 **머지된** 커밋만 받는다 — 리뷰 안 받은 판을 운영에 올리지 않는다 |
+
+**고정을 옮길 때.** `set` 을 새 sha 로 다시 부르면 된다(`clear` 를 거칠 필요가 없다). ⚠ 옮기는
+구간에 **그 tenant 의 결정 계약을 바꾼 커밋**이 들어 있으면 — `config/tos_runtime/decision_generations.yaml`
+의 그 tenant `generation` 이 올라갔으면 — **먼저 §7.2-f-1 의 잎 절차**를 밟는다. 고정을 옮기는
+것은 그 호스트에게는 머지와 같은 효과이고, 규칙이 바뀐 잎은 다음 부팅에서
+`EngineReplayDiverged` 로 영구히 막힌다. 무엇이 들어오는지는
+`git -C /home/deploy/project/kis_unified_sts log --oneline <옛 고정>..<새 고정> -- config/tos_runtime`
+으로 본다.
+
+⚠ **고정은 이 두 자리만 다룬다.** 상주 paper 세션 래퍼(`~/.config/kis-probes/tos-paper-session.sh`)
+와 콜드 백업 래퍼(`cold-backup-nightly.sh`)는 **저장소 밖 · 비커밋**이라 그대로 `origin/main`
+에서 워크트리를 만든다(§7.2 표 · §7.7). 그 둘까지 고정하려면 운영자가 호스트 파일을 고쳐야
+한다 — 이 저장소에 원본이 없어서 그 복사본은 건드리지 않았다. 설치기
+(`install_tenant_cron.sh`)도 그대로 `origin/main` 에서 래퍼를 복사한다: 고정은 **세션이 무엇을
+돌리는가**를 정하고, 설치기는 **어떤 래퍼가 설치되는가**를 정하는 운영자 행위다.
 
 #### 7.2-f CP-3 주식 MOCK 세션 (M2) — 첫 세션 2026-10-26(월) · **매 거래일 무인 cron 08:53** (운영자 2026-11-05)
 
