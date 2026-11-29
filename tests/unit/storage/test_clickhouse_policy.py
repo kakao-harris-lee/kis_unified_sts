@@ -55,6 +55,33 @@ def test_runtime_code_does_not_import_clickhouse_clients_directly():
     assert violations == []
 
 
+# SAFETY: the deleted package's bytecode outlives it — an import from an older checkout leaves
+# `shared/db/__pycache__/` behind, so a directory-exists assertion fails on that host alone; a
+# real module reappearing under `shared/db` must still fail.
+def _real_files(package: Path) -> list[str]:
+    """Every real file under ``package`` — a stale ``__pycache__`` is not one."""
+    return sorted(
+        str(path.relative_to(package))
+        for path in package.rglob("*")
+        if path.is_file() and "__pycache__" not in path.relative_to(package).parts
+    )
+
+
 def test_shared_db_package_removed():
     """The ``shared/db`` ClickHouse compatibility tombstone was deleted outright."""
-    assert not (REPO_ROOT / "shared" / "db").exists()
+    assert _real_files(REPO_ROOT / "shared" / "db") == []
+
+
+def test_a_stale_bytecode_cache_is_not_a_surviving_package(tmp_path: Path):
+    """The clause above holds on a checkout where only the bytecode cache is left."""
+    cache = tmp_path / "db" / "__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "client.cpython-312.pyc").write_bytes(b"")
+    assert _real_files(tmp_path / "db") == []
+
+
+def test_a_module_reappearing_under_shared_db_still_fails(tmp_path: Path):
+    """Not a loosened clause: a real file under the tombstone is still reported."""
+    (tmp_path / "db" / "__pycache__").mkdir(parents=True)
+    (tmp_path / "db" / "real.py").write_text("", encoding="utf-8")
+    assert _real_files(tmp_path / "db") == ["real.py"]
