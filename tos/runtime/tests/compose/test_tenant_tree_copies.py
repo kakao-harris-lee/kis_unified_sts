@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from .conftest import is_host_tool_state
+
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _CONFIG_ROOT = _REPO_ROOT / "config" / "tos_runtime"
 _RESIDENT_DIR = _CONFIG_ROOT / "paper"
@@ -103,7 +105,7 @@ def _files(directory: Path) -> frozenset[str]:
     return frozenset(
         str(path.relative_to(directory))
         for path in directory.rglob("*")
-        if path.is_file()
+        if path.is_file() and not is_host_tool_state(path.relative_to(directory))
     )
 
 

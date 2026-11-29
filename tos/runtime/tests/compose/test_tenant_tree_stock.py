@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from .conftest import (
     _VENUE_POLICY_ACCOUNT,
     _VENUE_POLICY_ENVIRONMENT,
     _VENUE_POLICY_INSTRUMENT,
+    is_host_tool_state,
 )
 from .test_compose_root import (
     _action_flow_inputs_for,
@@ -121,7 +123,11 @@ _DIFFERS_FROM_LONG: dict[str, frozenset[str] | None] = {
 
 
 def _files(tree: Path) -> set[str]:
-    return {str(p.relative_to(tree)) for p in tree.rglob("*") if p.is_file()}
+    return {
+        str(p.relative_to(tree))
+        for p in tree.rglob("*")
+        if p.is_file() and not is_host_tool_state(p.relative_to(tree))
+    }
 
 
 def _leaves(node: Any, prefix: str = "") -> dict[str, Any]:
@@ -157,6 +163,44 @@ _STOCK_ONLY = {"broker_facts.yaml", "fill_observer.yaml"}
 
 def test_the_stock_tree_has_exactly_the_long_trees_files() -> None:
     assert _files(_STOCK) == _files(_LONG) | _STOCK_ONLY
+
+
+def _tree_copies(tmp_path: Path) -> tuple[Path, Path]:
+    """``(LONG, STOCK)`` copied under ``tmp_path``, where a file may be injected."""
+    long_copy = tmp_path / _LONG.name
+    stock_copy = tmp_path / _STOCK.name
+    shutil.copytree(_LONG, long_copy)
+    shutil.copytree(_STOCK, stock_copy)
+    return long_copy, stock_copy
+
+
+def test_an_ignored_tool_state_directory_is_not_counted_as_tenant_content(
+    tmp_path: Path,
+) -> None:
+    """The clause above holds unchanged on a checkout carrying `.omc/` or `__pycache__`."""
+    long_copy, stock_copy = _tree_copies(tmp_path)
+    clean = _files(stock_copy)
+    # `exist_ok`: the copied tree ALREADY carries this directory on the host the clause
+    # failed on, and a test that only runs where the problem is absent proves nothing.
+    (stock_copy / ".omc" / "state").mkdir(parents=True, exist_ok=True)
+    (stock_copy / ".omc" / "state" / "x.json").write_text("{}\n", encoding="utf-8")
+    (stock_copy / ".omc" / "a").mkdir(exist_ok=True)
+    (stock_copy / ".omc" / "a" / "b.jsonl").write_text("{}\n", encoding="utf-8")
+    (stock_copy / ".tool-state.json").write_text("{}\n", encoding="utf-8")
+    (stock_copy / "__pycache__").mkdir(exist_ok=True)
+    (stock_copy / "__pycache__" / "x.pyc").write_bytes(b"")
+    assert _files(stock_copy) == clean
+    assert _files(stock_copy) == _files(long_copy) | _STOCK_ONLY
+
+
+def test_an_unknown_non_dot_file_still_fails_the_file_set_clause(
+    tmp_path: Path,
+) -> None:
+    """The enumeration above skips host tool state ONLY — `extra.yaml` still goes red."""
+    long_copy, stock_copy = _tree_copies(tmp_path)
+    (stock_copy / "extra.yaml").write_text("extra: true\n", encoding="utf-8")
+    assert "extra.yaml" in _files(stock_copy)
+    assert _files(stock_copy) != _files(long_copy) | _STOCK_ONLY
 
 
 @pytest.mark.parametrize("name", sorted(_files(_LONG)))

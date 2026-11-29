@@ -38,6 +38,14 @@ EXPECTED_CODE_DIGEST = observe_source_tree_digest()
 EXPECTED_DEPENDENCY_SET_DIGEST = observe_dependency_set_digest()
 
 
+# SAFETY: a checkout can hold an ignored tool-state directory INSIDE a tenant tree (one host has `config/tos_runtime/cp3-setup-d-stock-005930/.omc/`) — counting it as tenant content turns every file-set guard over the shipped trees red on that host only, and the next reader loosens the guard instead of the enumeration. An unknown NON-dot file must still fail those guards.
+def is_host_tool_state(relative: Path | str) -> bool:
+    """True for a TREE-RELATIVE path under a dot-directory or ``__pycache__``."""
+    return any(
+        part == "__pycache__" or part.startswith(".") for part in Path(relative).parts
+    )
+
+
 def _write_yaml(path: Path, content: dict) -> None:
     path.write_text(yaml.safe_dump(content, sort_keys=False), encoding="utf-8")
 
