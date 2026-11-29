@@ -38,12 +38,16 @@ EXPECTED_CODE_DIGEST = observe_source_tree_digest()
 EXPECTED_DEPENDENCY_SET_DIGEST = observe_dependency_set_digest()
 
 
-# SAFETY: a checkout can hold an ignored tool-state directory INSIDE a tenant tree (one host has `config/tos_runtime/cp3-setup-d-stock-005930/.omc/`) — counting it as tenant content turns every file-set guard over the shipped trees red on that host only, and the next reader loosens the guard instead of the enumeration. An unknown NON-dot file must still fail those guards.
+# SAFETY: for the callers that hold a bare child NAME instead of a path, where `is_host_tool_state`'s "every component but the last" would never match. The caller must have established the child IS a directory — a dot-prefixed FILE is tenant content, for the reason below.
+def is_host_tool_state_dir(name: str) -> bool:
+    """True for one DIRECTORY name that is host tool state rather than tenant content."""
+    return name == "__pycache__" or name.startswith(".")
+
+
+# SAFETY: only the DIRECTORY chain counts, never the leaf. A checkout can hold an ignored tool-state directory INSIDE a tenant tree (one host has `config/tos_runtime/cp3-setup-d-stock-005930/.omc/`), and counting it as tenant content turns every file-set guard over the shipped trees red on that host only. A dot-prefixed LEAF is the opposite case: `Path(".extra.strategy.yaml").suffix == ".yaml"`, so a committed `<tree>/strategies/.extra.strategy.yaml` is a strategy `tos_runtime.strategy.loader` LOADS and `_refuse_stray_files` does not refuse — skipping it here would hide a LIVE STRATEGY from every file-set guard. An unknown leaf, dot-prefixed or not, must still fail those guards.
 def is_host_tool_state(relative: Path | str) -> bool:
-    """True for a TREE-RELATIVE path under a dot-directory or ``__pycache__``."""
-    return any(
-        part == "__pycache__" or part.startswith(".") for part in Path(relative).parts
-    )
+    """True for a TREE-RELATIVE path (leaf NAME included) inside host tool state."""
+    return any(is_host_tool_state_dir(part) for part in Path(relative).parts[:-1])
 
 
 def _write_yaml(path: Path, content: dict) -> None:

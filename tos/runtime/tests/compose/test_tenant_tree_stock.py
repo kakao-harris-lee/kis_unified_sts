@@ -23,6 +23,7 @@ from tos_runtime.calendar.ports import FixedWallClockReference
 from tos_runtime.compose._transport_wiring import TransportKind
 from tos_runtime.compose._venue_wiring import VenuePolicyScopeMismatch
 from tos_runtime.compose.root import compose_paper_runtime
+from tos_runtime.strategy.loader import _iter_strategy_paths, _refuse_stray_files
 from tos_runtime.venue import (
     load_order_construction_policy,
     load_venue_constraint_policy,
@@ -186,21 +187,38 @@ def test_an_ignored_tool_state_directory_is_not_counted_as_tenant_content(
     (stock_copy / ".omc" / "state" / "x.json").write_text("{}\n", encoding="utf-8")
     (stock_copy / ".omc" / "a").mkdir(exist_ok=True)
     (stock_copy / ".omc" / "a" / "b.jsonl").write_text("{}\n", encoding="utf-8")
-    (stock_copy / ".tool-state.json").write_text("{}\n", encoding="utf-8")
     (stock_copy / "__pycache__").mkdir(exist_ok=True)
     (stock_copy / "__pycache__" / "x.pyc").write_bytes(b"")
     assert _files(stock_copy) == clean
     assert _files(stock_copy) == _files(long_copy) | _STOCK_ONLY
 
 
-def test_an_unknown_non_dot_file_still_fails_the_file_set_clause(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "relative",
+    ["extra.yaml", ".tool-state.json", "strategies/.extra.strategy.yaml"],
+    ids=["non-dot", "root-dot-file", "dot-strategy"],
+)
+def test_an_unknown_file_still_fails_the_file_set_clause(
+    tmp_path: Path, relative: str
 ) -> None:
-    """The enumeration above skips host tool state ONLY — `extra.yaml` still goes red."""
+    """The enumeration above skips tool-state DIRECTORIES only — every leaf still goes red."""
     long_copy, stock_copy = _tree_copies(tmp_path)
-    (stock_copy / "extra.yaml").write_text("extra: true\n", encoding="utf-8")
-    assert "extra.yaml" in _files(stock_copy)
+    (stock_copy / relative).write_text("extra: true\n", encoding="utf-8")
+    assert relative in _files(stock_copy)
     assert _files(stock_copy) != _files(long_copy) | _STOCK_ONLY
+
+
+def test_a_dot_prefixed_strategy_file_is_one_the_runtime_loads(tmp_path: Path) -> None:
+    """Why the clause above must see a dot LEAF: this one is a strategy, not tool state."""
+    # SAFETY: `Path(".extra.strategy.yaml").suffix == ".yaml"`, so `_iter_strategy_paths`
+    # yields it and `_refuse_stray_files` does not refuse it — a file-set guard that skipped
+    # every dot-prefixed path would hide a LIVE STRATEGY committed under `strategies/`.
+    _, stock_copy = _tree_copies(tmp_path)
+    planted = stock_copy / "strategies" / ".extra.strategy.yaml"
+    planted.write_text("extra: true\n", encoding="utf-8")
+    assert planted in set(_iter_strategy_paths(stock_copy / "strategies"))
+    _refuse_stray_files(stock_copy / "strategies")  # not a stray: it is loaded
+    assert not is_host_tool_state(planted.relative_to(stock_copy))
 
 
 @pytest.mark.parametrize("name", sorted(_files(_LONG)))

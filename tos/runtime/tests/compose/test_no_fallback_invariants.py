@@ -24,7 +24,7 @@ from tos_runtime.compose._transport_wiring import (
     refuse_transport_scope_mismatch,
 )
 
-from .conftest import is_host_tool_state
+from .conftest import is_host_tool_state_dir
 from .test_transport_wiring import _BROKER_SCOPES_EXAMPLE_PATH, _ENVIRONMENT_LABEL
 
 pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
@@ -112,7 +112,7 @@ def test_the_sweep_sees_every_deployed_tree() -> None:
     trees = sorted(
         path.name
         for path in _DEPLOY_ROOT.iterdir()
-        if path.is_dir() and not is_host_tool_state(path.name)
+        if path.is_dir() and not is_host_tool_state_dir(path.name)
     )
     assert trees, f"{_DEPLOY_ROOT} holds no deployed tree — has it moved?"
     swept = sorted(path.parent.name for path in _DEPLOYED_SCOPE_TABLES)

@@ -108,6 +108,15 @@ def _raw_entries(root: Path) -> list[str]:
     return sorted(str(path.relative_to(root)) for path in root.rglob("*"))
 
 
+def _tool_state_entries(root: Path) -> list[str]:
+    """Entries under ``root`` whose own name, at ANY depth, is a tool-state directory's."""
+    return [
+        rel
+        for rel in _raw_entries(root)
+        if any(rst.is_host_tool_state_dir(part) for part in Path(rel).parts)
+    ]
+
+
 def _inject_tool_state(tree: Path) -> None:
     """The ignored tool-state shapes a host checkout grows inside a tenant tree."""
     # `exist_ok`: the copied tree ALREADY carries this directory on the host the render
@@ -365,7 +374,7 @@ def test_an_ignored_tool_state_directory_in_the_base_tree_is_neither_read_nor_wr
     dirty = rst.render_all(spec, tmp_path / "dirty")
     assert sorted(dirty) == sorted(clean)
     for name, tree in dirty.items():
-        assert [rel for rel in _raw_entries(tree) if rst.is_host_tool_state(rel)] == []
+        assert _tool_state_entries(tree) == [], name
         assert _files(tree) == _files(clean[name])
         for rel in _files(tree):
             assert (tree / rel).read_bytes() == (clean[name] / rel).read_bytes()
@@ -395,15 +404,119 @@ def test_write_leaves_an_ignored_tool_state_directory_where_it_stands(
     assert _check_tmp_repo(root) == []
 
 
-def test_an_unknown_non_dot_file_in_the_base_tree_is_still_reported(
-    tmp_path: Path,
+#: Unknown leaves the enumeration must still read: a plain one, a dot file at the tree root,
+#: and the one that makes the dot case load-bearing — a dot-prefixed YAML under
+#: ``strategies/``, which `Path.suffix` reports as ``.yaml`` and the runtime loader LOADS.
+_UNKNOWN_LEAVES: tuple[str, ...] = (
+    "extra.yaml",
+    ".tool-state.json",
+    "strategies/.extra.strategy.yaml",
+)
+
+_LEAF_IDS = ["non-dot", "root-dot-file", "dot-strategy"]
+
+
+@pytest.mark.parametrize("relative", _UNKNOWN_LEAVES, ids=_LEAF_IDS)
+def test_an_unknown_file_in_the_base_tree_is_rendered_and_reported(
+    tmp_path: Path, relative: str
 ) -> None:
-    """The enumeration skips host tool state ONLY — `extra.yaml` still goes red."""
+    """The enumeration skips tool-state DIRECTORIES only — every leaf is rendered and red."""
+    # SAFETY: `strategies/.extra.strategy.yaml` has suffix `.yaml`, so
+    # `tos_runtime.strategy.loader` loads it as a strategy and `_refuse_stray_files` lets it
+    # through (measured on the other side of the firewall, in
+    # `tos/runtime/tests/compose/test_tenant_tree_stock.py`). Skipping dot LEAVES here would
+    # leave a live strategy in a committed tree that no render check and no file-set guard
+    # ever reads.
     root = _tmp_repo(tmp_path)
     base = root / "config" / "tos_runtime" / f"cp3-setup-d-stock-{_PRIMARY_SYMBOL}"
-    (base / "extra.yaml").write_text("extra: true\n", encoding="utf-8")
+    (base / relative).write_text("extra: true\n", encoding="utf-8")
+    spec = rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root)
+    for name, tree in rst.render_all(spec, tmp_path / "out").items():
+        assert (tree / relative).is_file(), name
     problems = _check_tmp_repo(root)
-    assert [problem for problem in problems if "extra.yaml" in problem], problems
+    assert [
+        problem
+        for problem in problems
+        if relative in problem and "rendered but not committed" in problem
+    ], problems
+
+
+@pytest.mark.parametrize("relative", _UNKNOWN_LEAVES, ids=_LEAF_IDS)
+def test_an_unknown_file_committed_in_a_generated_tree_is_reported(
+    tmp_path: Path, relative: str
+) -> None:
+    """The other direction: a leaf nobody rendered is `committed but not rendered`."""
+    root = _tmp_repo(tmp_path)
+    tree = root / "config" / "tos_runtime" / f"cp3-setup-d-stock-{_EXPERIMENT_A}"
+    (tree / relative).write_text("extra: true\n", encoding="utf-8")
+    problems = _check_tmp_repo(root)
+    assert [
+        problem
+        for problem in problems
+        if relative in problem and "committed but not rendered" in problem
+    ], problems
+
+
+def test_a_dot_file_in_a_layer_is_rendered_like_any_other_layer_file(
+    tmp_path: Path,
+) -> None:
+    """A layer's dot leaf is not dropped either — it lands in that role's tree and goes red."""
+    root = _tmp_repo(tmp_path)
+    layer = root / "config" / "tos_stock_tenants" / "layers" / "experiment-a"
+    (layer / ".extra.yaml").write_text("extra: true\n", encoding="utf-8")
+    spec = rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root)
+    assert ".extra.yaml" in spec.layers["experiment-a"].files
+    rendered = rst.render_all(spec, tmp_path / "out")
+    assert (rendered[f"cp3-setup-d-stock-{_EXPERIMENT_A}"] / ".extra.yaml").is_file()
+    assert not (
+        rendered[f"cp3-setup-d-stock-{_PRIMARY_SYMBOL}"] / ".extra.yaml"
+    ).exists()
+    problems = _check_tmp_repo(root)
+    assert [problem for problem in problems if ".extra.yaml" in problem], problems
+
+
+def test_write_clears_a_dot_file_the_render_does_not_produce(tmp_path: Path) -> None:
+    """A dot FILE in a target tree is ordinary content: `--write` clears it, `.omc/` stays."""
+    root = _tmp_repo(tmp_path)
+    trees = root / "config" / "tos_runtime"
+    tree = trees / f"cp3-setup-d-stock-{_EXPERIMENT_A}"
+    _inject_tool_state(tree)
+    (tree / ".tool-state.json").write_text("{}\n", encoding="utf-8")
+    (tree / "strategies" / ".extra.strategy.yaml").write_text(
+        "x: 1\n", encoding="utf-8"
+    )
+    spec = rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root)
+    rst.write(spec, committed_root=trees)
+    assert not (tree / ".tool-state.json").exists()
+    assert not (tree / "strategies" / ".extra.strategy.yaml").exists()
+    assert (tree / ".omc" / "state" / "x.json").read_text(encoding="utf-8") == "{}\n"
+    assert (tree / "__pycache__" / "x.pyc").is_file()
+    assert _check_tmp_repo(root) == []
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        f"config/tos_runtime/cp3-setup-d-stock-{_PRIMARY_SYMBOL}/.smuggled.yaml",
+        f"config/tos_runtime/cp3-setup-d-stock-{_PRIMARY_SYMBOL}"
+        "/strategies/.smuggled.strategy.yaml",
+        "config/tos_stock_tenants/layers/experiment-a/.smuggled.yaml",
+    ],
+    ids=["base-tree-root", "base-tree-strategies", "layer"],
+)
+def test_a_symlinked_dot_file_in_the_base_tree_or_a_layer_is_refused(
+    tmp_path: Path, relative: str
+) -> None:
+    """The refusal skips tool-state DIRECTORIES only, so it still reaches a dot LEAF."""
+    # SAFETY: a dot leaf is READ like any other file, so a link named
+    # `.smuggled.strategy.yaml` under `strategies/` would be read through into every
+    # committed tree AND then loaded by the runtime as a strategy.
+    root = _tmp_repo(tmp_path)
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("smuggled: true\n", encoding="utf-8")
+    (root / relative).symlink_to(outside)
+    with pytest.raises(rst.RenderError, match="symlink"):
+        rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root)
 
 
 def test_a_symlink_inside_an_ignored_tool_state_directory_is_not_refused(
