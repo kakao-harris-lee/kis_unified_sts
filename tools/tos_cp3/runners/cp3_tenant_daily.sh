@@ -201,6 +201,11 @@ SESSION_REF_FILE=${CP3_DAILY_SESSION_REF:-$HOME/.config/kis-probes/tos-session-r
 # Three refusals, and NO silent fallback to origin/main in any of them: the file is there but
 # is not one 40-hex sha · that sha is not an object here (after the fetch) · that sha is not an
 # ancestor of origin/main. The last one is what keeps an unreviewed commit off the host.
+#
+# ABSENT means ONE thing: nothing is at that path and it is not a symlink either. Anything else
+# that is there — a directory, a dangling symlink, a file this user cannot read — is a pin the
+# host cannot honour, and is refused by name.
+# SAFETY: 경로에 무엇이 있든(끊어진 심볼릭 링크 포함) origin/main 으로 되돌아가지 않는다 — 깨진 고정을 「고정 없음」으로 읽으면 운영자가 고정한 줄 아는 날에 세션이 origin/main 에서 뜬다
 resolve_session_ref() {
   SESSION_REF=origin/main
   SESSION_REF_LABEL=origin/main
@@ -208,7 +213,25 @@ resolve_session_ref() {
   SESSION_REF_AHEAD=
   SESSION_REF_ERROR=
   local pin
-  [ -f "$SESSION_REF_FILE" ] || return 0
+  if [ ! -e "$SESSION_REF_FILE" ] && [ ! -L "$SESSION_REF_FILE" ]; then
+    return 0
+  fi
+  if [ -L "$SESSION_REF_FILE" ] && [ ! -e "$SESSION_REF_FILE" ]; then
+    SESSION_REF_ERROR="운영 구간 고정 경로가 끊어진 심볼릭 링크다: $SESSION_REF_FILE (고치거나 지운다 — origin/main 으로 조용히 되돌아가지 않는다)"
+    return 1
+  fi
+  if [ -d "$SESSION_REF_FILE" ]; then
+    SESSION_REF_ERROR="운영 구간 고정 경로가 디렉터리다: $SESSION_REF_FILE (40자 hex 커밋 sha 한 줄이 든 보통 파일이어야 한다 — origin/main 으로 조용히 되돌아가지 않는다)"
+    return 1
+  fi
+  if [ ! -f "$SESSION_REF_FILE" ]; then
+    SESSION_REF_ERROR="운영 구간 고정 경로가 보통 파일이 아니다: $SESSION_REF_FILE (40자 hex 커밋 sha 한 줄이 든 보통 파일이어야 한다 — origin/main 으로 조용히 되돌아가지 않는다)"
+    return 1
+  fi
+  if [ ! -r "$SESSION_REF_FILE" ]; then
+    SESSION_REF_ERROR="운영 구간 고정 파일을 읽을 수 없다: $SESSION_REF_FILE (권한을 고치거나 지운다 — origin/main 으로 조용히 되돌아가지 않는다)"
+    return 1
+  fi
   # `#` comments and blank lines are where the operator writes WHY this 구간 is pinned.
   # What is left has to be one sha — two lines leave a newline in `$pin`, which is not hex.
   pin=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$SESSION_REF_FILE" 2>/dev/null |

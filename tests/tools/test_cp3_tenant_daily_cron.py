@@ -2114,6 +2114,51 @@ def test_the_preflight_refuses_a_broken_pin_rather_than_reporting_main(
     assert "market=" not in r.stdout
 
 
+def _assert_pin_path_refused(env: Env, needle: str) -> None:
+    """Something IS at the pin path and it cannot be read: refuse, start nothing.
+
+    `absent` is the one state that means origin/main. A path that exists (or is a
+    symlink) but is not a readable regular file would otherwise boot the day on
+    origin/main while the operator believes the host is pinned.
+    """
+    _data_parents(env)
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    _assert_alerted_failure(r)
+    assert needle in r.stdout, r.stdout
+    assert "origin/main 으로 조용히" in r.stdout
+    assert "detached" not in r.stdout
+    assert not (
+        env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}"
+    ).exists()
+    assert not _long_wt(env, _OPEN_DAY).exists()
+    # The read-only path says the same thing instead of reporting origin/main.
+    pre = env.daily("LONG", "--preflight", _OPEN_DAY)
+    assert pre.returncode == 2, pre.stdout + pre.stderr
+    assert needle in pre.stdout
+    assert "market=" not in pre.stdout
+
+
+def test_a_directory_at_the_pin_path_is_refused_not_read_as_absent(env: Env) -> None:
+    _pin_path(env).mkdir(parents=True)
+    _assert_pin_path_refused(env, "디렉터리다")
+
+
+def test_a_dangling_symlink_at_the_pin_path_is_refused(env: Env) -> None:
+    path = _pin_path(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(env.tmp / "no-such-session-ref")
+    assert not path.exists() and path.is_symlink()
+    _assert_pin_path_refused(env, "끊어진 심볼릭 링크다")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file anyway")
+def test_an_unreadable_pin_file_says_so_instead_of_blaming_its_contents(
+    env: Env,
+) -> None:
+    _write_pin(env, f"{_sha(env, 'origin/main')}\n").chmod(0o000)
+    _assert_pin_path_refused(env, "읽을 수 없다")
+
+
 def test_session_pin_tool_shows_sets_and_clears_only_that_one_file(env: Env) -> None:
     sha = _sha(env, "origin/main")
     before = sorted(p.relative_to(env.tmp) for p in env.home.rglob("*"))
