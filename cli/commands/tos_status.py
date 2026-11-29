@@ -26,6 +26,12 @@
 * ``perf`` → ``tools/tos_cp3/perf.py`` (활용 계획
   ``docs/plans/2026-11-19-tos-usage-plan.md`` §5 «`sts tos perf` 최소판»).
   tenant 잎 evidence 만 읽어 종목·날짜별 체결 수 · 손익 · 승 · 보유 수량을 센다.
+* ``day`` → ``tools/tos_cp3/day_report.py`` (한 바퀴 계획
+  ``docs/plans/2026-11-29-tos-full-loop-trial-plan.md`` §4 A3). tenant·날짜별 진입 ·
+  청산 · 왕복 · 손익 · 보유 · 미해결 · 포지션 값 부재 사유 · 부팅 결과를 한 표로.
+  세는 규칙은 ``perf`` 와 ``status`` 의 것을 그대로 부른다.
+* ``export-days`` → 같은 모듈. ``day --json`` 과 같은 문서(``tos-days/1``)를
+  ``export-symbols`` 와 같은 디렉터리에 쓴다.
 * ``export-symbols`` → ``tools/tos_cp3/export_symbols.py`` (같은 계획 §5
   «종목별 운영 화면»). ``perf`` 와 ``status`` 가 이미 센 것을 종목 하나의 줄로 모아
   ``export-bars`` 와 같은 디렉터리에 쓴다. 대시보드는 그 파일을 경로로만 연다.
@@ -58,6 +64,9 @@ def tos_cmd() -> None:
         sts tos replay --tree cp3-setup-d-stock-005380 --from 2026-09-01 --to 2026-10-08
         sts tos ingest-bars --write
         sts tos perf
+        sts tos day
+        sts tos day --from 2026-12-03 --to 2026-12-09 --json
+        sts tos export-days
         sts tos export-symbols
         sts tos export-status
     """
@@ -408,6 +417,129 @@ def tos_perf(
     )
     click.echo(text, nl=False)
     sys.exit(code)
+
+
+@tos_cmd.command("day")
+@click.option("--from", "date_from", default=None, help="구간 시작 YYYY-MM-DD (포함)")
+@click.option(
+    "--to", "date_to", default=None, help="구간 끝 YYYY-MM-DD (포함, 기본 오늘)"
+)
+@click.option(
+    "--bars-dir",
+    default=None,
+    help="내보낸 봉 문서 루트 (기본: $TOS_OPERATOR_PROJECTION_DIR) — 청산 규칙의 출처",
+)
+@click.option(
+    "--state-dir",
+    default=None,
+    help="상태 루트 (기본: config/tos_status_board.yaml 의 state_dir)",
+)
+@click.option(
+    "--config",
+    "config_path",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="상태판 설정 YAML (기본: config/tos_status_board.yaml)",
+)
+@click.option("--json", "as_json", is_flag=True, help="JSON 으로 출력 (tos-days/1)")
+def tos_day(
+    date_from: str | None,
+    date_to: str | None,
+    bars_dir: str | None,
+    state_dir: str | None,
+    config_path: Path | None,
+    as_json: bool,
+) -> None:
+    """하루 · 구간의 진입 · 청산 · 손익 · 보유 · 미해결을 한 표로.
+
+    tenant 마다 거래일 행과 합계를 내고, 맨 위에 고정 리비전 · 구간 · «깨끗한 날
+    n / m» 을 적는다. 깨끗한 날은 부팅이 ok 이고 세션 종료 뒤 보유가 0 이며 미해결이
+    없는 날이다. 역할이 카나리아 · 신호만인 tenant 는 전략 합계에서 뺀다.
+    서로 다른 전송(KIS_MOCK · SYNTHETIC)의 손익은 더하지 않는다.
+
+    손익은 수수료 · 세금 · 슬리피지 **전**이다 — `sts tos perf` 와 같은 FIFO 집계를
+    부르고, 여기서 다시 세지 않는다. 청산을 닫은 규칙은 durable evidence 에 없으므로
+    내보낸 봉 문서(`sts tos export-bars`)가 있을 때만 규칙별로 갈린다.
+
+    \b
+    Examples:
+        sts tos day
+        sts tos day --from 2026-12-03 --to 2026-12-09
+        sts tos day --json
+    """
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+    from tools.tos_cp3 import day_report, status_board
+
+    text, code = day_report.run(
+        config_path=config_path or status_board.DEFAULT_CONFIG_PATH,
+        state_dir=state_dir,
+        date_from=date_from,
+        date_to=date_to,
+        bars_dir=None if bars_dir is None else Path(bars_dir),
+        as_json=as_json,
+    )
+    click.echo(text, nl=False)
+    sys.exit(code)
+
+
+@tos_cmd.command("export-days")
+@click.option(
+    "--out-dir",
+    default=None,
+    help="대상 루트 (기본: $TOS_OPERATOR_PROJECTION_DIR — 컨테이너가 읽는 그 디렉터리)",
+)
+@click.option("--from", "date_from", default=None, help="구간 시작 YYYY-MM-DD (포함)")
+@click.option(
+    "--to", "date_to", default=None, help="구간 끝 YYYY-MM-DD (포함, 기본 오늘)"
+)
+@click.option(
+    "--state-dir",
+    default=None,
+    help="상태 루트 (기본: config/tos_status_board.yaml 의 state_dir)",
+)
+@click.option(
+    "--config",
+    "config_path",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="상태판 설정 YAML (기본: config/tos_status_board.yaml)",
+)
+def tos_export_days(
+    out_dir: str | None,
+    date_from: str | None,
+    date_to: str | None,
+    state_dir: str | None,
+    config_path: Path | None,
+) -> None:
+    """구간의 거래 일지를 대시보드가 읽는 JSON 으로 내보낸다.
+
+    `sts tos day --json` 과 **같은** 문서(`tos-days/1`)를
+    `<dir>/days/window.json` 에 원자적으로(tmp + rename) 쓴다. `export-symbols` ·
+    `export-bars` 와 같은 디렉터리이고, 대시보드 컨테이너는 그 파일을 경로로만 연다.
+
+    \b
+    Examples:
+        sts tos export-days
+        sts tos export-days --from 2026-12-03 --to 2026-12-09 --out-dir /tmp/dry-run
+    """
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+    from tools.tos_cp3 import day_report, status_board
+
+    sys.exit(
+        day_report.main(
+            [
+                "--export",
+                *(["--out-dir", out_dir] if out_dir else []),
+                *(["--from", date_from] if date_from else []),
+                *(["--to", date_to] if date_to else []),
+                *(["--state-dir", state_dir] if state_dir else []),
+                "--config",
+                str(config_path or status_board.DEFAULT_CONFIG_PATH),
+            ]
+        )
+    )
 
 
 @tos_cmd.command("export-bars")
