@@ -63,7 +63,12 @@ _DEFAULT_PROJECTION_PATH = "data/tos_runtime/operator_projection.json"
 #: host-side and this container does not hold ``tools/`` at all), so the names
 #: are restated here and the schema string is checked on every read.
 _DAYS_SUBDIR = "days"
-_DOCUMENT_NAME = "days.json"
+#: The exporter's own ``tools/tos_cp3/day_report.py::DOCUMENT_NAME``. It is a
+#: WINDOW of trading days, not one day, and the name says so — a reader that
+#: opens ``days.json`` finds nothing on an evening the export succeeded and
+#: reports «아직 거래 일지가 없습니다», which is the one failure that looks
+#: exactly like a normal state (review round 1, H1).
+_DOCUMENT_NAME = "window.json"
 _SUPPORTED_SCHEMA = "tos-days/1"
 
 
@@ -93,12 +98,18 @@ class DaysWindow(BaseModel):
 
 
 class DaysRevision(BaseModel):
-    """The code revision the window ran on, and whether it stayed pinned."""
+    """The code revision the window ran on, and whether it stayed pinned.
+
+    ``unreadable_sessions`` counts the sessions that booted but whose revision
+    could not be read (contract note ⑭). It is why ``pinned`` is not the whole
+    story: a session nobody could read is not a session that agreed.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     sha: str | None = None
     pinned: bool | None = None
+    unreadable_sessions: int | None = None
 
 
 class DaysUnresolved(BaseModel):
@@ -106,13 +117,18 @@ class DaysUnresolved(BaseModel):
 
     ``reason`` is free text the runtime wrote, so it passes the reader-side
     redactor like every other string leaf.
+
+    ``qty`` and ``limit_price`` admit a float as well as an int: the exporter
+    renders them through ``_num``, which keeps a Decimal's fractional part when
+    it has one, and an ``int``-only field would turn one fractional quantity
+    into a whole-document schema mismatch (review round 1, LOW).
     """
 
     model_config = ConfigDict(extra="ignore")
 
     side: str | None = None
-    qty: int | None = None
-    limit_price: int | None = None
+    qty: int | float | None = None
+    limit_price: int | float | None = None
     reason: str | None = None
 
 
@@ -125,14 +141,63 @@ class DaysPositionAbsent(BaseModel):
     bars: int | None = None
 
 
+class DaysEndCheck(BaseModel):
+    """That evening's broker read of the mock account (contract note ⑰).
+
+    A DIFFERENT source from ``DaysDay.holding_at_close``, which is TOS's own
+    FIFO ledger. The page shows the two side by side exactly when they
+    disagree, because the disagreement itself is the finding.
+
+    ``holding_qty`` and ``open_order_count`` are ``None`` for **unknown**, not
+    for zero: the exporter refuses to read a record it cannot parse as flat.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    outcome: str | None = None
+    holding_qty: int | None = None
+    open_order_count: int | None = None
+    reason: str | None = None
+
+
+class DaysHalt(BaseModel):
+    """The day's last flow halt, as the evidence recorded it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    reason: str | None = None
+    step: str | None = None
+    time_kst: str | None = None
+
+
+class DaysDecisions(BaseModel):
+    """Proposals decided and orders sealed that day (contract note ②).
+
+    Two numbers, never one: a day with proposals and zero sends is not «거래
+    없음» but «주문에 이르지 못함», and summing them would delete that fact.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    proposals: int | None = None
+    sends: int | None = None
+    halt: DaysHalt | None = None
+
+
 class DaysDay(BaseModel):
     """One tenant's one trading day.
 
     Counts and the PnL are ``None`` — never ``0`` — on a day the tenant did not
     run: a zero would claim «it traded and came out even» where the truth is
-    «there was no session». ``boot`` says which of the three shapes the day is
-    (``ok`` / ``refused`` / ``not_run``), and ``boot_reason`` is the exporter's
-    own sentence for a refusal, shown verbatim.
+    «there was no session». ``boot`` says which of the four shapes the day is
+    (``ok`` / ``refused`` / ``not_run`` / ``running``), and ``boot_reason`` is
+    the exporter's own sentence for a refusal, shown verbatim.
+
+    ``clean`` is the SINGLE definition of «깨끗한 날» (contract note ⑫) and the
+    page does not recompute it: ``True`` / ``False`` / ``None`` for a day that
+    cannot be judged yet. Dropping it — as this reader first did — left the
+    page inferring «깨끗» from a holding of zero, so a day whose evening
+    broker read came back ``not_flat`` rendered with no warning at all.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -144,14 +209,25 @@ class DaysDay(BaseModel):
     exits: int | None = None
     round_trips: int | None = None
     wins: int | None = None
-    pnl_krw: int | None = None
+    #: ``int | float`` for the same reason ``DaysUnresolved.qty`` is: one
+    #: fractional won must not fail the whole document's validation.
+    pnl_krw: int | float | None = None
     #: True when at least one leg of the figure fell back to the sealed order
     #: price, so the page can say the basis is not the broker's fill price.
     pnl_has_limit_price_fallback: bool | None = None
     exits_by_rule: dict[str, int] | None = None
     holding_at_close: int | None = None
+    #: That evening's broker read — a different source from the line above.
+    end_check: DaysEndCheck | None = None
     unresolved: list[DaysUnresolved] | None = None
     position_absent: list[DaysPositionAbsent] | None = None
+    decisions: DaysDecisions | None = None
+    #: The leaf generation the day's counts were read from, and the sentence
+    #: for a day that spans two generations or has no record in any of them
+    #: (contract note ⑪). ``None`` generation with a note is «모름», not «0».
+    leaf_generation: str | None = None
+    leaf_generation_note: str | None = None
+    clean: bool | None = None
 
 
 class DaysTotals(BaseModel):
@@ -165,9 +241,71 @@ class DaysTotals(BaseModel):
 
     round_trips: int | None = None
     wins: int | None = None
-    pnl_krw: int | None = None
+    pnl_krw: int | float | None = None
     days_clean: int | None = None
     days_total: int | None = None
+
+
+class DaysGeneration(BaseModel):
+    """One leaf generation the exporter found (contract note ⑯).
+
+    Usually one. A tenant whose rules changed mid-window has several, and the
+    page lists them so «거래 0 · 손익 0 · 깨끗» on the days before the new leaf
+    cannot pass for a fact.
+    """
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    tag: str | None = None
+    from_: str | None = Field(default=None, alias="from")
+    to: str | None = None
+    days_in_window: int | None = None
+    fills: int | None = None
+    open_quantity_end: int | float | None = None
+    decisions_read: bool | None = None
+
+
+class DaysOutsideUnresolved(BaseModel):
+    """An unresolved order that can stand on no date row (contract note ⑬).
+
+    Dropping these — as this reader first did — turned «the window has one
+    unresolved order we cannot place» into «미해결 0» for every day in it.
+
+    ``taints`` is what the item does to the judgement, which is NOT the same
+    as being on the list: an archived generation's order is history, and an
+    order opened after ``window.to`` does not dirty the days before it. The
+    page groups ``taints: false`` items separately and warns only on true.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    date: str | None = None
+    side: str | None = None
+    qty: int | float | None = None
+    limit_price: int | float | None = None
+    reason: str | None = None
+    why: str | None = None
+    leaf_generation: str | None = None
+    generation_state: str | None = None
+    taints: bool | None = None
+
+
+class DaysStrayFill(BaseModel):
+    """A fill the PnL could not account for (contract note ⑮).
+
+    The same «집계 밖» item ``sts tos perf`` prints, carrying the generation it
+    belongs to and whether it dirties any day in this window.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    date: str | None = None
+    side: str | None = None
+    qty: int | float | None = None
+    reason: str | None = None
+    leaf_generation: str | None = None
+    generation_state: str | None = None
+    taints: bool | None = None
 
 
 class DaysTenant(BaseModel):
@@ -177,6 +315,11 @@ class DaysTenant(BaseModel):
     signal-only tenants, which the page folds away and never sums. ``transport``
     separates the PnL figures the page may add up: two transports are two
     totals, never one.
+
+    ``error`` is the one sentence for a tenant whose fills could not be read at
+    all (contract note ⑩). Every ``pnl_krw`` is then ``None`` and every day is
+    dirty, and a page that dropped this key would render that tenant as «성과
+    0 · 무사고».
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -186,6 +329,11 @@ class DaysTenant(BaseModel):
     label: str | None = None
     role: str | None = None
     transport: str | None = None
+    error: str | None = None
+    generations: list[DaysGeneration] | None = None
+    unresolved_outside_days: list[DaysOutsideUnresolved] | None = None
+    unattributed_fills: list[DaysStrayFill] | None = None
+    unmatched_sell_fills: list[DaysStrayFill] | None = None
     days: list[DaysDay] | None = None
     totals: DaysTotals | None = None
 
