@@ -147,4 +147,4 @@ tenants:
 
   cp3-setup-d-stock-005380:
     generation: 3
-    decision_digest: "sha256:84437cf551c3e0bf198a35907f871714e5a4d9a85c47273aaa7a31e82c9d5aa7"
+    decision_digest: "sha256:37101ce36e1d869e7499de4bad4d05da652437e38d2d6e36431a077600734096"

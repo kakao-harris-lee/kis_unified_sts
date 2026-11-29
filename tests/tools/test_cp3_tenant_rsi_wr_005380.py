@@ -265,7 +265,13 @@ def test_the_tree_binds_the_two_bp_widths_and_no_momentum_threshold() -> None:
         "strategies": {
             "rsi_wr_reversion_long.strategy": {
                 "config_binding_version": "cp3-b1b-bind-1",
-                "bindings": {"stop_loss_bp": -100, "take_profit_bp": 150},
+                # The operator-confirmed widths (2026-11-29), chosen by comparing candidate
+                # widths against a no-stop baseline on this symbol's real host bars. Spelled
+                # out rather than read back from the file because this module's whole job is
+                # the numbers an operator reads in the PR — a silent edit to either must go
+                # red here. The boundary BEHAVIOUR is pinned separately, against whatever the
+                # shipped file says (`test_tenant_tree_stock_siblings.py`).
+                "bindings": {"stop_loss_bp": -300, "take_profit_bp": 100},
             }
         }
     }

@@ -9,6 +9,10 @@
 #       비교되는 bp 이고, 그 값의 부호는 방향을 이미 반영한다(계획 §2 D2). 지표 임계값과 달리
 #       이 둘의 출처는 시세가 아니라 포지션 이름공간이고 모든 봉에서 값이 있으므로,
 #       fields.yaml 이 아니라 여기 있을 수 있다.
+#       **확정값은 손절 −300bp · 목표 +100bp, 운영자 2026-11-29** (계획 §11 결정 7 의
+#       절차대로, 호스트 실데이터 리플레이로 후보 폭 스물다섯과 아무것도 발화하지 않는
+#       기준선을 비교한 뒤 고른 값이다 — 그 비교표는 공개 저장소에 두지 않는다. 이 종목의
+#       실측 분봉에서 나온 숫자이기 때문이다). 임시값이 아니다.
 # ⚠ 이 두 줄이 결정 계약을 바꾼다 — `config/tos_runtime/decision_generations.yaml` 의
 #   이 tenant 항목의 generation 이 오르고, 이 잎은 재-genesis 해야 배포된다.
 strategies:
@@ -16,6 +20,6 @@ strategies:
     config_binding_version: cp3-b1b-bind-1
     bindings:
       # 손절 폭(bp, 음수) — R4 가 `unrealized_bp LE` 로 읽는다.
-      stop_loss_bp: -100
+      stop_loss_bp: -300
       # 목표 폭(bp, 양수) — R5 가 `unrealized_bp GE` 로 읽는다.
-      take_profit_bp: 150
+      take_profit_bp: 100
