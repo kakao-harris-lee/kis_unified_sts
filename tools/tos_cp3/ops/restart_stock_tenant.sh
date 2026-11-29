@@ -125,7 +125,7 @@ LC=stock$SUF
 [ -d "$ST/cp3-sessions" ] || die 2 "$ST/cp3-sessions 가 없다 (CP3_DAILY_STATE=$ST)"
 
 # 정지 상한도 **세션 러너가 정본이다** — 120 을 여기에 또 적지 않는다. 읽는 것은 **이 스크립트가
-# 있는 트리**의 러너다(돌고 있는 세션은 그날 origin/main 워크트리에서 떴으므로 다른 판일 수 있다).
+# 있는 트리**의 러너다(돌고 있는 세션은 그날 리비전의 워크트리에서 떴으므로 다른 판일 수 있다).
 # 상한은 계약이 아니라 기다림의 바닥이고, 두 판이 갈라졌다면 그 사실 자체가 손볼 거리다.
 # run_tenant_session.sh 의
 # 정지 경로는 차례로 run(SIGKILL_AFTER_S) → producer(PRODUCER_SIGKILL_AFTER_S) →
