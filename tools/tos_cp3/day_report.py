@@ -112,7 +112,7 @@ TRANSPORT_BY_ENVIRONMENT: dict[str, str] = {
 }
 
 #: 운영 구간의 고정 리비전을 담은 호스트 파일. 경로는 환경변수로 덮을 수 있다.
-SESSION_REF_ENV = "TOS_SESSION_REF"
+SESSION_REF_ENV = "CP3_DAILY_SESSION_REF"
 SESSION_REF_DEFAULT = "~/.config/kis-probes/tos-session-ref"
 
 #: ``--from`` 을 주지 않았을 때 보는 달력일 수(거래일 다섯 날이 들어가는 창).

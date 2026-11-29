@@ -102,7 +102,7 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
   흐름 정지(없으면 null). 제안이 있고 전송이 0 인 날은 «거래 없음» 이 아니라 «주문에 이르지 못함» 이다 —
   선물 두 트리가 늘 그렇고, 화면은 그 줄을 그렇게 적어야 한다(예: «결정 12 · 전송 0 — INDEPENDENT_APPROVAL»).
   그런 tenant 의 `entries` · `exits` · `round_trips` 는 0 이고, 그 0 은 «체결이 없었다» 라는 뜻일 뿐이다.
-③ `revision.sha` 는 호스트의 고정 파일(`~/.config/kis-probes/tos-session-ref`, 환경변수 `TOS_SESSION_REF` 로
+③ `revision.sha` 는 호스트의 고정 파일(`~/.config/kis-probes/tos-session-ref`, 환경변수 `CP3_DAILY_SESSION_REF` 로
   덮을 수 있다)이 가리키는 커밋이고, 그 파일이 없으면 구간의 세션이 실제로 돈 리비전(세션의
   `finality.yaml::source_revision`)이다. 둘 다 없으면 `null`. `pinned` 는 «고정 파일이 있고 구간의 모든 세션이
   그 커밋에서 돌았다» 다 — false 면 구간 중 리비전이 바뀌었거나 고정이 없었다는 뜻이고, 화면은 경고한다.
