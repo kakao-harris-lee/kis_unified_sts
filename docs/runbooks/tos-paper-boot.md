@@ -407,6 +407,10 @@ PREFLIGHT origin/main is 7 commit(s) ahead of the pin
 `git -C /home/deploy/project/kis_unified_sts log --oneline <옛 고정>..<새 고정> -- config/tos_runtime`
 으로 본다.
 
+**푸는 것도 옮기는 것이다.** `clear` 는 세션을 `origin/main` 으로 옮기므로 같은 §7.2-f-1 한 줄을
+찍고, 그 구간(`<고정>..origin/main`)을 보는 명령을 **실제 sha 로** 같이 찍는다 — `set` 과 같은
+문장이다. 그 구간에 그 tenant 의 `generation` 을 올린 커밋이 있으면 잎 절차가 먼저다.
+
 ⚠ **고정은 이 두 자리만 다룬다.** 상주 paper 세션 래퍼(`~/.config/kis-probes/tos-paper-session.sh`)
 와 콜드 백업 래퍼(`cold-backup-nightly.sh`)는 **저장소 밖 · 비커밋**이라 그대로 `origin/main`
 에서 워크트리를 만든다(§7.2 표 · §7.7). 그 둘까지 고정하려면 운영자가 호스트 파일을 고쳐야

@@ -2225,6 +2225,27 @@ def test_session_pin_tool_shows_sets_and_clears_only_that_one_file(env: Env) -> 
     assert env.daily("--session-ref").stdout.strip() == "origin/main"
 
 
+def test_clearing_says_what_moves_to_origin_main_and_how_to_read_it(env: Env) -> None:
+    """Clearing a pin IS a move — the §7.2-f-1 leaf procedure can apply to it too."""
+    sha = _sha(env, "origin/main")
+    _write_pin(env, f"{sha}\n")
+    r = env.pin_tool("clear")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not _pin_path(env).exists()
+    assert "다음 세션부터 origin/main" in r.stdout
+    assert "§7.2-f-1" in r.stdout
+    assert (
+        f"git -C {env.main} log --oneline {sha}..origin/main -- config/tos_runtime"
+        in r.stdout
+    )
+    # `set` prints the same reminder; a clear with nothing to clear prints neither.
+    assert "§7.2-f-1" in env.pin_tool("set", sha).stdout
+    assert env.pin_tool("clear").returncode == 0
+    empty = env.pin_tool("clear")
+    assert empty.returncode == 0, empty.stdout + empty.stderr
+    assert "지울 것이 없다" in empty.stdout and "§7.2-f-1" not in empty.stdout
+
+
 def test_the_pin_tool_warns_while_the_installed_wrapper_cannot_read_the_pin(
     env: Env,
 ) -> None:

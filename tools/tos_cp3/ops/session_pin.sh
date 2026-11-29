@@ -51,6 +51,16 @@ installed_warning() {
   echo "⚠ $lead — cron 세션은 §7.2-e 의 install_tenant_cron.sh --apply 로 설치본을 새로 복사할 때까지 고정을 읽지 않고 origin/main 에서 뜬다. 저장소 복사본을 쓰는 restart_stock_tenant.sh 는 이미 고정을 따른다."
 }
 
+# leaf_reminder [구간] — `set` 과 `clear` 가 같이 찍는 §7.2-f-1 한 줄. 고정을 옮기는 것도
+# **푸는 것도** 그 호스트에게는 머지와 같은 효과이고, 규칙이 바뀐 잎은 다음 부팅에서
+# EngineReplayDiverged 로 영구히 막힌다. 구간을 알면 그것을 보는 명령을 **그대로** 찍는다 —
+# 운영자가 런북을 찾아 조립하지 않도록.
+leaf_reminder() {
+  echo "결정 계약을 바꾼 커밋이 그 구간에 들어 있으면 런북 §7.2-f-1 의 잎 절차를 먼저 밟는다 — 고정을 옮기는 것은 그 호스트에게는 머지와 같다."
+  [ -z "${1:-}" ] ||
+    echo "  무엇이 들어오는지: git -C $MAIN log --oneline $1 -- config/tos_runtime"
+}
+
 case "${1:-}" in
 show)
   [ -z "${2:-}" ] || { echo "$USAGE" >&2; exit 2; }
@@ -83,14 +93,20 @@ set)
   cp -- "$tmp" "$REF_FILE" || exit 2
   ahead=$(git -C "$MAIN" rev-list --count "$out..origin/main" 2>/dev/null) || ahead='?'
   echo "고정 $out ($REF_FILE · origin/main 이 $ahead 커밋 앞)"
-  echo "다음 세션부터 적용된다 — 돌고 있는 세션은 그대로다. 결정 계약을 바꾼 커밋으로 옮겼으면 런북 §7.2-f-1 의 잎 절차를 먼저 밟는다."
+  echo "다음 세션부터 적용된다 — 돌고 있는 세션은 그대로다."
+  leaf_reminder
   installed_warning
   ;;
 clear)
   [ -z "${2:-}" ] || { echo "$USAGE" >&2; exit 2; }
-  if [ -f "$REF_FILE" ]; then
+  # 「있음」은 래퍼와 같은 읽기다 — 디렉터리·끊어진 링크도 지울 것이 있는 상태다(래퍼는 그것을
+  # 거부한다). 무엇이었는지는 **지우기 전에** 묻는다: 지운 뒤에는 어느 구간이 origin/main 으로
+  # 옮겨지는지 적을 수 없다. 읽을 수 없는 고정이었으면 구간 없이 §7.2-f-1 만 찍는다.
+  if [ -e "$REF_FILE" ] || [ -L "$REF_FILE" ]; then
+    prev=$(resolve) || prev=
     rm -f -- "$REF_FILE" || exit 2
     echo "고정 해제 ($REF_FILE 삭제) — 다음 세션부터 origin/main"
+    leaf_reminder "${prev:+$prev..origin/main}"
   else
     echo "고정 없음 — 지울 것이 없다 ($REF_FILE)"
   fi
