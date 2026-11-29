@@ -634,9 +634,11 @@ def test_every_contract_key_is_present(world: World) -> None:
         "label",
         "role",
         "transport",
+        "error",
         "days",
         "totals",
     }
+    assert tenant["error"] is None
     assert set(tenant["totals"]) == {
         "round_trips",
         "wins",
@@ -1017,19 +1019,67 @@ def test_the_document_carries_no_host_path(world: World) -> None:
     assert str(world.cfg.state_dir) not in json.dumps(document, ensure_ascii=False)
 
 
-def test_an_unreadable_leaf_is_a_note_and_a_nonzero_code(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """잎을 읽지 못하면 표는 그대로 나고, 사유가 적히고, 종료코드가 1 이다."""
-    leaf = world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL
-    (leaf / si.EVIDENCE_FILE_NAME).write_text("not a sqlite file", encoding="utf-8")
+def _run(world: World, monkeypatch: pytest.MonkeyPatch) -> tuple[str, int]:
     monkeypatch.setenv(dr.SESSION_REF_ENV, str(world.pin))
-    text, code = dr.run(
+    return dr.run(
         state_dir=str(world.cfg.state_dir),
         date_from=WINDOW_FROM.isoformat(),
         date_to=WINDOW_TO.isoformat(),
         config_dir=world.trees,
         bars_dir=world.bars_dir,
     )
+
+
+def test_a_leaf_whose_fills_cannot_be_read_is_blocking(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """체결을 못 읽으면 그 tenant 의 수가 «모름» 이다 — 사유와 함께 종료코드 1."""
+    leaf = world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL
+    (leaf / si.EVIDENCE_FILE_NAME).write_text("not a sqlite file", encoding="utf-8")
+
+    text, code = _run(world, monkeypatch)
+
     assert code == 1
-    assert "읽지 못한 것:" in text
+    assert "체결을 읽지 못했다" in text
+    assert "✗" in text
+    # 읽지 못한 tenant 는 0 원 · 깨끗한 날로 적히지 않는다 — 셀 수 없다고 적힌다.
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    assert tenant["error"] is not None
+    assert tenant["totals"]["days_clean"] == 0
+    assert tenant["totals"]["pnl_krw"] is None
+    assert all(day["pnl_krw"] is None for day in tenant["days"])
+    assert dr.clean_days(_document(world)) == (0, 5)
+
+
+def test_a_leaf_the_runner_named_but_that_is_gone_says_where_to_look(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """구간 경계에 잎을 새로 열면 그 전 잎은 보관으로 간다 — 사유가 그 자리를 가리킨다."""
+    leaf = world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL
+    for name in (si.EVIDENCE_FILE_NAME, si.MARKETFEED_FILE_NAME, si.INBOX_FILE_NAME):
+        (leaf / name).unlink()
+
+    text, code = _run(world, monkeypatch)
+
+    assert code == 1
+    assert "보관으로 옮겨진 잎일 수 있다" in text
+
+
+def test_a_new_leaf_without_a_bar_yet_is_a_note_not_a_failure(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """규칙을 바꿔 새로 연 잎은 첫 봉 전까지 결정 리더가 거부한다 — 체결 수는 그대로 참이다.
+
+    그것으로 종료코드 1 을 내면 구간 경계마다(잎을 새로 여는 날마다) 종료코드를 못 쓴다.
+    """
+    leaf = world.cfg.state_dir / f"{CANARY_TREE}-data" / CANARY_SYMBOL
+    (leaf / si.MARKETFEED_FILE_NAME).unlink()
+
+    text, code = _run(world, monkeypatch)
+
+    assert code == 0
+    assert "결정 기록을 읽지 못했다" in text
+    assert "✗" not in text
+    # 체결 쪽은 그대로 — 카나리아의 왕복과 손익이 사라지지 않는다.
+    document, _ = _build(world)
+    assert _tenant(document, CANARY_TREE)["totals"]["round_trips"] == 1

@@ -72,6 +72,7 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
     {"tenant": "cp3-setup-d-stock-000660", "symbol": "000660", "label": "SK하이닉스",
      "role": "strategy",            // "strategy" | "canary" | "signal_only"
      "transport": "KIS_MOCK",       // "KIS_MOCK" | "SYNTHETIC" (둘 다 null 일 수 있다)
+     "error": null,                 // 잎을 읽지 못해 수를 셀 수 없을 때의 한 문장(아래 ⑩)
      "days": [
        {"date": "2026-12-03",
         "boot": "ok",               // "ok" | "refused" | "not_run"
@@ -119,6 +120,10 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 ⑨ 맨 위 «깨끗한 날 n / m» 은 **전략 tenant 의 날**이다 — 그 날의 전략 tenant 행이 모두 깨끗하면 한 날로 세고,
   m 은 전략 tenant 의 거래일 수다. tenant 마다의 `days_clean` 을 더하지 않는다(세 tenant 가 도는 날이 세 날이
   된다). 행은 그 tenant 의 캘린더가 말하는 **거래일**만 난다(주말·휴장일은 행이 없다).
+⑩ tenant 에 `error`(새 키)가 있다. 그 tenant 의 잎을 읽지 못해 **수를 셀 수 없을 때**의 한 문장이고(규칙을
+  바꿔 잎을 새로 열면 그 전 잎은 보관으로 간다 — 그 구간의 날은 라이브 잎에서 읽히지 않는다), 그때 그
+  tenant 의 `pnl_krw` 는 전부 null 이고 `days_clean` 은 0 이다. 0 원 · 깨끗한 날로 그리면 «셀 수 없는 구간»
+  이 «성과 0 · 무사고» 로 읽힌다. 화면은 그 블록에 경고를 띄운다.
 
 만들 것:
 1. services/dashboard/routes/tos_days.py — GET /api/tos/days. tos_symbols.py 와 같은 방식(경로 설정 · 읽기 ·

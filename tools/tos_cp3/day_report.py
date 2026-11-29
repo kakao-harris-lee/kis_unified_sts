@@ -122,6 +122,21 @@ ExportRefusal = export_bars.ExportRefusal
 
 
 @dataclass(frozen=True)
+class Note:
+    """읽지 못한 것 하나. ``blocking`` 이면 그 수를 셀 수 없다는 뜻이다.
+
+    둘을 가른다 — 체결을 읽지 못하면 그 tenant 의 손익·왕복이 **모르는 수**이므로
+    종료코드로 올린다. 결정 기록만 읽지 못한 경우(규칙을 바꿔 **새로 연 잎**은 첫 봉
+    전까지 스냅샷이 없어 결정 리더가 거부한다)는 체결 쪽 수가 그대로 참이므로
+    사유만 적는다. 그것으로 매일 1 을 내면 구간 경계마다 종료코드를 못 쓴다.
+    """
+
+    text: str
+    # SAFETY: 결정 기록만 못 읽은 잎을 blocking 으로 올리면 잎을 새로 여는 날마다 종료코드가 1 이 되어 아무도 그 코드를 보지 않게 된다 — blocking 은 체결을 못 읽은 경우만이다
+    blocking: bool = False
+
+
+@dataclass(frozen=True)
 class _Leaf:
     """한 잎을 두 리더로 한 번씩 읽은 결과 — 체결 쪽과 결정 쪽."""
 
@@ -521,7 +536,7 @@ def tenant_block(
     state_dir: Path,
     scfg: status_board.StreakConfig,
     bars_dir: Path | None,
-) -> tuple[dict[str, Any], list[str]]:
+) -> tuple[dict[str, Any], list[Note]]:
     """한 tenant 의 날짜 행과 합계, 그리고 잎을 읽지 못한 사유들."""
     role = _role_of(tenant, roles)
     can_trade = tenant.market == export_symbols.KIND_STOCK
@@ -536,11 +551,35 @@ def tenant_block(
     if fallback is not None and fallback not in paths and fallback.is_dir():
         paths.append(fallback)
     leaves = [_read_leaf(path, order=index) for index, path in enumerate(paths)]
-    errors = [
-        f"{leaf.path.name}: {leaf.report.error or leaf.facts.error}"
-        for leaf in leaves
-        if leaf.report.error is not None or leaf.facts.error is not None
-    ]
+    errors: list[Note] = []
+    unreadable: str | None = None
+    for leaf in leaves:
+        if leaf.report.error is not None:
+            gone = not (leaf.path / si.EVIDENCE_FILE_NAME).is_file()
+            hint = (
+                " (보관으로 옮겨진 잎일 수 있다 — `sts tos perf --leaf <보관 잎>` 로 읽는다)"
+                if gone
+                else ""
+            )
+            errors.append(
+                Note(
+                    f"{tenant.tree_id} 잎 {leaf.path.name}: 체결을 읽지 못했다 — "
+                    f"{leaf.report.error}{hint}",
+                    blocking=True,
+                )
+            )
+            # SAFETY: 읽지 못한 tenant 의 손익을 0 으로, 그 날들을 «깨끗» 으로 적으면 운영자가 셀 수 없는 구간을 성과 0 과 무사고로 읽는다
+            unreadable = (
+                f"체결을 읽지 못했다({export_symbols._reduce_error(leaf.report.error)})"
+                " — 이 tenant 의 손익과 깨끗한 날은 셀 수 없다"
+            )
+        elif leaf.facts.error is not None:
+            errors.append(
+                Note(
+                    f"{tenant.tree_id} 잎 {leaf.path.name}: 결정 기록을 읽지 못했다 "
+                    f"(결정·전송·포지션 사유가 비었다) — {leaf.facts.error}"
+                )
+            )
     document = perf.build_report([leaf.report for leaf in leaves])
     rows = _day_rows(document["symbols"])
     unresolved = _unresolved_by_day(leaves, document["symbols"])
@@ -574,7 +613,7 @@ def tenant_block(
             "exits": fills[exit_side],
             "round_trips": 0 if row is None else row["closed_round_trips"],
             "wins": 0 if row is None else row["wins"],
-            **_pnl_cells(row, can_trade=can_trade),
+            **_pnl_cells(row, can_trade=can_trade and unreadable is None),
             "exits_by_rule": _exits_by_rule(
                 leaves,
                 day_key=day_key,
@@ -593,13 +632,17 @@ def tenant_block(
         }
         day_blocks.append(block)
 
-    clean = [
-        day
-        for day in day_blocks
-        if day["boot"] == BOOT_OK
-        and day["holding_at_close"] == 0
-        and not day["unresolved"]
-    ]
+    clean = (
+        []
+        if unreadable is not None
+        else [
+            day
+            for day in day_blocks
+            if day["boot"] == BOOT_OK
+            and day["holding_at_close"] == 0
+            and not day["unresolved"]
+        ]
+    )
     known = [day["pnl_krw"] for day in day_blocks if day["pnl_krw"] is not None]
     return (
         {
@@ -608,6 +651,7 @@ def tenant_block(
             "label": _label_of(tenant, roles),
             "role": role,
             "transport": transport_of(tree_dir),
+            "error": unreadable,
             "days": day_blocks,
             "totals": {
                 "round_trips": sum(day["round_trips"] for day in day_blocks),
@@ -680,7 +724,7 @@ def build_document(
     env: dict[str, str] | None = None,
     proc_root: Path = Path("/proc"),
     tree_glob: str = export_symbols.TENANT_TREE_GLOB_ALL,
-) -> tuple[dict[str, Any], list[str]]:
+) -> tuple[dict[str, Any], list[Note]]:
     """``tos-days/1`` 문서와, 읽지 못한 잎의 사유들."""
     span = [
         start + _dt.timedelta(days=offset) for offset in range((end - start).days + 1)
@@ -690,8 +734,8 @@ def build_document(
     pinned_sha, pin_path = pin_revision(env)
 
     tenants: list[dict[str, Any]] = []
-    errors: list[str] = []
-    calendar_notes: list[str] = []
+    errors: list[Note] = []
+    calendar_notes: list[Note] = []
     revisions: set[str] = set()
     for tenant in export_symbols.discover_tenants(
         config_dir=config_dir, tree_glob=tree_glob
@@ -699,7 +743,12 @@ def build_document(
         tree_dir = config_dir / tenant.tree_id
         days, calendar_error = trading_days(tree_dir, start, end)
         if calendar_error is not None:
-            calendar_notes.append(f"{tenant.tree_id}: {calendar_error}")
+            calendar_notes.append(
+                Note(
+                    f"{tenant.tree_id}: 캘린더를 읽지 못해 구간의 모든 날을 행으로 냈다"
+                    f" — {calendar_error}"
+                )
+            )
         mine = sessions.get(tenant.tree_id, {})
         revisions |= {
             revision
@@ -839,14 +888,15 @@ def clean_days(document: dict[str, Any]) -> tuple[int, int]:
             continue
         for day in tenant["days"]:
             by_date.setdefault(day["date"], []).append(
-                day["boot"] == BOOT_OK
+                tenant["error"] is None
+                and day["boot"] == BOOT_OK
                 and day["holding_at_close"] == 0
                 and not day["unresolved"]
             )
     return sum(1 for marks in by_date.values() if all(marks)), len(by_date)
 
 
-def render_text(document: dict[str, Any], *, notes: Sequence[str] = ()) -> str:
+def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
     """사람이 읽는 표 — 맨 위에 리비전 · 구간 · 깨끗한 날."""
     window = document["window"]
     revision = document["revision"]
@@ -869,6 +919,8 @@ def render_text(document: dict[str, Any], *, notes: Sequence[str] = ()) -> str:
             f"{' ' + tenant['label'] if tenant['label'] else ''}"
             f" · {tenant['transport'] or '전송 모름'}"
         )
+        if tenant["error"]:
+            lines.append(f"  ⚠ {tenant['error']}")
         lines.append(_row([name for name, _ in _HEADERS]))
         notes_lines: list[str] = []
         for day in tenant["days"]:
@@ -912,7 +964,9 @@ def render_text(document: dict[str, Any], *, notes: Sequence[str] = ()) -> str:
         lines.append("")
     lines.extend(_strategy_total_lines(document))
     if notes:
-        lines.extend(["", "읽지 못한 것:", *(f"  {note}" for note in notes)])
+        lines.append("")
+        lines.append("읽지 못한 것:")
+        lines.extend(f"  {'✗' if note.blocking else '·'} {note.text}" for note in notes)
     return "\n".join(lines) + "\n"
 
 
@@ -982,7 +1036,7 @@ def day_report(
     roles_path: Path = TENANTS_FILE,
     proc_root: Path = Path("/proc"),
     tree_glob: str = export_symbols.TENANT_TREE_GLOB_ALL,
-) -> tuple[dict[str, Any], list[str]]:
+) -> tuple[dict[str, Any], list[Note]]:
     """설정을 읽어 문서를 만든다 — ``run`` 과 ``export_days`` 가 같은 길을 쓴다."""
     cfg = status_board.load_config(config_path)
     if state_dir is not None:
@@ -1020,7 +1074,7 @@ def run(
     bars_dir: Path | None = None,
     as_json: bool = False,
 ) -> tuple[str, int]:
-    """(출력, 종료코드). 잎을 읽지 못한 것이 있으면 1 — 판정이 아니라 읽기 결과다."""
+    """(출력, 종료코드). **체결을** 읽지 못한 잎이 있으면 1 — 판정이 아니라 읽기 결과다."""
     document, notes = day_report(
         config_path=config_path,
         state_dir=state_dir,
@@ -1034,7 +1088,7 @@ def run(
         if as_json
         else render_text(document, notes=notes)
     )
-    return text, (1 if notes else 0)
+    return text, (1 if any(note.blocking for note in notes) else 0)
 
 
 def document_path(out_dir: Path) -> Path:
