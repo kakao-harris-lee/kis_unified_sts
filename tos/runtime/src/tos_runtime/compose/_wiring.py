@@ -320,6 +320,7 @@ class _RclAndAuthority:
     writer_epoch: int
     authority_epoch_service: SafetyAuthorityEpochService
     intent_registry: IntentRegistry
+    standing_approval_max_uses_per_action: int | None
 
 
 def _build_rcl_and_authority(
@@ -367,6 +368,9 @@ def _build_rcl_and_authority(
         writer_epoch=writer_epoch,
         authority_epoch_service=authority_epoch_service,
         intent_registry=intent_registry,
+        standing_approval_max_uses_per_action=(
+            authority_config.standing_approval_max_uses_per_action
+        ),
     )
 
 
