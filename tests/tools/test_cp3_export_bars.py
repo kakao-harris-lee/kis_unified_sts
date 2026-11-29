@@ -805,3 +805,264 @@ def test_an_unreadable_session_directory_is_not_called_ended(tmp_path: Path) -> 
     """모르면 «끝나지 않았다» 다 — 끝났다고 가정하면 장중에 가짜 청산이 남는다."""
     assert eb.session_ended(None) is False
     assert eb.session_ended(tmp_path / "nope") is False
+
+
+# --------------------------------------------------------------------------- #
+# 봉마다의 포지션 · price_scale · 선언된 손절/목표 — K2 의 «내보내기 쪽»
+# (docs/plans/2026-11-29-kimi-ux-briefs.md K2 절의 계약)
+# --------------------------------------------------------------------------- #
+
+_HELD_VALUES: dict[str, Any] = {
+    "side": "LONG",
+    "held_qty": 1,
+    "entry_price": 10_000_000,
+    "entry_price_basis": "ORDER",
+    "unrealized": -42_000,
+    "unrealized_bp": -42,
+    "bars_held": 7,
+}
+
+_BINDINGS: dict[str, Any] = {
+    "path": "/host/render/strategy_bindings.yaml",
+    "values": {"z_entry_max_x1000": -1800, "stop_loss_bp": -100, "take_profit_bp": 150},
+}
+
+
+def _position_bars() -> list[dict[str, Any]]:
+    """One bar per state the engine can have recorded, in journal order."""
+    return [
+        {
+            "time_kst": "09:05",
+            "position_source": "recorded",
+            "position": dict(_HELD_VALUES),
+            "position_absent_reason": None,
+        },
+        {
+            "time_kst": "09:06",
+            "position_source": "recorded",
+            "position": {"side": "FLAT", "held_qty": 0},
+            "position_absent_reason": None,
+        },
+        {
+            "time_kst": "09:07",
+            "position_source": "recorded",
+            "position": None,
+            "position_absent_reason": "QUANTITY_UNSETTLED",
+        },
+        {
+            "time_kst": "09:08",
+            "position_source": "recorded",
+            "position": None,
+            "position_absent_reason": None,
+        },
+    ]
+
+
+def _positions_document(**overrides: Any) -> dict[str, Any]:
+    """The inspection document a position-carrying stock session emits."""
+    return {
+        **_DOCUMENT,
+        "bars": _position_bars(),
+        "bindings": {"path": _BINDINGS["path"], "values": dict(_BINDINGS["values"])},
+        **overrides,
+    }
+
+
+def _positions_of(document: Mapping[str, Any]) -> list[Any]:
+    """Each bar's ``position``, with ``...`` standing for «the key is absent»."""
+    return [bar.get("position", ...) for bar in document["bars"]]
+
+
+def test_a_held_bar_arrives_in_the_shape_the_page_reads(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """엔진이 기록한 일곱 값이 화면의 여섯 키 + ``state`` 로 온다."""
+    _tenant_content(session_tree, market="stock")
+    document = _exported(
+        _export(tmp_path, session_tree, monkeypatch, document=_positions_document())
+    )
+    assert document["bars"][0]["position"] == {
+        "state": "held",
+        "side": "LONG",
+        "held_qty": 1,
+        "entry_price": 10_000_000,
+        "entry_price_basis": "ORDER",
+        "unrealized_bp": -42,
+        "bars_held": 7,
+    }
+
+
+def test_a_flat_bar_says_flat_and_claims_nothing_else(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """«보유 없음» 은 상태 하나다 — 진입가도 bp 도 없는 봉이다."""
+    _tenant_content(session_tree, market="stock")
+    document = _exported(
+        _export(tmp_path, session_tree, monkeypatch, document=_positions_document())
+    )
+    assert document["bars"][1]["position"] == {"state": "flat"}
+
+
+def test_an_absent_bar_carries_the_kernels_own_reason_code(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """사유는 커널의 ``PositionContextReason`` 그대로 — 화면이 그것을 풀어 쓴다."""
+    _tenant_content(session_tree, market="stock")
+    document = _exported(
+        _export(tmp_path, session_tree, monkeypatch, document=_positions_document())
+    )
+    assert document["bars"][2]["position"] == {
+        "state": "absent",
+        "reason": "QUANTITY_UNSETTLED",
+    }
+
+
+def test_a_bar_whose_position_could_not_be_read_at_all_carries_no_key(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """값도 사유도 없으면 키가 없다 — ``absent`` 는 «규칙이 발화하지 않았다» 를 주장한다."""
+    _tenant_content(session_tree, market="stock")
+    document = _exported(
+        _export(tmp_path, session_tree, monkeypatch, document=_positions_document())
+    )
+    assert "position" not in document["bars"][3]
+
+
+def test_a_tenant_with_position_context_off_carries_no_position_key(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``position_context.enabled`` 가 아닌 트리는 구역을 그리지 않게 한다.
+
+    그 트리에서 검사는 ``position_source`` 를 아예 내지 않는다(``position_mode``
+    가 ``None``). «보유 없음» 이라고 지어내면 문서가 말하지 않은 사실이 된다.
+    """
+    _tenant_content(session_tree, market="stock")
+    document = _exported(_export(tmp_path, session_tree, monkeypatch))
+    assert _positions_of(document) == [...]
+
+
+def test_a_simulated_position_is_never_exported_as_a_proven_one(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """증거 없이 재시뮬레이션한 값은 «입증된 포지션» 이 아니다 — 키를 싣지 않는다."""
+    _tenant_content(session_tree, market="stock")
+    simulated = [{**bar, "position_source": "simulated"} for bar in _position_bars()]
+    document = _exported(
+        _export(
+            tmp_path,
+            session_tree,
+            monkeypatch,
+            document=_positions_document(bars=simulated),
+        )
+    )
+    assert _positions_of(document) == [..., ..., ..., ...]
+
+
+def test_the_price_scale_rides_at_the_head_of_a_stock_document(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """진입가 정수를 나눌 배수 — 봉 가격과 같은 ``publish:`` 항목에서 읽는다."""
+    _tenant_content(session_tree, market="stock")
+    document = _exported(
+        _export(tmp_path, session_tree, monkeypatch, document=_positions_document())
+    )
+    assert document["price_scale"] == 100
+
+
+def test_the_head_price_scale_is_the_one_the_hypothetical_block_uses(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """선물 문서에 배수가 둘이면 하나가 조용히 틀린다 — 같은 출처여야 한다."""
+    _tenant_content(session_tree, market="futures")
+    document = _exported(
+        _export(
+            tmp_path,
+            session_tree,
+            monkeypatch,
+            document=_positions_document(instrument="A05612"),
+        )
+    )
+    assert document["price_scale"] == document["hypothetical_pnl"]["price_scale"]
+
+
+def test_a_tenant_tree_with_no_readable_scale_simply_has_no_price_scale(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """배수를 모르면 키가 없다 — 화면은 100배일 수 있는 정수를 찍지 않는다."""
+    _tenant_content(session_tree, market="stock")
+    render = session_tree / "cp3-sessions" / SESSION / "render"
+    (render / "construction.yaml").write_text("price_field_key: [\n", encoding="utf-8")
+    document = _exported(
+        _export(tmp_path, session_tree, monkeypatch, document=_positions_document())
+    )
+    assert "price_scale" not in document
+    assert document["bars"][0]["position"]["entry_price"] == 10_000_000
+
+
+def test_the_declared_stop_and_target_are_lifted_to_the_bindings_head(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """화면이 tenant 의 바인딩 이름을 몰라도 손절→목표 막대를 그릴 수 있게."""
+    _tenant_content(session_tree, market="stock")
+    document = _exported(
+        _export(tmp_path, session_tree, monkeypatch, document=_positions_document())
+    )
+    bindings = document["bindings"]
+    assert bindings["stop_loss_bp"] == -100
+    assert bindings["take_profit_bp"] == 150
+    # 머리의 두 키는 사본이지 두 번째 진실이 아니다.
+    assert bindings["values"]["stop_loss_bp"] == -100
+    assert bindings["values"]["take_profit_bp"] == 150
+
+
+def test_a_tenant_that_declares_no_stop_or_target_gets_no_head_keys(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """선언하지 않은 값을 싣지 않는다 — 화면은 «손절을 선언하지 않았습니다» 를 그린다."""
+    _tenant_content(session_tree, market="stock")
+    document = _exported(
+        _export(
+            tmp_path,
+            session_tree,
+            monkeypatch,
+            document=_positions_document(
+                bindings={
+                    "path": "/host/b.yaml",
+                    "values": {"z_entry_max_x1000": -1800},
+                }
+            ),
+        )
+    )
+    assert "stop_loss_bp" not in document["bindings"]
+    assert "take_profit_bp" not in document["bindings"]
+
+
+def test_the_exported_positions_validate_against_the_routes_own_model(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """소비자 모델이 진실이다 — 내보낸 문서를 그 모델로 왕복해 대조한다."""
+    from services.dashboard.routes.tos_bars import TosBarsDocument
+
+    _tenant_content(session_tree, market="stock")
+    path = _export(tmp_path, session_tree, monkeypatch, document=_positions_document())
+    parsed = TosBarsDocument.model_validate(json.loads(path.read_text("utf-8")))
+
+    assert parsed.price_scale == 100
+    assert parsed.bindings is not None
+    assert parsed.bindings.stop_loss_bp == -100
+    assert parsed.bindings.take_profit_bp == 150
+    assert parsed.bars is not None
+    states = [
+        None if bar.position is None else bar.position.state for bar in parsed.bars
+    ]
+    assert states == ["held", "flat", "absent", None]
+    held = parsed.bars[0].position
+    assert held is not None
+    assert (held.side, held.held_qty, held.entry_price) == ("LONG", 1, 10_000_000)
+    assert (held.entry_price_basis, held.unrealized_bp, held.bars_held) == (
+        "ORDER",
+        -42,
+        7,
+    )
+    assert parsed.bars[2].position is not None
+    assert parsed.bars[2].position.reason == "QUANTITY_UNSETTLED"
