@@ -44,6 +44,7 @@ __all__ = [
     "Fill",
     "LeafReport",
     "PRICE_BASIS",
+    "SIGNALS_ONLY_NOTE",
     "SymbolReport",
     "TENANT_DATA_PARENT_SUFFIX",
     "TENANT_TREE_GLOB",
@@ -75,9 +76,18 @@ NON_FILL_TERMINAL_KINDS = frozenset({"CANCEL_ACK", "EXPIRED", "REJECT"})
 
 BUY, SELL = "BUY", "SELL"
 
-TENANT_TREE_GLOB = "cp3-setup-d-stock-*"
+#: 모든 CP-3 tenant 트리 — 주식 셋과 선물 둘. 주식만 훑으면 선물 두 트리의 잎이
+#: 보고서에 아예 없고, «체결이 없다» 와 «읽지도 않았다» 가 구분되지 않는다
+#: (계획 2026-11-29-tos-full-loop-trial-plan.md §4 A3). 체결이 없는 잎은
+#: :data:`SIGNALS_ONLY_NOTE` 로 표시하고 손익을 지어내지 않는다.
+TENANT_TREE_GLOB = "cp3-setup-d-*"
 ARCHIVE_DIRNAME = "archive"
 UNKNOWN_SYMBOL = "종목 모름"
+
+#: 읽었지만 체결이 한 건도 없는 잎. 선물 두 트리가 늘 이 줄이고(진입이 독립 승인
+#: 단계에서 멈춘다 — 운영자 결정 2026-11-05), 규칙을 바꿔 새로 연 주식 잎도 체결 전까지
+#: 이 줄이다. 손익은 적지 않는다.
+SIGNALS_ONLY_NOTE = "신호만(체결 없음)"
 
 PRICE_BASIS = "EXECUTION_PRICE_WITH_SEALED_FALLBACK"
 
@@ -559,6 +569,7 @@ def build_report(leaves: list[LeafReport]) -> dict[str, Any]:
                 "account": leaf.account,
                 "price_scale": leaf.price_scale,
                 "fills": len(leaf.fills),
+                "signals_only": leaf.error is None and not leaf.fills,
                 "error": leaf.error,
             }
             for leaf in leaves
@@ -737,9 +748,10 @@ def render_text(document: dict[str, Any]) -> str:
         if leaf["error"]:
             lines.append(f"  ✗ {leaf['path']} — {leaf['error']}")
             continue
+        note = f" — {SIGNALS_ONLY_NOTE}" if leaf["signals_only"] else ""
         lines.append(
             f"  {leaf['symbol'] or UNKNOWN_SYMBOL:<8} {leaf['path']}"
-            f"  (price_scale={leaf['price_scale']}, 체결 {leaf['fills']}건)"
+            f"  (price_scale={leaf['price_scale']}, 체결 {leaf['fills']}건){note}"
         )
     if not document["leaves"]:
         lines.append("  (없음)")

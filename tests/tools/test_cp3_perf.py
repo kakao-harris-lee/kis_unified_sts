@@ -806,6 +806,43 @@ def test_discovery_finds_the_live_leaf_and_skips_the_archive(tmp_path: Path) -> 
     assert found == [live]
 
 
+def test_discovery_takes_the_futures_leaves_too(tmp_path: Path) -> None:
+    """주식만 훑으면 선물 두 트리가 보고서에 아예 없다 — «체결 0» 과 구분되지 않는다."""
+    config_dir = tmp_path / "config" / "tos_runtime"
+    (config_dir / f"cp3-setup-d-stock-{SYMBOL}").mkdir(parents=True)
+    (config_dir / "cp3-setup-d-long").mkdir()
+    state = tmp_path / "state"
+    stock = _write_leaf(
+        state / f"cp3-setup-d-stock-{SYMBOL}-data" / SYMBOL, _round_trip_rows()
+    )
+    futures = _write_leaf(state / "cp3-setup-d-long-data" / "A05611", [_policy()])
+
+    found = perf.discover_leaves(state_dir=state, config_dir=config_dir)
+
+    assert found == [futures, stock]
+
+
+def test_a_leaf_without_a_fill_is_marked_signals_only(tmp_path: Path) -> None:
+    """체결이 없는 잎은 «신호만» 이다 — 손익을 지어내지 않는다."""
+    leaf = _write_leaf(tmp_path / "leaf" / "A05611", [_policy()])
+
+    text, code = perf.run(leaf_paths=(str(leaf),))
+    document = json.loads(perf.run(leaf_paths=(str(leaf),), as_json=True)[0])
+
+    assert document["leaves"][0]["signals_only"] is True
+    assert perf.SIGNALS_ONLY_NOTE in text
+    assert document["symbols"] == []
+    assert code == 0
+
+
+def test_a_leaf_with_a_fill_is_not_marked_signals_only(round_trip_leaf: Path) -> None:
+    """체결이 있는 잎에는 그 표시가 붙지 않는다(표의 잎 줄이 그대로다)."""
+    document = json.loads(perf.run(leaf_paths=(str(round_trip_leaf),), as_json=True)[0])
+
+    assert document["leaves"][0]["signals_only"] is False
+    assert perf.SIGNALS_ONLY_NOTE not in perf.run(leaf_paths=(str(round_trip_leaf),))[0]
+
+
 def test_reading_a_leaf_writes_nothing(round_trip_leaf: Path) -> None:
     """읽기 전용 — 보고서를 내도 잎의 파일 목록과 내용이 그대로다."""
     store = round_trip_leaf / si.EVIDENCE_FILE_NAME
