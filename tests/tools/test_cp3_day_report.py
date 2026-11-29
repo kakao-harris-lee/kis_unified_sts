@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import shutil
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -90,15 +91,24 @@ def _raw_event_id(instrument: str, day: str, minute: str) -> str:
     return f"{instrument}:1m:{day}T{minute}00+0900"
 
 
-def _rows(instrument: str, bars: list[Bar]) -> tuple[
+def _rows(
+    instrument: str,
+    bars: list[Bar],
+    prelude: list[tuple[int, str, dict[str, Any]]] | None = None,
+) -> tuple[
     list[tuple[int, str, dict[str, Any]]],
     list[tuple[int, str, str]],
     list[tuple[str, str]],
 ]:
-    """``(evidence 행, inbox tick 행, (snapshot_id, raw_event_id))``."""
+    """``(evidence 행, inbox tick 행, (snapshot_id, raw_event_id))``.
+
+    ``prelude`` 는 **첫 봉보다 앞의** evidence 행이다 — 그 앞에는 결정 기록이 없으므로
+    그 행의 주문·체결은 날을 정할 수 없다(실제 잎에서 세션 경계에 생기는 모양).
+    """
     entries: list[tuple[int, str, dict[str, Any]]] = [
         (1, "VENUE_POLICY_BOUND", {"price_scale": PRICE_SCALE}),
         (2, "TIME_SERVICE_STARTUP", {}),
+        *(prelude or []),
     ]
     ticks: list[tuple[int, str, str]] = []
     bar_ids: list[tuple[str, str]] = []
@@ -183,10 +193,15 @@ def _rows(instrument: str, bars: list[Bar]) -> tuple[
     return entries, ticks, bar_ids
 
 
-def write_leaf(leaf: Path, instrument: str, bars: list[Bar]) -> Path:
+def write_leaf(
+    leaf: Path,
+    instrument: str,
+    bars: list[Bar],
+    prelude: list[tuple[int, str, dict[str, Any]]] | None = None,
+) -> Path:
     """세 저장소를 가진 잎 하나 — ``perf`` 와 상태판이 둘 다 읽을 수 있는 모양."""
     leaf.mkdir(parents=True, exist_ok=True)
-    entries, ticks, bar_ids = _rows(instrument, bars)
+    entries, ticks, bar_ids = _rows(instrument, bars, prelude)
 
     conn = sqlite3.connect(leaf / si.EVIDENCE_FILE_NAME)
     conn.execute(EVIDENCE_COLUMNS_SQL)
@@ -319,25 +334,45 @@ def write_session(
     spec: TreeSpec,
     leaf: Path,
     outcome: str,
+    revision: str | None = REVISION,
 ) -> Path:
-    """한 세션 디렉터리. ``outcome`` 은 ``ended`` · ``abort``."""
+    """한 세션 디렉터리. ``outcome`` 은 ``ended`` · ``abort`` · ``preboot``.
+
+    ``revision=None`` 이면 러너가 리비전을 적지 않은 세션이다(그 커밋을 알 수 없다).
+    """
     session = sessions_root / f"{label}-{day}"
     session.mkdir(parents=True)
     date = f"{day[:4]}-{day[4:6]}-{day[6:]}"
     text = SESSION_LOG.format(
         date=date,
-        revision=REVISION,
+        revision=revision or "",
         market=spec.market,
         instrument=spec.symbol or FUTURES_INSTRUMENT,
         leaf=leaf,
         tree=spec.tree_id,
         direction=spec.direction,
     )
+    if revision is None:
+        # 러너가 렌더 리비전을 적지 않았다 — `session_revision` 이 읽는 줄이 없다.
+        text = (
+            "\n".join(
+                line for line in text.splitlines() if "source_revision" not in line
+            )
+            + "\n"
+        )
+    if outcome == "preboot":
+        # 아직 부팅 전 — BOOT 줄부터가 없다(오늘 아침의 세션 디렉터리).
+        return _truncate(session, text, f"{date} 08:46:22 === BOOT")
     if outcome == "abort":
         text += f"{date} 08:46:24 ABORT: release digest BEHIND — 잎을 열지 않았다\n"
     else:
         text += f"{date} 15:50:01 === END run rc=0\n"
     (session / "session.log").write_text(text, encoding="utf-8")
+    return session
+
+
+def _truncate(session: Path, text: str, marker: str) -> Path:
+    (session / "session.log").write_text(text.split(marker)[0], encoding="utf-8")
     return session
 
 
@@ -627,6 +662,7 @@ def test_every_contract_key_is_present(world: World) -> None:
         "pnl_basis_note",
         "tenants",
     }
+    assert set(document["revision"]) == {"sha", "pinned", "unreadable_sessions"}
     tenant = _tenant(document, STRATEGY_TREE)
     assert set(tenant) == {
         "tenant",
@@ -635,10 +671,27 @@ def test_every_contract_key_is_present(world: World) -> None:
         "role",
         "transport",
         "error",
+        "generations",
+        "unresolved_outside_days",
+        "unattributed_fills",
+        "unmatched_sell_fills",
         "days",
         "totals",
     }
     assert tenant["error"] is None
+    assert tenant["unresolved_outside_days"] == []
+    assert tenant["unattributed_fills"] == []
+    assert tenant["unmatched_sell_fills"] == []
+    assert [gen["tag"] for gen in tenant["generations"]] == [dr.LIVE_GENERATION]
+    assert set(tenant["generations"][0]) == {
+        "tag",
+        "from",
+        "to",
+        "days_in_window",
+        "fills",
+        "open_quantity_end",
+        "decisions_read",
+    }
     assert set(tenant["totals"]) == {
         "round_trips",
         "wins",
@@ -661,7 +714,13 @@ def test_every_contract_key_is_present(world: World) -> None:
         "unresolved",
         "position_absent",
         "decisions",
+        "leaf_generation",
+        "leaf_generation_note",
+        "clean",
     }
+    assert _day(tenant, "2026-12-03")["leaf_generation"] == dr.LIVE_GENERATION
+    assert _day(tenant, "2026-12-03")["leaf_generation_note"] is None
+    assert _day(tenant, "2026-12-03")["clean"] is True
 
 
 def test_rows_are_the_tenants_trading_days(world: World) -> None:
@@ -731,14 +790,17 @@ def test_without_a_bars_document_the_rule_is_not_invented(world: World) -> None:
 def test_a_day_with_a_session_and_no_fills_is_not_a_day_that_did_not_run(
     world: World,
 ) -> None:
-    """거래 0 인 날과 안 돈 날은 다르다 — 부팅 값이 둘을 가른다."""
+    """거래 0 인 날과 안 돈 날은 다르다 — 돈 날의 0 만 0 이고, 안 돈 날은 모름이다."""
     tenant = _tenant(_document(world), STRATEGY_TREE)
     quiet = _day(tenant, "2026-12-07")
     assert quiet["boot"] == dr.BOOT_OK
     assert (quiet["entries"], quiet["exits"], quiet["pnl_krw"]) == (0, 0, 0)
     canary = _tenant(_document(world), CANARY_TREE)
-    assert _day(canary, "2026-12-07")["boot"] == dr.BOOT_NOT_RUN
-    assert _day(canary, "2026-12-07")["pnl_krw"] == 0
+    missing = _day(canary, "2026-12-07")
+    assert missing["boot"] == dr.BOOT_NOT_RUN
+    # 세션이 없는 날은 «본전» 이 아니다 — 아무것도 측정하지 않았다.
+    assert missing["pnl_krw"] is None
+    assert missing["clean"] is False
 
 
 def test_a_refused_boot_shows_the_runners_own_reason(world: World) -> None:
@@ -808,7 +870,7 @@ def test_clean_days_need_a_boot_no_holding_and_no_unresolved(world: World) -> No
 
 def test_the_top_line_counts_only_the_strategy_tenants_days(world: World) -> None:
     """맨 위 «깨끗한 날 n / m» 은 판정 대상의 날이다 — tenant 수로 부풀지 않는다."""
-    assert dr.clean_days(_document(world)) == (3, 5)
+    assert dr.clean_days(_document(world)) == (3, 5, 0)
 
 
 def test_holding_carries_into_the_days_after_the_fill(world: World) -> None:
@@ -835,14 +897,22 @@ def test_the_revision_is_pinned_when_the_host_file_names_what_ran(
 ) -> None:
     """고정 파일이 있고 모든 세션이 그 커밋에서 돌았으면 고정됨이다."""
     document = _document(world)
-    assert document["revision"] == {"sha": REVISION, "pinned": True}
+    assert document["revision"] == {
+        "sha": REVISION,
+        "pinned": True,
+        "unreadable_sessions": 0,
+    }
 
 
 def test_without_the_pin_file_the_window_is_not_pinned(world: World) -> None:
     """고정 파일이 없으면 세션이 쓴 리비전을 보이되 «고정 안 됨» 이다."""
     world.pin.unlink()
     document = _document(world)
-    assert document["revision"] == {"sha": REVISION, "pinned": False}
+    assert document["revision"] == {
+        "sha": REVISION,
+        "pinned": False,
+        "unreadable_sessions": 0,
+    }
 
 
 def test_a_session_on_another_revision_breaks_the_pin(
@@ -1048,7 +1118,7 @@ def test_a_leaf_whose_fills_cannot_be_read_is_blocking(
     assert tenant["totals"]["days_clean"] == 0
     assert tenant["totals"]["pnl_krw"] is None
     assert all(day["pnl_krw"] is None for day in tenant["days"])
-    assert dr.clean_days(_document(world)) == (0, 5)
+    assert dr.clean_days(_document(world)) == (0, 5, 0)
 
 
 def test_a_leaf_the_runner_named_but_that_is_gone_says_where_to_look(
@@ -1063,6 +1133,425 @@ def test_a_leaf_the_runner_named_but_that_is_gone_says_where_to_look(
 
     assert code == 1
     assert "보관으로 옮겨진 잎일 수 있다" in text
+
+
+def test_a_booted_day_with_no_record_in_any_generation_is_unknown(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """부팅한 날의 기록이 어느 세대에도 없으면 «거래 0 · 깨끗» 이 아니라 모름이다."""
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(
+        parent / STRATEGY_SYMBOL,
+        STRATEGY_SYMBOL,
+        [bar for bar in STRATEGY_BARS if bar.day == "20261203"],
+    )
+
+    text, code = _run(world, monkeypatch)
+
+    assert code == 1
+    assert "어느 세대에도" in text
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    for date in ("2026-12-04", "2026-12-07", "2026-12-09"):
+        day = _day(tenant, date)
+        assert day["boot"] == dr.BOOT_OK
+        assert day["pnl_krw"] is None
+        assert day["clean"] is False
+        assert day["leaf_generation"] is None
+        assert "셀 수 없다" in day["leaf_generation_note"]
+    # 그 전 날(기록이 있는 날)은 그대로 세어진다.
+    assert _day(tenant, "2026-12-03")["pnl_krw"] == TARGET_KRW - ENTRY_KRW
+    assert dr.clean_days(_document(world)) == (1, 5, 0)
+
+
+# --------------------------------------------------------------------------- #
+# 잎 세대 — 재창세 전의 날을 새 잎에서 읽지 않는다
+# --------------------------------------------------------------------------- #
+
+ARCHIVE_TAG = "pre-rules-20261205"
+
+
+def regenesis(
+    world: World,
+    *,
+    early: list[Bar],
+    late: list[Bar],
+    tag: str = ARCHIVE_TAG,
+) -> None:
+    """라이브 잎을 보관으로 옮기고 **같은 자리**에 새 잎을 만든다(규칙을 바꾼 날의 모양)."""
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(parent / "archive" / f"{STRATEGY_SYMBOL}.{tag}", STRATEGY_SYMBOL, early)
+    write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, late)
+
+
+def test_days_before_a_regenesis_are_read_from_the_archived_generation(
+    world: World,
+) -> None:
+    """세션이 적은 잎 경로는 재창세 뒤에도 그대로다 — 그 전 날은 보관된 세대에서 읽는다."""
+    regenesis(
+        world,
+        early=[bar for bar in STRATEGY_BARS if bar.day in ("20261203", "20261204")],
+        late=[bar for bar in STRATEGY_BARS if bar.day in ("20261207", "20261209")],
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    early = _day(tenant, "2026-12-03")
+    assert early["leaf_generation"] == ARCHIVE_TAG
+    assert (early["round_trips"], early["wins"]) == (1, 1)
+    assert early["pnl_krw"] == TARGET_KRW - ENTRY_KRW
+    assert _day(tenant, "2026-12-04")["pnl_krw"] == STOP_KRW - ENTRY_KRW
+    assert _day(tenant, "2026-12-07")["leaf_generation"] == dr.LIVE_GENERATION
+    assert [gen["tag"] for gen in tenant["generations"]] == [
+        ARCHIVE_TAG,
+        dr.LIVE_GENERATION,
+    ]
+    assert tenant["generations"][0]["from"] == "2026-12-03"
+    assert tenant["generations"][0]["to"] == "2026-12-04"
+    # 구간의 왕복과 손익이 두 세대에 걸쳐 그대로 선다.
+    assert tenant["totals"]["round_trips"] == 2
+    assert tenant["totals"]["pnl_krw"] == (TARGET_KRW - ENTRY_KRW) + (
+        STOP_KRW - ENTRY_KRW
+    )
+
+
+def test_holding_and_fifo_do_not_cross_a_generation_boundary(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """새 잎은 빈 장부로 시작한다 — 이전 세대의 보유를 이어받지 않고, 그 사실을 적는다."""
+    regenesis(
+        world,
+        early=[
+            Bar(
+                "20261203",
+                "0900",
+                PROPOSAL_OUTCOME,
+                send=("e-1", "BUY", ENTRY_KRW),
+                ack="21",
+                fill_krw=ENTRY_KRW,
+            ),
+            Bar("20261204", "0900"),
+        ],
+        late=[
+            Bar(
+                "20261207",
+                "0900",
+                PROPOSAL_OUTCOME,
+                send=("l-1", "BUY", ENTRY_KRW),
+                ack="22",
+                fill_krw=ENTRY_KRW,
+            ),
+            Bar(
+                "20261207",
+                "1000",
+                PROPOSAL_OUTCOME,
+                send=("l-2", "SELL", TARGET_KRW),
+                ack="23",
+                fill_krw=TARGET_KRW,
+            ),
+        ],
+    )
+    text, _ = _run(world, monkeypatch)
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert _day(tenant, "2026-12-03")["holding_at_close"] == 1
+    assert _day(tenant, "2026-12-04")["holding_at_close"] == 1
+    new_leaf = _day(tenant, "2026-12-07")
+    assert new_leaf["holding_at_close"] == 0
+    assert (new_leaf["round_trips"], new_leaf["pnl_krw"]) == (
+        1,
+        TARGET_KRW - ENTRY_KRW,
+    )
+    assert "새 잎" in new_leaf["leaf_generation_note"]
+    assert ARCHIVE_TAG in new_leaf["leaf_generation_note"]
+    assert "미청산 1주로 끝났다" in new_leaf["leaf_generation_note"]
+    # 이전 세대가 남긴 것은 그 날을 깨끗한 날에서 뺀다.
+    assert new_leaf["clean"] is False
+    assert "미청산 1주로 끝났다" in text
+
+
+def test_two_generations_on_one_day_show_both_parts(world: World) -> None:
+    """장중에 잎을 새로 열면 한 날에 두 세대다 — 수는 합치고 그 사실을 적는다."""
+    regenesis(
+        world,
+        early=[
+            Bar(
+                "20261203",
+                "0900",
+                PROPOSAL_OUTCOME,
+                send=("m-1", "BUY", ENTRY_KRW),
+                ack="31",
+                fill_krw=ENTRY_KRW,
+            ),
+            Bar(
+                "20261203",
+                "1000",
+                PROPOSAL_OUTCOME,
+                send=("m-2", "SELL", TARGET_KRW),
+                ack="32",
+                fill_krw=TARGET_KRW,
+            ),
+        ],
+        late=[
+            Bar(
+                "20261203",
+                "1300",
+                PROPOSAL_OUTCOME,
+                send=("m-3", "BUY", ENTRY_KRW),
+                ack="33",
+                fill_krw=ENTRY_KRW,
+            ),
+            Bar(
+                "20261203",
+                "1400",
+                PROPOSAL_OUTCOME,
+                send=("m-4", "SELL", TARGET_KRW),
+                ack="34",
+                fill_krw=TARGET_KRW,
+            ),
+        ],
+    )
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
+
+    assert (day["entries"], day["exits"], day["round_trips"]) == (2, 2, 2)
+    assert day["pnl_krw"] == 2 * (TARGET_KRW - ENTRY_KRW)
+    assert day["holding_at_close"] == 0
+    assert day["leaf_generation"] is None
+    assert "한 날에 두 세대" in day["leaf_generation_note"]
+    assert ARCHIVE_TAG in day["leaf_generation_note"]
+
+
+def test_an_archive_directory_that_is_not_a_leaf_is_a_note(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """보관 밑의 디렉터리가 잎이 아니면 세대로 세지 않고 그 사실만 적는다."""
+    archive = world.cfg.state_dir / f"{STRATEGY_TREE}-data" / "archive"
+    (archive / f"{STRATEGY_SYMBOL}.half-moved").mkdir(parents=True)
+
+    text, code = _run(world, monkeypatch)
+
+    assert code == 0
+    assert "half-moved" in text
+    assert "잎이 아니다" in text
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    assert [gen["tag"] for gen in tenant["generations"]] == [dr.LIVE_GENERATION]
+    assert tenant["totals"]["days_clean"] == 3
+
+
+# --------------------------------------------------------------------------- #
+# 아직 판정할 수 없는 날 · 구간 밖 미해결 · 집계 밖 체결 · 리비전
+# --------------------------------------------------------------------------- #
+
+
+def _preboot_session(world: World, day: str) -> None:
+    """그 날의 세션을 «아직 부팅 전» 모양으로 다시 쓴다."""
+    sessions_root = world.cfg.state_dir / sb.load_config().tenant_sessions_subdir
+    shutil.rmtree(sessions_root / f"stock-{STRATEGY_SYMBOL}-r1-{day}")
+    write_session(
+        sessions_root,
+        label=f"stock-{STRATEGY_SYMBOL}-r1",
+        day=day,
+        spec=TreeSpec(
+            tree_id=STRATEGY_TREE,
+            market="stock",
+            symbol=STRATEGY_SYMBOL,
+            environment="MOCK_VTS",
+        ),
+        leaf=world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL,
+        outcome="preboot",
+    )
+
+
+def test_a_session_that_has_not_booted_yet_today_is_not_judged(world: World) -> None:
+    """오늘 아침의 세션은 «깨끗» 도 «더럽» 도 아니다 — 분모에서 뺀다."""
+    _preboot_session(world, "20261207")
+    document, notes = _build(world, today=dt.date(2026, 12, 7))
+    tenant = _tenant(document, STRATEGY_TREE)
+    today = _day(tenant, "2026-12-07")
+
+    assert today["boot"] == dr.BOOT_RUNNING
+    assert "아직 부팅 전" in today["boot_reason"]
+    assert today["clean"] is None
+    # 아직 아무 체결도 없는 진행 중인 날의 손익은 0 이 아니라 모름이다.
+    assert today["pnl_krw"] is None
+    assert dr.clean_days(document) == (2, 4, 1)
+    text = dr.render_text(document, notes=notes)
+    assert "깨끗한 날 2 / 4 (진행 중 1일 제외)" in text
+    assert "진행 중" in text
+
+
+def test_a_past_day_that_never_booted_is_refused_not_running(world: World) -> None:
+    """지난 날짜의 비종료 상태는 «도는 중» 이 아니다 — 그때 죽은 세션이다."""
+    _preboot_session(world, "20261207")
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-07")
+
+    assert day["boot"] == dr.BOOT_REFUSED
+    assert "부팅 전에 끝났다" in day["boot_reason"]
+    assert day["clean"] is False
+
+
+UNDATED_SEND = [
+    (
+        3,
+        "SEND_SEALED",
+        {
+            "kind": "SEND_SEALED",
+            "send_seal": {
+                "attempt_id": "x-1",
+                "action": "NEW_ORDER",
+                "outbound_side": "SELL",
+                "outbound_quantity": "1",
+                "outbound_price": str(TARGET_KRW * PRICE_SCALE),
+                "instrument_key": {
+                    "account": ACCOUNT,
+                    "instrument": STRATEGY_SYMBOL,
+                },
+            },
+        },
+    )
+]
+
+
+def test_unresolved_orders_with_no_day_row_are_listed_at_the_window_level(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """날을 정할 수 없는 미해결과 구간 이전부터 열린 미해결은 버리지 않는다."""
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(
+        parent / STRATEGY_SYMBOL,
+        STRATEGY_SYMBOL,
+        [
+            # 구간(12-03~)보다 앞의 날에 열린 주문 — 행이 없어 날짜 표에 설 수 없다.
+            Bar(
+                "20261202",
+                "0900",
+                PROPOSAL_OUTCOME,
+                send=("b-1", "BUY", ENTRY_KRW),
+                ack="41",
+            ),
+            *STRATEGY_BARS,
+        ],
+        UNDATED_SEND,
+    )
+
+    text, code = _run(world, monkeypatch)
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    outside = tenant["unresolved_outside_days"]
+
+    assert code == 0
+    assert [(entry["date"], entry["why"]) for entry in outside] == [
+        ("2026-12-02", dr.OUTSIDE_BEFORE),
+        (None, dr.OUTSIDE_UNDATED),
+    ]
+    assert outside[0]["side"] == "BUY"
+    assert outside[1]["side"] == "SELL"
+    # 보수적으로: 풀리지 않은 미해결이 있는 tenant 의 날은 깨끗한 날에 넣지 않는다.
+    assert tenant["totals"]["days_clean"] == 0
+    assert all(day["clean"] is False for day in tenant["days"])
+    assert dr.clean_days(_document(world)) == (0, 5, 0)
+    assert "날짜를 정할 수 없는 / 구간 이전부터 열린 미해결" in text
+    assert "⚠ 깨끗 0/5" in text
+
+
+STRAY_FILLS = [
+    # 주문 없이 관측된 체결 — 방향을 모르니 집계에 들어가지 못한다.
+    (
+        3,
+        "FILL_OBSERVED",
+        {
+            "attempt_id": "z-1",
+            "broker_execution_id": "51",
+            "trading_date": "20261204",
+            "kind": "FULL_FILL",
+            "filled_quantity": "1",
+            "remaining_quantity": "0",
+            "reason": "filled",
+        },
+    ),
+    # 짝 없는 매도 — 이 잎에 대응하는 매수 체결이 없다.
+    (
+        4,
+        "SEND_SEALED",
+        {
+            "kind": "SEND_SEALED",
+            "send_seal": {
+                "attempt_id": "z-2",
+                "action": "NEW_ORDER",
+                "outbound_side": "SELL",
+                "outbound_quantity": "1",
+                "outbound_price": str(TARGET_KRW * PRICE_SCALE),
+                "instrument_key": {"account": ACCOUNT, "instrument": STRATEGY_SYMBOL},
+            },
+        },
+    ),
+    (
+        5,
+        "FILL_OBSERVED",
+        {
+            "attempt_id": "z-2",
+            "broker_execution_id": "52",
+            "trading_date": "20261207",
+            "kind": "FULL_FILL",
+            "filled_quantity": "1",
+            "remaining_quantity": "0",
+            "reason": "filled",
+            "avg_execution_price": str(TARGET_KRW),
+        },
+    ),
+]
+
+
+def test_fills_outside_the_aggregate_reach_the_day_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``perf`` 가 세지 못한 체결은 tenant 블록에 서고, 그 날은 깨끗한 날이 아니다."""
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, STRATEGY_BARS, STRAY_FILLS)
+
+    text, code = _run(world, monkeypatch)
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert code == 0
+    assert [(e["date"], e["qty"]) for e in tenant["unattributed_fills"]] == [
+        ("2026-12-04", 1)
+    ]
+    assert "주문 방향 모름" in tenant["unattributed_fills"][0]["reason"]
+    assert [(e["date"], e["qty"]) for e in tenant["unmatched_sell_fills"]] == [
+        ("2026-12-07", 1)
+    ]
+    assert _day(tenant, "2026-12-04")["clean"] is False
+    assert _day(tenant, "2026-12-07")["clean"] is False
+    assert _day(tenant, "2026-12-03")["clean"] is True
+    assert tenant["totals"]["days_clean"] == 1
+    assert "집계 못 한 체결" in text
+    assert "짝 없는 매도" in text
+
+
+def test_a_session_whose_revision_cannot_be_read_breaks_the_pin(world: World) -> None:
+    """«고정됨» 은 구간의 모든 세션이 그 커밋에서 돌았다는 뜻이다 — 읽히지 않으면 모른다."""
+    sessions_root = world.cfg.state_dir / sb.load_config().tenant_sessions_subdir
+    shutil.rmtree(sessions_root / f"stock-{STRATEGY_SYMBOL}-r1-20261204")
+    write_session(
+        sessions_root,
+        label=f"stock-{STRATEGY_SYMBOL}-r1",
+        day="20261204",
+        spec=TreeSpec(
+            tree_id=STRATEGY_TREE,
+            market="stock",
+            symbol=STRATEGY_SYMBOL,
+            environment="MOCK_VTS",
+        ),
+        leaf=world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL,
+        outcome="ended",
+        revision=None,
+    )
+    document, notes = _build(world)
+
+    assert document["revision"]["unreadable_sessions"] == 1
+    assert document["revision"]["pinned"] is False
+    assert "리비전을 읽지 못한 세션 1" in dr.render_text(document, notes=notes)
 
 
 def test_a_new_leaf_without_a_bar_yet_is_a_note_not_a_failure(
