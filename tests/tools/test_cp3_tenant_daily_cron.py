@@ -22,6 +22,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RUNNERS = _REPO_ROOT / "tools" / "tos_cp3" / "runners"
 _WRAPPER_REL = "tools/tos_cp3/runners/cp3_tenant_daily.sh"
 _INSTALLER_REL = "tools/tos_cp3/runners/install_tenant_cron.sh"
+_PIN_TOOL_REL = "tools/tos_cp3/ops/session_pin.sh"
 
 _HOLIDAY = "2026-11-03"
 _OPEN_DAY = "2026-10-26"
@@ -205,7 +206,7 @@ class Env:
     def __init__(self, tmp: Path) -> None:
         self.tmp = tmp
         seed = tmp / "seed"
-        for rel in (_WRAPPER_REL, _INSTALLER_REL):
+        for rel in (_WRAPPER_REL, _INSTALLER_REL, _PIN_TOOL_REL):
             _write(seed / rel, (_REPO_ROOT / rel).read_text(encoding="utf-8"), 0o755)
         _write(
             seed / "tools/tos_cp3/runners/run_tenant_session.sh", _STUB_RUNNER, 0o755
@@ -305,6 +306,9 @@ class Env:
 
     def install(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         return self.run(_INSTALLER_REL, *args, **extra)
+
+    def pin_tool(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        return self.run(_PIN_TOOL_REL, *args, **extra)
 
 
 @pytest.fixture
@@ -1926,3 +1930,226 @@ def test_the_hook_adds_nothing_to_the_state_tree(env: Env) -> None:
     }
     assert (_long_session_dir(env) / "bars-export.out").exists()
     assert not (env.state / "cp3-setup-d-long-data" / "bars").exists()
+
+
+# ---------------------------------------------------------- 운영 구간 고정 (§7.2-e) --
+# ONE host file holds the revision every session on the host boots from. Absent is
+# the behaviour that predates it; present, NO site may still resolve origin/main.
+
+_PIN_REL = ".config/kis-probes/tos-session-ref"
+
+
+def _pin_path(env: Env) -> Path:
+    """The DEFAULT path, under this Env's HOME — never the real ~/.config."""
+    return env.home / _PIN_REL
+
+
+def _write_pin(env: Env, body: str) -> Path:
+    path = _pin_path(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def _sha(env: Env, ref: str = "HEAD") -> str:
+    return _git("rev-parse", ref, cwd=env.main).strip()
+
+
+def _sha_of(worktree: Path) -> str:
+    return _git("rev-parse", "HEAD", cwd=worktree).strip()
+
+
+def _advance_origin(env: Env, message: str) -> str:
+    """Commit $MAIN's working tree and push it to origin/main; the new sha."""
+    _git("commit", "-qam", message, cwd=env.main)
+    _git("push", "-q", "origin", "HEAD:main", cwd=env.main)
+    return _sha(env)
+
+
+def _long_wt(env: Env, day: str) -> Path:
+    return env.state / "measure" / f"wt-cp3-long-{day.replace('-', '')}"
+
+
+def test_pin_absent_resolves_to_origin_main(env: Env) -> None:
+    r = env.daily("--session-ref")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.strip() == "origin/main"
+    assert not _pin_path(env).exists()
+
+
+def test_pin_resolves_to_the_sha_and_comment_lines_are_allowed(env: Env) -> None:
+    sha = _sha(env, "origin/main")
+    _write_pin(env, f"# 운영 구간 2026-11-30 ~ : 연속 거래일 확인\n\n{sha}\n")
+    r = env.daily("--session-ref")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.strip() == sha
+
+
+def test_the_pin_path_is_overridable(env: Env) -> None:
+    sha = _sha(env, "origin/main")
+    alt = env.tmp / "alt-session-ref"
+    alt.write_text(f"{sha}\n", encoding="utf-8")
+    r = env.daily("--session-ref", CP3_DAILY_SESSION_REF=str(alt))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.strip() == sha
+    assert not _pin_path(env).exists()
+
+
+def test_pin_decides_the_calendar_the_preflight_reads_and_the_worktree(
+    env: Env,
+) -> None:
+    """Two revisions that disagree about one day, to prove there is no mixed read.
+
+    The pin's calendar says `_OPEN_DAY` is a trading day; origin/main's says it is a
+    holiday. A site left reading origin/main would make the preflight say CLOSED while
+    the worktree is the pin's — the day would run on neither revision.
+    """
+    pinned = _sha(env, "origin/main")
+    for tree in ("cp3-setup-d-long", "cp3-setup-d-short"):
+        (env.main / f"config/tos_runtime/{tree}/calendar.yaml").write_text(
+            _CALENDAR.replace(_HOLIDAY, _OPEN_DAY), encoding="utf-8"
+        )
+    newer = _advance_origin(env, "close the open day on main")
+    assert newer != pinned
+
+    unpinned = env.daily("LONG", "--preflight", _OPEN_DAY)
+    assert unpinned.returncode == 0, unpinned.stdout + unpinned.stderr
+    assert "market=CLOSED" in unpinned.stdout
+    assert f"origin/main={newer[:12]}" in unpinned.stdout
+
+    _write_pin(env, f"{pinned}\n")
+    r = env.daily("LONG", "--preflight", _OPEN_DAY)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "market=OPEN" in r.stdout
+    assert f"revision {pinned[:12]} (PINNED by {_pin_path(env)})" in r.stdout
+    assert "origin/main is 1 commit(s) ahead of the pin" in r.stdout
+    assert "origin/main=" not in r.stdout
+
+    _data_parents(env)
+    run = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert run.returncode == 0, run.stdout
+    assert f"운영 구간 고정: {pinned[:12]}" in run.stdout
+    assert "(detached pinned revision)" in run.stdout
+    assert _sha_of(_long_wt(env, _OPEN_DAY)) == pinned
+    assert (
+        env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}"
+    ).is_dir()
+
+
+def test_pin_decides_the_env_example_the_stock_preflight_reads(env: Env) -> None:
+    """The `git show` reads follow the pin too, not just the worktree."""
+    pinned = _sha(env, "origin/main")
+    example = env.main / "tools/tos_cp3/runners/stock-mock-session.env.example"
+    example.write_text(
+        re.sub(
+            r"^TENANT_INSTRUMENT=.*$",
+            "TENANT_INSTRUMENT=005930",
+            example.read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        ),
+        encoding="utf-8",
+    )
+    _advance_origin(env, "hardcode the symbol on main")
+    _stock_host_state(env)
+
+    unpinned = env.daily("STOCK", "--preflight", _OPEN_DAY)
+    assert unpinned.returncode == 2, unpinned.stdout + unpinned.stderr
+    assert "TENANT_INSTRUMENT=005930" in unpinned.stdout
+
+    _write_pin(env, f"{pinned}\n")
+    r = env.daily("STOCK", "--preflight", _OPEN_DAY)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "TENANT_INSTRUMENT" not in r.stdout
+    assert f"revision {pinned[:12]} (PINNED by" in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("body", "needle"),
+    [
+        ("not-a-sha\n", "40자 hex"),
+        ("", "40자 hex"),
+        ("# 왜 고정했는지만 적고 sha 를 빠뜨렸다\n", "40자 hex"),
+        ("0" * 39 + "\n", "40자가 아니다"),
+        (f"{'0' * 40}\n{'0' * 40}\n", "40자 hex"),
+        ("0" * 40 + "\n", "커밋이 아니다"),
+    ],
+)
+def test_a_pin_the_host_cannot_honour_refuses_and_starts_nothing(
+    env: Env, body: str, needle: str
+) -> None:
+    _data_parents(env)
+    _write_pin(env, body)
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    _assert_alerted_failure(r)
+    assert needle in r.stdout
+    # No silent fallback: the run never reached a worktree, on any revision.
+    assert "detached" not in r.stdout
+    assert not (
+        env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}"
+    ).exists()
+    assert not _long_wt(env, _OPEN_DAY).exists()
+
+
+def test_a_pin_that_was_never_merged_is_refused(env: Env) -> None:
+    """A pin is something origin/main carries — never an unreviewed commit."""
+    _data_parents(env)
+    (env.main / "UNMERGED").write_text("local only\n", encoding="utf-8")
+    _git("add", "-A", cwd=env.main)
+    _git("commit", "-qm", "local only, never pushed", cwd=env.main)
+    _write_pin(env, f"{_sha(env)}\n")
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    _assert_alerted_failure(r)
+    assert "조상이 아니다" in r.stdout
+    assert not (
+        env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}"
+    ).exists()
+    assert not _long_wt(env, _OPEN_DAY).exists()
+
+
+def test_the_preflight_refuses_a_broken_pin_rather_than_reporting_main(
+    env: Env,
+) -> None:
+    _write_pin(env, "nope\n")
+    r = env.daily("LONG", "--preflight", _OPEN_DAY)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "PREFLIGHT" in r.stdout and "40자 hex" in r.stdout
+    assert "market=" not in r.stdout
+
+
+def test_session_pin_tool_shows_sets_and_clears_only_that_one_file(env: Env) -> None:
+    sha = _sha(env, "origin/main")
+    before = sorted(p.relative_to(env.tmp) for p in env.home.rglob("*"))
+    assert "고정 없음" in env.pin_tool("show").stdout
+
+    bad = env.pin_tool("set", "deadbeef")
+    assert bad.returncode == 2, bad.stdout + bad.stderr
+    assert not _pin_path(env).exists()
+
+    ok = env.pin_tool("set", sha)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert _pin_path(env).read_text(encoding="utf-8").splitlines()[-1] == sha
+    assert sha in env.pin_tool("show").stdout
+    # One file, one answer: the wrapper now boots that revision.
+    assert env.daily("--session-ref").stdout.strip() == sha
+    # Nothing else under HOME changed — no crontab, no state, no render.
+    after = sorted(p.relative_to(env.tmp) for p in env.home.rglob("*"))
+    assert set(after) - set(before) == {
+        Path("home/.config"),
+        Path("home/.config/kis-probes"),
+        Path("home") / _PIN_REL,
+    }
+
+    cleared = env.pin_tool("clear")
+    assert cleared.returncode == 0, cleared.stdout + cleared.stderr
+    assert not _pin_path(env).exists()
+    assert env.daily("--session-ref").stdout.strip() == "origin/main"
+
+
+def test_session_pin_tool_refuses_what_the_wrapper_would_refuse(env: Env) -> None:
+    (env.main / "UNMERGED").write_text("local only\n", encoding="utf-8")
+    _git("add", "-A", cwd=env.main)
+    _git("commit", "-qm", "local only, never pushed", cwd=env.main)
+    r = env.pin_tool("set", _sha(env))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "조상이 아니다" in r.stderr
+    assert not _pin_path(env).exists()

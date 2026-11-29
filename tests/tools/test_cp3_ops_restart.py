@@ -159,11 +159,11 @@ case "$*" in
 *"rev-parse --show-toplevel"*) echo "$FAKE_REPO_ROOT" ;;
 *"rev-parse --short=12 HEAD"*) echo abcdef123456 ;;
 *"worktree add"*)
-  WT=""; PREV=""
-  for A in "$@"; do
-    [ "$A" = "origin/main" ] && WT=$PREV
-    PREV=$A
-  done
+  # `worktree add -q --detach <WT> <REVISION>`: the path is the second-to-last word.
+  # Matching the literal `origin/main` instead would miss a 운영 구간 고정 sha.
+  WT=""; LAST=""
+  for A in "$@"; do WT=$LAST; LAST=$A; done
+  printf '%s\n' "$LAST" >"$FAKE_WORKTREE_REV"
   mkdir -p "$WT/tools/tos_cp3/runners"
   cp "$FAKE_RUNNER_SRC" "$WT/tools/tos_cp3/runners/run_tenant_session.sh"
   cp "$FAKE_REPO_ROOT/tools/tos_cp3/runners/stock-mock-session.env.example" \\
@@ -207,6 +207,8 @@ class _Stage:
         self.approval = self.custody / "approvals" / "standing-session.yaml"
         self.py_log = root / "python-calls.log"
         self.git_log = root / "git-calls.log"
+        self.worktree_rev = root / "worktree-revision.txt"
+        self.pin = root / ".config/kis-probes/tos-session-ref"
         self.date = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d")
 
     def build(self) -> None:
@@ -233,6 +235,7 @@ class _Stage:
             "TOS_ENV_MOCK": str(self.main / ".env.mock"),
             "FAKE_PY_LOG": str(self.py_log),
             "FAKE_GIT_LOG": str(self.git_log),
+            "FAKE_WORKTREE_REV": str(self.worktree_rev),
             "FAKE_REPO_ROOT": str(_REPO_ROOT),
             "FAKE_RUNNER_SRC": str(self.root / "stub/run_tenant_session.sh"),
             "STUB_RUNNER_SLEEP_S": "8",
@@ -421,3 +424,39 @@ def test_the_stop_bound_is_read_from_the_session_runner(stage: _Stage) -> None:
         if impostor.poll() is None:
             impostor.kill()
             impostor.wait(timeout=10)
+
+
+def test_the_worktree_comes_from_origin_main_when_nothing_is_pinned(
+    stage: _Stage,
+) -> None:
+    result = stage.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert stage.worktree_rev.read_text(encoding="utf-8").strip() == "origin/main"
+    assert "(detached origin/main)" in result.stdout
+
+
+def test_a_pinned_revision_is_what_the_restart_boots(stage: _Stage) -> None:
+    """운영 구간 고정 (§7.2-e): the restart asks the wrapper, so one file decides both."""
+    pinned = "a" * 40
+    stage.pin.parent.mkdir(parents=True)
+    stage.pin.write_text(f"# 운영 구간\n{pinned}\n", encoding="utf-8")
+    result = stage.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert stage.worktree_rev.read_text(encoding="utf-8").strip() == pinned
+    assert f"(detached {pinned})" in result.stdout
+
+
+def test_a_pin_the_wrapper_refuses_stops_the_restart_before_the_worktree(
+    stage: _Stage,
+) -> None:
+    stage.pin.parent.mkdir(parents=True)
+    stage.pin.write_text("not-a-sha\n", encoding="utf-8")
+    result = stage.run()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "40자 hex" in result.stdout
+    assert not stage.worktree_rev.exists()
+    assert stage.sessions() == []
+    # The gate is in step 1: nothing was stopped, archived or moved.
+    assert stage.leaf.is_dir()
+    assert stage.archived() == []
+    assert stage.approval.is_file()
