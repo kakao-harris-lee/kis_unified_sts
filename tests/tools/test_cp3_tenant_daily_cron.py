@@ -2136,7 +2136,8 @@ def test_an_annotated_tags_object_sha_resolves_to_the_commit_it_points_at(
 def test_a_tree_sha_is_still_refused(env: Env) -> None:
     """Normalising to a commit must not widen what the pin accepts."""
     _data_parents(env)
-    _write_pin(env, f"{_git('rev-parse', 'origin/main^{tree}', cwd=env.main).strip()}\n")
+    tree_sha = _git("rev-parse", "origin/main^{tree}", cwd=env.main).strip()
+    _write_pin(env, f"{tree_sha}\n")
     r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
     _assert_alerted_failure(r)
     assert "커밋이 아니다" in r.stdout
