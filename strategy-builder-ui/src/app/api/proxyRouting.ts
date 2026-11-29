@@ -45,9 +45,14 @@ export const exactPathRoots = new Map<string, ReadonlySet<string>>([
   //
   // `tos/status` is the one-page status board (export_status.DOCUMENT_NAME is
   // fixed too), so it is exact for the same reason `tos/symbols/today` is.
+  //
+  // `tos/days` is the multi-day trading journal — the document's name is fixed
+  // on the exporter side (routes/tos_days.py._DOCUMENT_NAME), so like
+  // `tos/symbols/today` it carries no caller-supplied segment at all.
   [
     "tos",
     new Set([
+      "tos/days",
       "tos/projection",
       "tos/sessions",
       "tos/status",
@@ -88,7 +93,8 @@ export function matchesPathPattern(path: string[], pattern: string): boolean {
 // `@router.get("/projection")`, tos_bars.py declares
 // `@router.get("/sessions/{session_id}/bars")` and `@router.get("/sessions")`,
 // tos_symbols.py declares
-// `@router.get("/symbols/today")` and tos_status.py declares
+// `@router.get("/symbols/today")`, tos_days.py declares `@router.get("/days")`
+// and tos_status.py declares
 // `@router.get("/status")`, and nothing else, and
 // FastAPI's APIRoute — unlike
 // Starlette's Route — does not add HEAD to a GET route, so the dashboard itself

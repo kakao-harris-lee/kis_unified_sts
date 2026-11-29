@@ -1,4 +1,5 @@
 import type {
+  TosBarPosition,
   TosBarsBar,
   TosBarsDocument,
   TosBarsExplain,
@@ -1281,5 +1282,115 @@ export function statusDocument(): TosStatusDocument {
         text: 'APPROVAL_STANDING_NOT_COVERED 1행 (open_over_outstanding_reservation 1)',
       },
     ],
+  };
+}
+
+
+// ---------------------------------------------------------------------------
+// The K2 position blocks: what the tenant is holding RIGHT NOW
+// ---------------------------------------------------------------------------
+//
+// Every price here is invented — round numbers near 100,000원, per the repo
+// rule that a fixture in this public repository carries no real quote or fill.
+// The shapes mirror the K2 contract: a per-bar `position` with a `state`
+// discriminator, the declared stop/target on the bindings head (and, as every
+// declaring tenant already carries them, inside `values` too), and the
+// document's `price_scale`.
+
+/** The position-feature tenant's quiet baseline: prices around 100,000원. */
+const POSITION_ENV: Env = {
+  atr14_x100: 5000,
+  close_x100: 10000000,
+  entry_window: false,
+  eod: false,
+  hi_vol: false,
+  high_x100: 10010000,
+  low_x100: 9990000,
+  open_x100: 10000000,
+  reversal_ok: false,
+  session_token: '2026-11-25',
+  stall_ok: false,
+  volume: 100,
+  vwap_reverted: false,
+  vwap_x100: 10000000,
+  z_x1000: -10,
+};
+
+/** The held position the card's stop→target bar exists to show. */
+export const HELD_POSITION: TosBarPosition = {
+  state: 'held',
+  side: 'LONG',
+  held_qty: 1,
+  entry_price: 10000000,
+  entry_price_basis: 'ORDER',
+  unrealized_bp: -42,
+  bars_held: 7,
+};
+
+function positionBar(time: string, position: TosBarPosition): TosBarsBar {
+  return {
+    ...makeBar(
+      {
+        time,
+        env: POSITION_ENV,
+        evaluation: 'engine_view',
+        decisionKind: 'NO_ACTION',
+        decisionRuleId: 'R0-DEFAULT-NO-ACTION',
+        outcomeType: 'NoActionOutcome',
+      },
+      -1800,
+    ),
+    position,
+  };
+}
+
+/**
+ * A stock tenant with the position feature ON — the experiment-A shape.
+ *
+ * Two flat bars, then the held one: the card reads the LATEST bar that says
+ * anything about the position, so the held state is what its tests see. The
+ * other three card states are one mutation away (`flat` is bar 1's own value,
+ * `absent` replaces the held bar's position, and deleting every `position`
+ * key is the pre-feature document).
+ */
+export function positionStockBarsDocument(): TosBarsDocument {
+  return {
+    schema_version: 1,
+    session: 'stock-000660-r1-20261125',
+    instrument: '000660',
+    market: 'stock',
+    decision_only: false,
+    final: false,
+    price_scale: 100,
+    explain: setupDExplain(),
+    strategy: { sha256: 'aa6b6fee3b7c08de1e95c9c45593c8c49d6898c5fd862568f6e3a226e8222eee' },
+    bindings: {
+      values: { z_entry_max_x1000: -1800, stop_loss_bp: -100, take_profit_bp: 150 },
+      stop_loss_bp: -100,
+      take_profit_bp: 150,
+    },
+    window: { from: null, to: null },
+    default: { rule_id: 'R0-DEFAULT-NO-ACTION', decision_kind: 'NO_ACTION' },
+    bars: [
+      positionBar('09:30', { state: 'flat' }),
+      positionBar('09:37', { state: 'flat' }),
+      positionBar('09:38', HELD_POSITION),
+    ],
+    summary: {
+      bars: 3,
+      counted_bars: 3,
+      withheld_bars: 0,
+      substituted_bars: 0,
+      view_diff_bars: 0,
+      view_diff_fields: {},
+      disagreement_bars: 0,
+      not_comparable_bars: 0,
+      rules: [],
+      decisions: { 'R0-DEFAULT-NO-ACTION': 3 },
+      evidence_outcomes: { NoActionOutcome: 3 },
+      evidence_halts: {},
+      unjoined: {},
+      value_view_refused: {},
+    },
   };
 }

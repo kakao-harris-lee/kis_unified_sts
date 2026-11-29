@@ -278,6 +278,76 @@ export function tradingRows(document: TosSymbolsDocument | null | undefined): To
   return (document?.symbols ?? []).filter((row) => !isDecisionOnlyRow(row));
 }
 
+/**
+ * The anchor id a SymbolsPanel row carries, so another section can link to it.
+ *
+ * One function with two callers — the panel that renders the row and the
+ * warning band that links to it. Two copies of the format would drift, and a
+ * link that lands nowhere is worse than no link.
+ */
+export function symbolRowId(row: TosSymbolRow): string | null {
+  const key = row.symbol ?? row.tree_id;
+  return key ? `tos-symbol-${key}` : null;
+}
+
+/** One thing the day left open: a holding nothing is closing, or an order the FIFO could not account for. */
+export type UnclosedItem =
+  | {
+      kind: 'holding';
+      symbol: string;
+      rowId: string;
+      /** The exporter's decimal string, still unformatted. */
+      quantity: string;
+      /** Never 'running': a holding inside a live session is the strategy working. */
+      phase: Exclude<SessionPhase, 'running'>;
+    }
+  | {
+      kind: 'unresolved';
+      symbol: string;
+      rowId: string;
+      side: string | null;
+      quantity: string | null;
+      /** The CLI's own word for the status, when the document carries one. */
+      statusLabel: string | null;
+    };
+
+/**
+ * The day's unclosed items, per symbol, in document order.
+ *
+ * A holding counts only once no session is running it. While a session runs,
+ * holding is the strategy doing its job and the band stays silent; once the
+ * session settles — or stops badly, or never booted today — the same quantity
+ * is a position nothing is closing. Unresolved order attempts count one item
+ * per attempt, matching the panel's own list, so the count the band shows and
+ * the rows it lands on never disagree.
+ *
+ * Decision-only tenants never appear: their holding and PnL leaves are null,
+ * and null is skipped here, never read as zero.
+ */
+export function unclosedItems(document: TosSymbolsDocument | null | undefined): UnclosedItem[] {
+  const items: UnclosedItem[] = [];
+  for (const row of document?.symbols ?? []) {
+    const rowId = symbolRowId(row);
+    const symbol = row.symbol ?? row.tree_id;
+    if (!rowId || !symbol) continue;
+    const phase = sessionPhase(row.session);
+    if (phase !== 'running' && row.holding?.quantity != null && Number(row.holding.quantity) > 0) {
+      items.push({ kind: 'holding', symbol, rowId, quantity: row.holding.quantity, phase });
+    }
+    for (const attempt of row.pnl?.unresolved?.attempts ?? []) {
+      items.push({
+        kind: 'unresolved',
+        symbol,
+        rowId,
+        side: attempt.side ?? null,
+        quantity: attempt.quantity ?? null,
+        statusLabel: attempt.status_label ?? attempt.status ?? null,
+      });
+    }
+  }
+  return items;
+}
+
 export const tosSymbolsApi = {
   getSymbolsToday: async () => {
     const { data } = await apiClient.get<TosSymbolsResponse>('/api/tos/symbols/today');

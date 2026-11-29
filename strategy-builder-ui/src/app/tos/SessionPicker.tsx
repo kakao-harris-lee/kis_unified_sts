@@ -51,11 +51,11 @@ export default function SessionPicker({ sessions, value, onChange }: SessionPick
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         placeholder={LATEST_SESSION}
-        className="w-48 rounded-lg border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+        className="min-h-11 w-48 min-w-0 max-w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
       />
       <button
         type="submit"
-        className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700"
+        className="min-h-11 rounded-lg border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700"
       >
         조회
       </button>
@@ -63,7 +63,7 @@ export default function SessionPicker({ sessions, value, onChange }: SessionPick
   );
 
   return (
-    <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
+    <form onSubmit={submit} className="flex min-w-0 flex-wrap items-center gap-2">
       <label htmlFor="bars-session" className="text-sm text-slate-500 dark:text-slate-400">
         세션
       </label>
@@ -73,7 +73,7 @@ export default function SessionPicker({ sessions, value, onChange }: SessionPick
           name="session"
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          className="max-w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+          className="min-h-11 min-w-0 max-w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
         >
           <option value={LATEST_SESSION}>최신 세션 ({LATEST_SESSION})</option>
           {/* A session the operator asked for that the listing does not carry —

@@ -4,6 +4,12 @@ import { AxiosError } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SymbolsPanel from './SymbolsPanel';
 import { useSymbolsDocument } from './queries';
+import { tosBarsApi } from '@/lib/dashboard/tosBars';
+import {
+  futuresBarsDocument,
+  quietThenTradeDocument,
+  stockBarsDocument,
+} from '@/test/tosBarsFixture';
 import {
   tosSymbolsApi,
   type TosSymbolRow,
@@ -16,6 +22,13 @@ vi.mock('@/lib/dashboard/tosSymbols', async () => {
     '@/lib/dashboard/tosSymbols',
   );
   return { ...actual, tosSymbolsApi: { getSymbolsToday: vi.fn() } };
+});
+
+vi.mock('@/lib/dashboard/tosBars', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/dashboard/tosBars')>(
+    '@/lib/dashboard/tosBars',
+  );
+  return { ...actual, tosBarsApi: { getBars: vi.fn(), listSessions: vi.fn() } };
 });
 
 const TODAY = '2026-11-20';
@@ -226,6 +239,7 @@ function rowFor(symbol: string | RegExp): HTMLElement {
 }
 
 const mocked = vi.mocked(tosSymbolsApi.getSymbolsToday);
+const mockedBars = vi.mocked(tosBarsApi.getBars);
 
 beforeEach(() => {
   // The panel compares the document's date against today in KST. Pin the clock
@@ -233,6 +247,16 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.setSystemTime(new Date('2026-11-20T06:00:00Z')); // 15:00 KST
   mocked.mockReset();
+  mockedBars.mockReset();
+  // Default: no bars exported, so the «오늘 왜 거래가 없었나» line stays off and
+  // the pre-existing assertions below see exactly the rows they always saw.
+  mockedBars.mockResolvedValue({
+    available: false,
+    reason: 'bars document absent',
+    age_seconds: null,
+    session: null,
+    document: null,
+  });
 });
 
 afterEach(() => {
@@ -321,6 +345,15 @@ describe('SymbolsPanel', () => {
     // stay reachable through each term's own description.
     expect(row).toHaveTextContent('단계에서 거절 · 15:18 · 주문서 작성');
     expect(row).toHaveTextContent('보류 시간 미인정 · 14:33');
+  });
+
+  it('gives each row the anchor id the «안 닫힌 것» band links to', async () => {
+    mocked.mockResolvedValue(response());
+    renderPanel();
+    await screen.findByRole('rowheader', { name: '005930' });
+    expect(rowFor('005930')).toHaveAttribute('id', 'tos-symbol-005930');
+    expect(rowFor('000660')).toHaveAttribute('id', 'tos-symbol-000660');
+    expect(rowFor('005380')).toHaveAttribute('id', 'tos-symbol-005380');
   });
 
   it('marks a tenant that did not run today instead of dropping its row', async () => {
@@ -528,9 +561,86 @@ describe('SymbolsPanel', () => {
     expect(screen.getByText(/거래일 20261123/)).toBeInTheDocument();
   });
 
+  it('explains a no-entry day under its row, with 지금까지 only while running', async () => {
+    mocked.mockResolvedValue(response());
+    mockedBars.mockImplementation(async (session: string) => ({
+      available: true,
+      reason: null,
+      age_seconds: 5,
+      session,
+      document: stockBarsDocument(),
+    }));
+    renderPanel();
+    await screen.findByRole('rowheader', { name: '005930' });
+    // 005930's session has ENDED; 005380's is RUNNING; 000660 never ran today.
+    const endedNote = rowFor('005930').nextElementSibling;
+    await waitFor(() => expect(endedNote).toHaveTextContent('오늘 진입 0 —'));
+    expect(endedNote).toHaveTextContent(
+      '진입 조건 5개 중 극단 이탈 뒤 멈춤이 3봉 중 0봉만 참이었습니다(가장 좁은 조건)',
+    );
+    expect(endedNote).not.toHaveTextContent('지금까지');
+    await waitFor(() =>
+      expect(rowFor('005380').nextElementSibling).toHaveTextContent('오늘 지금까지 진입 0 —'),
+    );
+    // The tenant with no session today has no bars and no sentence: exactly
+    // the two notes above, and no third one.
+    expect(screen.getAllByText(/오늘 (지금까지 )?진입 0/)).toHaveLength(2);
+  });
+
+  it('says the order stage blocked it, on a decision-only row too', async () => {
+    mocked.mockResolvedValue(response({ document: fixture({ symbols: [decisionOnly()] }) }));
+    mockedBars.mockImplementation(async (session: string) => ({
+      available: true,
+      reason: null,
+      age_seconds: 5,
+      session,
+      document: futuresBarsDocument(),
+    }));
+    renderPanel();
+    await screen.findByRole('rowheader', { name: /A05612/ });
+    await waitFor(() =>
+      expect(rowFor(/A05612/).nextElementSibling).toHaveTextContent(
+        '조건은 1봉에서 맞았으나 주문 단계에서 막혔습니다 — 사건 기록을 보세요',
+      ),
+    );
+  });
+
+  it('adds no note under a row whose day entered', async () => {
+    mocked.mockResolvedValue(response());
+    mockedBars.mockImplementation(async (session: string) => ({
+      available: true,
+      reason: null,
+      age_seconds: 5,
+      session,
+      document: quietThenTradeDocument(),
+    }));
+    renderPanel();
+    await screen.findByRole('rowheader', { name: '005930' });
+    // Both sessions' documents arrive; neither day needs the sentence.
+    await waitFor(() => expect(mockedBars).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.queryByText(/오늘 (지금까지 )?진입 0/)).not.toBeInTheDocument(),
+    );
+  });
+
   it('says so when no tenant is declared at all', async () => {
     mocked.mockResolvedValue(response({ document: fixture({ symbols: [] }) }));
     renderPanel();
     expect(await screen.findByText('선언된 종목 tenant 가 없습니다.')).toBeInTheDocument();
+  });
+
+  it('folds each table row into a card at phone width instead of widening the document', async () => {
+    mocked.mockResolvedValue(response());
+    renderPanel();
+    await screen.findByRole('rowheader', { name: '005930' });
+    const table = screen.getByRole('table');
+    expect(table).toHaveClass('block', 'w-full', 'min-w-0', 'lg:table');
+    expect(table.className).not.toContain('min-w-[');
+    expect(table.parentElement).toHaveClass('min-w-0', 'lg:overflow-x-auto');
+    expect(table.parentElement?.className).not.toContain(' overflow-x-auto');
+    expect(rowFor('005930')).toHaveClass('block', 'lg:table-row');
+    const holding = within(rowFor('005930')).getByText('0주').closest('td');
+    expect(holding).toHaveAttribute('data-label', '보유');
+    expect(holding).toHaveClass('flex', 'text-right', 'lg:table-cell');
   });
 });

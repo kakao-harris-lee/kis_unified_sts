@@ -714,6 +714,106 @@ export function entrySummaryRule(
   return rules.find((rule) => !isProbe(rule.rule_id) && /ENTRY/.test(rule.rule_id ?? '')) ?? null;
 }
 
+// ---------------------------------------------------------------------------
+// «오늘 왜 진입이 없었나» — the one sentence a card or a row can carry
+// ---------------------------------------------------------------------------
+
+export interface NarrowestCondition {
+  /** The plain-Korean name of what is tested. */
+  name: string;
+  /** Glossary key for the term tooltip, or null when the name is raw. */
+  termKey: string | null;
+  /** The condition as one phrase — «VWAP 이탈 z ≤ -1.8», or the bare name. */
+  short: string;
+  /** Judged bars on which the condition held. */
+  trueBars: number;
+  /** Judged bars the summary counted. */
+  bars: number;
+}
+
+export interface NoEntryReason {
+  /**
+   * Bars whose entry conditions ALL held and a kernel gate then stopped —
+   * «조건은 n봉에서 맞았으나 주문 단계에서 막혔습니다». Never merged into the
+   * condition tally: «기회가 없었다» and «막혔다» are different answers.
+   */
+  blockedBars: number;
+  /** How many conditions the entry rule has — «진입 조건 5개 중». */
+  conditionCount: number;
+  /** The condition true on the fewest judged bars; null when unsayable. */
+  narrowest: NarrowestCondition | null;
+}
+
+/**
+ * The condition as one readable phrase, threshold included when resolvable.
+ *
+ * The threshold is the document's own binding — the number the engine actually
+ * compared against — never a constant restated in this bundle, so an operator
+ * repointing `z_entry_max` changes the sentence with no UI release. A boolean
+ * gate has no threshold to show and stays its plain name; an unresolvable
+ * binding falls back to the name rather than inventing a number.
+ */
+function conditionShort(document: TosBarsDocument | null | undefined, expression: string): string {
+  const parsed = parseCompare(expression);
+  const leftName = parsed?.left ?? '';
+  const name = leftName ? glossaryLabel(leftName) : expression || '알 수 없음';
+  if (!parsed) return name;
+  const raw = parsed.right.startsWith('config.')
+    ? document?.bindings?.values?.[parsed.right.slice('config.'.length)]
+    : parsed.right;
+  if (raw == null || !isNumeric(String(raw))) return name;
+  const threshold = formatFieldValue(leftName, String(raw));
+  return threshold ? `${name} ${OPERATORS[parsed.op]} ${threshold}` : name;
+}
+
+/**
+ * Why the day had no entry, in the pieces the one sentence needs — or null.
+ *
+ * Null in three cases, and the difference matters:
+ *
+ * - **An entry happened.** The ungated entry decisions are counted with the
+ *   same `barVerdict` the timeline renders, so this sentence and ④ can never
+ *   disagree about whether the day entered. A probe is not an entry.
+ * - **Nothing is known.** No document, no judged bars, no entry rule in the
+ *   summary — «조건이 좁았다» would be a claim about bars nobody judged.
+ * - **The summary cannot say it.** «380봉 중 3봉만 참» needs both numbers; a
+ *   missing count drops the narrowest clause rather than rounding it.
+ *
+ * The narrowest condition IS `entryBlockers`' first row — the same ranking
+ * BlockingConditions draws as its longest bar — so the card and ④ name the
+ * same bottleneck. Entries and blocked bars come from the bars themselves,
+ * because the summary counts firings but not which of them a gate stopped.
+ */
+export function noEntryReason(
+  document: TosBarsDocument | null | undefined,
+  isProbe: ProbePredicate = probePredicate(document),
+): NoEntryReason | null {
+  if (!document) return null;
+  let entries = 0;
+  let blockedBars = 0;
+  for (const bar of document.bars ?? []) {
+    const verdict = barVerdict(bar, isProbe);
+    if (verdict.kind !== 'entry') continue;
+    if (verdict.blocked) blockedBars += 1;
+    else entries += 1;
+  }
+  if (entries > 0) return null;
+  const blockers = entryBlockers(document.summary, isProbe);
+  const top = blockers[0] ?? null;
+  const narrowest =
+    top && top.bars != null && top.bars > 0 && top.failedBars != null
+      ? {
+          name: top.name,
+          termKey: top.termKey,
+          short: conditionShort(document, top.expression),
+          trueBars: top.bars - top.failedBars,
+          bars: top.bars,
+        }
+      : null;
+  if (!narrowest && blockedBars === 0) return null;
+  return { blockedBars, conditionCount: blockers.length, narrowest };
+}
+
 export interface ProbeTally {
   /** Bars whose decision was the probe rule. */
   fired: number;

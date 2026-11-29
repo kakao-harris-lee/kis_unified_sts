@@ -2,11 +2,16 @@
 
 import { useQueries } from '@tanstack/react-query';
 import {
+  barPositionState,
+  declaredStopTake,
   excludedDecisionCount,
   groupSessionsByDate,
   hasHypotheticalPnl,
   hypotheticalError,
   isAcceptedBarsDocument,
+  latestBarPosition,
+  positionMarkerPercent,
+  positionPriceScale,
   sessionKindLabel,
   type TosBarsDocument,
   type TosSessionEntry,
@@ -16,11 +21,12 @@ import {
   entryProgress,
   latestCountedBar,
   latestInWindowProgress,
+  noEntryReason,
   probePredicate,
   probeTally,
   type ProgressAt,
 } from '@/lib/dashboard/tosDecision';
-import { glossaryLabel } from '@/lib/dashboard/tosGlossary';
+import { glossaryLabel, positionAbsentSentence } from '@/lib/dashboard/tosGlossary';
 import {
   PNL_CLASSES,
   PNL_WORDS,
@@ -36,6 +42,7 @@ import {
 } from '@/lib/dashboard/tosSymbols';
 import { emptyTradesPhrase } from './HypotheticalTrades';
 import { AsOf, AttentionMark, Badge, ageLabel, type Tone } from './marks';
+import NoEntryNote from './NoEntryNote';
 import Term from './Term';
 import config from '@/config/tos-control-plane.json';
 import {
@@ -253,6 +260,125 @@ function ProgressLine({ at, label }: { at: ProgressAt | null; label: string }) {
   );
 }
 
+/**
+ * «지금 포지션» — the latest bar's proven position, with its stop→target bar.
+ *
+ * Renders NOTHING when no bar carries a position key: a tenant whose
+ * `position_context` is off, and every document written before the exporter
+ * carried positions, must not gain a section claiming «보유 없음» — that is a
+ * fact those documents do not state. The same goes for a `state` this reader
+ * does not interpret (see `barPositionState`).
+ */
+function PositionSection({ document }: { document: TosBarsDocument | null }) {
+  const found = latestBarPosition(document);
+  if (!found) return null;
+  const state = barPositionState(found.position);
+  if (state === null) return null;
+
+  if (state === 'flat') {
+    return (
+      <p className="mt-3 text-sm">
+        <span className="text-slate-500 dark:text-slate-400">지금 포지션 </span>
+        보유 없음
+      </p>
+    );
+  }
+
+  if (state === 'absent') {
+    return (
+      <div className="mt-3">
+        <AttentionMark>포지션 값을 읽지 못함</AttentionMark>
+        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+          {positionAbsentSentence(found.position.reason)} 이 동안 손절 · 목표 규칙은 발화하지
+          않습니다.
+        </p>
+      </div>
+    );
+  }
+
+  const position = found.position;
+  const scale = positionPriceScale(document);
+  const entryWon =
+    position.entry_price != null && scale != null ? position.entry_price / scale : null;
+  const unit = document?.market === 'futures' ? '계약' : '주';
+  const bp = pnlFigure(position.unrealized_bp);
+  const { stopLossBp, takeProfitBp } = declaredStopTake(document);
+  const marker = positionMarkerPercent(position.unrealized_bp, stopLossBp, takeProfitBp);
+
+  return (
+    <div className="mt-3">
+      <p className="text-sm">
+        <span className="text-slate-500 dark:text-slate-400">지금 포지션 </span>
+        <span className="font-medium">
+          {position.side ?? '방향 알 수 없음'}{' '}
+          {position.held_qty == null ? '수량 알 수 없음' : `${position.held_qty}${unit}`}
+        </span>
+        <span className="text-slate-500 dark:text-slate-400"> · 진입 </span>
+        {entryWon == null ? (
+          '알 수 없음'
+        ) : (
+          <>
+            {entryWon.toLocaleString('ko-KR')}원
+            {position.entry_price_basis ? ` (${glossaryLabel(position.entry_price_basis)})` : ''}
+          </>
+        )}
+        <span className="text-slate-500 dark:text-slate-400"> · 지금 </span>
+        {bp == null ? (
+          '알 수 없음'
+        ) : (
+          <span className={PNL_CLASSES[bp.direction]}>{bp.signed}bp</span>
+        )}
+        <span className="text-slate-500 dark:text-slate-400"> · </span>
+        {position.bars_held == null ? '보유 봉 수 알 수 없음' : `${position.bars_held}봉째`}
+      </p>
+      {stopLossBp == null ? (
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          이 전략은 손절을 선언하지 않았습니다
+        </p>
+      ) : takeProfitBp == null ? (
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          이 전략은 목표 수익을 선언하지 않았습니다
+        </p>
+      ) : stopLossBp >= takeProfitBp ? (
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          손절 · 목표 범위가 뒤집혀 있어 막대를 그리지 못합니다
+        </p>
+      ) : marker == null ? (
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          지금 값이 없어 손절 · 목표 사이 위치를 그리지 못합니다
+        </p>
+      ) : (
+        // Left end the stop, right end the target, the marker where the
+        // position is now — clamped to the ends (positionMarkerPercent). The
+        // hues are the page's price hues (loss blue, profit red) and carry
+        // nothing alone: both ends print their bp and the line above prints
+        // the current one.
+        <div
+          className="mt-2"
+          title={`손절 ${stopLossBp}bp ~ 목표 ${takeProfitBp > 0 ? `+${takeProfitBp}` : takeProfitBp}bp`}
+        >
+          <div
+            className="relative h-2 rounded-full"
+            style={{
+              background:
+                'linear-gradient(to right, color-mix(in srgb, var(--color-loss) 35%, transparent), color-mix(in srgb, var(--color-profit) 35%, transparent))',
+            }}
+          >
+            <span
+              className="absolute top-1/2 h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-slate-900 dark:bg-slate-100"
+              style={{ left: `${marker}%` }}
+            />
+          </div>
+          <div className="mt-1 flex items-baseline justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span>손절 {stopLossBp}bp</span>
+            <span>목표 {takeProfitBp > 0 ? `+${takeProfitBp}` : takeProfitBp}bp</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface CardProps {
   entry: TosSessionEntry;
   row: TosSymbolRow | null;
@@ -290,6 +416,11 @@ function TenantCard({ entry, row, document, loading, selected, onSelect }: CardP
   const run = runStateOf(row);
   const probes = probeTally(bars, isProbe);
   const unresolved = row?.pnl?.unresolved?.count ?? 0;
+  // «오늘 왜 거래가 없었나» — null on a day that entered, so the sentence
+  // below simply never renders then. The same running test the run badge
+  // uses, so «지금까지» and 「진행 중」 can never disagree on one card.
+  const noEntry = noEntryReason(document, isProbe);
+  const running = sessionPhase(row?.session) === 'running';
 
   return (
     <li className="min-w-0">
@@ -309,7 +440,7 @@ function TenantCard({ entry, row, document, loading, selected, onSelect }: CardP
           className="sr-only"
         />
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold">{sessionKindLabel(entry)}</span>
+          <span className="min-w-0 break-words font-semibold">{sessionKindLabel(entry)}</span>
           {futures ? (
             <Badge tone="neutral">
               <Term name="decision_only" />
@@ -379,6 +510,13 @@ function TenantCard({ entry, row, document, loading, selected, onSelect }: CardP
             가장 근접했을 때 못 채운 조건: {best.progress.failing.join(' · ')}
           </p>
         )}
+        <PositionSection document={document} />
+
+        <NoEntryNote
+          reason={noEntry}
+          running={running}
+          className="mt-2 text-sm text-slate-600 dark:text-slate-300"
+        />
 
         {futures ? (
           <>
@@ -396,7 +534,7 @@ function TenantCard({ entry, row, document, loading, selected, onSelect }: CardP
             {/* Today's realized figure sits in the fills row rather than under
                 it: this card is above the fold, and the day's PnL belongs
                 beside the orders that produced it. */}
-            <dl className="mt-3 grid grid-cols-4 gap-2 text-xs">
+            <dl className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4 sm:gap-2">
               <div>
                 <dt className="text-slate-500 dark:text-slate-400">매수</dt>
                 <dd>{row?.buy?.fills == null ? '알 수 없음' : `${row.buy.fills}건`}</dd>

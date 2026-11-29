@@ -11,9 +11,11 @@ import {
   type TosProjectionResponse,
 } from '@/lib/dashboard/tos';
 import { tosBarsApi, type TosSessionEntry } from '@/lib/dashboard/tosBars';
+import { tosDaysApi } from '@/lib/dashboard/tosDays';
 import { tosStatusApi } from '@/lib/dashboard/tosStatus';
 import { tosSymbolsApi } from '@/lib/dashboard/tosSymbols';
 import { tosFixture } from '@/test/tosFixture';
+import { daysDocument } from '@/test/tosDaysFixture';
 import {
   futuresBarsDocument,
   statusDocument,
@@ -40,6 +42,12 @@ vi.mock('@/lib/dashboard/tosBars', async () => {
     '@/lib/dashboard/tosBars',
   );
   return { ...actual, tosBarsApi: { getBars: vi.fn(), listSessions: vi.fn() } };
+});
+vi.mock('@/lib/dashboard/tosDays', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/dashboard/tosDays')>(
+    '@/lib/dashboard/tosDays',
+  );
+  return { ...actual, tosDaysApi: { getDays: vi.fn() } };
 });
 vi.mock('@/lib/dashboard/tosStatus', async () => {
   const actual = await vi.importActual<typeof import('@/lib/dashboard/tosStatus')>(
@@ -113,6 +121,12 @@ function mount(response?: Partial<TosProjectionResponse>) {
     age_seconds: 30,
     document: symbolsDocument(),
   });
+  vi.mocked(tosDaysApi.getDays).mockResolvedValue({
+    available: true,
+    reason: null,
+    age_seconds: 40,
+    document: daysDocument(),
+  });
   vi.mocked(tosStatusApi.getStatus).mockResolvedValue({
     available: true,
     reason: null,
@@ -139,15 +153,16 @@ afterEach(() => {
 });
 
 describe('TOS 운영 페이지', () => {
-  it('asks its four questions in order, each with a plain-Korean subtitle', async () => {
+  it('asks its questions in order, each with a plain-Korean subtitle', async () => {
     mount({});
     await screen.findByText('최근 상태 도착');
     const sections = screen
       .getAllByRole('region')
       .map((region) => region.getAttribute('aria-label'));
-    expect(sections.slice(0, 5)).toEqual([
+    expect(sections.slice(0, 6)).toEqual([
       '지금 상태',
       'tenant 현황',
+      '거래 일지',
       '판단 근거',
       '거래 현황',
       '사건 기록',
@@ -155,6 +170,15 @@ describe('TOS 운영 페이지', () => {
     expect(screen.getByText(/왜 진입했나 \/ 안 했나/)).toBeInTheDocument();
     expect(screen.getByText(/무엇을 사고팔았나/)).toBeInTheDocument();
     expect(screen.getByText(/무슨 일이 있었나/)).toBeInTheDocument();
+  });
+
+  it('keeps the page container and refresh control usable at 360px', async () => {
+    mount({});
+    await screen.findByText('최근 상태 도착');
+    const heading = screen.getByRole('heading', { name: 'TOS 운영 상태' });
+    const root = heading.parentElement?.parentElement?.parentElement;
+    expect(root).toHaveClass('w-full', 'min-w-0', 'px-3', 'sm:px-4');
+    expect(screen.getByRole('button', { name: '새로고침' })).toHaveClass('min-h-11');
   });
 
   it('puts the machinery last and collapsed, labelled as the paper cell', async () => {
@@ -184,6 +208,21 @@ describe('TOS 운영 페이지', () => {
     const strip = within(screen.getByRole('region', { name: '지금 상태' }));
     expect(strip.getByText('막힘 0 · 확인 2')).toBeInTheDocument();
     expect(strip.getByText('5/5일 달성')).toBeInTheDocument();
+  });
+
+  it('bands unclosed items right under the status strip, each linked to its row', async () => {
+    // The fixture's 005930 carries one unresolved order, so the band is up.
+    mount({});
+    const link = await screen.findByRole('link', { name: '005930 매수 1주 비체결 종료' });
+    // It sits between the status strip and the tenant cards…
+    const statusStrip = screen.getByRole('region', { name: '지금 상태' });
+    const tenantCards = screen.getByRole('region', { name: 'tenant 현황' });
+    expect(statusStrip.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tenantCards.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    // …and the link's target is that symbol's own SymbolsPanel row.
+    const target = document.getElementById(link.getAttribute('href')?.slice(1) ?? '');
+    expect(target).not.toBeNull();
+    expect(within(target as HTMLElement).getByRole('rowheader', { name: /005930/ })).toBeInTheDocument();
   });
 
   it('offers exactly one command-shaped control, and it only re-reads', async () => {

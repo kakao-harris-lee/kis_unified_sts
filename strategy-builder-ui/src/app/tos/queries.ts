@@ -14,6 +14,14 @@ import {
   type TosSessionsResponse,
 } from '@/lib/dashboard/tosBars';
 import {
+  isAcceptedDaysDocument,
+  daysState,
+  tosDaysApi,
+  type DaysState,
+  type TosDaysDocument,
+  type TosDaysResponse,
+} from '@/lib/dashboard/tosDays';
+import {
   isAcceptedStatusDocument,
   statusState,
   tosStatusApi,
@@ -33,19 +41,21 @@ import {
   type TosSymbolsResponse,
 } from '@/lib/dashboard/tosSymbols';
 
-// The five read models of /tos behind one key per model.
+// The six read models of /tos behind one key per model.
 //
 // They are separate reads with separate freshness stories — the projection is
-// polled, the symbols document is written at session end, a bars document is
-// written once per session — so each keeps its own banner and never inherits
-// another's absence. What this module centralises is only the key and the
-// acceptance step, because two components asking for the same document with
-// different keys would fetch a megabyte twice, and two components disagreeing
-// about whether a document is usable would render half a page over it.
+// polled, the symbols document is written at session end, the days journal
+// after the close, a bars document once per session — so each keeps its own
+// banner and never inherits another's absence. What this module centralises is
+// only the key and the acceptance step, because two components asking for the
+// same document with different keys would fetch a megabyte twice, and two
+// components disagreeing about whether a document is usable would render half
+// a page over it.
 
 export const PROJECTION_KEY = ['tos-operator-projection'] as const;
 export const STATUS_KEY = ['tos-status-board'] as const;
 export const SYMBOLS_KEY = ['tos-symbols-today'] as const;
+export const DAYS_KEY = ['tos-days-journal'] as const;
 export const SESSIONS_KEY = ['tos-sessions'] as const;
 
 /** The key a bars document is cached under. Shared by every reader of it. */
@@ -142,6 +152,37 @@ export function useSymbolsDocument(): SymbolsRead {
   return {
     state: symbolsState(response, query.isError || query.fetchStatus === 'paused'),
     document: response?.available && isAcceptedSymbolsDocument(response.document) ? response.document : null,
+    response,
+    authError: authFailed(query.error),
+  };
+}
+
+export interface DaysRead {
+  state: DaysState;
+  document: TosDaysDocument | null;
+  response: TosDaysResponse | undefined;
+  authError: boolean;
+}
+
+/**
+ * The multi-day trading journal.
+ *
+ * Polled on the same interval as the symbols document: the journal is written
+ * once after the close, so most polls change nothing, but the evening it
+ * lands the operator should not have to reload the page to see it.
+ */
+export function useDaysDocument(): DaysRead {
+  const query = useQuery({
+    queryKey: DAYS_KEY,
+    queryFn: tosDaysApi.getDays,
+    refetchInterval: config.pollIntervalMs,
+    retry: false,
+  });
+  const response = query.data;
+  return {
+    state: daysState(response, query.isError || query.fetchStatus === 'paused'),
+    // The same acceptance predicate the banner uses — see isAcceptedDaysDocument.
+    document: response?.available && isAcceptedDaysDocument(response.document) ? response.document : null,
     response,
     authError: authFailed(query.error),
   };

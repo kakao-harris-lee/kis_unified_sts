@@ -2,11 +2,21 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import config from '@/config/tos-control-plane.json';
-import { futuresBarsDocument } from '@/test/tosBarsFixture';
+import {
+  futuresBarsDocument,
+  HELD_POSITION,
+  positionStockBarsDocument,
+  stockBarsDocument,
+} from '@/test/tosBarsFixture';
 import {
   BAR_FLAGS,
+  barPositionState,
+  declaredStopTake,
   LATEST_SESSION,
   LEGACY_STOCK_INSTRUMENT,
+  latestBarPosition,
+  positionMarkerPercent,
+  positionPriceScale,
   SKIP_ENGINE_DISAGREES,
   SKIP_NOT_ENGINE_COUNTED,
   SKIP_PROBE_ENTRY,
@@ -381,5 +391,75 @@ describe('필드 정의', () => {
     expect(explainField(null, 'z_x1000')).toBeNull();
     expect(fieldDefinitionLabel(null)).toBeNull();
     expect(fieldDefinitionLabel({ field: 'x', op: null })).toBeNull();
+  });
+});
+
+describe('지금 포지션', () => {
+  it('reads the newest bar that says anything about the position', () => {
+    const found = latestBarPosition(positionStockBarsDocument());
+    expect(found?.bar.time_kst).toBe('09:38');
+    expect(found?.position).toEqual(HELD_POSITION);
+  });
+
+  it('skips a tail bar that carries no position key', () => {
+    // A withheld or journal-substituted tail bar may say nothing; the latest
+    // WORD on the position is the question, not the latest bar.
+    const document = positionStockBarsDocument();
+    document.bars = [...(document.bars ?? []), { time_kst: '09:39' }];
+    expect(latestBarPosition(document)?.bar.time_kst).toBe('09:38');
+  });
+
+  it('is null when NO bar carries the key — feature off, or an old export', () => {
+    expect(latestBarPosition(futuresBarsDocument())).toBeNull();
+    expect(latestBarPosition(null)).toBeNull();
+  });
+
+  it('interprets only the three declared states', () => {
+    expect(barPositionState({ state: 'held' })).toBe('held');
+    expect(barPositionState({ state: 'flat' })).toBe('flat');
+    expect(barPositionState({ state: 'absent' })).toBe('absent');
+    // A fourth state added exporter-side one day is not «absent».
+    expect(barPositionState({ state: 'liquidating' })).toBeNull();
+    expect(barPositionState(null)).toBeNull();
+  });
+
+  it('reads the declared stop/target from the bindings head, then values', () => {
+    const document = positionStockBarsDocument();
+    expect(declaredStopTake(document)).toEqual({ stopLossBp: -100, takeProfitBp: 150 });
+    // An exporter that predates the head keys: the same numbers still arrive
+    // inside `values`, because a declaring tenant binds them like any other.
+    document.bindings = { values: { stop_loss_bp: -100, take_profit_bp: 150 } };
+    expect(declaredStopTake(document)).toEqual({ stopLossBp: -100, takeProfitBp: 150 });
+    document.bindings = { values: {} };
+    expect(declaredStopTake(document)).toEqual({ stopLossBp: null, takeProfitBp: null });
+    expect(declaredStopTake(null)).toEqual({ stopLossBp: null, takeProfitBp: null });
+  });
+
+  it('places the marker: exactly at the stop is 0, exactly at the target is 100', () => {
+    expect(positionMarkerPercent(-100, -100, 150)).toBe(0);
+    expect(positionMarkerPercent(150, -100, 150)).toBe(100);
+    expect(positionMarkerPercent(-42, -100, 150)).toBeCloseTo(23.2);
+  });
+
+  it('clamps a reading beyond either end to that end', () => {
+    expect(positionMarkerPercent(-250, -100, 150)).toBe(0);
+    expect(positionMarkerPercent(400, -100, 150)).toBe(100);
+  });
+
+  it('offers no marker for a degenerate range or a missing input', () => {
+    expect(positionMarkerPercent(-42, 150, -100)).toBeNull();
+    expect(positionMarkerPercent(-42, -100, -100)).toBeNull();
+    expect(positionMarkerPercent(null, -100, 150)).toBeNull();
+    expect(positionMarkerPercent(-42, null, 150)).toBeNull();
+    expect(positionMarkerPercent(-42, -100, null)).toBeNull();
+  });
+
+  it('reads the price scale from the document head, then the hypothetical block', () => {
+    expect(positionPriceScale(positionStockBarsDocument())).toBe(100);
+    // The futures document predates the head field; its hypothetical block
+    // read the same publish: entry, so it stands in.
+    expect(positionPriceScale(futuresBarsDocument())).toBe(100);
+    expect(positionPriceScale(stockBarsDocument())).toBeNull();
+    expect(positionPriceScale(null)).toBeNull();
   });
 });

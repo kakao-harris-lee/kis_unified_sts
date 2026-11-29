@@ -378,7 +378,7 @@ export default function StatusStrip({
           every single load for something that is collapsed by default. */}
       <ul className="mt-3 flex flex-wrap items-center gap-2">
         {facts.map((fact) => (
-          <li key={fact.key}>
+          <li key={fact.key} className="min-w-0 max-w-full">
             <Badge tone={fact.tone}>
               {fact.alert && <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />}
               <span className="text-slate-500 dark:text-slate-400">{fact.label}</span>
@@ -392,7 +392,7 @@ export default function StatusStrip({
         {issues.length > 0 && (
           <li className="min-w-0">
             <details className="text-sm">
-              <summary className="cursor-pointer text-xs text-slate-600 dark:text-slate-300">
+              <summary className="flex min-h-11 cursor-pointer items-center text-xs text-slate-600 sm:min-h-0 dark:text-slate-300">
                 이슈 {issues.length}건 — {blockedLevel} 먼저
                 {groups.length < issues.length ? ` · ${groups.length}가지` : ''}
               </summary>

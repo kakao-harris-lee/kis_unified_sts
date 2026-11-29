@@ -247,6 +247,32 @@ class BarsViewDiff(BaseModel):
     journal: str | None = None
 
 
+class BarsPosition(BaseModel):
+    """One bar's proven position, as the exporter normalized it.
+
+    Optional per bar: a tenant whose ``position_context`` is off, and any
+    document written before the exporter carried positions, has no such key —
+    and the page draws no position section for it rather than claiming
+    «보유 없음». ``state`` is a plain string rather than a ``Literal`` for the
+    same reason :class:`BarsExplainField`'s ``params`` is ``Any``: a fourth
+    state added exporter-side one day must degrade to "not rendered", never
+    fail validation of the WHOLE document and take the bars down with it.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    #: ``held`` / ``flat`` / ``absent``; anything else is not interpreted.
+    state: str | None = None
+    side: str | None = None
+    held_qty: int | None = None
+    entry_price: int | None = None
+    entry_price_basis: str | None = None
+    unrealized_bp: int | None = None
+    bars_held: int | None = None
+    #: Why there is no value, on ``absent`` — a ``PositionContextReason`` code.
+    reason: str | None = None
+
+
 class BarsBar(BaseModel):
     """One recorded bar."""
 
@@ -268,6 +294,7 @@ class BarsBar(BaseModel):
     decision_kind: str | None = None
     rules: list[BarsRule] | None = None
     evidence: BarsEvidence | None = None
+    position: BarsPosition | None = None
 
 
 class BarsSummaryCompare(BaseModel):
@@ -330,6 +357,12 @@ class BarsBindings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     values: dict[str, bool | int | float | str] | None = None
+    #: The declared stop-loss / take-profit in bp, when the tenant declares
+    #: them. A declaring tenant ALSO carries them inside ``values`` (they are
+    #: ordinary binding values there); the head keys let the page draw the
+    #: stop→target bar without knowing the tenant's binding names.
+    stop_loss_bp: int | None = None
+    take_profit_bp: int | None = None
 
 
 class BarsWindow(BaseModel):
@@ -561,6 +594,11 @@ class TosBarsDocument(BaseModel):
     decision_only: bool | None = None
     strategy: BarsStrategy | None = None
     bindings: BarsBindings | None = None
+    #: The factor the document's integer prices are scaled by (a ``close_x100``
+    #: price divides by 100). Absent on documents written before the exporter
+    #: carried it; the page then declines to print a position's entry price
+    #: rather than print one possibly a hundred times too large.
+    price_scale: int | None = None
     window: BarsWindow | None = None
     default: BarsDefault | None = None
     bars: list[BarsBar] | None = None
