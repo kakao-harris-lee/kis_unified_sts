@@ -28,6 +28,18 @@ _HOLIDAY = "2026-11-03"
 _OPEN_DAY = "2026-10-26"
 _OVERRIDE_DAY = "2026-12-03"
 
+
+def _wrapper_default(name: str) -> int:
+    """One ``VAR=${ENV:-<n>}`` default out of the wrapper — its value, not a copy."""
+    match = re.search(
+        rf"^\s*{name}=\$\{{CP3_DAILY_\w+:-(?:\$\{{\w+:-)?([0-9]+)",
+        (_REPO_ROOT / _WRAPPER_REL).read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    assert match is not None, f"{name} default not found — did the wrapper move?"
+    return int(match.group(1))
+
+
 _CALENDAR = f"""calendar_version: "t"
 holidays:
   - "{_HOLIDAY}"
@@ -72,6 +84,12 @@ _STOCK_SYMBOLS: tuple[str, ...] = tuple(
 )
 
 _STOCK_LEGACY_SYMBOL = "005930"
+
+#: 세션 종료 점검의 손잡이 기본값 — 래퍼가 정본이다(여기 복사해 두지 않는다).
+_BOOT_OFFSET_S = _wrapper_default("BOOT_OFFSET_S")
+_FLAT_TRIES = _wrapper_default("FLAT_CHECK_TRIES")
+_FLAT_SLEEP_S = _wrapper_default("FLAT_CHECK_SLEEP_S")
+_FLAT_CEILING_S = _wrapper_default("FLAT_CHECK_CEILING_S")
 
 _SYMBOL_REF = re.search(
     r"^STOCK_ENV_INSTRUMENT_REF='([^']+)'",
@@ -118,6 +136,58 @@ pathlib.Path(os.environ["FAKE_EXPORT_ARGV"]).write_text(
 if os.environ.get("FAKE_EXPORT_HANG_S"):
     time.sleep(float(os.environ["FAKE_EXPORT_HANG_S"]))
 sys.exit(int(os.environ.get("FAKE_EXPORT_RC", "0")))
+"""
+
+_STUB_FLAT_CHECK = '''"""Test stub of the GET-only session-end flat check — it asks no broker."""
+
+import os
+import sys
+import time
+
+
+def _attempt(counter):
+    """How many times this stub has run, so one test can script a retry."""
+    try:
+        with open(counter, encoding="utf-8") as fh:
+            n = int(fh.read().strip())
+    except (OSError, ValueError):
+        n = 0
+    n += 1
+    with open(counter, "w", encoding="utf-8") as fh:
+        fh.write(str(n))
+    return n
+
+
+def main():
+    record = os.environ.get("FAKE_FLAT_ARGV")
+    if record:
+        # This module's own path first: that is what says WHICH tree ran it.
+        with open(record, "a", encoding="utf-8") as fh:
+            fh.write(" ".join([os.path.abspath(__file__), *sys.argv[1:]]) + "\\n")
+    counter = os.environ.get("FAKE_FLAT_COUNTER")
+    attempt = _attempt(counter) if counter else 1
+    codes = [c for c in os.environ.get("FAKE_FLAT_RC", "0").split(",") if c]
+    if os.environ.get("FAKE_FLAT_HANG_S"):
+        time.sleep(float(os.environ["FAKE_FLAT_HANG_S"]))
+    for line in os.environ.get("FAKE_FLAT_STDOUT", "").split("|"):
+        if line:
+            print(line)
+    return int(codes[min(attempt, len(codes)) - 1])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+_STUB_DAY_REPORT = """#!/usr/bin/env python3
+import os
+import pathlib
+import sys
+
+pathlib.Path(os.environ["FAKE_DAYS_ARGV"]).write_text(
+    "\\n".join(sys.argv[1:]) + "\\n", encoding="utf-8"
+)
+sys.exit(int(os.environ.get("FAKE_DAYS_RC", "0")))
 """
 
 _STUB_COMPOSE_CLI = '''"""Test stub of tos_runtime.compose.cli."""
@@ -212,6 +282,11 @@ class Env:
             seed / "tools/tos_cp3/runners/run_tenant_session.sh", _STUB_RUNNER, 0o755
         )
         _write(seed / "tools/tos_cp3/export_bars.py", _STUB_EXPORT_BARS, 0o755)
+        # The step-6c check's tool and the day report (#1210), in the tree the
+        # session boots from — the wrapper runs both from there, not from $MAIN's
+        # working tree. A revision WITHOUT one of them is a test of its own.
+        _write(seed / "tools/tos_cp3/ops/mock_flat_check.py", _STUB_FLAT_CHECK)
+        _write(seed / "tools/tos_cp3/day_report.py", _STUB_DAY_REPORT, 0o755)
         for tree in (
             "cp3-setup-d-long",
             "cp3-setup-d-short",
@@ -273,6 +348,12 @@ class Env:
         self.crontab = tmp / "crontab.txt"
         self.approval_argv = tmp / "approval-argv.txt"
         self.export_argv = tmp / "export-argv.txt"
+        self.days_argv = tmp / "days-argv.txt"
+        self.flat_argv = tmp / "flat-argv.txt"
+        self.flat_counter = tmp / "flat-attempts.txt"
+        # $CP3_DAILY_FLAT_CHECK_TOKEN_CACHE's default, under this world's state
+        # root: one directory for every stock tenant's session-end check.
+        self.flat_token_cache = self.state / "flat-check-token"
         self.projection = tmp / "paper-projection"
         self.base_env = {
             "PATH": f"{bindir}:{os.environ['PATH']}",
@@ -281,12 +362,20 @@ class Env:
             "FAKE_CRONTAB_FILE": str(self.crontab),
             "FAKE_APPROVAL_OUT": str(self.approval_argv),
             "FAKE_EXPORT_ARGV": str(self.export_argv),
+            "FAKE_DAYS_ARGV": str(self.days_argv),
+            "FAKE_FLAT_ARGV": str(self.flat_argv),
+            "FAKE_FLAT_COUNTER": str(self.flat_counter),
             "CP3_DAILY_MAIN": str(self.main),
             "CP3_DAILY_STATE": str(self.state),
             "CP3_DAILY_LOCK_DIR": str(self.locks),
             "CP3_DAILY_NOTIFY": "0",
             "CP3_DAILY_APPROVAL_WAIT_TRIES": "3",
             "CP3_DAILY_APPROVAL_WAIT_SLEEP_S": "1",
+            "CP3_DAILY_FLAT_CHECK_SLEEP_S": "0",
+            # The stagger is DERIVED from the tenant's position, so it has to be
+            # off by default here: two of the three tenants would otherwise sleep
+            # out their real boot offset in every test that runs them.
+            "CP3_DAILY_FLAT_CHECK_STAGGER_S": "0",
             "LANG": "C.UTF-8",
         }
 
@@ -2311,3 +2400,1041 @@ def test_session_pin_tool_refuses_what_the_wrapper_would_refuse(env: Env) -> Non
     assert r.returncode == 2, r.stdout + r.stderr
     assert "조상이 아니다" in r.stderr
     assert not _pin_path(env).exists()
+
+
+# ----------------------------------- 세션 종료 점검 (A4 · 런북 §7.2-f-2) --
+# After the session stopped and the end-of-session exports ran: is THIS tenant's
+# symbol flat on the 모의 account? GET only — no order, no cancel. `flat` is one
+# log line and silence; a holding, a working order, or a read that did not
+# succeed alerts, and nothing the check does may change the wrapper's exit code.
+
+# A fake 12-hex account fingerprint. The real one is not a secret (the account
+# number's sha256, first 12) but it is not this repo's business either.
+_FP = "0123456789ab"
+
+_FLAT_LINES = (
+    "holdings {}",
+    f"{_STOCK_LEGACY_SYMBOL} flat (no holding, no order working)",
+)
+_HELD_LINES = (f"holdings {{'{_STOCK_LEGACY_SYMBOL}': 1}}",)
+_WORKING_LINES = (
+    "holdings {}",
+    f"{_STOCK_LEGACY_SYMBOL} open orders "
+    "[{'odno': '0000001', 'rmn_qty': '1'}, {'odno': '0000002', 'rmn_qty': '2'}]",
+)
+
+
+def _flat_out(*lines: str) -> str:
+    """$FAKE_FLAT_STDOUT — the stub prints these, one per `|`."""
+    return "|".join(lines)
+
+
+def _flat_argv(env: Env) -> list[list[str]]:
+    """One row per attempt: [module path, *the wrapper's arguments]."""
+    if not env.flat_argv.exists():
+        return []
+    return [
+        line.split()
+        for line in env.flat_argv.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+
+
+def _end_check(
+    env: Env, day: str = _OPEN_DAY, *, symbol: str = _STOCK_LEGACY_SYMBOL
+) -> dict[str, object]:
+    path = _stock_session(env, day, symbol=symbol) / "session_end_check.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _remove_from_origin(env: Env, rel: str) -> str:
+    """Take a file off origin/main, so a pinned revision still carries it."""
+    _git("rm", "-q", rel, cwd=env.main)
+    return _advance_origin(env, f"remove {rel}")
+
+
+def test_a4_a_flat_evening_is_one_log_line_and_no_telegram(env: Env) -> None:
+    """Quiet when fine: the whole point is that a NOT-flat evening stands out."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    assert "세션 종료 점검" not in r.stdout
+    doc = _end_check(env)
+    assert doc["schema"] == "tos-cp3-session-end-check/1"
+    assert doc["outcome"] == "flat" and doc["rc"] == 0
+    assert doc["tenant"] == "STOCK" and doc["symbol"] == _STOCK_LEGACY_SYMBOL
+    assert doc["trading_date"] == _OPEN_DAY
+    assert doc["holding_qty"] == 0 and doc["open_order_count"] == 0
+
+
+def test_a4_the_check_runs_the_session_trees_tool_with_the_sessions_inputs(
+    env: Env,
+) -> None:
+    """Same account fingerprint, .env.mock and transport yaml the session had."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    attempts = _flat_argv(env)
+    assert len(attempts) == 1, attempts
+    wt = _stock_wt(env, _OPEN_DAY)
+    assert attempts[0] == [
+        str(wt / "tools/tos_cp3/ops/mock_flat_check.py"),
+        _STOCK_LEGACY_SYMBOL,
+        "--expect-account-fingerprint",
+        _FP,
+        "--env-file",
+        f"{env.main}/.env.mock",
+        "--transport-yaml",
+        f"{env.state}/cp3-setup-d-stock-ops/kis_mock_transport.yaml",
+        "--token-cache-dir",
+        str(env.flat_token_cache),
+    ]
+    # Its own record beside the session's other outputs, and no `__pycache__`
+    # the next day's `git worktree remove` would call untracked-dirty.
+    assert (_stock_session(env, _OPEN_DAY) / "flat-check.out").exists()
+    assert not list(wt.rglob("__pycache__"))
+
+
+def test_a4_the_check_runs_after_the_existing_end_of_session_exports(
+    env: Env,
+) -> None:
+    _data_parents(env)
+    _env_paper(env, str(env.projection))
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    lines = r.stdout.splitlines()
+    runner = next(i for i, line in enumerate(lines) if "runner rc=" in line)
+    bars = next(i for i, line in enumerate(lines) if "END BARS EXPORT" in line)
+    check = next(i for i, line in enumerate(lines) if "SESSION-END flat" in line)
+    assert runner < bars < check
+
+
+def test_a4_a_holding_alerts_with_the_quantity(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_RC="3",
+        FAKE_FLAT_STDOUT=_flat_out(*_HELD_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END NOT-FLAT {_STOCK_LEGACY_SYMBOL} — 보유 1주" in r.stdout
+    assert "세션 종료 점검 — 평탄하지 않다" in r.stdout
+    assert "다음 장중에 정리 — 런북 §7.2-f-1" in r.stdout
+    doc = _end_check(env)
+    assert doc["outcome"] == "not_flat" and doc["rc"] == 3
+    assert doc["holding_qty"] == 1
+    # The tool returns on the holding, so it never read the order book.
+    assert doc["open_order_count"] is None
+
+
+def test_a4_a_working_order_alerts_with_how_many(env: Env) -> None:
+    """#948: a limit entry that only got an ACK leaves 보유 0 and an open order."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_RC="3",
+        FAKE_FLAT_STDOUT=_flat_out(*_WORKING_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END NOT-FLAT" in r.stdout
+    assert "보유 0주 · 미체결 주문 2건" in r.stdout
+    doc = _end_check(env)
+    assert doc["outcome"] == "not_flat"
+    assert doc["holding_qty"] == 0 and doc["open_order_count"] == 2
+
+
+def test_a4_an_unreadable_balance_is_retried_and_then_reported_unknown(
+    env: Env,
+) -> None:
+    """rc 1 is a broker read hiccup — one attempt plus at most two retries."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_RC="1",
+    )
+    assert r.returncode == 0, r.stdout
+    assert len(_flat_argv(env)) == 3
+    assert f"SESSION-END UNKNOWN {_STOCK_LEGACY_SYMBOL} rc=1" in r.stdout
+    assert "잔고를 확인하지 못했다 (모름)" in r.stdout
+    assert "평탄으로 보지 않는다" in r.stdout
+    assert "SESSION-END flat" not in r.stdout
+    doc = _end_check(env)
+    assert doc["outcome"] == "unknown" and doc["rc"] == 1
+
+
+def test_a4_a_retry_that_succeeds_reports_that_answer(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_RC="1,1,0",
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert len(_flat_argv(env)) == 3
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    assert _end_check(env)["outcome"] == "flat"
+
+
+def test_a4_a_precondition_refusal_is_not_retried(env: Env) -> None:
+    """rc 2 is 「어느 계좌를 읽어도 되는지 모른다」 — repeating it answers nothing."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_RC="2",
+    )
+    assert r.returncode == 0, r.stdout
+    assert len(_flat_argv(env)) == 1
+    assert f"SESSION-END UNKNOWN {_STOCK_LEGACY_SYMBOL} rc=2" in r.stdout
+    assert "잔고를 확인하지 못했다 (모름)" in r.stdout
+    assert _end_check(env)["rc"] == 2
+
+
+def test_a4_a_wedged_check_is_bounded_and_reported_unknown(env: Env) -> None:
+    """A hung broker read must not hold this wrapper's flock past midnight."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_FLAT_CHECK_CEILING_S="1",
+        FAKE_FLAT_HANG_S="30",
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END UNKNOWN {_STOCK_LEGACY_SYMBOL} rc=124" in r.stdout
+    assert "잔고를 확인하지 못했다 (모름)" in r.stdout
+    assert _end_check(env)["rc"] == 124
+
+
+def test_a4_the_ceiling_covers_the_whole_check_not_each_attempt(env: Env) -> None:
+    """Retries cannot multiply the cap: the budget left is what each attempt gets."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_FLAT_CHECK_CEILING_S="1",
+        CP3_DAILY_FLAT_CHECK_SLEEP_S="2",
+        FAKE_FLAT_RC="1",
+    )
+    assert r.returncode == 0, r.stdout
+    assert len(_flat_argv(env)) == 1
+    assert "점검 예산 1s 를 다 썼다" in r.stdout
+    assert f"SESSION-END UNKNOWN {_STOCK_LEGACY_SYMBOL} rc=124" in r.stdout
+
+
+def test_a4_a_zero_ceiling_does_not_disable_the_checks_timeout(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_FLAT_CHECK_CEILING_S="0",
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"남은 예산 {_FLAT_CEILING_S}s" in r.stdout
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+
+
+def test_a4_a_synthetic_futures_tenant_has_no_broker_to_ask(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END SKIPPED" in r.stdout
+    assert "synthetic 선물 tenant" in r.stdout
+    assert _flat_argv(env) == []
+    assert not (_long_session_dir(env) / "session_end_check.json").exists()
+    assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
+
+
+@pytest.mark.parametrize("stub_rc", ["0", "3"])
+def test_a4_the_check_never_changes_the_wrappers_exit_code(
+    env: Env, stub_rc: str
+) -> None:
+    """A not-flat evening is an alert, not a failed session — and vice versa."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_TEST_STUB_RC=stub_rc,
+        FAKE_FLAT_RC="3",
+        FAKE_FLAT_STDOUT=_flat_out(*_HELD_LINES),
+    )
+    assert r.returncode == int(stub_rc), r.stdout
+    assert "SESSION-END NOT-FLAT" in r.stdout
+    assert _end_check(env)["outcome"] == "not_flat"
+
+
+def test_a4_no_account_fingerprint_is_unknown_and_asks_no_broker(env: Env) -> None:
+    """It never derives or guesses which account it may read (fail closed)."""
+    _data_parents(env)
+    r = env.daily("STOCK", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END UNKNOWN {_STOCK_LEGACY_SYMBOL} rc=2" in r.stdout
+    assert "계좌 지문이 없다" in r.stdout
+    assert _flat_argv(env) == []
+    doc = _end_check(env)
+    assert doc["outcome"] == "unknown" and doc["rc"] == 2
+    assert doc["holding_qty"] is None and doc["open_order_count"] is None
+
+
+def test_a4_the_fingerprint_may_come_from_the_host_file(env: Env) -> None:
+    """A cron line carries no shell exports, so one host file answers instead."""
+    _data_parents(env)
+    fp_file = env.tmp / "cp3-stock-account-fp"
+    fp_file.write_text(f"# 모의 주식 계좌 (가짜 값)\n{_FP.upper()}\n", encoding="utf-8")
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_ACCOUNT_FP_FILE=str(fp_file),
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"지문 출처 {fp_file}" in r.stdout
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    # Uppercase hex is the same fingerprint, read as lowercase.
+    assert _flat_argv(env)[0][3] == _FP
+
+
+@pytest.mark.parametrize(
+    ("body", "needle"),
+    [
+        ("not-hex\n", "hex 가 아니다"),
+        ("# 왜 이 계좌인지만 적고 지문을 빠뜨렸다\n", "hex 가 아니다"),
+        (f"{_FP}ab\n", "12자가 아니다"),
+        (f"{_FP}\n{_FP}\n", "12자가 아니다"),
+    ],
+)
+def test_a4_a_fingerprint_file_that_is_not_one_value_is_unknown(
+    env: Env, body: str, needle: str
+) -> None:
+    _data_parents(env)
+    fp_file = env.tmp / "cp3-stock-account-fp"
+    fp_file.write_text(body, encoding="utf-8")
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_ACCOUNT_FP_FILE=str(fp_file),
+    )
+    assert r.returncode == 0, r.stdout
+    assert needle in r.stdout
+    assert f"SESSION-END UNKNOWN {_STOCK_LEGACY_SYMBOL} rc=2" in r.stdout
+    assert _flat_argv(env) == []
+    # The value never reaches the log, only where it came from.
+    assert "not-hex" not in r.stdout
+
+
+def test_a4_a_pinned_session_is_checked_by_the_pinned_trees_tool(env: Env) -> None:
+    """Pin-consistent: the verdict comes from the code the session itself ran."""
+    _data_parents(env)
+    _env_paper(env, str(env.projection))
+    pinned = _sha(env, "origin/main")
+    # The pin is from before #1210; main moves on and takes the day report with it.
+    _remove_from_origin(env, "tools/tos_cp3/day_report.py")
+    _write_pin(env, f"{pinned}\n")
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    wt = _stock_wt(env, _OPEN_DAY)
+    assert _sha_of(wt) == pinned
+    assert _flat_argv(env)[0][0] == str(wt / "tools/tos_cp3/ops/mock_flat_check.py")
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    # The pin decides every hook, so the day report runs from the PINNED tree —
+    # which still carries it, while origin/main no longer does.
+    assert "END DAYS EXPORT rc=0" in r.stdout
+    assert env.days_argv.exists()
+
+
+def test_a4_a_revision_without_the_tool_is_unknown_not_silence(env: Env) -> None:
+    """Named path AND an alert: an unchecked evening is never a quiet one."""
+    _data_parents(env)
+    (env.main / "tools/tos_cp3/ops/mock_flat_check.py").unlink()
+    _git("rm", "-q", "tools/tos_cp3/ops/mock_flat_check.py", cwd=env.main)
+    _advance_origin(env, "a revision older than the check")
+    r = env.daily("STOCK", CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END SKIPPED" in r.stdout
+    assert "mock_flat_check.py 가 이 origin/main 리비전에 없다" in r.stdout
+    assert _flat_argv(env) == []
+    # review LOW-1: a log-only SKIP reads as «평탄» — the day went unchecked.
+    assert "세션 종료 점검 — 돌리지 못했다 (모름)" in r.stdout
+    assert "평탄으로 보지 않는다" in r.stdout
+    doc = _end_check(env)
+    assert doc["outcome"] == "unknown" and doc["reason"] == "tool_absent"
+    assert doc["rc"] is None
+    assert doc["holding_qty"] is None and doc["open_order_count"] is None
+
+
+def test_a4_the_record_is_0600_and_written_atomically_in_the_session_dir(
+    env: Env,
+) -> None:
+    """`sts tos day` reads it later; the leaf stays the runtime's alone."""
+    _data_parents(env)
+    leaf_parent = env.state / f"cp3-setup-d-stock-{_STOCK_LEGACY_SYMBOL}-data"
+    before = {p.name for p in leaf_parent.iterdir()}
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    session = _stock_session(env, _OPEN_DAY)
+    doc = session / "session_end_check.json"
+    assert stat.S_IMODE(doc.stat().st_mode) == 0o600
+    assert not list(session.glob(".session_end_check.json*"))
+    assert {p.name for p in leaf_parent.iterdir()} == before
+
+
+def test_a4_the_day_report_runs_after_the_check(env: Env) -> None:
+    """`sts tos export-days` (#1210) as the cron can run it: the module itself."""
+    _data_parents(env)
+    _env_paper(env, str(env.projection))
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert env.days_argv.read_text(encoding="utf-8").splitlines() == [
+        "--export",
+        "--out-dir",
+        str(env.projection),
+        "--bars-dir",
+        str(env.projection),
+        "--state-dir",
+        str(env.state),
+    ]
+    # After the check, so the document can carry this evening's verdict.
+    lines = r.stdout.splitlines()
+    check = next(i for i, line in enumerate(lines) if "SESSION-END flat" in line)
+    days = next(i for i, line in enumerate(lines) if "END DAYS EXPORT" in line)
+    assert check < days
+    assert "END DAYS EXPORT rc=0" in r.stdout
+
+
+def test_a4_a_revision_without_the_day_report_skips_loudly(env: Env) -> None:
+    """A revision from before #1210 says so by name instead of failing."""
+    _data_parents(env)
+    _env_paper(env, str(env.projection))
+    _remove_from_origin(env, "tools/tos_cp3/day_report.py")
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "DAYS EXPORT SKIPPED" in r.stdout
+    assert "day_report.py is absent at this origin/main revision" in r.stdout
+    assert not env.days_argv.exists()
+    assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
+
+
+def test_a4_a_failing_day_report_does_not_change_the_sessions_verdict(
+    env: Env,
+) -> None:
+    _data_parents(env)
+    _env_paper(env, str(env.projection))
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_DAYS_RC="2",
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "END DAYS EXPORT rc=2" in r.stdout
+    assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
+
+
+def test_a4_no_day_report_without_a_projection_dir(env: Env) -> None:
+    """No destination is the bars export's own SKIP; the day hook adds none."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "BARS EXPORT SKIPPED" in r.stdout
+    assert "DAYS EXPORT" not in r.stdout
+    assert not env.days_argv.exists()
+
+
+# ------------------------- 점검 없이 끊긴 세션 (리뷰 M1 · 런북 §7.2-f-2) --
+# A session the host reboot or a kill cut takes the whole tail of the wrapper with
+# it — exports, check, day report. Nothing else ever asks whether that symbol was
+# flat, so the two paths that CAN notice say it once: `--catch-up` gate d, and the
+# next regular run of that tenant. Neither asks the broker, neither restarts.
+
+
+def _dead_pid() -> str:
+    """A pid that has certainly exited — what `runner.pid` holds after a cut."""
+    proc = subprocess.Popen([sys.executable, "-c", ""])
+    proc.wait()
+    return str(proc.pid)
+
+
+def _live_pid(*argv: str) -> subprocess.Popen[bytes]:
+    """A process that outlives the call under test; the caller kills it.
+
+    ``argv`` 는 /proc 의 cmdline 에 실리는 꼬리다 — `runner_alive` 가 거기서
+    러너의 신원을 확인하므로, 「러너가 살아 있다」는
+    ``_live_pid("run_tenant_session.sh")`` 이고 「남의 pid」는 ``_live_pid()`` 다.
+    """
+    return subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(600)", *argv]
+    )
+
+
+def _cut_stock_session(
+    env: Env,
+    day: str,
+    *,
+    symbol: str = _STOCK_LEGACY_SYMBOL,
+    pid: str | None = None,
+    checked: bool = False,
+    marker: bool = True,
+    run: int = 1,
+) -> Path:
+    """A session directory left behind by a cut: no end-check record, dead pid.
+
+    ``pid`` 는 그 세션이 적은 러너 pid 다. 기본은 확실히 죽은 pid 이고,
+    ``""`` 는 pid 를 적기 전에 끊긴 것, 살아 있는 pid 는 호출자가 넘긴다.
+
+    ``marker`` 는 `.end_check_expected` — 「이 세션은 종료 점검을 돌릴 래퍼가
+    시작했다」는 지문이다. ``False`` 는 이 기능 전의 세션과
+    `restart_stock_tenant.sh` 가 띄운 세션, 즉 보고되지 않아야 하는 것들이다.
+    """
+    if pid is None:
+        pid = _dead_pid()
+    session = _stock_session(env, day, run=run, symbol=symbol)
+    session.mkdir(parents=True)
+    (session / "runner.out").write_text("cut by the reboot\n", encoding="utf-8")
+    if pid:
+        (session / "runner.pid").write_text(f"{pid}\n", encoding="utf-8")
+    if marker:
+        (session / ".end_check_expected").touch()
+    if checked:
+        (session / "session_end_check.json").write_text(
+            json.dumps(
+                {
+                    "schema": "tos-cp3-session-end-check/1",
+                    "outcome": "flat",
+                    "rc": 0,
+                }
+            ),
+            encoding="utf-8",
+        )
+    return session
+
+
+def test_m1_a_catchup_reports_the_session_the_reboot_cut(env: Env) -> None:
+    """Gate d still refuses to restart it — and now says it went unchecked."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    r = env.daily(
+        "STOCK", "--catch-up", "08:53", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
+    )
+    assert r.returncode == 0, r.stdout
+    # The existing refusal line is unchanged; the report is additional.
+    assert "CATCH-UP SKIP" in r.stdout and "RUN=2" in r.stdout
+    assert f"SESSION-END INTERRUPTED {_STOCK_LEGACY_SYMBOL} {_OPEN_DAY}" in r.stdout
+    assert "세션이 끊겼다 — 종료 점검이 돌지 않았다" in r.stdout
+    assert "런북 §7.2-f-2" in r.stdout
+    doc = json.loads((session / "session_end_check.json").read_text(encoding="utf-8"))
+    assert doc["outcome"] == "unknown" and doc["reason"] == "interrupted"
+    assert doc["trading_date"] == _OPEN_DAY
+    assert doc["holding_qty"] is None and doc["open_order_count"] is None
+    # No broker was asked, and no session was started.
+    assert _flat_argv(env) == []
+    assert not (env.state / "measure").exists()
+
+
+def test_m1_the_report_is_written_once(env: Env) -> None:
+    """The record's presence is the dedupe — a second catch-up stays quiet."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY)
+    first = env.daily(
+        "STOCK", "--catch-up", "08:53", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
+    )
+    assert "SESSION-END INTERRUPTED" in first.stdout
+    second = env.daily(
+        "STOCK", "--catch-up", "08:53", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:20"
+    )
+    assert second.returncode == 0, second.stdout
+    assert "CATCH-UP SKIP" in second.stdout
+    assert "SESSION-END INTERRUPTED" not in second.stdout
+    assert "notify-body" not in second.stdout
+
+
+def test_m1_a_session_whose_runner_is_alive_is_not_reported(env: Env) -> None:
+    """The regular line's call is still running it — this is not a cut session."""
+    _data_parents(env)
+    proc = _live_pid("run_tenant_session.sh")
+    try:
+        _cut_stock_session(env, _OPEN_DAY, pid=str(proc.pid))
+        r = env.daily(
+            "STOCK",
+            "--catch-up",
+            "08:53",
+            CP3_DAILY_TODAY=_OPEN_DAY,
+            CP3_DAILY_NOW="09:10",
+        )
+    finally:
+        proc.kill()
+        proc.wait()
+    assert r.returncode == 0, r.stdout
+    assert "CATCH-UP SKIP" in r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert "notify-body" not in r.stdout
+
+
+def test_low5_a_reused_pid_is_not_this_sessions_runner(env: Env) -> None:
+    """pid 는 재사용된다 — 살아 있는 남의 pid 를 러너로 읽으면 그 저녁은 조용하다.
+
+    `kill -0` 만 보면 이 세션은 「아직 돈다」로 보인다. /proc 의 cmdline 이
+    run_tenant_session.sh 가 아니면 이 세션의 러너가 아니고, 끊긴 것이다.
+    """
+    _data_parents(env)
+    proc = _live_pid()
+    try:
+        session = _cut_stock_session(env, _OPEN_DAY, pid=str(proc.pid))
+        r = env.daily(
+            "STOCK",
+            "--catch-up",
+            "08:53",
+            CP3_DAILY_TODAY=_OPEN_DAY,
+            CP3_DAILY_NOW="09:10",
+        )
+    finally:
+        proc.kill()
+        proc.wait()
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END INTERRUPTED {_STOCK_LEGACY_SYMBOL} {_OPEN_DAY}" in r.stdout
+    doc = json.loads((session / "session_end_check.json").read_text(encoding="utf-8"))
+    assert doc["outcome"] == "unknown" and doc["reason"] == "interrupted"
+
+
+def test_m1_a_session_being_started_right_now_is_not_reported(env: Env) -> None:
+    """`runner.pid` lands a few ms after the session dir, so the LOCK answers."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, pid="")
+    env.locks.mkdir(exist_ok=True)
+    lock = (
+        env.locks / f"cp3-{_stock_lc(_STOCK_LEGACY_SYMBOL)}-tenant-daily.wrapper.lock"
+    )
+    with open(lock, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = env.daily(
+            "STOCK",
+            "--catch-up",
+            "08:53",
+            CP3_DAILY_TODAY=_OPEN_DAY,
+            CP3_DAILY_NOW="09:10",
+        )
+    assert r.returncode == 0, r.stdout
+    assert "CATCH-UP SKIP" in r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert "notify-body" not in r.stdout
+
+
+def test_m1_an_already_checked_session_is_not_reported(env: Env) -> None:
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, checked=True)
+    r = env.daily(
+        "STOCK", "--catch-up", "08:53", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
+    )
+    assert r.returncode == 0, r.stdout
+    assert "CATCH-UP SKIP" in r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert "notify-body" not in r.stdout
+
+
+def test_m1_a_catchup_on_a_futures_tenant_reports_nothing(env: Env) -> None:
+    """Synthetic venue: there is no broker holding to carry into the next day."""
+    _data_parents(env)
+    session = env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}"
+    session.mkdir(parents=True)
+    (session / "runner.pid").write_text("2\n", encoding="utf-8")
+    r = env.daily(
+        "LONG", "--catch-up", "08:38", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
+    )
+    assert r.returncode == 0, r.stdout
+    assert "CATCH-UP SKIP" in r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert "notify-body" not in r.stdout
+    assert not (session / "session_end_check.json").exists()
+
+
+def test_m1_the_next_regular_run_reports_an_unchecked_previous_session(
+    env: Env,
+) -> None:
+    """The host that never came back before midnight: nothing swept that day."""
+    _data_parents(env)
+    cut = _cut_stock_session(env, "2026-10-23")
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END INTERRUPTED {_STOCK_LEGACY_SYMBOL} 2026-10-23" in r.stdout
+    assert "세션이 끊겼다 — 종료 점검이 돌지 않았다 (2026-10-23)" in r.stdout
+    doc = json.loads((cut / "session_end_check.json").read_text(encoding="utf-8"))
+    assert doc["outcome"] == "unknown" and doc["reason"] == "interrupted"
+    assert doc["trading_date"] == "2026-10-23"
+    # TODAY's own session ran and was checked as usual — one broker read, today's.
+    assert len(_flat_argv(env)) == 1
+    assert _end_check(env)["outcome"] == "flat"
+
+
+def test_m1_the_regular_run_takes_the_newest_previous_session_by_date(
+    env: Env,
+) -> None:
+    """Ordered by trading date, not by name: a plain name sort puts the older
+    `…-r2-20261022` after the newer `…-r1-20261023` and would report the wrong one."""
+    _data_parents(env)
+    older = _cut_stock_session(env, "2026-10-22", run=2)
+    newer = _cut_stock_session(env, "2026-10-23")
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END INTERRUPTED" in r.stdout
+    assert (newer / "session_end_check.json").exists()
+    assert not (older / "session_end_check.json").exists()
+
+
+def test_low6_the_run_number_within_a_day_is_compared_as_a_number(env: Env) -> None:
+    """r10 은 r2 보다 뒤의 run 이다 — 글자로 비교하면 r2 가 가장 최근이 된다."""
+    _data_parents(env)
+    older = _cut_stock_session(env, "2026-10-23", run=2)
+    newer = _cut_stock_session(env, "2026-10-23", run=10)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END INTERRUPTED" in r.stdout
+    assert (newer / "session_end_check.json").exists()
+    assert not (older / "session_end_check.json").exists()
+
+
+def test_m1_a_checked_previous_session_keeps_the_regular_run_quiet(env: Env) -> None:
+    _data_parents(env)
+    _cut_stock_session(env, "2026-10-23", checked=True)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+
+
+def test_m1_another_tenants_session_is_not_this_tenants_business(env: Env) -> None:
+    """`stock-r*` must not reach `stock-000660-r1-…` (the $WT_OLD_GLOB reading)."""
+    _data_parents(env)
+    other = _cut_stock_session(env, "2026-10-23", symbol=_STOCK_SYMBOLS[1])
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert not (other / "session_end_check.json").exists()
+
+
+def test_m1_a_futures_regular_run_sweeps_nothing(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert "SESSION-END SKIPPED" in r.stdout
+
+
+# --- 지문이 없는 세션은 이 기능의 것이 아니다 (리뷰 라운드 2 HIGH · 런북 §7.2-f-2) --
+# 「끊겼다」의 시험은 「점검 기록이 없고 러너 pid 가 죽었다」가 아니다. 이 기능 전의
+# 세션과 `restart_stock_tenant.sh` 가 띄운 세션은 **점검을 돌릴 래퍼가 없었다** —
+# 보고하면 거짓이고, 그 세션 디렉터리에 쓴 `unknown` 기록은 이미 지난 그 날을
+# `sts tos day` 에서 깨끗한 날에서 뺀다. 래퍼가 세션 디렉터리를 만들 때 쓰는
+# `.end_check_expected` 가 그 둘을 가른다.
+
+
+def test_m1b_a_session_without_the_marker_is_not_reported_by_the_catchup(
+    env: Env,
+) -> None:
+    """이 기능 전의 세션: 러너는 죽었고 기록은 없지만 점검할 래퍼가 없었다."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY, marker=False)
+    r = env.daily(
+        "STOCK", "--catch-up", "08:53", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
+    )
+    assert r.returncode == 0, r.stdout
+    assert "CATCH-UP SKIP" in r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert "notify-body" not in r.stdout
+    assert not (session / "session_end_check.json").exists()
+
+
+def test_m1b_a_previous_session_without_the_marker_keeps_the_regular_run_quiet(
+    env: Env,
+) -> None:
+    """`restart_stock_tenant.sh` 의 r2 세션: 그 날은 `end_check: null` 로 남는다."""
+    _data_parents(env)
+    old = _cut_stock_session(env, "2026-10-23", run=2, marker=False)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert "세션이 끊겼다" not in r.stdout
+    assert not (old / "session_end_check.json").exists()
+    # 오늘 세션은 평소대로 돌고 점검됐다.
+    assert _end_check(env)["outcome"] == "flat"
+
+
+def test_m1b_the_regular_stock_run_marks_the_session_it_will_check(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert (_stock_session(env, _OPEN_DAY) / ".end_check_expected").exists()
+
+
+def test_m1b_a_futures_session_is_not_marked(env: Env) -> None:
+    """선물 tenant 는 종료 점검을 돌리지 않는다 — 끊긴 세션 보고의 대상도 아니다."""
+    _data_parents(env)
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    assert not (_long_session_dir(env) / ".end_check_expected").exists()
+
+
+def test_low2_a_holding_quantity_it_could_not_read_is_not_zero(env: Env) -> None:
+    """review LOW-2: «보유 0주» is a report that the account is empty."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_RC="3",
+        FAKE_FLAT_STDOUT=_flat_out(f"holdings {{'{_STOCK_LEGACY_SYMBOL}': -3}}"),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END NOT-FLAT" in r.stdout
+    assert "보유 수량을 읽지 못했다" in r.stdout
+    assert "보유 0주" not in r.stdout
+    doc = _end_check(env)
+    assert doc["outcome"] == "not_flat" and doc["holding_qty"] is None
+
+
+def test_low2_a_symbol_with_no_holdings_row_is_still_zero(env: Env) -> None:
+    """The row's ABSENCE is what means zero — that reading is unchanged."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_RC="3",
+        FAKE_FLAT_STDOUT=_flat_out(*_WORKING_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "보유 0주 · 미체결 주문 2건" in r.stdout
+    assert _end_check(env)["holding_qty"] == 0
+
+
+def test_low3_an_inherited_projection_flag_does_not_export_a_day_report(
+    env: Env,
+) -> None:
+    """review LOW-3: the flag is this script's, not the environment's."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        PROJECTION_OK="1",
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "BARS EXPORT SKIPPED" in r.stdout
+    assert "DAYS EXPORT" not in r.stdout
+    assert not env.days_argv.exists()
+
+
+# ------------- 점검의 토큰은 앱 키의 것이다 (리뷰 M2 · #1125 와 같은 읽기) --
+# The three stock tenants stop at the same minute and share ONE 모의 app key, and
+# KIS issues at most one token per minute per app key. Without a shared cache each
+# evening's check issued its own, two of three failed, and the retries at +20s/+40s
+# were still inside that minute — so every evening carried two false «모름» alerts.
+
+
+def test_m2_the_check_shares_one_host_token_cache(env: Env) -> None:
+    """One directory for the app key, created 0700 by the wrapper, never a session
+    directory and never the repo — the token it holds is a credential."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert _flat_argv(env)[0][-2:] == ["--token-cache-dir", str(env.flat_token_cache)]
+    assert env.flat_token_cache.is_dir()
+    assert stat.S_IMODE(env.flat_token_cache.stat().st_mode) == 0o700
+    # Outside the session directory and outside $MAIN (the checkout).
+    session = _stock_session(env, _OPEN_DAY)
+    assert env.flat_token_cache not in session.parents
+    assert env.main not in env.flat_token_cache.parents
+    # The wrapper only MAKES the directory — the tool is the one thing that opens
+    # it, so no token value can reach this wrapper or its log.
+    assert list(env.flat_token_cache.iterdir()) == []
+
+
+def test_m2_every_stock_tenant_names_the_same_cache(env: Env) -> None:
+    """Per-tenant caches would be three tokens a minute for one app key again."""
+    _data_parents(env)
+    named: set[str] = set()
+    for symbol in _STOCK_SYMBOLS:
+        argument = "STOCK" if symbol == _STOCK_LEGACY_SYMBOL else f"STOCK:{symbol}"
+        r = env.daily(
+            argument,
+            CP3_DAILY_TODAY=_OPEN_DAY,
+            CP3_EXPECT_ACCOUNT_FP=_FP,
+            FAKE_FLAT_STDOUT=_flat_out("holdings {}", f"{symbol} flat (no holding)"),
+        )
+        assert r.returncode == 0, r.stdout
+        argv = _flat_argv(env)[-1]
+        named.add(argv[argv.index("--token-cache-dir") + 1])
+    assert named == {str(env.flat_token_cache)}
+
+
+def test_m2_an_uncreatable_cache_still_checks_and_says_so(env: Env) -> None:
+    """A cache this host cannot make is one extra token, not a skipped check."""
+    _data_parents(env)
+    blocked = env.tmp / "blocked"
+    blocked.write_text("not a directory\n", encoding="utf-8")
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_FLAT_CHECK_TOKEN_CACHE=str(blocked / "token"),
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "공용 토큰 캐시를 만들지 못했다" in r.stdout
+    assert "--token-cache-dir" not in _flat_argv(env)[0]
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+
+
+def test_m2_the_first_attempt_is_staggered_by_the_tenants_boot_position(
+    env: Env,
+) -> None:
+    """The SAME ×offset stagger the boots use — one constant, not a second one."""
+    _data_parents(env)
+    for index, symbol in enumerate(_STOCK_SYMBOLS):
+        argument = "STOCK" if symbol == _STOCK_LEGACY_SYMBOL else f"STOCK:{symbol}"
+        r = env.daily(
+            argument,
+            CP3_DAILY_TODAY=_OPEN_DAY,
+            CP3_EXPECT_ACCOUNT_FP=_FP,
+            CP3_DAILY_BOOT_OFFSET_S="1",
+            CP3_DAILY_FLAT_CHECK_STAGGER_S="",
+            FAKE_FLAT_STDOUT=_flat_out("holdings {}", f"{symbol} flat (no holding)"),
+        )
+        assert r.returncode == 0, r.stdout
+        if index == 0:
+            assert "SESSION-END 시차" not in r.stdout
+        else:
+            assert f"SESSION-END 시차 {index}s" in r.stdout
+            assert f"STOCK_SYMBOLS 의 {index}번째" in r.stdout
+        assert f"SESSION-END flat {symbol}" in r.stdout
+
+
+def test_m2_the_stagger_is_inside_the_whole_checks_budget(env: Env) -> None:
+    """Otherwise the cap would be «stagger + 600s», per tenant, on the flock."""
+    _data_parents(env)
+    r = env.daily(
+        f"STOCK:{_STOCK_SYMBOLS[1]}",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_BOOT_OFFSET_S="1",
+        CP3_DAILY_FLAT_CHECK_STAGGER_S="",
+        CP3_DAILY_FLAT_CHECK_CEILING_S="1",
+        FAKE_FLAT_RC="1",
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END 시차 1s" in r.stdout
+    assert "점검 예산 1s 를 다 썼다" in r.stdout
+    assert _flat_argv(env) == []
+
+
+def test_m2_the_retry_pause_outlasts_the_kis_token_minute() -> None:
+    """+20s/+40s landed inside the very minute that made the read fail."""
+    assert _FLAT_SLEEP_S >= 65, _FLAT_SLEEP_S
+    assert _FLAT_SLEEP_S == _BOOT_OFFSET_S, (_FLAT_SLEEP_S, _BOOT_OFFSET_S)
+
+
+def test_m2_the_ceiling_still_covers_the_whole_check() -> None:
+    """Stagger + every retry pause must leave the ATTEMPTS at least the 240 s the
+    whole check used to get — a cap that cannot fit its own retries is a cap that
+    reports «모름» on a working broker."""
+    worst_stagger = (len(_STOCK_SYMBOLS) - 1) * _BOOT_OFFSET_S
+    pauses = (_FLAT_TRIES - 1) * _FLAT_SLEEP_S
+    assert _FLAT_CEILING_S - worst_stagger - pauses >= 240, (
+        _FLAT_CEILING_S,
+        worst_stagger,
+        pauses,
+    )

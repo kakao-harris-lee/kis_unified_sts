@@ -96,6 +96,18 @@
 #      the render follows the open (#924, §7.2-g). A session that ended before the
 #      render gets no approval; a slot that already carried today's date is left
 #      alone; a failed write alerts but never stops the session.
+#   6c. STOCK only, after the runner returned AND after the end-of-session
+#      exports: the session-end flat check (trial plan A4, runbook §7.2-f-2).
+#      GET only — this tenant's symbol's holding and today's still-working
+#      orders on the 모의 account — run from the session worktree at the session
+#      revision. `flat` is ONE log line and no telegram; a holding, a working
+#      order, or a read that did not succeed alerts, and the check NEVER reports
+#      flat when it did not succeed. It writes $SESSION/session_end_check.json
+#      and cannot change this call's exit code. A STOCK session that ended
+#      WITHOUT it ever running (a host reboot, a killed wrapper) is reported by
+#      the two paths below — gate d and the start of the run path — as one
+#      telegram and an `unknown`/`interrupted` record in THAT session directory.
+#      Neither of those asks the broker, and neither restarts anything.
 #   7. one telegram line at the end: rc 0/143 is a normal end, anything else is a
 #      failure line. Pre-runner refusals (1-3, 5b, fetch, worktree) are failure lines.
 #      A step-5 SKIP sends nothing, with ONE exception: a closure the BROKER named
@@ -118,7 +130,8 @@
 #      override (#924) moves this bound with the close;
 #   d. today's session dir does not exist — a session cut by a mid-day reboot is NOT
 #      restarted here. A second session on one day stays the operator's RUN=2
-#      decision (runbook §7.2-f).
+#      decision (runbook §7.2-f). It IS reported, though, when that session never
+#      got its step-6c check and nothing is still running for it (§7.2-f-2).
 # A lock held by that direction's REGULAR run is the same kind of no-op (one more
 # line, exit 0): the day is already being started by the line that owns the lock, so
 # the `lock busy` failure a regular call reports would be a false alarm here.
@@ -150,6 +163,27 @@
 #   CP3_DAILY_MARKET_OPEN_CACHE  $CP3_DAILY_STATE/market-open — where the day's KIS
 #                           개장일여부 answer and this gate's own token cache live.
 #                           Shared by every tenant on the host: one KIS call a day.
+#   CP3_DAILY_ACCOUNT_FP_FILE  $HOME/.config/kis-probes/cp3-stock-account-fp —
+#                           ONE host file holding the 모의 stock account's
+#                           account_fingerprint (12 hex, `#` comment lines
+#                           allowed), for the step-6c check. It is not a secret
+#                           (the account number's sha256, first 12). The step-6c
+#                           check reads $CP3_EXPECT_ACCOUNT_FP first — the name
+#                           §7.2-f and tools/tos_cp3/ops/restart_stock_tenant.sh
+#                           already use — and this file otherwise. NEITHER means
+#                           the check is UNKNOWN and alerts: it never derives or
+#                           guesses which account it may read.
+#   CP3_DAILY_FLAT_CHECK_TOKEN_CACHE  $CP3_DAILY_STATE/flat-check-token — the ONE
+#                           directory the step-6c checks keep the 모의 app key's
+#                           KIS token in, shared by every stock tenant on this
+#                           host because the token is the APP KEY's, not a
+#                           tenant's (#1125). Created 0700 by this script; the
+#                           token file underneath is 0600 (shared/kis/auth.py).
+#                           NEVER a session directory, never the repo, never a log
+#                           line — it holds a credential. It is NOT the runtime's
+#                           own cache ($ST/kis-mock-token/stock-mock.json): a probe
+#                           that invalidated that one would yank the token out from
+#                           under a running session.
 #   CP3_DAILY_NOTIFY        1   — 0 logs the body instead of sending it
 #   ⛔ CP3_DAILY_TODAY      test-only date override (YYYY-MM-DD). Never in a cron
 #                           line: the runner itself still runs on the real clock.
@@ -158,6 +192,22 @@
 #   ⛔ CP3_DAILY_APPROVAL_WAIT_TRIES / _SLEEP_S  120 / 10 — test-only: the STOCK
 #                           `render ok` wait (20 minutes, PLUS this day's open
 #                           delay — #924). Never in a cron line.
+#   ⛔ CP3_DAILY_FLAT_CHECK_TRIES / _SLEEP_S / _CEILING_S  3 / $BOOT_OFFSET_S / 600
+#                           — test-only: the step-6c check's attempts (a retry is
+#                           for rc 1, a broker read hiccup, and nothing else), the
+#                           pause between them, and the whole check's wall-clock
+#                           cap — the STAGGER below included, so three retries
+#                           cannot hold this wrapper's flock all evening. The
+#                           pause is the stock boot stagger's own constant (70 s =
+#                           KIS's token minute plus room), because a failed read
+#                           may BE that minute; the cap leaves the attempts more
+#                           than the whole check used to get. Never in a cron line.
+#   ⛔ CP3_DAILY_FLAT_CHECK_STAGGER_S  this tenant's boot stagger ($BOOT_DELAY_S =
+#                           STOCK_SYMBOLS position × $CP3_DAILY_BOOT_OFFSET_S) —
+#                           test-only: the pause before the FIRST attempt, so the
+#                           three tenants that stop at the same minute do not all
+#                           ask for the app key's token at once. Never in a cron
+#                           line: the derivation is the point.
 set -u
 umask 077
 
@@ -697,6 +747,130 @@ write_standing_approval() {
   return 0
 }
 
+# --------------------------------------- the session-end check's record ------
+#
+# Two callers write this one document — the step-6c check at the end of a session
+# and the «nobody checked that session» report below — so its shape has ONE
+# author.
+#
+# write_session_end_check SESSION_DIR TRADING_DATE OUTCOME RC HELD_QTY OPEN_COUNT
+# [REASON] — one small document in a SESSION directory, so `sts tos day` can read
+# that evening's verdict later. Atomic (rename within the directory) and 0600.
+# RC and the two counts are JSON values, so `null` is what «no number» is spelled
+# as; REASON is empty for an ordinary check and a bare word (`interrupted` ·
+# `tool_absent`) when the check did not run at all.
+#
+# NOT into the leaf: the evidence store belongs to the runtime, and a wrapper
+# writing rows into it would be a second author of that tenant's evidence chain.
+# The trial plan's «증거 행 하나» (A4) is THIS record (§7.2-f-2).
+# A failure to write it is one log line — it cannot fail the session either.
+write_session_end_check() {
+  local sdir=$1 day=$2 reason=${7:-} reason_json=null
+  local tmp=$sdir/.session_end_check.json.tmp dest=$sdir/session_end_check.json
+  if [ -n "$reason" ]; then reason_json="\"$reason\""; fi
+  {
+    printf '{"schema": "tos-cp3-session-end-check/1"'
+    printf ', "tenant": "%s", "symbol": "%s"' "$DIR" "$SYMBOL"
+    printf ', "trading_date": "%s"' "$day"
+    printf ', "checked_at": "%s"' "$(TZ=Asia/Seoul date '+%FT%T+09:00')"
+    printf ', "outcome": "%s", "rc": %s' "$3" "${4:-null}"
+    printf ', "holding_qty": %s' "${5:-null}"
+    printf ', "open_order_count": %s' "${6:-null}"
+    printf ', "reason": %s}\n' "$reason_json"
+  } >"$tmp" 2>/dev/null || {
+    log "SESSION-END 기록 실패 — $tmp 를 쓸 수 없다 (판정은 위 로그 줄이 정본)"
+    return 0
+  }
+  chmod 600 "$tmp" 2>/dev/null
+  mv -f "$tmp" "$dest" 2>/dev/null ||
+    log "SESSION-END 기록 실패 — $dest 로 옮기지 못했다 (판정은 위 로그 줄이 정본)"
+  return 0
+}
+
+# runner_alive SESSION_DIR — is the runner that session recorded still running?
+# The STOCK branch writes `runner.pid` in the same breath as it starts the runner,
+# so a session directory with no readable pid has nothing running for it either.
+#
+# `kill -0` alone does not answer it: pids are reused, so the number a cut session
+# left behind can belong to something else by the next morning. The identity is
+# confirmed from /proc the same way tools/tos_cp3/ops/restart_stock_tenant.sh
+# confirms it before sending a TERM — an unreadable or different cmdline is «not
+# the runner», which here means the session is reported, not skipped.
+#
+# SAFETY: 재사용된 pid 를 이 세션의 러너로 읽지 않는다 — 끊긴 세션이 「아직 돈다」로 보이면 그 저녁은 보유가 남았는지 아무도 묻지 않은 채 조용히 지나간다
+runner_alive() {
+  local pid cmdline
+  pid=$(head -1 "$1/runner.pid" 2>/dev/null | tr -d '[:space:]')
+  case $pid in '' | *[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || cmdline=
+  case $cmdline in *run_tenant_session.sh*) return 0 ;; esac
+  return 1
+}
+
+# report_interrupted_session SESSION_DIR TRADING_DATE — a STOCK session that ended
+# without the step-6c check ever running: a host reboot or a killed wrapper takes
+# the whole tail of this script with it. One telegram, one `unknown` record, and
+# the record's presence is what makes it once-only.
+#
+# It asks NO broker: this path runs the morning after (or at `@reboot`), when the
+# answer would be about a different trading day's book. «모름» is the answer, and
+# the operator's hand check (§7.2-f-2) is the next step.
+#
+# It reports only a session whose own directory carries `.end_check_expected` —
+# the marker the run path below writes for a STOCK session it will itself check.
+#
+# SAFETY: 끊긴 세션을 조용히 넘기지 않는다 — 운영자는 침묵을 「평탄」으로 읽고, 종료 점검이 아예 돌지 않은 저녁은 보유가 남았는지 아무도 묻지 않은 저녁이다
+report_interrupted_session() {
+  local sdir=$1 day=$2
+  # SAFETY: 지문 없는 세션은 보고하지 않는다 — 이 기능 전의 세션과 restart_stock_tenant.sh 가 띄운 세션은 종료 점검을 돌릴 래퍼가 없었고, 거기에 `unknown` 기록을 쓰면 이미 지난 그 날이 `sts tos day` 에서 깨끗한 날에서 빠진다
+  [ -e "$sdir/.end_check_expected" ] || return 0
+  [ -e "$sdir/session_end_check.json" ] && return 0
+  log "SESSION-END INTERRUPTED $SYMBOL $day — 세션이 종료 점검 없이 끝났다 ($sdir)"
+  write_session_end_check "$sdir" "$day" unknown null null null interrupted
+  notify "CP-3 tenant $DIR 세션이 끊겼다 — 종료 점검이 돌지 않았다 ($day)
+$SYMBOL 이 평탄한지 알 수 없다 — 그 세션은 종료 점검 전에 끝났다(호스트 재부팅 · 래퍼 강제종료). 평탄으로 보지 않는다.
+할 일: 다음 장중에 $SYMBOL 의 보유·미체결을 손으로 확인한다 — 런북 §7.2-f-2
+세션 $sdir"
+  return 0
+}
+
+# previous_stock_session — this tenant's most recent session directory that is NOT
+# today's, into $PREV_SESSION (its trading date into $PREV_SESSION_DAY). rc 1 when
+# there is none.
+#
+# Ordered by trading DATE and then run number, never by directory NAME: a plain
+# name sort puts `…-r2-<어제>` after `…-r1-<오늘>`, so the newest session would be
+# the one it skips. The run number is compared as a NUMBER for the same reason one
+# step down: as text `r10` stands before `r9`, so the newest run of a day that was
+# restarted ten times would be the one it skips. The glob is the session twin of
+# $WT_OLD_GLOB — it needs a literal `-r` where another tenant's name has a digit,
+# so `stock-r*` cannot reach `stock-000660-r1-…`.
+previous_stock_session() {
+  PREV_SESSION=
+  PREV_SESSION_DAY=
+  local dir name stamp run best_stamp= best_run=
+  for dir in "$STATE"/cp3-sessions/"$lc"-r*-2*; do
+    [ -d "$dir" ] || continue
+    [ "$dir" = "$SESSION" ] && continue
+    name=${dir##*/}
+    stamp=${name##*-}
+    case $stamp in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) continue ;; esac
+    run=${name%-*}
+    run=${run##*-r}
+    case $run in '' | *[!0-9]*) continue ;; esac
+    run=$((10#$run))
+    if [ -z "$best_stamp" ] || [ "$stamp" -gt "$best_stamp" ] ||
+      { [ "$stamp" -eq "$best_stamp" ] && [ "$run" -gt "$best_run" ]; }; then
+      best_stamp=$stamp
+      best_run=$run
+      PREV_SESSION=$dir
+      PREV_SESSION_DAY=${stamp:0:4}-${stamp:4:2}-${stamp:6:2}
+    fi
+  done
+  [ -n "$PREV_SESSION" ]
+}
+
 # ---------------------------------------------------------------- preflight --
 # Read-only: no lock, no fetch, no worktree, no telegram, writes nothing outside
 # a mktemp file. Reads the calendar from the LOCAL session revision (fetch first)
@@ -816,6 +990,13 @@ fi
 # RUNNING session from being reported as `lock busy`: the live session holds the
 # lock AND owns a session dir. The run path's own `$SESSION already exists` refusal
 # below stays as the backstop for the race between these two lines.
+mkdir -p "$LOCK_DIR" 2>/dev/null
+# `.wrapper.lock`, not the `.lock` the 2026-10-22 hand-installed lines take with an
+# OUTER flock: an outer and an inner flock on one path would refuse every call.
+# Named BEFORE the catch-up gates, because gate d asks whether the lock is held
+# (below) and only takes it further down.
+LOCK=$LOCK_DIR/cp3-$lc-tenant-daily.wrapper.lock
+
 if [ "$MODE" = catchup ]; then
   if [ "$(hhmm_min "$NOW")" -lt "$(hhmm_min "$CATCH_UP_AT")" ]; then
     log "CATCH-UP SKIP — 지금 $NOW 은 정규 cron 시각 $CATCH_UP_AT 전이다; 그 줄이 발화한다"
@@ -823,14 +1004,22 @@ if [ "$MODE" = catchup ]; then
   fi
   if [ -e "$SESSION" ]; then
     log "CATCH-UP SKIP — 오늘 세션 디렉터리가 이미 있다 ($SESSION); 끊긴 세션을 자동 재기동하지 않는다 (RUN=2 는 운영자 결정 · 런북 §7.2-f)"
+    # Not restarted (the line above) — but if that session was cut before the
+    # step-6c check, the fact itself is said out loud. This is the reboot the
+    # gate was built for (#1038): the host came back, the session's runner is
+    # gone, and nothing else will ever ask whether that symbol is flat.
+    #
+    # The lock is what separates «cut» from «being started right now»: a regular
+    # run holds it for the whole session, and it has already created $SESSION a
+    # few milliseconds before it records `runner.pid`.
+    if [ "$MARKET" = stock ] && ! runner_alive "$SESSION" &&
+      flock -n "$LOCK" true 2>/dev/null; then
+      report_interrupted_session "$SESSION" "$TODAY"
+    fi
     exit 0
   fi
 fi
 
-mkdir -p "$LOCK_DIR" 2>/dev/null
-# `.wrapper.lock`, not the `.lock` the 2026-10-22 hand-installed lines take with an
-# OUTER flock: an outer and an inner flock on one path would refuse every call.
-LOCK=$LOCK_DIR/cp3-$lc-tenant-daily.wrapper.lock
 exec 9>"$LOCK" || fail 2 "cannot open lock $LOCK"
 flock -n 9 || {
   # In catch-up mode a held lock is the regular run, not a failure (review-1039
@@ -848,6 +1037,17 @@ flock -n 9 || {
 
 [ -e "$SESSION" ] && fail 2 "$SESSION already exists — refusing (one session per day)"
 [ -d "$DATA_PARENT" ] || fail 2 "data parent missing: $DATA_PARENT (create it 0700 first — runbook §7.2-b)"
+
+# The other half of the «nobody checked that session» report. `--catch-up` only
+# ever looks at TODAY's directory, so a session cut on a day whose host never came
+# back before midnight — or one whose @reboot line did not fire — would be swept
+# away by the worktree pruning below and never mentioned. Here, under the lock and
+# before anything else moves, the day's first regular call says it once. Asks no
+# broker (that book is a different trading day's) and the record makes it
+# once-only.
+if [ "$MARKET" = stock ] && previous_stock_session && ! runner_alive "$PREV_SESSION"; then
+  report_interrupted_session "$PREV_SESSION" "$PREV_SESSION_DAY"
+fi
 
 # Earlier days' worktrees of this direction (registered ones only, never --force).
 git -C "$MAIN" worktree prune
@@ -997,6 +1197,10 @@ fi
 
 mkdir -p "$SESSION"
 if [ "$MARKET" = stock ]; then
+  # «이 세션은 종료 점검(6c)을 돌릴 래퍼가 시작했다» — the one thing the interrupted
+  # report reads before it says a word (§7.2-f-2). Written here, in the same breath
+  # as the directory, so a session cut one line later still carries it.
+  : >"$SESSION/.end_check_expected"
   # The stock session's TENANT_* set is the tracked env example IN THAT TREE — the
   # same file §7.2-f's start block sources, so there is one definition of it and
   # this wrapper only supplies the TOS_* values that name the host's paths.
@@ -1080,6 +1284,8 @@ log "runner rc=$rc session=$SESSION"
 BARS_CEILING_S=${CP3_BARS_CEILING_S:-120}
 # `timeout 0s` disables the ceiling, so 0 and non-numbers fall back to 120.
 case $BARS_CEILING_S in ''|*[!0-9]*|0) BARS_CEILING_S=120 ;; esac
+# SAFETY: 이 플래그는 여기서 0 으로 시작한다 — 초기화하지 않으면 cron 환경이 실어 보낸 PROJECTION_OK=1 하나로 내보내지 않은 목적지에 하루 보고서를 쓰려 든다
+PROJECTION_OK=0
 if [ -z "${TOS_OPERATOR_PROJECTION_DIR:-}" ]; then
   # SAFETY: normalise before the absolute-path guard below — a CRLF line ending, an
   # inline comment, surrounding quotes or trailing blanks all keep a leading `/`, so
@@ -1118,6 +1324,9 @@ else
   # are pinned on the Python side: `_write_atomically`'s docstring records the
   # decision and `test_latest_ignores_a_leftover_temp_file` proves the listing
   # cannot mistake one for a document.
+  # The destination is set, absolute, and this revision carries the exporters —
+  # the one flag the day-report hook below reads, so that guard has ONE author.
+  PROJECTION_OK=1
   log "=== BARS EXPORT session=$SESSION -> ${TOS_OPERATOR_PROJECTION_DIR}/bars ceiling ${BARS_CEILING_S}s"
   timeout --kill-after=5s "${BARS_CEILING_S}s" \
     "$PY" "$WT/tools/tos_cp3/export_bars.py" "$SESSION" \
@@ -1187,6 +1396,260 @@ else
       --state-dir "$STATE" >>"$SESSION/status-export.out" 2>&1
     status_rc=$?
     log "=== END STATUS EXPORT rc=$status_rc (record: $SESSION/status-export.out · this rc does NOT change the session's)"
+  fi
+fi
+
+# --- the session-end flat check (trial plan A4 · runbook §7.2-f-2) ----------
+#
+# Why: a stock tenant's exit that was never filled — or an order that ended in a
+# state nobody read — carries that position into the next trading day in silence.
+# The new leaf then reads `side FLAT` while the account holds shares, so the
+# remaining position's stop can never fire (§7.2-f-1 ①). Until this, the only
+# detection was the operator's own `mock_flat_check` at restart time, i.e.
+# nothing at all on a day nobody restarted anything.
+#
+# Same discipline as the exports above: GET only, nothing is SENT (no order, no
+# cancel), `timeout`-wrapped, and its verdict is logged and never allowed to
+# change `$rc` — a not-flat evening is an alert, not a failed session.
+#
+# WHICH TREE: $WT, the session worktree at the session revision, with
+# PYTHONPATH=$WT and `-P`, exactly how the market-open gate above is run. Not
+# $MAIN's working tree (whatever branch that is on) and not the host copy of this
+# script.
+# SAFETY: 점검은 세션이 돈 그 리비전의 코드로 돌린다 — 「그 주문이 아직 책에 남아 있다」의 판정(#948)이 세션이 쓴 것과 갈라지면 그 저녁의 평탄 판정은 어느 리비전의 것도 아니다
+#
+# The account is the one the session traded on, and is never derived here: the
+# fingerprint comes from $CP3_EXPECT_ACCOUNT_FP or the host file, the credentials
+# from the same $MAIN/.env.mock the session got, and the pace window from the
+# same $TRANSPORT_CONFIG — so this read takes its slots from the queue the other
+# tenants' sessions are still pacing through (#1161).
+#
+# THE TOKEN IS THE APP KEY'S, NOT THE TENANT'S (#1125, the same reading the stock
+# boot stagger above is built on). The three stock tenants stop at the same minute,
+# so without a shared cache each evening's check issues its own token for the one
+# 모의 app key — and KIS issues at most one per minute per app key, which made two
+# of three fail. Three things, together: ONE host cache directory the checks share
+# (the first issues, the others read it), the tenant's OWN boot stagger before the
+# first attempt, and a retry pause that is longer than KIS's window.
+# SAFETY: 세 tenant 가 각자 토큰을 발급하면 KIS 분당 1회 제한에 서로 부딪혀 둘이 실패하고, 매 저녁 「모름」 알림 두 통이 와서 진짜 미평탄 저녁이 그 소음에 묻힌다
+FLAT_CHECK_TRIES=${CP3_DAILY_FLAT_CHECK_TRIES:-3}
+FLAT_CHECK_SLEEP_S=${CP3_DAILY_FLAT_CHECK_SLEEP_S:-${BOOT_OFFSET_S:-70}}
+FLAT_CHECK_CEILING_S=${CP3_DAILY_FLAT_CHECK_CEILING_S:-600}
+FLAT_CHECK_STAGGER_S=${CP3_DAILY_FLAT_CHECK_STAGGER_S:-${BOOT_DELAY_S:-0}}
+# `timeout 0s` disables the ceiling, so 0 and non-numbers fall back to the default.
+case $FLAT_CHECK_TRIES in '' | *[!0-9]* | 0) FLAT_CHECK_TRIES=3 ;; esac
+case $FLAT_CHECK_SLEEP_S in '' | *[!0-9]*) FLAT_CHECK_SLEEP_S=70 ;; esac
+case $FLAT_CHECK_CEILING_S in '' | *[!0-9]* | 0) FLAT_CHECK_CEILING_S=600 ;; esac
+case $FLAT_CHECK_STAGGER_S in '' | *[!0-9]*) FLAT_CHECK_STAGGER_S=0 ;; esac
+ACCOUNT_FP_FILE=${CP3_DAILY_ACCOUNT_FP_FILE:-$HOME/.config/kis-probes/cp3-stock-account-fp}
+FLAT_CHECK_TOKEN_CACHE=${CP3_DAILY_FLAT_CHECK_TOKEN_CACHE:-$STATE/flat-check-token}
+
+# resolve_account_fp — the ONE account this check may read, into $ACCOUNT_FP.
+# rc 0 with the 12 hex; rc 1 with $ACCOUNT_FP_ERROR saying why (the caller logs
+# and alerts). $ACCOUNT_FP_SOURCE names where it came from, never its value.
+#
+# SAFETY: 지문을 .env.mock 의 계좌번호에서 계산하지 않는다 — 그러면 도구의 계좌 대조가 같은 파일과 자기를 비교하는 셈이어서, 배선이 다른 계좌를 가리킨 날에도 통과한다
+resolve_account_fp() {
+  ACCOUNT_FP=
+  ACCOUNT_FP_SOURCE=
+  ACCOUNT_FP_ERROR=
+  local raw
+  if [ -n "${CP3_EXPECT_ACCOUNT_FP:-}" ]; then
+    raw=$CP3_EXPECT_ACCOUNT_FP
+    ACCOUNT_FP_SOURCE='$CP3_EXPECT_ACCOUNT_FP'
+  elif [ -f "$ACCOUNT_FP_FILE" ] && [ -r "$ACCOUNT_FP_FILE" ]; then
+    # `#` lines are where the operator writes which account this is.
+    raw=$(sed -e 's/#.*//' "$ACCOUNT_FP_FILE" 2>/dev/null) || raw=
+    ACCOUNT_FP_SOURCE=$ACCOUNT_FP_FILE
+  else
+    ACCOUNT_FP_ERROR="계좌 지문이 없다 — \$CP3_EXPECT_ACCOUNT_FP 도 비어 있고 $ACCOUNT_FP_FILE 도 읽을 수 없다 (만드는 법은 런북 §7.2-f-2)"
+    return 1
+  fi
+  # Two lines leave 24 characters here, which the length check below refuses —
+  # the same reading the 운영 구간 고정 file gets.
+  raw=$(printf '%s' "$raw" | tr -d '[:space:]' | tr 'A-F' 'a-f')
+  case "$raw" in
+  '' | *[!0-9a-f]*)
+    ACCOUNT_FP_ERROR="계좌 지문이 hex 가 아니다 (출처 $ACCOUNT_FP_SOURCE · 값은 찍지 않는다)"
+    return 1
+    ;;
+  esac
+  [ "${#raw}" = 12 ] || {
+    ACCOUNT_FP_ERROR="계좌 지문이 12자가 아니다 (${#raw}자 · 출처 $ACCOUNT_FP_SOURCE)"
+    return 1
+  }
+  ACCOUNT_FP=$raw
+  return 0
+}
+
+if [ "$MARKET" != stock ]; then
+  # Synthetic futures: the venue is the runtime's own ledger, so there is no
+  # broker to ask what is left. Nothing else happens here.
+  log "SESSION-END SKIPPED — $DIR 은 synthetic 선물 tenant 다: 잔고를 물어볼 브로커가 없다"
+elif [ ! -f "$WT/tools/tos_cp3/ops/mock_flat_check.py" ]; then
+  log "SESSION-END SKIPPED — $WT/tools/tos_cp3/ops/mock_flat_check.py 가 이 $SESSION_REF_LABEL 리비전에 없다 (세션 결과에는 영향 없다)"
+  # SAFETY: 점검 도구가 없는 저녁을 로그 한 줄로만 남기지 않는다 — 침묵은 「평탄」으로 읽히고, 그러면 그날 보유가 남았는지 아무도 묻지 않은 것이 된다
+  write_session_end_check "$SESSION" "$TODAY" unknown null null null tool_absent
+  notify "CP-3 tenant $DIR 세션 종료 점검 — 돌리지 못했다 (모름) ($TODAY)
+$SYMBOL 이 평탄한지 알 수 없다 — 이 $SESSION_REF_LABEL 리비전에 점검 도구가 없다. 평탄으로 보지 않는다.
+할 일: 다음 장중에 $SYMBOL 의 보유·미체결을 손으로 확인한다 — 런북 §7.2-f-2
+세션 $SESSION"
+elif ! resolve_account_fp; then
+  log "SESSION-END UNKNOWN $SYMBOL rc=2 — $ACCOUNT_FP_ERROR"
+  write_session_end_check "$SESSION" "$TODAY" unknown 2
+  notify "CP-3 tenant $DIR 세션 종료 점검 — 잔고를 확인하지 못했다 (모름) ($TODAY) rc=2
+$SYMBOL 이 평탄한지 알 수 없다 — 어느 계좌를 읽어도 되는지 알 수 없어 조회하지 않았다. 평탄으로 보지 않는다.
+할 일: 계좌 지문을 넣고(런북 §7.2-f-2) 다음 장중에 $SYMBOL 의 보유·미체결을 손으로 확인한다.
+세션 $SESSION"
+else
+  flat_out=$SESSION/flat-check.out
+  flat_rc=0
+  flat_try=0
+  flat_started=$SECONDS
+  # ONE directory for the host's stock tenants, created here so no tenant has to
+  # find it: `shared/kis/auth.py` writes `<dir>/stock/.kis_token_mock` at 0600
+  # under an exclusive-create open, and reads it back only when its `app_key`
+  # matches. 0700 and outside both the session directory and the repo — the token
+  # is a credential: it is never logged and never exported.
+  # Not the RUNTIME's cache (`$ST/kis-mock-token/stock-mock.json`, #1125): that one
+  # is a different format under its own flock, and `mock_flat_check --help` says
+  # why a probe never touches it — invalidating it yanks the token out from under a
+  # running session.
+  flat_token_cache=$FLAT_CHECK_TOKEN_CACHE
+  if ! mkdir -m 700 -p "$flat_token_cache" 2>/dev/null; then
+    log "SESSION-END 공용 토큰 캐시를 만들지 못했다 ($flat_token_cache) — 이번 점검은 세션 트리의 프로브 전용 캐시를 쓴다 (토큰 한 장을 더 발급한다)"
+    flat_token_cache=
+  fi
+  if [ "$FLAT_CHECK_STAGGER_S" -gt 0 ]; then
+    log "SESSION-END 시차 ${FLAT_CHECK_STAGGER_S}s — $SYMBOL 은 STOCK_SYMBOLS 의 ${STOCK_INDEX}번째다 (앞 tenant 가 발급한 토큰을 읽는다)"
+    sleep "$FLAT_CHECK_STAGGER_S"
+  fi
+  while :; do
+    flat_try=$((flat_try + 1))
+    # The CEILING is for the whole check, not per attempt: each one gets what is
+    # left of it, so three retries cannot hold this wrapper's flock for 3×240s.
+    flat_budget=$((FLAT_CHECK_CEILING_S - (SECONDS - flat_started)))
+    if [ "$flat_budget" -le 0 ]; then
+      flat_rc=124
+      log "SESSION-END 점검 예산 ${FLAT_CHECK_CEILING_S}s 를 다 썼다 (시도 $flat_try 전) — 모름으로 끝낸다"
+      break
+    fi
+    log "SESSION-END CHECK $SYMBOL 시도 $flat_try/$FLAT_CHECK_TRIES (GET 전용 · 남은 예산 ${flat_budget}s · 코드 $WT · 지문 출처 $ACCOUNT_FP_SOURCE)"
+    timeout --kill-after=5s "${flat_budget}s" \
+      env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" \
+      "$PY" -P -m tools.tos_cp3.ops.mock_flat_check "$SYMBOL" \
+      --expect-account-fingerprint "$ACCOUNT_FP" \
+      --env-file "$MAIN/.env.mock" \
+      --transport-yaml "$TRANSPORT_CONFIG" \
+      ${flat_token_cache:+--token-cache-dir "$flat_token_cache"} >>"$flat_out" 2>&1
+    flat_rc=$?
+    # Only rc 1 is retried: it is «the broker answered, but not with a reading
+    # this tool may act on» (token, transport, an unreadable page). rc 2 is a
+    # precondition and rc 0/3 are answers — repeating either spends the shared
+    # app key's slots for nothing.
+    [ "$flat_rc" = 1 ] || break
+    [ "$flat_try" -lt "$FLAT_CHECK_TRIES" ] || break
+    log "SESSION-END 잔고를 읽지 못했다 (rc=1) — ${FLAT_CHECK_SLEEP_S}s 뒤 다시"
+    sleep "$FLAT_CHECK_SLEEP_S"
+  done
+
+  # The two numbers an alert has to carry, in the tool's own words. Scoped to the
+  # LAST matching line, because retries append to the same file.
+  # `holdings {'000660': 1}` is the whole account's non-zero rows, so only THIS
+  # tenant's symbol is read out of it — the account's other symbols are another
+  # tenant's business and never reach the channel.
+  #
+  # Three readings, not two: the row is a count, the row is THERE but not a count
+  # this reads (a negative, a thousands separator, a shape the tool changed), or
+  # the symbol has no row at all — which is the only one that means zero.
+  # SAFETY: 수량을 읽지 못한 줄을 0 으로 떨어뜨리지 않는다 — 「보유 0주」 는 비었다는 보고이고, 남은 주식을 그렇게 적으면 이 점검이 막으려던 침묵과 같아진다
+  flat_held=
+  flat_open=
+  flat_held_text=
+  if grep -q '^holdings ' "$flat_out" 2>/dev/null; then
+    flat_line=$(grep '^holdings ' "$flat_out" | tail -1)
+    flat_held=$(printf '%s' "$flat_line" |
+      sed -n "s/.*'$SYMBOL': \([0-9][0-9]*\).*/\1/p")
+    if [ -n "$flat_held" ]; then
+      flat_held_text="보유 ${flat_held}주"
+    else
+      case $flat_line in
+      *"'$SYMBOL':"*) flat_held_text="보유 수량을 읽지 못했다" ;;
+      *)
+        flat_held=0
+        flat_held_text="보유 0주"
+        ;;
+      esac
+    fi
+  fi
+  if grep -q "^$SYMBOL open orders " "$flat_out" 2>/dev/null; then
+    flat_open=$(grep "^$SYMBOL open orders " "$flat_out" | tail -1 |
+      grep -o "'odno':" | wc -l | tr -d ' ')
+  elif grep -q "^$SYMBOL flat " "$flat_out" 2>/dev/null; then
+    flat_open=0
+  fi
+
+  case $flat_rc in
+  0)
+    # Quiet when fine: one log line, no telegram.
+    log "SESSION-END flat $SYMBOL"
+    write_session_end_check "$SESSION" "$TODAY" flat 0 "${flat_held:-null}" "${flat_open:-null}"
+    ;;
+  3)
+    flat_left=$flat_held_text
+    [ -n "$flat_open" ] && flat_left="${flat_left:+$flat_left · }미체결 주문 ${flat_open}건"
+    flat_left=${flat_left:-남은 것이 보유인지 미체결 주문인지까지는 읽지 못했다}
+    log "SESSION-END NOT-FLAT $SYMBOL — $flat_left"
+    write_session_end_check "$SESSION" "$TODAY" not_flat 3 "${flat_held:-null}" "${flat_open:-null}"
+    notify "CP-3 tenant $DIR 세션 종료 점검 — 평탄하지 않다 ($TODAY)
+$SYMBOL $flat_left
+포지션이 다음 거래일로 넘어간다. 다음 장중에 정리 — 런북 §7.2-f-1
+세션 $SESSION (session_end_check.json · flat-check.out)"
+    ;;
+  *)
+    # SAFETY: 조회가 성공하지 않은 날을 평탄이라고 보고하지 않는다 — 「모름」을 「비었다」로 읽으면 익일 보유가 조용히 넘어가고, 이 점검이 있는 이유가 없어진다
+    log "SESSION-END UNKNOWN $SYMBOL rc=$flat_rc"
+    write_session_end_check "$SESSION" "$TODAY" unknown "$flat_rc" "${flat_held:-null}" "${flat_open:-null}"
+    notify "CP-3 tenant $DIR 세션 종료 점검 — 잔고를 확인하지 못했다 (모름) ($TODAY) rc=$flat_rc
+$SYMBOL 이 평탄한지 알 수 없다 — 평탄으로 보지 않는다.
+할 일: 다음 장중에 $SYMBOL 의 보유·미체결을 손으로 확인한다 — 런북 §7.2-f-2
+세션 $SESSION (flat-check.out)"
+    ;;
+  esac
+fi
+
+# --- the day report document (trial plan A3 · #1210) -----------------------
+#
+# `sts tos export-days` as the cron can run it: the module's own `--export`
+# (tools/tos_cp3/day_report.py), not the `sts` entry point — that one resolves
+# through $MAIN's editable install, i.e. whatever is in its working tree, and
+# every hook here reads the SESSION revision instead.
+#
+# It keeps the «skip when the tool is absent at this revision» shape the three
+# exports above use, so a session pinned (§7.2-e-1) to a revision from before
+# #1210 says so by name instead of failing.
+#
+# AFTER the session-end check above, so the day's document can carry its verdict
+# ($SESSION/session_end_check.json) for the day it reports.
+# Same discipline as every other hook here: read-only, `timeout`-wrapped, rc
+# logged and discarded.
+#
+# --bars-dir is passed rather than left to its $TOS_OPERATOR_PROJECTION_DIR
+# default: that variable is a shell variable here when it was derived from
+# $MAIN/.env.paper above, so the default would resolve to nothing on exactly the
+# hosts whose cron line does not carry it (#1154).
+if [ "$PROJECTION_OK" = 1 ]; then
+  if [ ! -f "$WT/tools/tos_cp3/day_report.py" ]; then
+    log "=== DAYS EXPORT SKIPPED — $WT/tools/tos_cp3/day_report.py is absent at this $SESSION_REF_LABEL revision (#1210 is not in it · this does NOT affect the session)"
+  else
+    log "=== DAYS EXPORT -> ${TOS_OPERATOR_PROJECTION_DIR}/days ceiling ${BARS_CEILING_S}s"
+    timeout --kill-after=5s "${BARS_CEILING_S}s" \
+      "$PY" "$WT/tools/tos_cp3/day_report.py" --export \
+      --out-dir "$TOS_OPERATOR_PROJECTION_DIR" \
+      --bars-dir "$TOS_OPERATOR_PROJECTION_DIR" \
+      --state-dir "$STATE" >>"$SESSION/days-export.out" 2>&1
+    days_rc=$?
+    log "=== END DAYS EXPORT rc=$days_rc (record: $SESSION/days-export.out · this rc does NOT change the session's)"
   fi
 fi
 

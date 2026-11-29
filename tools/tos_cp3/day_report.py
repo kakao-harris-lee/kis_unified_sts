@@ -21,6 +21,12 @@
 값이어야 한다. 라이브 세대의 미해결 주문은 그 날과 그 **뒤의 모든 날**을 더럽히고(아직
 체결될 수 있다), 보관된 세대의 미해결은 이력이라 자기 날만 더럽힌다
 (:func:`_unresolved_taints`).
+
+그 저녁의 **종료 점검**(세션 디렉터리의 ``session_end_check.json`` · cron 래퍼가 쓰고
+런북 §7.2-f-2 가 설명한다)도 날짜 행에 실린다(:func:`read_end_check`). 기록이 없으면
+(이 점검 전의 날 · 브로커가 없는 선물 tenant) 판정은 그대로이고, ``not_flat`` 과
+「모름」은 그 날을 깨끗한 날에서 뺀다. 증거의 마감 보유와 브로커 조회가 갈린 날은
+어느 쪽이 맞는지 모른다는 것이 발견이므로, 역시 깨끗한 날이 아니다.
 """
 
 from __future__ import annotations
@@ -62,6 +68,13 @@ __all__ = [
     "DAYS_SUBDIR",
     "DEFAULT_WINDOW_DAYS",
     "DOCUMENT_NAME",
+    "END_CHECK_DISAGREEMENT",
+    "END_CHECK_FILE",
+    "END_CHECK_FLAT",
+    "END_CHECK_NOT_FLAT",
+    "END_CHECK_SCHEMA",
+    "END_CHECK_UNKNOWN",
+    "END_CHECK_UNREADABLE",
     "GENERATION_ARCHIVED",
     "GENERATION_LIVE",
     "LIVE_GENERATION",
@@ -81,6 +94,7 @@ __all__ = [
     "load_stock_roles",
     "main",
     "pin_revision",
+    "read_end_check",
     "render_text",
     "run",
     "tenant_block",
@@ -134,6 +148,23 @@ OUTSIDE_UNDATED = "날짜를 정할 수 없다"
 
 #: 짝 없는 매도가 집계 밖인 사유 — ``perf`` 의 같은 문장.
 UNMATCHED_SELL_REASON = "이 잎에 대응하는 매수 체결이 없다"
+
+#: 세션 디렉터리의 종료 점검 기록 — 그 저녁에 cron 래퍼가 모의 계좌를 조회한 결과다
+#: (``tools/tos_cp3/runners/cp3_tenant_daily.sh`` step 6c · 런북 §7.2-f-2). 이 도구는
+#: **읽기만** 한다.
+END_CHECK_FILE = "session_end_check.json"
+END_CHECK_SCHEMA = "tos-cp3-session-end-check/1"
+END_CHECK_FLAT = "flat"
+END_CHECK_NOT_FLAT = "not_flat"
+END_CHECK_UNKNOWN = "unknown"
+_END_CHECK_OUTCOMES = frozenset({END_CHECK_FLAT, END_CHECK_NOT_FLAT, END_CHECK_UNKNOWN})
+
+#: 읽을 수 없거나 모르는 스키마의 기록에 붙는 ``reason``. 그런 기록은 「모름」이다.
+END_CHECK_UNREADABLE = "unreadable_record"
+
+#: 증거(원장 FIFO)와 브로커 조회가 «마감에 주식이 남았는가» 에서 갈릴 때의 말. 어느
+#: 쪽이 맞는지 이 도구는 모른다 — **갈렸다는 것 자체가 발견**이다.
+END_CHECK_DISAGREEMENT = "증거와 브로커 조회가 어긋난다"
 
 BROKER_SCOPES_FILE = "broker_scopes.yaml"
 CALENDAR_FILE = "calendar.yaml"
@@ -1212,6 +1243,109 @@ def _generation_note(
     return " · ".join(parts) if parts else None
 
 
+def _end_check_record(
+    outcome: str,
+    *,
+    holding_qty: int | None = None,
+    open_order_count: int | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """계약의 ``end_check`` 한 덩이 — 키는 늘 네 개다."""
+    return {
+        "outcome": outcome,
+        "holding_qty": holding_qty,
+        "open_order_count": open_order_count,
+        "reason": reason,
+    }
+
+
+def _end_check_int(value: Any) -> int | None:
+    """기록의 수 하나. 수가 아니면 **모름**이다 — 0 으로 떨어뜨리지 않는다."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def read_end_check(
+    session: status_board.TenantSession | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """그 세션의 종료 점검 기록과, 온전히 읽지 못했을 때의 사유 한 문장.
+
+    ``None`` 은 «기록이 없다» 다 — 이 점검 전의 날이거나, 물어볼 브로커가 없는 선물
+    tenant 다. 그 날의 판정은 전과 같다(지난 날들을 뒤늦게 더럽히지 않는다).
+
+    파일이 **있는데** 아는 스키마·결과가 아니면 「모름」으로 읽고 사유를 적는다.
+    SAFETY: 모양을 모르는 기록을 「평탄」으로 읽지 않는다 — 그러면 깨뜨린 기록 하나가 남은 보유를 지우고, 이 점검이 있는 이유가 없어진다
+    """
+    if session is None:
+        return None, None
+    path = session.path / END_CHECK_FILE
+    if not path.is_file():
+        return None, None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return (
+            _end_check_record(END_CHECK_UNKNOWN, reason=END_CHECK_UNREADABLE),
+            f"{session.name} 의 {END_CHECK_FILE} 를 읽지 못했다"
+            f" ({type(exc).__name__}) — 모름으로 읽는다",
+        )
+    if not isinstance(raw, dict) or raw.get("schema") != END_CHECK_SCHEMA:
+        return (
+            _end_check_record(END_CHECK_UNKNOWN, reason=END_CHECK_UNREADABLE),
+            f"{session.name} 의 {END_CHECK_FILE} 가 {END_CHECK_SCHEMA} 가 아니다"
+            " — 모름으로 읽는다",
+        )
+    outcome = raw.get("outcome")
+    if outcome not in _END_CHECK_OUTCOMES:
+        return (
+            _end_check_record(END_CHECK_UNKNOWN, reason=END_CHECK_UNREADABLE),
+            f"{session.name} 의 종료 점검 결과를 모른다 — 모름으로 읽는다",
+        )
+    reason = raw.get("reason")
+    return (
+        _end_check_record(
+            str(outcome),
+            holding_qty=_end_check_int(raw.get("holding_qty")),
+            open_order_count=_end_check_int(raw.get("open_order_count")),
+            reason=reason if isinstance(reason, str) and reason else None,
+        ),
+        None,
+    )
+
+
+def _end_check_disagrees(end_check: dict[str, Any] | None, holding: int) -> bool:
+    """증거의 마감 보유와 브로커 조회가 «주식이 남았는가» 에서 갈리는가.
+
+    미체결 주문만 남은 ``not_flat``(보유 0)은 어긋남이 **아니다** — 두 기록이 「주식은
+    없다」로 같은 말을 한다. 그 날은 ``not_flat`` 자체로 이미 깨끗한 날이 아니다.
+    """
+    if end_check is None:
+        return False
+    if end_check["outcome"] == END_CHECK_FLAT:
+        return holding > 0
+    if end_check["outcome"] == END_CHECK_NOT_FLAT:
+        qty = end_check["holding_qty"]
+        return qty is not None and qty > 0 and holding == 0
+    return False
+
+
+def _end_check_phrase(end_check: dict[str, Any]) -> str:
+    """기록 하나를 한 구절로. 수가 없으면 「모름」이라고 적는다 — 0 이 아니다."""
+    held = end_check["holding_qty"]
+    orders = end_check["open_order_count"]
+    body = {
+        END_CHECK_FLAT: "평탄",
+        END_CHECK_NOT_FLAT: "평탄하지 않다",
+        END_CHECK_UNKNOWN: "확인하지 못했다(모름)",
+    }[end_check["outcome"]]
+    tail = f" · 사유 {end_check['reason']}" if end_check["reason"] else ""
+    return (
+        f"{body} · {'보유 모름' if held is None else f'보유 {held}주'}"
+        f" · {'미체결 모름' if orders is None else f'미체결 {orders}건'}{tail}"
+    )
+
+
 def tenant_block(
     *,
     tenant: export_symbols.Tenant,
@@ -1298,6 +1432,24 @@ def tenant_block(
             entry for gen in mine for entry in gen.unresolved.get(day_key, [])
         ]
         holding = _holding(generations, day_key)
+        # 그 저녁 브로커가 말한 것. 기록이 없으면(이 점검 전의 날 · 선물) 판정은 그대로다.
+        # SAFETY: 구간과 무관하다 — 그 날 세션의 성질이므로 --from/--to 를 어떻게 잡아도 같은 값이어야 한다
+        end_check, end_check_error = read_end_check(session)
+        if end_check_error is not None:
+            errors.append(
+                Note(f"{tenant.tree_id} {day.isoformat()}: {end_check_error}")
+            )
+        end_check_split = _end_check_disagrees(end_check, holding)
+        if end_check_split and end_check is not None:
+            # SAFETY: 둘이 갈린 날을 깨끗한 날로 세지 않는다 — 어느 쪽이 맞는지 모르는 것이 곧 발견이고, 「증거가 0 이라 괜찮다」 가 익일 보유를 넘긴 바로 그 침묵이다
+            errors.append(
+                Note(
+                    f"{tenant.tree_id} {day.isoformat()}: {END_CHECK_DISAGREEMENT}"
+                    f" — 증거의 마감 보유 {holding}주 · 종료 점검"
+                    f" {_end_check_phrase(end_check)}",
+                    blocking=True,
+                )
+            )
         countable = (
             can_trade
             and unreadable is None
@@ -1330,6 +1482,7 @@ def tenant_block(
                     ),
                 ),
                 "holding_at_close": holding,
+                "end_check": end_check,
                 "unresolved": day_unresolved,
                 "position_absent": [
                     {"reason": reason, "bars": bars}
@@ -1353,6 +1506,13 @@ def tenant_block(
                         and not stray_everywhere
                         and day.isoformat() not in stray_days
                         and not boundary.get(day_key, {}).get("left")
+                        and (
+                            end_check is None
+                            or (
+                                end_check["outcome"] == END_CHECK_FLAT
+                                and not end_check_split
+                            )
+                        )
                     )
                 ),
             }
@@ -1596,6 +1756,17 @@ def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list
             f"    {date} 포지션 값 없음 {absent['reason']} {absent['bars']}봉 — "
             "그 동안 포지션을 읽는 규칙은 전부 거짓이다"
         )
+    # 종료 점검은 **평탄하지 않거나 모름이거나 증거와 갈린** 날만 한 줄 난다. 평탄한
+    # 저녁은 래퍼도 조용하다(알림 없음) — 여기서도 줄을 늘리지 않는다.
+    end_check = day["end_check"]
+    if end_check is not None:
+        split = _end_check_disagrees(end_check, day["holding_at_close"])
+        if split or end_check["outcome"] != END_CHECK_FLAT:
+            head = f"{END_CHECK_DISAGREEMENT} — " if split else ""
+            lines.append(
+                f"    {date} 종료 점검 — {head}{_end_check_phrase(end_check)}"
+                f" · 증거의 마감 보유 {day['holding_at_close']}주"
+            )
     return lines
 
 
