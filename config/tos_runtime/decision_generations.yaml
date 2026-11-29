@@ -118,18 +118,33 @@ tenants:
   #                   진입 · R2 RSI 중앙선 청산 · R3 EOD) and an empty bindings entry — the
   #                   thresholds live in that tree's `fields.yaml` because a momentum field
   #                   has no value during warmup and cannot be published as a number.
+  #     generation 3: the same two declared exits 000660 got, on this tree's own strategy —
+  #                   `R4-EXIT-STOP-LOSS` · `R5-EXIT-TAKE-PROFIT` read
+  #                   `capsule.position.unrealized_bp`, the entry rule gains a
+  #                   `capsule.position.side EQ "FLAT"` guard, and `stop_loss_bp` /
+  #                   `take_profit_bp` become this tree's ONLY bindings — the momentum
+  #                   thresholds stay in `fields.yaml` for the reason above, while these two
+  #                   come from the position namespace rather than the quote and so have a
+  #                   value on every bar
+  #                   (`docs/plans/2026-11-27-tos-p4-position-fields-plan.md` §3 · §11 #3).
+  #                   Same `side EQ "LONG"` guard on each exit, for the same reason. The stop
+  #                   sits ABOVE `R2-EXIT-RSI-RECOVERED`, which fires on a LEVEL and so fires
+  #                   often: on a bar that is both, the recorded reason has to be the stop for
+  #                   the declared width's performance to be readable.
+  #                   Five rules, 35 static work steps (budget 64, unchanged).
   #
   # Both leaves must be archived before this deploys (step 2 above); 005930's is untouched.
-  # ⚠ generation 3 (000660, P4 S4) is a FURTHER re-genesis of that tenant's leaf — and because
-  # a fresh leaf's evidence is empty, `side` reads FLAT even if the shares are still in the mock
-  # account. Confirm the account is flat in that symbol and flatten it if not DURING regular
-  # hours (a mock SELL is not accepted outside them), then archive the leaf —
+  # ⚠ generation 3 is a FURTHER re-genesis of BOTH stock experiment leaves — 000660 (P4 S4)
+  # and 005380 (the same two exits on its own strategy) — and because a fresh leaf's evidence
+  # is empty, `side` reads FLAT even if the shares are still in the mock account. Per tenant:
+  # confirm the account is flat in that symbol and flatten it if not DURING regular hours (a
+  # mock SELL is not accepted outside them), then archive the leaf BEFORE the next boot —
   # `docs/runbooks/tos-paper-boot.md` §7.2-f-1 («결정 계약을 바꾼 날»). If shares turn up only
-  # after the close, the leaf STAYS and the re-genesis waits a day.
+  # after the close, that leaf STAYS and its re-genesis waits a day.
   cp3-setup-d-stock-000660:
     generation: 3
     decision_digest: "sha256:29177150eeb4df82ced3034e8c43bea1014fae7e35082950cd3df6a5cb20ec10"
 
   cp3-setup-d-stock-005380:
-    generation: 2
-    decision_digest: "sha256:2f3ebd902709500e4d1043204886d4b6c97fa389d6a1d762e84a254a3423f8bd"
+    generation: 3
+    decision_digest: "sha256:84437cf551c3e0bf198a35907f871714e5a4d9a85c47273aaa7a31e82c9d5aa7"
