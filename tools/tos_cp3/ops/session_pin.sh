@@ -5,7 +5,8 @@
 #   session_pin.sh set <sha>   40자 커밋 sha 로 고정 — 래퍼와 **같은** 거부를 통과해야 쓴다
 #   session_pin.sh clear       고정 해제 — 다음 세션부터 origin/main
 #
-# 이 스크립트는 그 파일 **하나만** 쓴다. crontab · 다른 호스트 설정 · 저장소는 건드리지 않는다.
+# 이 스크립트는 그 파일 **하나만** 쓴다 (0600 · 같은 디렉터리의 임시본을 `mv` 로 바꿔 쓰므로
+# 반쯤 쓰인 고정이 보이는 순간이 없다). crontab · 다른 호스트 설정 · 저장소는 건드리지 않는다.
 # 돌고 있는 세션에도 영향이 없다 — 고정은 **다음** 세션이 뜰 때 읽힌다.
 #
 # 환경 (래퍼·설치기와 같은 이름·기본값):
@@ -78,7 +79,8 @@ set)
   SHA=${2:-}
   [ -n "$SHA" ] && [ -z "${3:-}" ] || { echo "$USAGE" >&2; exit 2; }
   tmp=$(mktemp) || exit 2
-  trap 'rm -f "$tmp"' EXIT
+  dst=$tmp
+  trap 'rm -f -- "$tmp" "$dst"' EXIT
   # 운영자가 왜 이 구간을 고정했는지는 `#` 줄에 적는다 — 래퍼가 주석을 떼고 읽는다.
   printf '# 운영 구간 고정 — tools/tos_cp3/ops/session_pin.sh set · %s KST\n%s\n' \
     "$(TZ=Asia/Seoul date '+%F %T')" "$SHA" >"$tmp"
@@ -89,8 +91,13 @@ set)
     exit 2
   fi
   mkdir -p "$(dirname -- "$REF_FILE")" || exit 2
-  # 같은 파일시스템의 mktemp 가 아니라 `cp` 로 옮긴다 — /tmp 와 $HOME 이 다른 장치일 수 있다.
-  cp -- "$tmp" "$REF_FILE" || exit 2
+  # 고정 파일 **자기 디렉터리**의 임시본에 쓰고 `mv -f` 로 바꾼다(/tmp 와 $HOME 은 다른 장치일
+  # 수 있으므로 mktemp 자리를 옮기는 것이지, cp 로 제자리에 덮어쓰지 않는다).
+  # SAFETY: 반쯤 쓰인 고정 파일이 보이는 순간이 없다 — 래퍼가 매 아침 그 파일을 읽고, 자른 sha 는 「40자 hex 가 아니다」로 그날 세션을 멈춘다
+  dst=$(mktemp -- "$(dirname -- "$REF_FILE")/.tos-session-ref.XXXXXX") || exit 2
+  cat -- "$tmp" >"$dst" || exit 2
+  chmod 600 -- "$dst" || exit 2
+  mv -f -- "$dst" "$REF_FILE" || exit 2
   ahead=$(git -C "$MAIN" rev-list --count "$out..origin/main" 2>/dev/null) || ahead='?'
   echo "고정 $out ($REF_FILE · origin/main 이 $ahead 커밋 앞)"
   echo "다음 세션부터 적용된다 — 돌고 있는 세션은 그대로다."

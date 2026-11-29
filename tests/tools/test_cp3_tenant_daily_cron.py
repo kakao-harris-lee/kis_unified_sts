@@ -2225,6 +2225,19 @@ def test_session_pin_tool_shows_sets_and_clears_only_that_one_file(env: Env) -> 
     assert env.daily("--session-ref").stdout.strip() == "origin/main"
 
 
+def test_setting_a_pin_replaces_it_whole_at_mode_600(env: Env) -> None:
+    """The wrapper reads this file every morning — a half-written sha stops the day."""
+    sha = _sha(env, "origin/main")
+    path = _write_pin(env, "deadbeef\n")
+    path.chmod(0o644)
+    r = env.pin_tool("set", sha)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert path.read_text(encoding="utf-8").splitlines()[-1] == sha
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # The temp copy is MOVED, so nothing is left beside the pin.
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+
+
 def test_clearing_says_what_moves_to_origin_main_and_how_to_read_it(env: Env) -> None:
     """Clearing a pin IS a move — the §7.2-f-1 leaf procedure can apply to it too."""
     sha = _sha(env, "origin/main")
