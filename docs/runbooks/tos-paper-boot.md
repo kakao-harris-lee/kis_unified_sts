@@ -358,7 +358,7 @@ for d in 2026-11-12 2026-11-13; do for dir in LONG SHORT; do
 | 무엇 | 어디 |
 | --- | --- |
 | 고정 파일 | `~/.config/kis-probes/tos-session-ref` (`CP3_DAILY_SESSION_REF` 로 덮어쓴다 — 시험용) |
-| 내용 | **40자 커밋 sha 한 줄.** `#` 주석 줄과 빈 줄은 왜 고정했는지 적는 자리다 |
+| 내용 | **40자 커밋 sha 한 줄.** `#` 주석 줄과 빈 줄은 왜 고정했는지 적는 자리다. 대문자 hex 도 받는다(소문자로 읽는다) · annotated 태그의 객체 sha 는 가리키는 커밋으로 읽힌다 |
 | 도구 | `tools/tos_cp3/ops/session_pin.sh show｜set <sha>｜clear` — 그 파일 **하나만** 쓴다 |
 | 누가 읽나 | 래퍼(`cp3_tenant_daily.sh`: 워크트리 · 달력 · 생산자 설정 · 정본 transport 비교 · env 예시 · preflight 의 ref) · 장중 재시작(`restart_stock_tenant.sh` — 래퍼에게 `--session-ref` 로 묻는다) |
 
@@ -390,13 +390,14 @@ PREFLIGHT date=2026-11-30 market=OPEN (…) revision 1a2b3c4d5e6f (PINNED by /ho
 PREFLIGHT origin/main is 7 commit(s) ahead of the pin
 ```
 
-**거부 — 조용히 `origin/main` 으로 돌아가지 않는다.** 셋 다 그날 세션을 시작하지 않고 실패 한
-줄을 보낸다(래퍼) / rc 1 로 멈춘다(재시작 — 아직 아무것도 멈추거나 치우지 않은 자리에서):
+**거부 — 조용히 `origin/main` 으로 돌아가지 않는다.** 어느 줄이든 그날 세션을 시작하지 않고
+실패 한 줄을 보낸다(래퍼) / rc 1 로 멈춘다(재시작 — 아직 아무것도 멈추거나 치우지 않은 자리에서):
 
 | 무엇 | 왜 |
 | --- | --- |
+| 그 자리에 있는데 읽을 수 있는 보통 파일이 아니다 (디렉터리 · 끊어진 심볼릭 링크 · 권한) | 「없음」은 **없는 것만**이다 — 깨진 고정을 없음으로 읽으면 운영자가 고정한 줄 아는 날에 세션이 `origin/main` 에서 뜬다 |
 | 40자 hex 하나가 아니다 (짧다 · 둘이다 · 주석만 있다 · 빈 파일) | 반쯤 읽은 고정으로 세션을 띄우지 않는다 |
-| 그 sha 가 이 저장소의 객체가 아니다 (fetch 뒤에도) | 호스트가 실제로 체크아웃할 수 없다 |
+| 그 sha 가 이 저장소의 **커밋**이 아니다 (fetch 뒤에도 · 트리·블롭 sha) | 호스트가 실제로 체크아웃할 수 없다 |
 | 그 sha 가 `origin/main` 의 조상이 아니다 | 고정은 **머지된** 커밋만 받는다 — 리뷰 안 받은 판을 운영에 올리지 않는다 |
 
 **고정을 옮길 때.** `set` 을 새 sha 로 다시 부르면 된다(`clear` 를 거칠 필요가 없다). ⚠ 옮기는
