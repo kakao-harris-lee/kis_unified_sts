@@ -66,16 +66,24 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
   "schema": "tos-days/1",
   "generated_at": "2026-12-03T16:05:00+09:00",
   "window": {"from": "2026-12-03", "to": "2026-12-09"},
-  "revision": {"sha": "0123abcd4567", "pinned": true},   // sha 는 null 일 수 있다(아래 ③)
+  "revision": {"sha": "0123abcd4567", "pinned": true,    // sha 는 null 일 수 있다(아래 ③)
+               "unreadable_sessions": 0},                // 아래 ⑭
   "pnl_basis_note": "수수료·세금·슬리피지 전",
   "tenants": [
     {"tenant": "cp3-setup-d-stock-000660", "symbol": "000660", "label": "SK하이닉스",
      "role": "strategy",            // "strategy" | "canary" | "signal_only"
      "transport": "KIS_MOCK",       // "KIS_MOCK" | "SYNTHETIC" (둘 다 null 일 수 있다)
      "error": null,                 // 잎을 읽지 못해 수를 셀 수 없을 때의 한 문장(아래 ⑩)
+     "generations": [               // 아래 ⑯ — 잎 세대. 보통 하나, 규칙을 바꾼 구간에는 여럿
+       {"tag": "live", "from": "2026-12-03", "to": "2026-12-09", "days_in_window": 5,
+        "fills": 4, "open_quantity_end": 0, "decisions_read": true}
+     ],
+     "unresolved_outside_days": [], // 아래 ⑬ — 날짜 행에 설 수 없는 미해결 주문
+     "unattributed_fills": [],      // 아래 ⑮ — perf 가 집계에 넣지 못한 체결
+     "unmatched_sell_fills": [],    // 아래 ⑮
      "days": [
        {"date": "2026-12-03",
-        "boot": "ok",               // "ok" | "refused" | "not_run"
+        "boot": "ok",               // "ok" | "refused" | "not_run" | "running"(아래 ⑫)
         "boot_reason": null,
         "entries": 1, "exits": 1, "round_trips": 1, "wins": 1,
         "pnl_krw": 1500, "pnl_has_limit_price_fallback": false,
@@ -84,20 +92,32 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
         "unresolved": [],           // [{"side": "BUY", "qty": 1, "limit_price": 100000, "reason": "접수 불명 · …"}]
         "position_absent": [{"reason": "QUANTITY_UNSETTLED", "bars": 2}],
         "decisions": {"proposals": 12, "sends": 2,
-                      "halt": {"reason": "STAGE_DENIED", "step": "INDEPENDENT_APPROVAL", "time_kst": "13:02"}}
+                      "halt": {"reason": "STAGE_DENIED", "step": "INDEPENDENT_APPROVAL", "time_kst": "13:02"}},
+        "leaf_generation": "live",      // 아래 ⑪ — 그 날의 수를 읽은 세대(null 일 수 있다)
+        "leaf_generation_note": null,   // 아래 ⑪
+        "clean": true                   // 아래 ⑫ — true | false | null(판정 보류)
        }
      ],
      "totals": {"round_trips": 1, "wins": 1, "pnl_krw": 1500, "days_clean": 1, "days_total": 1}
     }
   ]
 }
-`days_clean` = 부팅 ok 이고 holding_at_close 0 이고 unresolved 가 빈 날의 수.
+`days_clean` = 그 tenant 의 날 중 `clean === true` 인 날의 수(아래 ⑫).
 
 계약 주석(2026-11-29 · D1 구현이 증거에서 **실제로 도출되는 것**에 맞춰 고친 자리. 바꿀 일이 생기면 이 블록을
 먼저 고친다):
-① `pnl_krw` 는 `number | null` 이다. `null` 은 ⑴ 체결 가격을 모르는 날(증거에 가격이 없는 체결이 섞인 날)이거나
-  ⑵ 실현 손익이라는 것이 **없는 tenant**(전송이 주문에 이르지 않는 `signal_only`)다. 0 을 쓰지 않는다 — 0 은
-  «오늘 본전» 으로 읽힌다. `totals.pnl_krw` 도 같다(구간의 어느 날이 null 이면 합계도 null).
+
+**2026-11-29 개정** — D1 리뷰(잎 세대·셀 수 없는 것)로 바뀐 자리. 새 키는 `tenant.generations` ·
+`tenant.unresolved_outside_days` · `tenant.unattributed_fills` · `tenant.unmatched_sell_fills` ·
+`revision.unreadable_sessions` · 날짜 행의 `leaf_generation` · `leaf_generation_note` · `clean`.
+`boot` 에 값 하나(`"running"`)가 늘었다. `pnl_krw` 가 null 인 경우가 늘었고(①), «깨끗한 날» 의 분모에서
+진행 중인 날을 뺀다(⑨ · ⑫). 지워진 키는 없다. 원칙 하나다 — **셀 수 없는 것은 0 이 아니라 모름이다**.
+① `pnl_krw` 는 `number | null` 이다. `null` 은 ⑴ 체결 가격을 모르는 날(증거에 가격이 없는 체결이 섞인 날),
+  ⑵ 실현 손익이라는 것이 **없는 tenant**(전송이 주문에 이르지 않는 `signal_only`), ⑶ 세션이 아예 없는 날
+  (`boot: "not_run"` — 아무것도 측정하지 않았다), ⑷ 부팅했는데 어느 세대에도 그 날의 기록이 없는 날(⑪),
+  ⑸ 아직 체결이 하나도 없는 진행 중인 날(⑫)이다. 0 을 쓰지 않는다 — 0 은 «오늘 본전» 으로 읽힌다.
+  `totals.pnl_krw` 도 같다(구간의 어느 날이 null 이면 합계도 null). 부팅이 거부된 날의 0 은 0 이다 —
+  러너가 «잎을 열지 않았다» 를 적었고 그것이 그 0 의 근거다(그 날은 `clean: false` 다).
 ② `decisions` 는 새 키다. `proposals` = 그날 **결정된 제안** 수, `sends` = 봉인된 주문 수, `halt` = 그날 마지막
   흐름 정지(없으면 null). 제안이 있고 전송이 0 인 날은 «거래 없음» 이 아니라 «주문에 이르지 못함» 이다 —
   선물 두 트리가 늘 그렇고, 화면은 그 줄을 그렇게 적어야 한다(예: «결정 12 · 전송 0 — INDEPENDENT_APPROVAL»).
@@ -105,7 +125,8 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 ③ `revision.sha` 는 호스트의 고정 파일(`~/.config/kis-probes/tos-session-ref`, 환경변수 `CP3_DAILY_SESSION_REF` 로
   덮을 수 있다)이 가리키는 커밋이고, 그 파일이 없으면 구간의 세션이 실제로 돈 리비전(세션의
   `finality.yaml::source_revision`)이다. 둘 다 없으면 `null`. `pinned` 는 «고정 파일이 있고 구간의 모든 세션이
-  그 커밋에서 돌았다» 다 — false 면 구간 중 리비전이 바뀌었거나 고정이 없었다는 뜻이고, 화면은 경고한다.
+  그 커밋에서 돌았다» 다 — false 면 구간 중 리비전이 바뀌었거나 고정이 없었거나 **어떤 세션의 리비전을 읽지
+  못했다**(⑭)는 뜻이고, 화면은 경고한다.
 ④ `exits_by_rule` 은 **빈 객체일 수 있다**. 청산을 닫은 규칙 id 는 durable evidence 에 없다(런타임이 적지
   않는다 — `session_inputs.build_live_lineage` 의 `rule_id`: always null). 내보낸 봉 문서
   (`<projection>/bars/<session>.json`)가 있는 날만 규칙별로 갈린다. 값의 합이 `exits` 보다 작을 수 있고, 그
@@ -117,13 +138,44 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 ⑦ `position_absent[].bars` 는 그 사유가 서 있는 동안 **결정이 돈 봉 수**다(행 수가 아니다 — 사유는 변할 때만
   기록된다).
 ⑧ `label` 은 종목명(`config/tos_stock_tenants/TENANTS.yaml`)이고, 선언이 없는 트리(선물)는 null 이다.
-⑨ 맨 위 «깨끗한 날 n / m» 은 **전략 tenant 의 날**이다 — 그 날의 전략 tenant 행이 모두 깨끗하면 한 날로 세고,
-  m 은 전략 tenant 의 거래일 수다. tenant 마다의 `days_clean` 을 더하지 않는다(세 tenant 가 도는 날이 세 날이
-  된다). 행은 그 tenant 의 캘린더가 말하는 **거래일**만 난다(주말·휴장일은 행이 없다).
-⑩ tenant 에 `error`(새 키)가 있다. 그 tenant 의 잎을 읽지 못해 **수를 셀 수 없을 때**의 한 문장이고(규칙을
-  바꿔 잎을 새로 열면 그 전 잎은 보관으로 간다 — 그 구간의 날은 라이브 잎에서 읽히지 않는다), 그때 그
-  tenant 의 `pnl_krw` 는 전부 null 이고 `days_clean` 은 0 이다. 0 원 · 깨끗한 날로 그리면 «셀 수 없는 구간»
-  이 «성과 0 · 무사고» 로 읽힌다. 화면은 그 블록에 경고를 띄운다.
+⑨ 맨 위 «깨끗한 날 n / m» 은 **전략 tenant 의 날**이다 — 그 날의 전략 tenant 행이 모두 `clean === true` 면
+  한 날로 세고, m 은 전략 tenant 의 거래일 수에서 **판정 보류인 날**(그 날의 어느 행도 false 가 아니고 하나
+  이상이 `clean === null`)을 뺀 수다. 화면은 그 수를 «깨끗한 날 3 / 4 (진행 중 1일 제외)» 처럼 적는다.
+  tenant 마다의 `days_clean` 을 더하지 않는다(세 tenant 가 도는 날이 세 날이 된다). 행은 그 tenant 의 캘린더가
+  말하는 **거래일**만 난다(주말·휴장일은 행이 없다).
+⑩ tenant 에 `error`(새 키)가 있다. 그 tenant 의 **어떤 세대의 체결을** 읽지 못해 수를 셀 수 없을 때의 한
+  문장이고, 그때 그 tenant 의 `pnl_krw` 는 전부 null 이고 `days_clean` 은 0 이다. 0 원 · 깨끗한 날로 그리면
+  «셀 수 없는 구간» 이 «성과 0 · 무사고» 로 읽힌다. 화면은 그 블록에 경고를 띄운다.
+⑪ 날짜 행에 `leaf_generation` · `leaf_generation_note` 가 있다. 규칙을 바꿔 잎을 새로 열면 이전 잎은
+  `archive/<종목>.<꼬리표>` 로 가고 **새 잎이 같은 자리에 생긴다** — 세션이 적은 잎 경로는 그대로이므로 그 전
+  날들이 새 잎에서 «거래 0 · 손익 0 · 깨끗» 으로 읽혔다(2026-11-29 리뷰의 HIGH). 도구는 이제 세대를 전부 찾아
+  날마다 **그 날의 기록을 가진 세대**에서 수를 읽는다. `leaf_generation` 은 그 세대의 꼬리표(라이브 잎은
+  `"live"`)이고, **null** 이면 ⑴ 한 날에 두 세대가 걸쳤거나(장중 재창세 — 수는 합치고 손익은 둘 다 알 때만
+  더한다) ⑵ 어느 세대에도 그 날의 기록이 없다(부팅했는데 기록이 없으면 그 날은 **모름**이다 — `pnl_krw` null ·
+  `clean: false` · 종료코드 1). `leaf_generation_note` 는 그 두 경우와 세대가 바뀐 날(«새 잎 — 이전 세대 … 는
+  여기서 끝난다»)에 뜨는 한 문장이다. FIFO 와 보유는 세대를 넘지 않는다 — 새 잎은 빈 장부로 시작하므로, 이전
+  세대가 미청산으로 끝났으면 그 사실을 이 문장이 적고 그 날은 깨끗한 날이 아니다.
+⑫ 날짜 행에 `clean`(`true | false | null`)이 있다. 판정의 **단일 정의**다 — 화면은 다시 계산하지 말고 이 값을
+  쓴다. `true` 는 부팅 ok · 보유 0 · 미해결 없음 · 그 날의 집계 밖 체결 없음 · 세대 경계의 미청산 없음 ·
+  tenant 수준 경고(⑩ · ⑬) 없음이다. `null` 은 **아직 판정할 수 없는 날**(세션이 그 날 아직 끝나지 않았다)이고
+  그때 `boot` 은 새 값 `"running"` 이다(아직 부팅 전인 오늘 아침도 이 값이다 — 지난 날짜의 비종료 세션은
+  `"refused"` 다). 화면은 «진행 중» 으로 그리고 깨끗/더럽 어느 쪽으로도 세지 않는다.
+⑬ tenant 에 `unresolved_outside_days` 가 있다. 날짜 행에 설 수 없는 미해결 주문이다 —
+  `{"date": "2026-12-02"|null, "side", "qty", "limit_price", "reason", "why", "leaf_generation"}` 이고
+  `why` 는 «구간 이전부터 열려 있다» · «구간 뒤의 날이다» · «구간 안이지만 그 tenant 의 거래일 행이 아니다» ·
+  «날짜를 정할 수 없다» 중 하나다. 전에는 이것들이 조용히 버려져서 «구간 전부 미해결 0» 이 됐다. **보수적
+  규칙**: 이 목록이 비어 있지 않으면 그 tenant 의 모든 날이 `clean: false` 이고 `days_clean` 은 0 이다(브로커에
+  살아 있을 수 있는 주문은 그 구간의 어느 날에도 체결됐을 수 있다). 화면은 그 블록에 경고를 띄운다.
+⑭ `revision.unreadable_sessions` 는 구간에서 **부팅한** 세션 중 리비전을 읽지 못한 수다. `pinned` 는 이제
+  «고정 파일이 있고, 리비전을 읽지 못한 세션이 0 이고, 읽힌 리비전이 모두 그 커밋» 일 때만 true 다 — 전에는
+  읽히지 않은 세션이 조용히 무시돼서 «읽힌 것 중에 다른 게 없다» 가 «고정됨» 으로 적혔다.
+⑮ tenant 에 `unattributed_fills` · `unmatched_sell_fills` 가 있다
+  (`{"date": …|null, "side", "qty", "reason", "leaf_generation"}`). `sts tos perf` 의 «집계 밖» 과 같은 것이고,
+  전에는 날짜 행까지 오지 않아 그 날이 «왕복 0 · 깨끗» 으로 읽혔다. 날이 있는 항목은 **그 날**을
+  `clean: false` 로, 날이 없는 항목은 그 tenant 의 모든 날을 `clean: false` 로 만든다.
+⑯ tenant 에 `generations` 가 있다 — 찾은 잎 세대 전부(오래된 것부터). `decisions_read` 가 false 인 세대는
+  구간에 닿지 않아 **체결만** 읽은 세대다(결정·전송·포지션 사유를 세지 않았다는 뜻이고, 그 세대의 날은 구간
+  안에 없다). 세대가 하나뿐이면 화면은 이 블록을 그리지 않아도 된다.
 
 만들 것:
 1. services/dashboard/routes/tos_days.py — GET /api/tos/days. tos_symbols.py 와 같은 방식(경로 설정 · 읽기 ·
@@ -137,7 +189,10 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 - tenant 마다 한 블록. 역할 배지(전략 / 카나리아 / 신호만). 카나리아와 신호만은 접혀 있고 합계에서 빠진다.
 - 날짜 행: 부팅 · 진입 · 청산 · 왕복(승) · 손익 · 보유 · 미해결. 손절로 닫힌 수와 목표로 닫힌 수를 따로 보인다.
 - 보유가 0 이 아니거나 미해결이 있는 날은 행 전체를 경고색으로, 사유 문장을 그 행 아래에 편다.
-- 부팅이 거부된 날은 사유를 그대로 보인다. 거래가 0 인 날과 «안 돈 날» 을 구분한다.
+- 부팅이 거부된 날은 사유를 그대로 보인다. 거래가 0 인 날과 «안 돈 날» 과 «셀 수 없는 날» 을 구분한다
+  (`clean`/`pnl_krw` 의 null · `leaf_generation_note` — ⑪ · ⑫). `clean === null` 인 날은 «진행 중» 이다.
+- tenant 블록 위에 경고 줄: `error`(⑩) · `unresolved_outside_days`(⑬) · 집계 밖 체결(⑮) · 세대가 둘 이상일 때
+  그 목록(⑯). 이 중 하나라도 있으면 그 tenant 의 «깨끗한 날» 수에 경고 표시를 붙인다.
 - 전략 tenant 합계 한 줄. 서로 다른 transport 의 손익은 더하지 않는다.
 - 문서가 없으면: «아직 거래 일지가 없습니다 — 장 마감 뒤 만들어집니다».
 
@@ -238,6 +293,7 @@ side · held_qty · entry_price · entry_price_basis · unrealized · unrealized
 
 - 독립 리뷰(등급 B) 한 번 → CI green → 머지. LOW 는 고쳐서 머지하거나 이슈로.
 - K1 의 `tos-days/1` 문서는 `sts tos day --json`(한 바퀴 계획 A3)이 같은 계약으로 낸다. 계약을 바꿔야 하면
-  **이 문서의 K1 블록을 먼저 고친다** — 두 작업자가 같은 글을 본다. 2026-11-29 에 D1 구현이 그렇게 고쳤다
-  (K1 의 «계약 주석» ①~⑨ · `sts tos export-days` 가 쓰는 자리는 `<projection>/days/window.json`).
+  **이 문서의 K1 블록을 먼저 고친다** — 두 작업자가 같은 글을 본다. 2026-11-29 에 D1 구현이 그렇게 고쳤고
+  (K1 의 «계약 주석» ①~⑩ · `sts tos export-days` 가 쓰는 자리는 `<projection>/days/window.json`), 같은 날
+  D1 리뷰 대응이 ⑪~⑯ 과 «2026-11-29 개정» 줄을 더했다.
 - K2 가 «내보내기 쪽에 필요한 것» 을 적어 오면 그 부분(`tools/tos_cp3/export_bars.py`)은 이쪽에서 잇는다.
