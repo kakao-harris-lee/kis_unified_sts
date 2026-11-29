@@ -280,7 +280,7 @@ sts tos replay --tree <tree> --from D --to D --data-root data/market
                                   # guards. The output counts the two decisions live may not
                                   # reproduce (`exit_first_visible_bar`, `reentry_next_bar`).
                                   # `--golden check`
-                                  # replays the five shipped trees (000660 has the feature on) on
+                                  # replays the five shipped trees (000660 · 005380 have it on) on
                                   # the committed SYNTHETIC fixtures and
                                   # compares the decisions; real bars live only on the host
                                   # (`data/` is gitignored and this repo is public)

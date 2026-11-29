@@ -22,7 +22,7 @@
 | `cp3-setup-d-short` | SYNTHETIC 미니선물 | 대칭 관측 | 08:40 |
 | `cp3-setup-d-stock-005930` | KIS **MOCK** 주식 | 카나리아 — 주문 경로가 매일 살아 있는지 | 08:53 |
 | `cp3-setup-d-stock-000660` | KIS **MOCK** 주식 | 실험 A — Setup D LONG (R4 프로브 끔) · **YAML 손절·목표**(`position_context` 켬) | 08:55 |
-| `cp3-setup-d-stock-005380` | KIS **MOCK** 주식 | 실험 B — RSI / Williams %R 되돌림 | 08:57 |
+| `cp3-setup-d-stock-005380` | KIS **MOCK** 주식 | 실험 B — RSI / Williams %R 되돌림 · **YAML 손절·목표**(`position_context` 켬) | 08:57 |
 
 주식 셋의 역할은 갈라져 있다([활용 계획](plans/2026-11-19-tos-usage-plan.md) §4.1, 2026-11-27
 설정 실측). 005930 만 R4 프로브 진입 규칙을 켠 카나리아다
@@ -30,13 +30,20 @@
 매일 잰다. 000660 은 같은 값이 `false` 라 Setup D LONG 규칙만 발화하고, 005380 은
 `strategies/rsi_wr_reversion_long.strategy.yaml` 로 돈다(Setup D 를 쓰지 않는다).
 
-000660 은 **포지션 값을 읽는 첫 tenant** 다([P4 계획](plans/2026-11-27-tos-p4-position-fields-plan.md)
-§3): `marketfeed.yaml::position_context` 를 켜고, 손절(`R5-EXIT-STOP-LOSS`)과
-목표(`R6-EXIT-TAKE-PROFIT`)를 `strategy_bindings.yaml` 의 두 숫자(`stop_loss_bp` ·
-`take_profit_bp`, bp 단위)로 선언한다. 두 진입 규칙(R1 · R4)에는
-`capsule.position.side EQ "FLAT"` 가드가 붙었다. 시간 청산은 없다(운영자 결정 2026-11-28 §11 #3).
-다른 네 트리는 `position_context` 를 켜지 않으므로 payload·환경·서명이 그대로다.
-⚠ 규칙이 바뀌었으니 이 트리의 잎은 **재-genesis** 해야 배포된다
+**실험 두 트리가 포지션 값을 읽는다**([P4 계획](plans/2026-11-27-tos-p4-position-fields-plan.md)
+§3). 둘 다 `marketfeed.yaml::position_context` 를 켜고, 손절·목표를 `strategy_bindings.yaml`
+의 두 숫자(`stop_loss_bp` · `take_profit_bp`, bp 단위)로 선언하며, 진입 규칙에
+`capsule.position.side EQ "FLAT"` 가드가 붙었다. 청산 가드는 둘 다 `side EQ "LONG"` 이다
+(`NE "FLAT"` 이면 SHORT 가 투영된 봉에서 `direction: SHORT` · `CLOSE` target 이 숏을 키운다).
+- 000660(실험 A, 먼저): `R5-EXIT-STOP-LOSS` · `R6-EXIT-TAKE-PROFIT`, 가드는 R1·R4 두 진입에.
+- 005380(실험 B): `R4-EXIT-STOP-LOSS` · `R5-EXIT-TAKE-PROFIT`, 가드는 R1 하나에. 두 청산은
+  `R2-EXIT-RSI-RECOVERED` **위에** 있다 — R2 는 수준이라 발화가 흔해서, 둘 다 맞는 봉의
+  사유가 손절이어야 그 폭의 성과를 읽을 수 있다. 지표 임계값은 그대로 `fields.yaml` 이고
+  (웜업 동안 값이 없어 공개 필드가 될 수 없다) 이 두 숫자만 바인딩이다.
+
+시간 청산은 없다(운영자 결정 2026-11-28 §11 #3). 카나리아 005930 과 선물 두 트리는
+`position_context` 를 켜지 않으므로 payload·환경·서명이 그대로다.
+⚠ 규칙이 바뀌었으니 **두 트리의 잎 모두** 재-genesis 해야 배포된다
 ([런북](runbooks/tos-paper-boot.md) §7.2-f-1).
 
 콜드 백업은 18:00(paper) · 18:20(LONG) · 18:40(SHORT) · 19:00/19:05/19:10(주식 005930·000660·005380) 에 돈다
@@ -56,7 +63,7 @@
   리플레이(P3 — `sts tos replay` · CI 잡 `tos-replay-golden`, 2026-11-27).
 - 손절·목표·수량(P4 — [계획](plans/2026-11-27-tos-p4-position-fields-plan.md)): 구현 단계 S0–S6 은
   2026-11-28 에 전부 머지됐다(#1190 · #1195 · #1196 · #1197 · #1198 · #1200). **남은 것은 관측이다** —
-  ① 000660 새 잎(generation 3)의 첫 부팅(2026-11-30), ② 보유 중 포지션 값이 실제로 실리는지,
+  ① 두 실험 트리(000660 · 005380) 새 잎(generation 3)의 첫 부팅, ② 보유 중 포지션 값이 실제로 실리는지,
   ③ MOCK 에서 손절이 체결되는 날. 수량의 위험 단위 필드(`per_unit_risk_field_key`)는 **어느 트리도
   켜지 않았다** — 켜는 PR 이 #1199 를 함께 닫는다. 선물 두 트리에 같은 규칙을 적용하는 일은 ①~③ 뒤다.
 - 주식 트리는 `config/tos_stock_tenants/TENANTS.yaml` 에서 렌더한다(생성물은 손으로 고치지 않는다 —

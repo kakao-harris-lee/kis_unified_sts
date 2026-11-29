@@ -51,8 +51,13 @@ operator decision 2026-11-19 §8-②):
 | tenant | role | what differs from 005930 beyond the symbol |
 | --- | --- | --- |
 | `cp3-setup-d-stock-005930` | canary — proves the order path is alive daily | — (R4 M2 probe stays ON) |
-| `cp3-setup-d-stock-000660` | experiment A — Setup D LONG, with a declared stop-loss and take-profit | `strategy_bindings.yaml::m2_probe_entry_enabled: false` (the R4 rule stays in the strategy file and simply cannot fire); **plus P4 S4**: `marketfeed.yaml::position_context` on (the only tree that turns it on), two FLAT rules reading `capsule.position.unrealized_bp` (`R5-EXIT-STOP-LOSS` · `R6-EXIT-TAKE-PROFIT`), a `capsule.position.side EQ "FLAT"` guard on both entry rules, the `stop_loss_bp` / `take_profit_bp` bindings, and `engine.yaml`'s step-count comment (31 -> 51) |
-| `cp3-setup-d-stock-005380` | experiment B — RSI / Williams %R reversion | its own strategy file (`strategies/rsi_wr_reversion_long.strategy.yaml`, no `setup_d_long.strategy.yaml`), its own `fields.yaml` (13 published fields, not 15), the matching `critical_input_policy.yaml` field list, `strategies: {}` bindings, and three `RENDER.yaml` slot file names |
+| `cp3-setup-d-stock-000660` | experiment A — Setup D LONG, with a declared stop-loss and take-profit | `strategy_bindings.yaml::m2_probe_entry_enabled: false` (the R4 rule stays in the strategy file and simply cannot fire); **plus P4 S4**: `marketfeed.yaml::position_context` on, two FLAT rules reading `capsule.position.unrealized_bp` (`R5-EXIT-STOP-LOSS` · `R6-EXIT-TAKE-PROFIT`), a `capsule.position.side EQ "FLAT"` guard on both entry rules, the `stop_loss_bp` / `take_profit_bp` bindings, and `engine.yaml`'s step-count comment (31 -> 51) |
+| `cp3-setup-d-stock-005380` | experiment B — RSI / Williams %R reversion, with the same two declared exits | its own strategy file (`strategies/rsi_wr_reversion_long.strategy.yaml`, no `setup_d_long.strategy.yaml`), its own `fields.yaml` (13 published fields, not 15), the matching `critical_input_policy.yaml` field list, and three `RENDER.yaml` slot file names; **plus** `marketfeed.yaml::position_context` on, `R4-EXIT-STOP-LOSS` · `R5-EXIT-TAKE-PROFIT`, the `side EQ "FLAT"` entry guard, `stop_loss_bp` / `take_profit_bp` as its ONLY bindings (the momentum thresholds stay in `fields.yaml`), and `engine.yaml`'s step-count comment (31 -> 35) |
+
+The two experiment trees are the only ones that turn `position_context` on — the canary and
+the two futures trees stay off, which is what keeps THEIR payload, environment and signature
+byte-identical (plan §2 D5). The opt-in set is written down in
+`tos/runtime/tests/compose/test_marketfeed_position_context_config.py`.
 
 So the three stock tenants now measure **three different decision digests** in
 `decision_generations.yaml` — equal digests would mean a role had silently drifted back.
@@ -91,7 +96,7 @@ python scripts/tos/render_stock_tenant_trees.py --write    # 목록·레이어�
 | --- | --- | --- |
 | `derived` | — | `venue_constraint_policy.yaml` 다섯 자리 — 머리말의 유래 3 줄 · 승인 줄 · 발효일 |
 | `experiment-a` | `README.md`(역할 산문) · `strategy_bindings.yaml` · `strategies/setup_d_long.strategy.yaml`(R5·R6 와 FLAT 가드) | `engine.yaml` 스텝 수 주석 · `marketfeed.yaml::position_context` 블록 |
-| `experiment-b` | `README.md` · `fields.yaml`(다른 지표 집합) · `critical_input_policy.yaml`(그 집합의 신선도 선언) · `strategy_bindings.yaml` · `strategies/rsi_wr_reversion_long.strategy.yaml` | `engine.yaml` 스텝 수 주석 |
+| `experiment-b` | `README.md` · `fields.yaml`(다른 지표 집합) · `critical_input_policy.yaml`(그 집합의 신선도 선언) · `strategy_bindings.yaml` · `strategies/rsi_wr_reversion_long.strategy.yaml`(R4·R5 와 FLAT 가드) | `engine.yaml` 스텝 수 주석 · `marketfeed.yaml::position_context` 블록 |
 | `tenant-000660` (per-tenant) | — | `README.md` · `strategy_bindings.yaml` 의 generation 이력 문장 — 000660 에만 참이다 |
 
 - **게이트:** `tests/tools/test_tos_stock_tenant_render.py` (필수 체크 `tos-firewall`, 경로

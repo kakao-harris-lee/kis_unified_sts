@@ -53,7 +53,7 @@ _FOURTH_NAME = "기아"
 #: is one list line" a claim about ROLES rather than about 000660 alone.
 _FOURTH_CASES: tuple[tuple[str, str, str, str, bool], ...] = (
     ("experiment-a", _EXPERIMENT_A, "SK하이닉스", "setup_d_long.strategy.yaml", True),
-    ("experiment-b", "005380", "현대차", "rsi_wr_reversion_long.strategy.yaml", False),
+    ("experiment-b", "005380", "현대차", "rsi_wr_reversion_long.strategy.yaml", True),
 )
 
 #: A well-formed, deliberately fictional account coordinate for the render-then-load proof.

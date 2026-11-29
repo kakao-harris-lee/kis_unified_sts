@@ -10,7 +10,7 @@ CP-3 **주식 tenant** 설정 트리 — 종목 **{{SYMBOL}}({{SYMBOL_NAME}})**.
 정본**이다 — MOCK 주문 scope, band 원천, 체결·완결·해제, 상시 승인, 하지 않는 것까지 전부
 거기 적혀 있고 이 트리도 같다. 여기에는 **다른 것만** 적는다. 전략은 다르다(아래).
 
-## 역할: 실험 B — RSI / Williams %R 되돌림
+## 역할: 실험 B — RSI / Williams %R 되돌림, YAML 손절·목표 켬
 
 `docs/plans/2026-11-19-tos-usage-plan.md` §4.1 의 역할 분담(운영자 결정 2026-11-19 §8-②):
 005930 카나리아(R4 프로브 유지) · 000660 실험 A(Setup D LONG, R4 끔) · **{{SYMBOL}} 실험 B**.
@@ -18,12 +18,16 @@ CP-3 **주식 tenant** 설정 트리 — 종목 **{{SYMBOL}}({{SYMBOL_NAME}})**.
 로 바뀌었고(005930 의 `setup_d_long.strategy.yaml` 은 이 트리에 **없다**), 그래서 필드 선언과
 그 필드 선언이 공개하는 집합도 다르다.
 
-| 규칙 | 조건(전부 `fields.yaml` 이 공개하는 bool) | 결정 |
-| --- | --- | --- |
-| R1-ENTRY-LONG-RSI-WR | `entry_window` ∧ `rsi_oversold` ∧ `wr_oversold` | ACTION — LONG OPEN (수량 1주) |
-| R2-EXIT-RSI-RECOVERED | `rsi_recovered` | FLAT — CLOSE |
-| R3-EXIT-EOD | `eod` | FLAT — CLOSE |
-| R0 (기본) | 그 밖 | NO_ACTION |
+규칙 순서가 뜻이다(첫 일치가 결정):
+
+| # | 규칙 | 조건 | 결정 |
+| --- | --- | --- | --- |
+| 1 | `R1-ENTRY-LONG-RSI-WR` | `position.side EQ "FLAT"` ∧ `entry_window` ∧ `rsi_oversold` ∧ `wr_oversold` | ACTION — LONG OPEN (수량 1주) |
+| 2 | `R4-EXIT-STOP-LOSS` | `side EQ "LONG"` ∧ `unrealized_bp LE config.stop_loss_bp` | FLAT — CLOSE |
+| 3 | `R5-EXIT-TAKE-PROFIT` | `side EQ "LONG"` ∧ `unrealized_bp GE config.take_profit_bp` | FLAT — CLOSE |
+| 4 | `R2-EXIT-RSI-RECOVERED` | `rsi_recovered` | FLAT — CLOSE |
+| 5 | `R3-EXIT-EOD` | `eod` | FLAT — CLOSE |
+| 0 | `R0-DEFAULT-NO-ACTION` | 그 밖 | NO_ACTION |
 
 R2 는 **교차가 아니라 수준**이다 — RSI 가 50 이상인 **모든** 바에서 청산을 제안한다
 (Setup D 의 `vwap_reverted` 와 같은 모양). 기록 봉 실측으로 청산 제안 바가 42.5 %(Setup D
@@ -40,20 +44,47 @@ R2 는 **교차가 아니라 수준**이다 — RSI 가 50 이상인 **모든** 
 모든 바에서 값이 있어야 하는데(`tos_runtime/marketfeed/journal.py` 는 키 하나만 비어도 폴
 전체를 거부) `rsi` · `williams_r` 는 웜업 동안 값이 없고, 값 없음을 해소하는 `permissive` 는
 bool 전용이다. 그래서 RSI 수치를 공개할 수 없고 비교가 선언 쪽에서 끝난다 — 이 트리의
-`strategy_bindings.yaml` 은 그 결과 `strategies: {}` 다(쓰지 않는 키를 남기면 기동 거부).
-그 대가로 저널에는 RSI 값이 아니라 관문 bool 만 남는다: `sts tos inspect` 로 보는 것은
-「어느 비교식이 막았나」이지 「RSI 가 몇이었나」가 아니다.
+`strategy_bindings.yaml` 이 005930 의 `z_entry_max_x1000` · `m2_probe_entry_enabled` 를
+물려받지 않은 이유다(쓰지 않는 키를 남기면 기동 거부). 그 대가로 저널에는 RSI 값이 아니라
+관문 bool 만 남는다: `sts tos inspect` 로 보는 것은 「어느 비교식이 막았나」이지 「RSI 가
+몇이었나」가 아니다. 아래 손절·목표 두 숫자는 이 규칙의 **예외가 아니다** — 그 둘의 출처는
+시세가 아니라 포지션 이름공간이고 모든 봉에서 값이 있어서, 지표와 달리 바인딩에 둘 수 있다.
+
+## 포지션 값을 읽는 둘째 tenant
+
+`docs/plans/2026-11-27-tos-p4-position-fields-plan.md` §3 의 둘째 적용(첫째는 000660).
+이 트리도 `marketfeed.yaml::position_context` 를 켜고(카나리아 005930 과 선물 두 트리는
+꺼진 채로 — 그래서 그들의 payload·환경·서명이 그대로다), 손절과 목표를 **규칙 두 개와 숫자
+두 개**로 선언한다. 규칙은 위 표의 순서다.
+
+- **R1 이 첫 자리에 남는다.** 그 target 이 `&account`·`&instrument` 앵커를 **정의**하므로
+  청산 규칙을 앞으로 옮기면 YAML 이 정의 전 별칭을 만나 파일이 통째로 로드되지 않는다.
+  `side EQ "FLAT"` 가드가 있어 보유 중에는 발화하지 않으니 청산을 가리지 않는다.
+- **시간 청산은 없다**(운영자 결정 2026-11-28 §11 #3: `bars_held` 는 벽시계로 세므로
+  주식을 다음 날로 넘기면 첫 봉에 ~1,000봉이 된다).
+- **청산 가드는 `side EQ "LONG"` 이다** — `NE "FLAT"` 이 아니다. 이 전략은 롱만 열지만
+  `NE "FLAT"` 은 어떤 경로로든 SHORT 가 투영된 봉을 통과시키고, 그러면 두 규칙의
+  `direction: SHORT` · `position_effect: CLOSE` target 이 숏을 **키우는** 주문이 된다.
+- **손절이 R2 보다 위에 있다.** R2 는 RSI 수준이라 발화가 흔한데(위 42.5 % 실측), 손절에
+  닿은 봉이 동시에 RSI 회복 봉이면 기록되는 사유가 「손절」이어야 그 폭의 성과를 읽을 수
+  있다. 결정 자체(FLAT CLOSE)는 둘 다 같다.
+- **이름공간이 없는 봉에서는 아무것도 발화하지 않는다.** 모르는 피연산자는 연산자와
+  무관하게 그 비교를 거짓으로 만든다(`tos/src/tos/dsl/vocabulary.py::eval_compare`) —
+  손절·목표도, 가드가 붙은 진입도 발화하지 않는다(계획 §2 D3). R2·R3 는
+  `resolved_values` 만 읽으므로 그대로다.
+- 두 숫자를 바꾸는 것은 `strategy_bindings.yaml` 두 줄 + generation 재도출이다.
 
 ## 005930 트리와 다른 것
 
 | 파일 | 다른 값 | 이유 |
 | --- | --- | --- |
 | `RENDER.yaml` | `tree_id` · `instrument.pattern: "{{SYMBOL}}"` · 전략 슬롯 3개의 `file` | 트리는 단일 종목이다(아래) · 전략 파일 이름이 다르다 |
-| `strategies/` | `rsi_wr_reversion_long.strategy.yaml` (005930 의 `setup_d_long.strategy.yaml` 없음) | 실험 B — 위 절 |
-| `strategy_bindings.yaml` | `strategies: {}` | 같은 절 |
+| `strategies/` | `rsi_wr_reversion_long.strategy.yaml` (005930 의 `setup_d_long.strategy.yaml` 없음) — R4·R5 와 R1 의 FLAT 가드 포함 | 실험 B — 위 두 절 |
+| `strategy_bindings.yaml` | `rsi_wr_reversion_long.strategy` 에 `stop_loss_bp` · `take_profit_bp` 둘뿐(005930 의 두 키는 없음) | 같은 두 절 |
+| `marketfeed.yaml` | `position_context: {enabled: true, bar_interval_ms: 60000}` | 포지션 값은 트리마다 켠다 — 위 절 |
 | `fields.yaml` | RSI·%R 관문과 그 임계값; Setup D 의 z·stall·reversal 필드 없음 | 같은 절 |
 | `critical_input_policy.yaml` | `policy_id` · `issuer_principal_id` · 공개 필드 15 → **13** | id 는 LONG 헤더의 규칙. 필드 목록은 `fields.yaml::publish` 와 **정확히 같아야** 한다(생산자가 기동 때 비교) |
-| `engine.yaml` | 주석의 정적 스텝 수 31 → **18** | 예산 64 는 그대로(18 ≤ 64) |
+| `engine.yaml` | 주석의 정적 스텝 수 31 → **35** | 예산 64 는 그대로(35 ≤ 64) |
 | `venue_constraint_policy.yaml` | `policy_id` · `scope.instruments` 슬롯 · `approved_by` · `effective_from` · 헤더의 종목·근거 | 내용이 다르니 id 도 다르다. 호가단위 사다리는 **가격대별**이라 종목과 무관하게 같다 |
 | `fill_observer.yaml` | 주석의 종목·생산자 설정 경로 | 런타임이 읽는 값은 005930 과 같다 |
 
@@ -63,10 +94,16 @@ bool 전용이다. 그래서 RSI 수치를 공개할 수 없고 비교가 선언
 이 분류는 `tos/runtime/tests/compose/test_tenant_tree_stock_siblings.py` 가 파일·키 경로
 단위로 고정한다.
 
-**decision digest 는 005930 과 다르다** — 전략·바인딩이 다르기 때문이다. 이 tenant 는
-`generation` **2**: 1 은 11-20 에 Setup D 계약으로 태어난 잎이고, 2 가 실험 B 계약이다.
+**decision digest 는 005930 과 다르다** — 전략·바인딩이 다르기 때문이다
+(`config/tos_runtime/decision_generations.yaml` 가 그 이유와 이 tenant 의 `generation`
+이력을 적는다). 이 tenant 는 `generation` **3**: 1 은 11-20 에 Setup D 계약으로 태어난 잎,
+2 는 실험 B 계약, 3 이 손절·목표를 더한 지금의 계약이다.
 ⚠ generation 이 오른 잎은 **재-genesis** 해야 배포된다(`docs/runbooks/tos-paper-boot.md`
-§7.2-f) — 계좌 평탄을 GET 으로 확인한 뒤 잎을 `archive/` 로 옮긴다.
+§7.2-f-1) — 이 종목이 모의 계좌에서 비었는지 GET 으로 확인하고(남아 있으면 모의 주문으로
+정리) 잎을 `archive/` 로 옮긴다. 확인과 정리는 **정규장 안에서** 한다 — 모의 매도는 시간외에
+접수되지 않는다. 새 잎의 증거는 비어 있어서, 남은 주식이 있어도 `side` 는 FLAT 으로 읽힌다 —
+진입이 발화하고 그 주식의 손절은 영영 발화하지 않는다. 그래서 마감 뒤에 주식이 남은 것을
+알게 됐으면 잎을 **옮기지 않고** 하루 미룬다.
 
 ## 호가단위 사다리는 종목별이 아니다
 

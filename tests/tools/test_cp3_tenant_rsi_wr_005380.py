@@ -247,9 +247,31 @@ class TestTheDeclarationOverABarStream:
                 assert isinstance(value, (bool, int, str)), (key, value)
 
 
-def test_the_tree_declares_no_strategy_binding() -> None:
-    """Thresholds live in fields.yaml, so an unused knob would refuse the boot."""
+def test_the_tree_binds_the_two_bp_widths_and_no_momentum_threshold() -> None:
+    """The momentum thresholds stay in fields.yaml; only the two bp widths are bound.
+
+    An unused knob refuses the boot (``tos_runtime/strategy/resolve.py`` rule 4), so this
+    mapping is exhaustive in both directions: a momentum threshold appearing here would mean
+    the declaration had stopped deciding it, and a missing width would mean the declared
+    stop/target rules read a `config` operand nothing supplies. The widths may be bound
+    although the thresholds may not because their operand comes from the position namespace
+    rather than the quote, so it has a value on every bar
+    (`docs/plans/2026-11-27-tos-p4-position-fields-plan.md` §2 D2 · §3).
+    """
     bindings = yaml.safe_load(
         (TREE / "strategy_bindings.yaml").read_text(encoding="utf-8")
     )
-    assert bindings == {"strategies": {}}
+    assert bindings == {
+        "strategies": {
+            "rsi_wr_reversion_long.strategy": {
+                "config_binding_version": "cp3-b1b-bind-1",
+                # The operator-confirmed widths (2026-11-29), chosen by comparing candidate
+                # widths against a no-stop baseline on this symbol's real host bars. Spelled
+                # out rather than read back from the file because this module's whole job is
+                # the numbers an operator reads in the PR — a silent edit to either must go
+                # red here. The boundary BEHAVIOUR is pinned separately, against whatever the
+                # shipped file says (`test_tenant_tree_stock_siblings.py`).
+                "bindings": {"stop_loss_bp": -300, "take_profit_bp": 100},
+            }
+        }
+    }
