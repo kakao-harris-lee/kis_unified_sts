@@ -31,22 +31,29 @@ function subjectParticle(text: string): '이' | '가' {
  * but was stopped at the order stage (the kernel refused). The second points
  * at the event log rather than explaining itself here — the gate's own
  * sentence lives there.
+ *
+ * «오늘» is the default and not an assumption the caller may skip: a caller
+ * whose document describes an earlier day passes that day's label instead, so
+ * a stopped exporter's rows cannot read as today's trading.
  */
 export default function NoEntryNote({
   reason,
   running = false,
+  dayLabel = '오늘',
   className,
 }: {
   reason: NoEntryReason | null;
   /** The session is still running, so every count is «지금까지». */
   running?: boolean;
+  /** Which day this sentence is about. «오늘» only when it really is. */
+  dayLabel?: string;
   className?: string;
 }) {
   if (!reason) return null;
   const { narrowest, blockedBars, conditionCount } = reason;
   return (
     <p className={className ?? 'text-sm text-slate-600 dark:text-slate-300'}>
-      오늘 {running ? '지금까지 ' : ''}진입 0
+      {dayLabel} {running ? '지금까지 ' : ''}진입 0
       {narrowest && (
         <>
           {' '}

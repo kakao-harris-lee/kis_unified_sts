@@ -2,7 +2,7 @@
 
 import { Fragment } from 'react';
 import { useQueries } from '@tanstack/react-query';
-import { isAcceptedBarsDocument } from '@/lib/dashboard/tosBars';
+import { isAcceptedBarsDocument, sessionDayLabel } from '@/lib/dashboard/tosBars';
 import { noEntryReason } from '@/lib/dashboard/tosDecision';
 import {
   ORDER_BAR_TIME_BASIS,
@@ -239,10 +239,11 @@ function SymbolRowCells({ row }: { row: TosSymbolRow }) {
   const cumulative = row.pnl?.cumulative;
   return (
     <tr
+      role="row"
       id={symbolRowId(row) ?? undefined}
       className="block scroll-mt-4 rounded-lg border border-slate-200 px-3 py-1 align-top lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:px-0 lg:py-0 dark:border-slate-800"
     >
-      <th scope="row" className="block break-words py-3 pr-3 text-left font-semibold lg:table-cell">
+      <th role="rowheader" scope="row" className="block break-words py-3 pr-3 text-left font-semibold lg:table-cell">
         {row.symbol ?? '알 수 없음'}
         {row.direction ? (
           <span className="block text-xs font-normal text-slate-500 dark:text-slate-400">
@@ -250,18 +251,18 @@ function SymbolRowCells({ row }: { row: TosSymbolRow }) {
           </span>
         ) : null}
       </th>
-      <td data-label="세션" className={RESPONSIVE_CELL_CLASS}>
+      <td role="cell" data-label="세션" className={RESPONSIVE_CELL_CLASS}>
         <SessionCell session={row.session} ticks={row.ticks} />
       </td>
       {row.error != null ? (
-        <td data-label="기록" className={`${RESPONSIVE_CELL_CLASS} text-amber-700 dark:text-amber-300`} colSpan={7}>
+        <td role="cell" data-label="기록" className={`${RESPONSIVE_CELL_CLASS} text-amber-700 dark:text-amber-300`} colSpan={7}>
           기록을 읽지 못했습니다 · {row.error}
         </td>
       ) : decisionOnly ? (
         // One cell, not six «해당 없음»: this tenant stops at an independent
         // approval step and has no order, no fill and no realized figure to
         // report. Six zeros would read as «traded nothing today».
-        <td data-label="거래" className={RESPONSIVE_CELL_CLASS} colSpan={7}>
+        <td role="cell" data-label="거래" className={RESPONSIVE_CELL_CLASS} colSpan={7}>
           <span>
             <Badge tone="neutral">
               <Term name="decision_only" />
@@ -273,28 +274,28 @@ function SymbolRowCells({ row }: { row: TosSymbolRow }) {
         </td>
       ) : (
         <>
-          <td data-label="오늘 매수" className={RESPONSIVE_CELL_CLASS}>
+          <td role="cell" data-label="오늘 매수" className={RESPONSIVE_CELL_CLASS}>
             <SideCell side={row.buy} />
           </td>
-          <td data-label="오늘 매도" className={RESPONSIVE_CELL_CLASS}>
+          <td role="cell" data-label="오늘 매도" className={RESPONSIVE_CELL_CLASS}>
             <SideCell side={row.sell} />
           </td>
-          <td data-label="보유" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}>
+          <td role="cell" data-label="보유" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}>
             <HoldingCell holding={row.holding} />
           </td>
-          <td data-label="오늘 실현 손익" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}>
+          <td role="cell" data-label="오늘 실현 손익" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}>
             <PnlCell period={today} />
           </td>
-          <td data-label="누적 실현 손익" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}>
+          <td role="cell" data-label="누적 실현 손익" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}>
             <PnlCell period={cumulative} />
           </td>
-          <td data-label="왕복" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>
+          <td role="cell" data-label="왕복" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>
             {countLabel(today?.closed_round_trips)}
             <span className="block text-xs text-slate-500 dark:text-slate-400">
               누적 {countLabel(cumulative?.closed_round_trips)}
             </span>
           </td>
-          <td data-label="승" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>
+          <td role="cell" data-label="승" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>
             {countLabel(today?.wins, '')}
             <span className="block text-xs text-slate-500 dark:text-slate-400">
               누적 {countLabel(cumulative?.wins, '')}
@@ -304,7 +305,7 @@ function SymbolRowCells({ row }: { row: TosSymbolRow }) {
       )}
       {/* The halt column is the one cell every shape keeps: a tenant that
           cannot order still records what the kernel refused. */}
-      <td data-label="마지막 차단 사유" className={`${RESPONSIVE_CELL_CLASS} lg:pr-0`}>
+      <td role="cell" data-label="마지막 차단 사유" className={`${RESPONSIVE_CELL_CLASS} lg:pr-0`}>
         {row.error == null ? <HaltCell halt={row.halt} /> : null}
       </td>
     </tr>
@@ -337,17 +338,17 @@ function TotalsRow({ rows }: { rows: TosSymbolRow[] }) {
       ? (values as number[]).reduce((a, b) => a + b, 0)
       : null;
   return (
-    <tr className="block rounded-lg border-2 border-slate-300 px-3 py-1 font-medium lg:table-row lg:rounded-none lg:border-0 lg:border-t-2 lg:px-0 lg:py-0 dark:border-slate-600">
-      <th scope="row" className="block py-3 pr-3 text-left lg:table-cell">
+    <tr role="row" className="block rounded-lg border-2 border-slate-300 px-3 py-1 font-medium lg:table-row lg:rounded-none lg:border-0 lg:border-t-2 lg:px-0 lg:py-0 dark:border-slate-600">
+      <th role="rowheader" scope="row" className="block py-3 pr-3 text-left lg:table-cell">
         합계
         <span className="block text-xs font-normal text-slate-500 dark:text-slate-400">
           주식 tenant {rows.length}개
         </span>
       </th>
-      <td data-label="합계 기준" className={`${RESPONSIVE_CELL_CLASS} text-xs text-slate-500 dark:text-slate-400`} colSpan={4}>
+      <td role="cell" data-label="합계 기준" className={`${RESPONSIVE_CELL_CLASS} text-xs text-slate-500 dark:text-slate-400`} colSpan={4}>
         판단 전용 tenant 와 가상 손익은 합계에 들어가지 않습니다.
       </td>
-      <td data-label="오늘 실현 손익" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}>
+      <td role="cell" data-label="오늘 실현 손익" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}>
         <Money krw={total == null ? null : String(total)} />
         {mixedBasis && (
           <span className="block text-xs font-normal text-slate-500 dark:text-slate-400">
@@ -356,10 +357,10 @@ function TotalsRow({ rows }: { rows: TosSymbolRow[] }) {
           </span>
         )}
       </td>
-      <td data-label="누적" className={`${RESPONSIVE_CELL_CLASS} text-xs text-slate-500 dark:text-slate-400`}>—</td>
-      <td data-label="왕복" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>{countLabel(sum(trips))}</td>
-      <td data-label="승" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>{countLabel(sum(wins), '')}</td>
-      <td className="hidden lg:table-cell" />
+      <td role="cell" data-label="누적" className={`${RESPONSIVE_CELL_CLASS} text-xs text-slate-500 dark:text-slate-400`}>—</td>
+      <td role="cell" data-label="왕복" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>{countLabel(sum(trips))}</td>
+      <td role="cell" data-label="승" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>{countLabel(sum(wins), '')}</td>
+      <td role="cell" className="hidden lg:table-cell" />
     </tr>
   );
 }
@@ -494,50 +495,58 @@ export default function SymbolsPanel({ read }: { read: SymbolsRead }) {
 
       {document && (
         <div className="min-w-0 lg:overflow-x-auto">
-          <table className="block w-full min-w-0 text-left text-sm lg:table">
+          {/* Every role is written out: the cells become `display:block` at
+              phone width, which drops the implicit table semantics in some
+              browsers. */}
+          <table role="table" className="block w-full min-w-0 text-left text-sm lg:table">
             <caption className="sr-only">
               종목별 오늘 매수 · 매도 · 보유(TOS 기준) · 실현 손익 · 누적 · 왕복 · 승 · 마지막 차단
               사유
             </caption>
-            <thead className="hidden text-xs uppercase text-slate-500 lg:table-header-group dark:text-slate-400">
-              <tr>
-                <th scope="col" className="py-2 pr-3">종목</th>
-                <th scope="col" className="py-2 pr-3">세션</th>
-                <th scope="col" className="py-2 pr-3">오늘 매수</th>
-                <th scope="col" className="py-2 pr-3">오늘 매도</th>
+            <thead role="rowgroup" className="hidden text-xs uppercase text-slate-500 lg:table-header-group dark:text-slate-400">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="py-2 pr-3">종목</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3">세션</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3">오늘 매수</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3">오늘 매도</th>
                 {/* 「TOS 기준」 is a claim about the source of the number, so
                     the header follows the document's own basis: a future basis
                     names itself instead of being read as TOS's ledger. */}
-                <th scope="col" className="py-2 pr-3">
+                <th role="columnheader" scope="col" className="py-2 pr-3">
                   {document.holding_basis === TOS_LEDGER_HOLDING_BASIS ? (
                     <Term name={TOS_LEDGER_HOLDING_BASIS}>보유 (TOS 기준)</Term>
                   ) : (
                     `보유 (${document.holding_basis ?? '기준 모름'})`
                   )}
                 </th>
-                <th scope="col" className="py-2 pr-3">
+                <th role="columnheader" scope="col" className="py-2 pr-3">
                   오늘 <Term name="realized_pnl">실현 손익</Term>
                 </th>
-                <th scope="col" className="py-2 pr-3">누적</th>
-                <th scope="col" className="py-2 pr-3">
+                <th role="columnheader" scope="col" className="py-2 pr-3">누적</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3">
                   <Term name="round_trip">왕복</Term>
                 </th>
-                <th scope="col" className="py-2 pr-3">승</th>
-                <th scope="col" className="py-2">마지막 차단 사유</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3">승</th>
+                <th role="columnheader" scope="col" className="py-2">마지막 차단 사유</th>
               </tr>
             </thead>
-            <tbody className="block space-y-3 lg:table-row-group lg:space-y-0">
+            <tbody role="rowgroup" className="block space-y-3 lg:table-row-group lg:space-y-0">
               {rows.map((row, index) => {
                 const noEntry = noEntryAt(index);
                 return (
-                  <Fragment key={row.tree_id ?? row.symbol ?? index}>
+                  <Fragment key={`${index}-${row.tree_id ?? row.symbol ?? 'row'}`}>
                     <SymbolRowCells row={row} />
                     {noEntry && (
-                      <tr className="block rounded-b-lg border border-t-0 border-slate-200 px-3 lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:border-slate-100 lg:px-0 dark:border-slate-800/60">
-                        <td colSpan={10} className="block break-words pb-3 pt-1 lg:table-cell">
+                      <tr role="row" className="block rounded-b-lg border border-t-0 border-slate-200 px-3 lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:border-slate-100 lg:px-0 dark:border-slate-800/60">
+                        <td role="cell" colSpan={10} className="block break-words pb-3 pt-1 lg:table-cell">
                           <NoEntryNote
                             reason={noEntry}
-                            running={sessionPhase(row.session) === 'running'}
+                            // Neither «오늘» nor «지금까지» is believed on a
+                            // document from an earlier day: both are claims
+                            // about the current session, and a stopped
+                            // exporter would keep making them.
+                            running={today === true && sessionPhase(row.session) === 'running'}
+                            dayLabel={today === true ? '오늘' : sessionDayLabel(document.date ?? null)}
                           />
                         </td>
                       </tr>
@@ -564,8 +573,8 @@ export default function SymbolsPanel({ read }: { read: SymbolsRead }) {
           <p className="text-xs text-slate-600 dark:text-slate-300">
             손익 집계 밖입니다 — 체결로 확정되지 않았으므로 위의 손익에 들어 있지 않습니다.
           </p>
-          {unresolvedRows(document).map((row) => (
-            <div key={row.tree_id ?? row.symbol}>
+          {unresolvedRows(document).map((row, index) => (
+            <div key={`${index}-${row.tree_id ?? row.symbol ?? 'row'}`}>
               <p className="text-sm font-medium">{row.symbol ?? '알 수 없음'}</p>
               <ul className="ml-4 list-disc space-y-1">
                 {(row.pnl?.unresolved?.attempts ?? []).map((attempt, index) => (

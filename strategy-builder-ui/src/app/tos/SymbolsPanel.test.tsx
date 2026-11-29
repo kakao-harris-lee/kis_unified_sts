@@ -351,9 +351,28 @@ describe('SymbolsPanel', () => {
     mocked.mockResolvedValue(response());
     renderPanel();
     await screen.findByRole('rowheader', { name: '005930' });
-    expect(rowFor('005930')).toHaveAttribute('id', 'tos-symbol-005930');
-    expect(rowFor('000660')).toHaveAttribute('id', 'tos-symbol-000660');
-    expect(rowFor('005380')).toHaveAttribute('id', 'tos-symbol-005380');
+    // The id is built on the TREE id, not the symbol: two tenants can trade
+    // one symbol (the order-path canary and a strategy tenant both trade
+    // 005930), and one `id` on two rows sends every band link to the first.
+    expect(rowFor('005930')).toHaveAttribute('id', 'tos-symbol-cp3-setup-d-stock-005930');
+    expect(rowFor('000660')).toHaveAttribute('id', 'tos-symbol-cp3-setup-d-stock-000660');
+    expect(rowFor('005380')).toHaveAttribute('id', 'tos-symbol-cp3-setup-d-stock-005380');
+  });
+
+  it('writes every table role out, because the cells become blocks at phone width', async () => {
+    // `display: block` drops the implicit table semantics in some browsers, so
+    // the roles the suite queries by are the ones the markup declares.
+    mocked.mockResolvedValue(response());
+    renderPanel();
+    await screen.findByRole('rowheader', { name: '005930' });
+    expect(screen.getByRole('table')).toHaveAttribute('role', 'table');
+    expect(screen.getAllByRole('columnheader')).toHaveLength(10);
+    const row = rowFor('005930');
+    expect(row).toHaveAttribute('role', 'row');
+    expect(within(row).getByRole('rowheader')).toHaveAttribute('role', 'rowheader');
+    for (const cell of within(row).getAllByRole('cell')) {
+      expect(cell).toHaveAttribute('role', 'cell');
+    }
   });
 
   it('marks a tenant that did not run today instead of dropping its row', async () => {
@@ -380,6 +399,27 @@ describe('SymbolsPanel', () => {
     expect(screen.getByText(/오늘\(KST\)의 기록이 아닙니다/)).toBeInTheDocument();
     // The numbers stay on screen — they are true of 11-18, just not of today.
     expect(within(rowFor('005930')).getByText(/체결가 181,700/)).toBeInTheDocument();
+  });
+
+  it('never calls an earlier day’s no-entry note «오늘», nor «지금까지»', async () => {
+    // The failing input: a document from 11-18 whose 005380 row still says
+    // RUNNING. The note read «오늘 지금까지 진입 0» under rows that describe
+    // a day that is over.
+    mocked.mockResolvedValue(response({ document: fixture({ date: '2026-11-18' }) }));
+    mockedBars.mockImplementation(async (session: string) => ({
+      available: true,
+      reason: null,
+      age_seconds: 5,
+      session,
+      document: stockBarsDocument(),
+    }));
+    renderPanel();
+    await screen.findByRole('rowheader', { name: '005930' });
+    await waitFor(() =>
+      expect(rowFor('005930').nextElementSibling).toHaveTextContent('11-18 진입 0 —'),
+    );
+    expect(screen.queryByText(/오늘 (지금까지 )?진입 0/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/지금까지 진입 0/)).not.toBeInTheDocument();
   });
 
   it('does not warn when the document is today’s', async () => {

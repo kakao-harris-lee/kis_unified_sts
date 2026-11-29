@@ -174,9 +174,10 @@ export default function TosPage() {
       />
 
       {/* The «안 닫힌 것» band: nothing at all while every position and order
-          closed — it exists only for a holding no session is closing or an
-          unresolved order, and each item links to its SymbolsPanel row. */}
-      <UnclosedStrip document={symbols.document} ageSeconds={symbols.response?.age_seconds ?? null} />
+          closed — it exists only for a holding no session is closing, an
+          unresolved order, or a read that could not say either way. Each item
+          links to its SymbolsPanel row. */}
+      <UnclosedStrip read={symbols} />
 
       <TenantCards sessions={sessions} symbols={symbols} selected={active} onSelect={setSession} />
       <SessionPicker sessions={sessions} value={session} onChange={setSession} />

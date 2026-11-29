@@ -10,8 +10,10 @@ import {
 } from '@/test/tosBarsFixture';
 
 /** Render the note exactly as a card or a row does: reason from the document. */
-function note(document: TosBarsDocument | null, running = false) {
-  return render(<NoEntryNote reason={noEntryReason(document)} running={running} />).container;
+function note(document: TosBarsDocument | null, running = false, dayLabel?: string) {
+  return render(
+    <NoEntryNote reason={noEntryReason(document)} running={running} dayLabel={dayLabel} />,
+  ).container;
 }
 
 describe('NoEntryNote — «오늘 왜 거래가 없었나»', () => {
@@ -45,6 +47,14 @@ describe('NoEntryNote — «오늘 왜 거래가 없었나»', () => {
     const container = note(stockBarsDocument(), true);
     expect(container).toHaveTextContent('오늘 지금까지 진입 0 —');
     expect(container).not.toHaveTextContent('오늘 진입 0');
+  });
+
+  it('names the day it is about when the caller says it is not today', () => {
+    // «오늘» is a claim about the current session, and a document from an
+    // earlier day does not support it.
+    const container = note(stockBarsDocument(), false, '11-18');
+    expect(container).toHaveTextContent('11-18 진입 0 —');
+    expect(container).not.toHaveTextContent('오늘');
   });
 
   it('reads a numeric threshold out of the document’s bindings, particle and all', () => {
