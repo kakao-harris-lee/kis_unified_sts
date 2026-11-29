@@ -11,7 +11,8 @@
 # <태그> 는 보관되는 잎 이름에만 들어간다(기본 restart) — 왜 치웠는지가 디렉터리 이름에 남는다.
 #
 # 무엇을 하는가 (하나라도 어긋나면 멈추고, 그때까지 치운 것은 없다):
-#   1. 지문·종목·주 체크아웃 확인. 모의 계좌 지문이 없으면 rc 2 — 여기까지 아무것도 건드리지 않는다.
+#   1. 지문·종목·주 체크아웃 확인, fetch, **그날 리비전 판정**(운영 구간 고정 — 런북 §7.2-e).
+#      모의 계좌 지문이 없거나 고정이 틀렸으면 rc 2/1 — 여기까지 아무것도 건드리지 않는다.
 #   2. 오늘 이 tenant 의 살아 있는 run 전부 TERM. pid 는 /proc 로 신원을 확인하고 보낸다(pid 재사용):
 #      cmdline 이 러너가 아니면 건너뛰고, 러너인데 TOS_STOCK_SESSION_ROOT 가 이 자리가 아니면 rc 2
 #      로 거부한다. 기다리는 상한은 러너의 정지 상수 합에서 **읽는다**(아래 STOP_WAIT_S).
@@ -20,8 +21,7 @@
 #      증거 사슬의 것도 아니게 된다. 보유는 mock_flatten.py 로, 미체결 주문은 모의투자 HTS 에서
 #      취소한 뒤(런타임에 취소가 없다 · #948) 이 스크립트를 다시 돌린다.
 #   4. 잎을 `<data>/archive/<종목>.<태그>-<날짜>-<시각>` 으로 **옮긴다**(지우지 않는다).
-#   5. 그날 리비전(`origin/main`, 또는 운영 구간 고정이 있으면 그 sha — 런북 §7.2-e) 새
-#      detached 워크트리 · 다음 run 번호 · 그날 정지 시각(달력에서 읽는다).
+#   5. 1 에서 정한 리비전의 새 detached 워크트리 · 다음 run 번호 · 그날 정지 시각(달력에서 읽는다).
 #   6. **러너를 띄우기 전에** 상시 승인 파일을 approvals-archive/ 로 옮긴다. 런타임은 부팅 시점에
 #      그 경로에 있던 것을 결속하므로(bind_at_boot), 나중에 쓰면 `digest_changed_since_bound` 로
 #      거부되고 그 세션은 송신 0 이다.
@@ -146,6 +146,16 @@ STOP_WAIT_S=$((RUN_KILL_S + PRODUCER_KILL_S + BAND_KILL_S + WAITER_KILL_S))
 STOP_POLL_S=2
 STOP_TRIES=$(((STOP_WAIT_S + STOP_POLL_S - 1) / STOP_POLL_S + 1))
 
+# 세션이 뜨는 리비전은 **래퍼에게 묻는다** (`--session-ref`): origin/main, 또는 운영 구간 고정
+# 파일이 있으면 그 sha (런북 §7.2-e). fetch 를 먼저 하는 것은 그 sha 가 이 저장소의 객체인지
+# · origin/main 의 조상인지를 래퍼가 지금 확인할 수 있어야 하기 때문이고, 둘 다 **아직 아무것도
+# 멈추거나 치우지 않은 자리**에서 끝낸다 — 고정이 틀렸다는 이유로 세션이 멈춘 채 남지 않는다.
+# SAFETY: 고정 파일을 여기서 따로 해석하지 않는다 — 두 해석이 갈라지면 cron 세션과 손 재시작이 서로 다른 판으로 돌고, 그 잎의 증거 사슬은 어느 리비전의 것도 아니게 된다
+git -C "$MAIN" fetch -q origin || die 1 "git fetch 실패 ($MAIN)"
+SESSION_REF=$(CP3_DAILY_MAIN=$MAIN bash "$RUNNER" --session-ref) ||
+  die 1 "그날 리비전을 정하지 못했다 — $SESSION_REF"
+log "그날 리비전 $SESSION_REF"
+
 TODAY=$(TZ=Asia/Seoul date +%F)
 D=${TODAY//-/}
 DATA_PARENT=$ST/cp3-setup-d-stock-$SYM-data
@@ -225,13 +235,6 @@ while [ -e "$ST/cp3-sessions/$LC-r$N-$D" ]; do N=$((N + 1)); done
 SESSION=$ST/cp3-sessions/$LC-r$N-$D
 WT=$ST/measure/wt-cp3-$LC-r$N-$D
 [ -e "$WT" ] && die 1 "$WT 이 이미 있다 — 거부"
-git -C "$MAIN" fetch -q origin || die 1 "git fetch 실패 ($MAIN)"
-# 세션이 뜨는 리비전은 **래퍼에게 묻는다** (`--session-ref`): origin/main, 또는 운영 구간
-# 고정 파일이 있으면 그 sha (런북 §7.2-e). fetch 뒤에 묻는다 — 고정 sha 가 이 저장소의
-# 객체인지, origin/main 의 조상인지를 래퍼가 그 자리에서 확인한다.
-# SAFETY: 고정 파일을 여기서 따로 해석하지 않는다 — 두 해석이 갈라지면 cron 세션과 손 재시작이 서로 다른 판으로 돌고, 그 잎의 증거 사슬은 어느 리비전의 것도 아니게 된다
-SESSION_REF=$(CP3_DAILY_MAIN=$MAIN bash "$RUNNER" --session-ref) ||
-  die 1 "그날 리비전을 정하지 못했다 — $SESSION_REF"
 mkdir -p "$ST/measure"
 git -C "$MAIN" worktree add -q --detach "$WT" "$SESSION_REF" || die 1 "worktree add 실패: $WT"
 log "워크트리 $WT @ $(git -C "$WT" rev-parse --short=12 HEAD) (detached $SESSION_REF)"
