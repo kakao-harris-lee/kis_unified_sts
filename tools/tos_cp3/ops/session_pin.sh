@@ -65,7 +65,9 @@ leaf_reminder() {
 case "${1:-}" in
 show)
   [ -z "${2:-}" ] || { echo "$USAGE" >&2; exit 2; }
-  if [ ! -f "$REF_FILE" ]; then
+  # 「없음」은 래퍼와 같은 읽기다 — 그 자리에 아무것도 없고 심볼릭 링크도 아닐 때만. 무엇이든
+  # 있으면 래퍼에게 묻고, 래퍼가 무엇인지 적어 거부한다(디렉터리 · 끊어진 링크 · 읽을 수 없는 파일).
+  if [ ! -e "$REF_FILE" ] && [ ! -L "$REF_FILE" ]; then
     echo "고정 없음 — 세션은 origin/main 에서 뜬다 ($REF_FILE 없음)"
     exit 0
   fi

@@ -2226,6 +2226,15 @@ def test_session_pin_tool_shows_sets_and_clears_only_that_one_file(env: Env) -> 
     assert env.daily("--session-ref").stdout.strip() == "origin/main"
 
 
+def test_the_pin_tool_reads_absent_the_way_the_wrapper_does(env: Env) -> None:
+    """A directory at the pin path is not «no pin» for the tool either."""
+    _pin_path(env).mkdir(parents=True)
+    r = env.pin_tool("show")
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "고정이 쓸 수 없는 상태다" in r.stderr and "디렉터리다" in r.stderr
+    assert "고정 없음" not in r.stdout
+
+
 def test_setting_a_pin_replaces_it_whole_at_mode_600(env: Env) -> None:
     """The wrapper reads this file every morning — a half-written sha stops the day."""
     sha = _sha(env, "origin/main")

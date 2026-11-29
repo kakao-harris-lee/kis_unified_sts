@@ -199,7 +199,7 @@ SESSION_REF_FILE=${CP3_DAILY_SESSION_REF:-$HOME/.config/kis-probes/tos-session-r
 # site left on origin/main while the worktree is pinned runs the day on neither revision: a
 # session whose code is the pin and whose calendar or 정본 is tomorrow's.
 #
-# Three refusals, and NO silent fallback to origin/main in any of them: the file is there but
+# Three sha refusals, and NO silent fallback to origin/main in any of them: the file is there but
 # is not one 40-hex sha · that sha is not an object here (after the fetch) · that sha is not an
 # ancestor of origin/main. The last one is what keeps an unreviewed commit off the host.
 #
