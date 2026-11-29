@@ -61,6 +61,7 @@
 |---|---|
 | [2026-11-29-tos-full-loop-trial-plan.md](2026-11-29-tos-full-loop-trial-plan.md) | **현행 — 최우선.** 운영자가 며칠 연속 거래를 돌려 진입 → 청산 → 성과를 직접 확인한다. 운영 리비전 고정 · 준비 A1–A6(11-30~12-02) · 운영 구간 1(12-03~12-09, 5거래일) · 두 리뷰 항목의 배치 · 외부 위임 D1–D11 · 운영자 결정 6건. |
 | [2026-11-29-kimi-ux-briefs.md](2026-11-29-kimi-ux-briefs.md) | Kimi 에게 줄 `/tos` 화면 작업 지시문 K1–K5(거래 일지 · 포지션 표시 · 거래 없는 이유 · 안 닫힌 것 경고 · 휴대폰). `tos-days/1` 문서 계약 포함. |
+| [2026-11-30-kimi-followup-briefs.md](2026-11-30-kimi-followup-briefs.md) | Kimi 에게 줄 `/tos` 화면 작업 2차 K6–K8(#1218 후속 · 남은 표 세 개의 휴대폰 읽기 · 일지 날짜에서 봉 근거로 내려가기)과 이번에 주지 않는 것. |
 | [2026-11-29-codex-task-briefs.md](2026-11-29-codex-task-briefs.md) | Codex 에게 줄 도구 · 정리 · 전략 초안 지시문 D1–D5 · D9–D11. |
 | [2026-11-28-tos-crash-survival-plan.md](2026-11-28-tos-crash-survival-plan.md) | **리뷰 — 검증 반영(§11).** 변동성·급락장 생존 개선: F1~F7 · M0~M7 · 실전 주식 논의 게이트. 언제 하는지는 한 바퀴 계획 §5 가 정한다. |
 | [2026-11-28-tos-wiring-legacy-retirement-plan.md](2026-11-28-tos-wiring-legacy-retirement-plan.md) | **리뷰 — 검증 반영(§10).** 배선 정합성·레거시 퇴역: 죽은 안전 설정 · 모니터링 · 테스트 오탐 · 생산자 import · 미사용 코드/패키지 · W0~W6. 언제 하는지는 한 바퀴 계획 §5 가 정한다. |
