@@ -97,8 +97,27 @@ print("strategies", *names, "position_context", enabled)
 
 def _files(root: Path) -> list[str]:
     return sorted(
-        str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()
+        str(path.relative_to(root))
+        for path in root.rglob("*")
+        if path.is_file() and not rst.is_host_tool_state(path.relative_to(root))
     )
+
+
+def _raw_entries(root: Path) -> list[str]:
+    """Every path under ``root``, tool state included — what the render must NOT emit."""
+    return sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+
+
+def _inject_tool_state(tree: Path) -> None:
+    """The ignored tool-state shapes a host checkout grows inside a tenant tree."""
+    # `exist_ok`: the copied tree ALREADY carries this directory on the host the render
+    # reported on, and a test that only runs where the problem is absent proves nothing.
+    (tree / ".omc" / "state").mkdir(parents=True, exist_ok=True)
+    (tree / ".omc" / "state" / "x.json").write_text("{}\n", encoding="utf-8")
+    (tree / ".omc" / "a").mkdir(exist_ok=True)
+    (tree / ".omc" / "a" / "b.jsonl").write_text("{}\n", encoding="utf-8")
+    (tree / "__pycache__").mkdir(exist_ok=True)
+    (tree / "__pycache__" / "x.pyc").write_bytes(b"")
 
 
 def _leaves(node: Any, prefix: str = "") -> dict[str, Any]:
@@ -328,6 +347,78 @@ def test_write_reproduces_the_committed_trees_in_a_throwaway_checkout(
     assert sorted(written) == sorted(
         rst.tree_name(spec, tenant.symbol) for tenant in spec.tenants
     )
+    assert _check_tmp_repo(root) == []
+
+
+def test_an_ignored_tool_state_directory_in_the_base_tree_is_neither_read_nor_written(
+    tmp_path: Path,
+) -> None:
+    """A host's `.omc/` inside the base tree: same verdict, same bytes, nothing copied."""
+    root = _tmp_repo(tmp_path)
+    trees = root / "config" / "tos_runtime"
+    base = trees / f"cp3-setup-d-stock-{_PRIMARY_SYMBOL}"
+    clean = rst.render_all(
+        rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root), tmp_path / "clean"
+    )
+    _inject_tool_state(base)
+    spec = rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root)
+    dirty = rst.render_all(spec, tmp_path / "dirty")
+    assert sorted(dirty) == sorted(clean)
+    for name, tree in dirty.items():
+        assert [rel for rel in _raw_entries(tree) if rst.is_host_tool_state(rel)] == []
+        assert _files(tree) == _files(clean[name])
+        for rel in _files(tree):
+            assert (tree / rel).read_bytes() == (clean[name] / rel).read_bytes()
+    assert _files(base) == _files(clean[base.name])
+    assert _check_tmp_repo(root) == []
+
+
+def test_write_leaves_an_ignored_tool_state_directory_where_it_stands(
+    tmp_path: Path,
+) -> None:
+    """`--write` renders past the host's tool state — it neither copies nor deletes it."""
+    root = _tmp_repo(tmp_path)
+    trees = root / "config" / "tos_runtime"
+    base = trees / f"cp3-setup-d-stock-{_PRIMARY_SYMBOL}"
+    _inject_tool_state(base)
+    spec = rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root)
+    rst.write(spec, committed_root=trees)
+    assert (base / ".omc" / "state" / "x.json").read_text(encoding="utf-8") == "{}\n"
+    assert (base / ".omc" / "a" / "b.jsonl").is_file()
+    assert (base / "__pycache__" / "x.pyc").is_file()
+    for tree in sorted(trees.iterdir()):
+        if tree.name == base.name:
+            continue
+        assert not (tree / ".omc" / "state" / "x.json").exists(), tree
+        assert not (tree / ".omc" / "a" / "b.jsonl").exists(), tree
+        assert not (tree / "__pycache__" / "x.pyc").exists(), tree
+    assert _check_tmp_repo(root) == []
+
+
+def test_an_unknown_non_dot_file_in_the_base_tree_is_still_reported(
+    tmp_path: Path,
+) -> None:
+    """The enumeration skips host tool state ONLY — `extra.yaml` still goes red."""
+    root = _tmp_repo(tmp_path)
+    base = root / "config" / "tos_runtime" / f"cp3-setup-d-stock-{_PRIMARY_SYMBOL}"
+    (base / "extra.yaml").write_text("extra: true\n", encoding="utf-8")
+    problems = _check_tmp_repo(root)
+    assert [problem for problem in problems if "extra.yaml" in problem], problems
+
+
+def test_a_symlink_inside_an_ignored_tool_state_directory_is_not_refused(
+    tmp_path: Path,
+) -> None:
+    """The symlink refusal reaches exactly what the render reads, and `.omc/` is not read."""
+    # SAFETY: the refusal and the enumeration share one predicate on purpose — a link under a
+    # path the render never opens cannot smuggle content in, and widening one alone would
+    # either refuse every host carrying tool state or read through a link inside it.
+    root = _tmp_repo(tmp_path)
+    base = root / "config" / "tos_runtime" / f"cp3-setup-d-stock-{_PRIMARY_SYMBOL}"
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("smuggled: true\n", encoding="utf-8")
+    (base / ".omc").mkdir(exist_ok=True)
+    (base / ".omc" / "link.yaml").symlink_to(outside)
     assert _check_tmp_repo(root) == []
 
 

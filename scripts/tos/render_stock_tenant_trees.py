@@ -206,6 +206,24 @@ def _within(path: Path, root: Path, *, where: str) -> Path:
     return resolved
 
 
+def is_host_tool_state(relative: Path | str) -> bool:
+    """True for a ROOT-RELATIVE path under a dot-directory or ``__pycache__``.
+
+    # SAFETY: a checkout can hold an ignored tool-state directory INSIDE the base tree (one
+    # host has `config/tos_runtime/cp3-setup-d-stock-005930/.omc/`). Reading one as a tenant
+    # file would make `--write` COPY that host's tool state into every sibling tree, and
+    # `check` report it missing from the siblings on that host alone. An unknown NON-dot
+    # file must still be rendered and still be reported.
+    #
+    # The same predicate gates `_refuse_symlinks`: nothing it skips is ever read, so a link
+    # under a skipped path cannot smuggle content in. Widening either one without the other
+    # is what would break that pairing.
+    """
+    return any(
+        part == "__pycache__" or part.startswith(".") for part in Path(relative).parts
+    )
+
+
 def _refuse_symlinks(root: Path, *, where: str) -> None:
     """Refuse any symlink under ``root``.
 
@@ -214,7 +232,9 @@ def _refuse_symlinks(root: Path, *, where: str) -> None:
     # into a committed tree, with every containment check above seeing only the link's path.
     """
     links = sorted(
-        str(path.relative_to(root)) for path in root.rglob("*") if path.is_symlink()
+        str(path.relative_to(root))
+        for path in root.rglob("*")
+        if path.is_symlink() and not is_host_tool_state(path.relative_to(root))
     )
     if links:
         raise RenderError(f"{where}: symlink(s) refused: {links}")
@@ -223,7 +243,9 @@ def _refuse_symlinks(root: Path, *, where: str) -> None:
 def _relative_files(root: Path) -> tuple[str, ...]:
     return tuple(
         sorted(
-            str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()
+            str(path.relative_to(root))
+            for path in root.rglob("*")
+            if path.is_file() and not is_host_tool_state(path.relative_to(root))
         )
     )
 
@@ -651,10 +673,26 @@ def write(spec: StockTenants, *, committed_root: Path) -> dict[str, Path]:
         for name, source in rendered.items():
             target = committed_root / name
             if target.exists():
-                shutil.rmtree(target)
-            shutil.copytree(source, target)
+                _clear_rendered_content(target)
+            shutil.copytree(source, target, dirs_exist_ok=True)
             written[name] = target
     return written
+
+
+def _clear_rendered_content(target: Path) -> None:
+    """Empty ``target`` of everything this renderer renders, and nothing else.
+
+    # SAFETY: `rmtree(target)` would also delete an ignored tool-state directory a host keeps
+    # inside the committed tree (`.omc/`, `__pycache__`) — content this renderer does not read,
+    # does not render and therefore must not destroy on a re-render.
+    """
+    for child in sorted(target.iterdir()):
+        if is_host_tool_state(child.name):
+            continue
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
 
 
 # ---------------------------------------------------------------------------
