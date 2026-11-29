@@ -16,6 +16,13 @@ the engine decides.
   bar's close (:mod:`tools.tos_cp3.hypothetical_pnl`). Never realized PnL; the
   block says so in every direction it can.
 
+A third addition is a normalization, not a new source: each bar's ``position``
+is rewritten from the inspection's raw environment mapping into the three states
+the page interprets (:func:`attach_positions`), and the tenant's declared
+stop/target plus the document's ``price_scale`` ride along so the page can print
+an entry price and draw the stop→target bar. Every value is the engine's own
+recorded one; a bar with nothing proven to state carries no key at all.
+
 Neither block can fail the export. A tenant tree this exporter cannot read is a
 document without an explanation, not a missing document: the bars are the thing
 the page cannot do without, and refusing to write them because a comment could
@@ -31,7 +38,7 @@ import re
 import stat
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -55,9 +62,14 @@ __all__ = [
     "DECISION_ONLY_MARKETS",
     "DIR_MODE",
     "DOCUMENT_MODE",
+    "POSITION_SOURCE_RECORDED",
+    "POSITION_STATE_ABSENT",
+    "POSITION_STATE_FLAT",
+    "POSITION_STATE_HELD",
     "PROJECTION_DIR_ENV",
     "ExportRefusal",
     "attach_explanations",
+    "attach_positions",
     "default_out_dir",
     "document_path",
     "export_bars",
@@ -76,6 +88,34 @@ DIR_MODE = 0o700
 DOCUMENT_MODE = 0o600
 
 SESSION_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+#: The three states the page's position section interprets, and the inspection's
+#: own label for a value it read from the engine's recorded payload.
+POSITION_STATE_HELD = "held"
+POSITION_STATE_FLAT = "flat"
+POSITION_STATE_ABSENT = "absent"
+POSITION_SOURCE_RECORDED = "recorded"
+
+_POSITION_SIDE_FLAT = "FLAT"
+_POSITION_SIDES_HELD = frozenset({"LONG", "SHORT"})
+
+#: A held position's fields, exactly the keys the route's ``BarsPosition``
+#: declares, split by the type it declares them as — a value of another type is
+#: left out rather than sent, because one unparseable leaf fails the WHOLE
+#: document on the reader and takes the bars down with the position.
+_POSITION_STR_KEYS: tuple[str, ...] = ("side", "entry_price_basis")
+_POSITION_INT_KEYS: tuple[str, ...] = (
+    "held_qty",
+    "entry_price",
+    "unrealized_bp",
+    "bars_held",
+)
+
+#: The two declared bounds the page draws the stop→target bar from. The numbers
+#: are the tenant's own (``strategy_bindings.yaml``, already read by the
+#: inspection); these names only lift them to the bindings head so the page need
+#: not know the tenant's binding names.
+_POSITION_BOUND_KEYS: tuple[str, ...] = ("stop_loss_bp", "take_profit_bp")
 
 #: Written by the runner once its child exits (``run_tenant_session.sh``
 #: ``RECORD_CHILD_RC``) — the same end evidence ``status_board`` reads.
@@ -314,6 +354,71 @@ def _price_field(render_dir: Path, fields_doc: dict[str, Any]) -> tuple[str, int
     raise bars_explain.ExplainRefusal(f"{field}: publish 블록에 없다 — 배수를 모른다")
 
 
+def _held_or_flat(values: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The engine's own position mapping as ``held``/``flat``, or None if unreadable."""
+    side = values.get("side")
+    if side == _POSITION_SIDE_FLAT:
+        return {"state": POSITION_STATE_FLAT}
+    if side not in _POSITION_SIDES_HELD:
+        return None
+    position: dict[str, Any] = {"state": POSITION_STATE_HELD}
+    for key in _POSITION_STR_KEYS:
+        text = values.get(key)
+        if isinstance(text, str) and text:
+            position[key] = text
+    for key in _POSITION_INT_KEYS:
+        number = values.get(key)
+        if isinstance(number, int) and not isinstance(number, bool):
+            position[key] = number
+    return position
+
+
+def _bar_position(bar: Mapping[str, Any]) -> dict[str, Any] | None:
+    """One bar's PROVEN position in the page's shape, or None to carry no key."""
+    # SAFETY: only the inspection's `recorded` source is exported — a simulated position carries no key at all, because the page reads this key as proven and would draw a stop-loss distance for a fill that never happened
+    if bar.get("position_source") != POSITION_SOURCE_RECORDED:
+        return None
+    values = bar.get("position")
+    if isinstance(values, dict):
+        return _held_or_flat(values)
+    reason = bar.get("position_absent_reason")
+    if isinstance(reason, str) and reason:
+        return {"state": POSITION_STATE_ABSENT, "reason": reason}
+    # SAFETY: a bar whose position this export could not read at all (unjoined evidence, a stored context the inspection rejected) carries NO key — the page's `absent` branch asserts «이 동안 손절·목표 규칙은 발화하지 않습니다», which is false about an engine that may well have been holding
+    return None
+
+
+def attach_positions(document: dict[str, Any]) -> dict[str, Any]:
+    """Normalize each bar's recorded position, and lift the declared stop/target."""
+    for bar in document.get("bars") or []:
+        if not isinstance(bar, dict):
+            continue
+        position = _bar_position(bar)
+        # SAFETY: the key is REMOVED when nothing proven can be said — the raw inspection mapping carries no `state`, and a bar that kept it would be the page's «latest word on the position» while saying nothing the page can read
+        bar.pop("position", None)
+        if position is not None:
+            bar["position"] = position
+    bindings = document.get("bindings")
+    values = bindings.get("values") if isinstance(bindings, dict) else None
+    if isinstance(bindings, dict) and isinstance(values, dict):
+        for key in _POSITION_BOUND_KEYS:
+            bound = values.get(key)
+            if isinstance(bound, int) and not isinstance(bound, bool):
+                bindings[key] = bound
+    return document
+
+
+def _price_field_or_refusal(
+    content: bars_explain.TenantContent,
+) -> tuple[str | None, int | None, str | None]:
+    """``(the close field's published name, its scale, the refusal)`` for this tenant."""
+    try:
+        field, scale = _price_field(content.render_dir, content.fields_doc)
+    except _CONTRACT_REFUSALS as exc:
+        return None, None, type(exc).__name__
+    return field, scale, None
+
+
 def attach_explanations(
     document: dict[str, Any],
     session: str,
@@ -341,6 +446,11 @@ def attach_explanations(
 
     document["market"] = content.market
     document["decision_only"] = content.market in DECISION_ONLY_MARKETS
+    price_field, price_scale, price_refusal = _price_field_or_refusal(content)
+    if price_scale is not None:
+        # Every integer price in this document divides by it — the bar closes
+        # the page already drew, and now a position's own entry price.
+        document["price_scale"] = price_scale
     if not document["decision_only"]:
         return document
 
@@ -356,9 +466,14 @@ def attach_explanations(
         document["hypothetical_pnl_error"] = "방향 또는 월물을 읽지 못했다"
         return document
 
+    if price_field is None or price_scale is None:
+        document["hypothetical_pnl"] = None
+        document["hypothetical_pnl_error"] = price_refusal
+        return document
     try:
-        field, scale = _price_field(content.render_dir, content.fields_doc)
-        contract = resolve_contract(instrument, price_field=field, price_scale=scale)
+        contract = resolve_contract(
+            instrument, price_field=price_field, price_scale=price_scale
+        )
     except _CONTRACT_REFUSALS as exc:
         document["hypothetical_pnl"] = None
         document["hypothetical_pnl_error"] = type(exc).__name__
@@ -435,6 +550,7 @@ def export_bars(
     # it to decide between «끝난 세션이라 더 바뀌지 않습니다» and a bare
     # generated time, and the guard below reads it to protect the last word.
     document["final"] = ended
+    attach_positions(document)
     attach_explanations(document, session, state_dir=state_dir, session_ended=ended)
     path = document_path(destination_root, name)
     # SAFETY: a late intraday tick must never replace the session-end document with a mid-session one — the operator would read a half day as the whole day
