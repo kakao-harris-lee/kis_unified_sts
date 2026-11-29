@@ -179,9 +179,10 @@ STOCK_LEGACY_SYMBOL=005930
 STOCK_ENV_INSTRUMENT_REF='${TOS_STOCK_SYMBOL:?TOS_STOCK_SYMBOL unset}'
 
 MAIN=${CP3_DAILY_MAIN:-/home/deploy/project/kis_unified_sts}
-# 운영 구간 고정 (런북 §7.2-e-1). ONE host-side file holding ONE 40-hex commit sha: while it
-# is there, that sha — not origin/main — is the code and config every session on this host
-# boots from, so an 운영 구간 can run several consecutive trading days on one revision while
+# 운영 구간 고정 (런북 §7.2-e-1). ONE host-side file holding ONE 40-hex commit sha (uppercase
+# hex is accepted and read as lowercase; an annotated tag's object sha resolves to its commit).
+# While it is there, that sha — not origin/main — is the code and config every session on this
+# host boots from, so an 운영 구간 can run several consecutive trading days on one revision while
 # development keeps merging. Absent (the default) is the behaviour that predates it.
 SESSION_REF_FILE=${CP3_DAILY_SESSION_REF:-$HOME/.config/kis-probes/tos-session-ref}
 
@@ -212,7 +213,7 @@ resolve_session_ref() {
   SESSION_REF_PINNED=
   SESSION_REF_AHEAD=
   SESSION_REF_ERROR=
-  local pin
+  local pin commit
   if [ ! -e "$SESSION_REF_FILE" ] && [ ! -L "$SESSION_REF_FILE" ]; then
     return 0
   fi
@@ -234,8 +235,10 @@ resolve_session_ref() {
   fi
   # `#` comments and blank lines are where the operator writes WHY this 구간 is pinned.
   # What is left has to be one sha — two lines leave a newline in `$pin`, which is not hex.
+  # Uppercase hex is the same sha: `git log` and `gh` both print one, so it is lowercased
+  # here rather than refused for a letter case the operator only copied.
   pin=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$SESSION_REF_FILE" 2>/dev/null |
-    grep -v '^$') || pin=
+    tr 'A-F' 'a-f' | grep -v '^$') || pin=
   case "$pin" in
   "" | *[!0-9a-f]*)
     SESSION_REF_ERROR="운영 구간 고정 파일이 40자 hex 커밋 sha 하나가 아니다: $SESSION_REF_FILE (고치거나 지운다 — origin/main 으로 조용히 되돌아가지 않는다)"
@@ -246,10 +249,14 @@ resolve_session_ref() {
     SESSION_REF_ERROR="운영 구간 고정 sha 가 40자가 아니다 (${#pin}자): $SESSION_REF_FILE — 전체 sha 만 받는다"
     return 1
   }
-  git -C "$MAIN" rev-parse --verify --quiet "$pin^{commit}" >/dev/null 2>&1 || {
+  # `^{commit}` both decides and normalises: a tree or blob sha cannot be peeled and is
+  # refused here, and an annotated tag's own object sha — also 40 hex — becomes the commit
+  # it points at, so the log lines, the preflight and the worktree all say that commit.
+  commit=$(git -C "$MAIN" rev-parse --verify --quiet "$pin^{commit}" 2>/dev/null) || {
     SESSION_REF_ERROR="운영 구간 고정 sha ${pin:0:12} 가 $MAIN 의 커밋이 아니다 ($SESSION_REF_FILE)"
     return 1
   }
+  [ -z "$commit" ] || pin=$commit
   git -C "$MAIN" rev-parse --verify --quiet origin/main >/dev/null 2>&1 || {
     SESSION_REF_ERROR="origin/main 이 $MAIN 에 없다 — 고정 sha ${pin:0:12} 가 머지된 것인지 확인할 수 없다 (git fetch origin)"
     return 1

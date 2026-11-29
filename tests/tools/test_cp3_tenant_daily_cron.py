@@ -2114,6 +2114,43 @@ def test_the_preflight_refuses_a_broken_pin_rather_than_reporting_main(
     assert "market=" not in r.stdout
 
 
+def test_an_annotated_tags_object_sha_resolves_to_the_commit_it_points_at(
+    env: Env,
+) -> None:
+    """A tag object's own sha is 40 hex too — logs must still say the commit."""
+    commit = _sha(env, "origin/main")
+    _git("tag", "-a", "-m", "운영 구간 2026-11-30", "ops-pin", commit, cwd=env.main)
+    tag_object = _sha(env, "ops-pin^{tag}")
+    assert tag_object != commit
+
+    _write_pin(env, f"{tag_object}\n")
+    r = env.daily("--session-ref")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.strip() == commit
+
+    pre = env.daily("LONG", "--preflight", _OPEN_DAY)
+    assert pre.returncode == 0, pre.stdout + pre.stderr
+    assert f"revision {commit[:12]} (PINNED by" in pre.stdout
+
+
+def test_a_tree_sha_is_still_refused(env: Env) -> None:
+    """Normalising to a commit must not widen what the pin accepts."""
+    _data_parents(env)
+    _write_pin(env, f"{_git('rev-parse', 'origin/main^{tree}', cwd=env.main).strip()}\n")
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    _assert_alerted_failure(r)
+    assert "커밋이 아니다" in r.stdout
+    assert not _long_wt(env, _OPEN_DAY).exists()
+
+
+def test_uppercase_hex_is_the_same_pin_read_as_lowercase(env: Env) -> None:
+    sha = _sha(env, "origin/main")
+    _write_pin(env, f"{sha.upper()}\n")
+    r = env.daily("--session-ref")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.strip() == sha
+
+
 def _assert_pin_path_refused(env: Env, needle: str) -> None:
     """Something IS at the pin path and it cannot be read: refuse, start nothing.
 
