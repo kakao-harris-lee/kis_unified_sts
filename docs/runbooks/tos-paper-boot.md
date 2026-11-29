@@ -746,13 +746,27 @@ outcome `flat|not_flat|unknown` · rc · holding_qty · open_order_count)이고 
 거기에 행을 쓰면 그 tenant 증거 사슬의 저자가 둘이 된다. 계획(A4)의 «증거 행 하나» 는 이
 세션 디렉터리 기록이다. `sts tos day` 와 상태판이 나중에 이 파일을 읽는다.
 
+**토큰은 tenant 가 아니라 앱 키의 것이다 (#1125 와 같은 읽기).** 주식 tenant 셋은 같은
+분(15:40)에 멎고 모의 app key 하나를 공유하는데 KIS 는 앱 키당 분당 토큰 한 장만 발급한다.
+그래서 점검은 호스트 디렉터리 **하나**를 공용 토큰 캐시로 쓴다 —
+`$CP3_DAILY_FLAT_CHECK_TOKEN_CACHE`, 기본 `$ST/flat-check-token`(래퍼가 **700** 으로 만든다 ·
+그 아래 `stock/.kis_token_mock` 은 `shared/kis/auth.py` 가 **600** 으로 쓴다). 먼저 온
+tenant 가 발급하고 나머지는 그 결과를 읽는다. **세션 디렉터리도 저장소도 아니다**(토큰은
+자격증명이다 — 로그에도 증거에도 나오지 않고, 래퍼는 디렉터리를 만들 뿐 파일을 열지 않는다).
+런타임의 캐시(`$ST/kis-mock-token/stock-mock.json`)와는 **다른 자리**다: 형식도 락도 다르고,
+프로브가 그것을 무효화하면 도는 세션의 토큰을 뽑아 가게 된다(`mock_flat_check --help`).
+여기에 더해 첫 시도를 그 tenant의 **부팅 시차**(`STOCK_SYMBOLS` 위치 × 70s, 부팅과 같은
+상수)만큼 늦추고, 재시도 간격도 70s 다 — 조회가 실패한 이유가 바로 그 «분» 일 수 있으니
++20s/+40s 는 같은 창 안이었다.
+
 **세션의 종료 코드는 바뀌지 않는다.** 평탄하지 않은 저녁은 알림이지 실패한 세션이 아니다 —
-점검의 rc 는 로그에만 남고 래퍼의 종료 코드는 러너의 것 그대로다. 점검 전체는
-`CP3_DAILY_FLAT_CHECK_CEILING_S`(기본 240s)로 묶여 있어 멎은 조회가 래퍼의 flock 을
+점검의 rc 는 로그에만 남고 래퍼의 종료 코드는 러너의 것 그대로다. 점검 전체(시차 포함)는
+`CP3_DAILY_FLAT_CHECK_CEILING_S`(기본 600s)로 묶여 있어 멎은 조회가 래퍼의 flock 을
 자정까지 쥐지 못한다. 재시도는 **rc 1 에만** 한다(rc 2 는 사전조건, rc 0/3 은 답이다 —
 되풀이하면 공용 app key 의 슬롯만 먹는다). 손잡이: `CP3_DAILY_ACCOUNT_FP_FILE` ·
-`CP3_DAILY_FLAT_CHECK_TRIES`(3) · `_SLEEP_S`(20) · `_CEILING_S`(240). 시험
-`tests/tools/test_cp3_tenant_daily_cron.py`(`-k a4` · 브로커 호출 0 · 가짜 지문).
+`CP3_DAILY_FLAT_CHECK_TOKEN_CACHE` · `_TRIES`(3) · `_SLEEP_S`(70) · `_CEILING_S`(600) ·
+`_STAGGER_S`(부팅 시차 유도값). 시험
+`tests/tools/test_cp3_tenant_daily_cron.py`(`-k "a4 or m1 or m2"` · 브로커 호출 0 · 가짜 지문).
 
 **그 뒤에 하루 보고서.** 점검 다음에 `sts tos export-days`(계획 A3 · #1210)를 cron 이 돌릴
 수 있는 꼴로 돌린다 — `sts` 진입점이 아니라 모듈 자신의 `--export`

@@ -28,6 +28,18 @@ _HOLIDAY = "2026-11-03"
 _OPEN_DAY = "2026-10-26"
 _OVERRIDE_DAY = "2026-12-03"
 
+
+def _wrapper_default(name: str) -> int:
+    """One ``VAR=${ENV:-<n>}`` default out of the wrapper — its value, not a copy."""
+    match = re.search(
+        rf"^\s*{name}=\$\{{CP3_DAILY_\w+:-(?:\$\{{\w+:-)?([0-9]+)",
+        (_REPO_ROOT / _WRAPPER_REL).read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    assert match is not None, f"{name} default not found — did the wrapper move?"
+    return int(match.group(1))
+
+
 _CALENDAR = f"""calendar_version: "t"
 holidays:
   - "{_HOLIDAY}"
@@ -72,6 +84,12 @@ _STOCK_SYMBOLS: tuple[str, ...] = tuple(
 )
 
 _STOCK_LEGACY_SYMBOL = "005930"
+
+#: 세션 종료 점검의 손잡이 기본값 — 래퍼가 정본이다(여기 복사해 두지 않는다).
+_BOOT_OFFSET_S = _wrapper_default("BOOT_OFFSET_S")
+_FLAT_TRIES = _wrapper_default("FLAT_CHECK_TRIES")
+_FLAT_SLEEP_S = _wrapper_default("FLAT_CHECK_SLEEP_S")
+_FLAT_CEILING_S = _wrapper_default("FLAT_CHECK_CEILING_S")
 
 _SYMBOL_REF = re.search(
     r"^STOCK_ENV_INSTRUMENT_REF='([^']+)'",
@@ -333,6 +351,9 @@ class Env:
         self.days_argv = tmp / "days-argv.txt"
         self.flat_argv = tmp / "flat-argv.txt"
         self.flat_counter = tmp / "flat-attempts.txt"
+        # $CP3_DAILY_FLAT_CHECK_TOKEN_CACHE's default, under this world's state
+        # root: one directory for every stock tenant's session-end check.
+        self.flat_token_cache = self.state / "flat-check-token"
         self.projection = tmp / "paper-projection"
         self.base_env = {
             "PATH": f"{bindir}:{os.environ['PATH']}",
@@ -351,6 +372,10 @@ class Env:
             "CP3_DAILY_APPROVAL_WAIT_TRIES": "3",
             "CP3_DAILY_APPROVAL_WAIT_SLEEP_S": "1",
             "CP3_DAILY_FLAT_CHECK_SLEEP_S": "0",
+            # The stagger is DERIVED from the tenant's position, so it has to be
+            # off by default here: two of the three tenants would otherwise sleep
+            # out their real boot offset in every test that runs them.
+            "CP3_DAILY_FLAT_CHECK_STAGGER_S": "0",
             "LANG": "C.UTF-8",
         }
 
@@ -2472,6 +2497,8 @@ def test_a4_the_check_runs_the_session_trees_tool_with_the_sessions_inputs(
         f"{env.main}/.env.mock",
         "--transport-yaml",
         f"{env.state}/cp3-setup-d-stock-ops/kis_mock_transport.yaml",
+        "--token-cache-dir",
+        str(env.flat_token_cache),
     ]
     # Its own record beside the session's other outputs, and no `__pycache__`
     # the next day's `git worktree remove` would call untracked-dirty.
@@ -2631,7 +2658,7 @@ def test_a4_a_zero_ceiling_does_not_disable_the_checks_timeout(env: Env) -> None
         FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
     )
     assert r.returncode == 0, r.stdout
-    assert "남은 예산 240s" in r.stdout
+    assert f"남은 예산 {_FLAT_CEILING_S}s" in r.stdout
     assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
 
 
@@ -3149,3 +3176,130 @@ def test_low3_an_inherited_projection_flag_does_not_export_a_day_report(
     assert "BARS EXPORT SKIPPED" in r.stdout
     assert "DAYS EXPORT" not in r.stdout
     assert not env.days_argv.exists()
+
+
+# ------------- 점검의 토큰은 앱 키의 것이다 (리뷰 M2 · #1125 와 같은 읽기) --
+# The three stock tenants stop at the same minute and share ONE 모의 app key, and
+# KIS issues at most one token per minute per app key. Without a shared cache each
+# evening's check issued its own, two of three failed, and the retries at +20s/+40s
+# were still inside that minute — so every evening carried two false «모름» alerts.
+
+
+def test_m2_the_check_shares_one_host_token_cache(env: Env) -> None:
+    """One directory for the app key, created 0700 by the wrapper, never a session
+    directory and never the repo — the token it holds is a credential."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert _flat_argv(env)[0][-2:] == ["--token-cache-dir", str(env.flat_token_cache)]
+    assert env.flat_token_cache.is_dir()
+    assert stat.S_IMODE(env.flat_token_cache.stat().st_mode) == 0o700
+    # Outside the session directory and outside $MAIN (the checkout).
+    session = _stock_session(env, _OPEN_DAY)
+    assert env.flat_token_cache not in session.parents
+    assert env.main not in env.flat_token_cache.parents
+    # The wrapper only MAKES the directory — the tool is the one thing that opens
+    # it, so no token value can reach this wrapper or its log.
+    assert list(env.flat_token_cache.iterdir()) == []
+
+
+def test_m2_every_stock_tenant_names_the_same_cache(env: Env) -> None:
+    """Per-tenant caches would be three tokens a minute for one app key again."""
+    _data_parents(env)
+    named: set[str] = set()
+    for symbol in _STOCK_SYMBOLS:
+        argument = "STOCK" if symbol == _STOCK_LEGACY_SYMBOL else f"STOCK:{symbol}"
+        r = env.daily(
+            argument,
+            CP3_DAILY_TODAY=_OPEN_DAY,
+            CP3_EXPECT_ACCOUNT_FP=_FP,
+            FAKE_FLAT_STDOUT=_flat_out("holdings {}", f"{symbol} flat (no holding)"),
+        )
+        assert r.returncode == 0, r.stdout
+        argv = _flat_argv(env)[-1]
+        named.add(argv[argv.index("--token-cache-dir") + 1])
+    assert named == {str(env.flat_token_cache)}
+
+
+def test_m2_an_uncreatable_cache_still_checks_and_says_so(env: Env) -> None:
+    """A cache this host cannot make is one extra token, not a skipped check."""
+    _data_parents(env)
+    blocked = env.tmp / "blocked"
+    blocked.write_text("not a directory\n", encoding="utf-8")
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_FLAT_CHECK_TOKEN_CACHE=str(blocked / "token"),
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "공용 토큰 캐시를 만들지 못했다" in r.stdout
+    assert "--token-cache-dir" not in _flat_argv(env)[0]
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+
+
+def test_m2_the_first_attempt_is_staggered_by_the_tenants_boot_position(
+    env: Env,
+) -> None:
+    """The SAME ×offset stagger the boots use — one constant, not a second one."""
+    _data_parents(env)
+    for index, symbol in enumerate(_STOCK_SYMBOLS):
+        argument = "STOCK" if symbol == _STOCK_LEGACY_SYMBOL else f"STOCK:{symbol}"
+        r = env.daily(
+            argument,
+            CP3_DAILY_TODAY=_OPEN_DAY,
+            CP3_EXPECT_ACCOUNT_FP=_FP,
+            CP3_DAILY_BOOT_OFFSET_S="1",
+            CP3_DAILY_FLAT_CHECK_STAGGER_S="",
+            FAKE_FLAT_STDOUT=_flat_out("holdings {}", f"{symbol} flat (no holding)"),
+        )
+        assert r.returncode == 0, r.stdout
+        if index == 0:
+            assert "SESSION-END 시차" not in r.stdout
+        else:
+            assert f"SESSION-END 시차 {index}s" in r.stdout
+            assert f"STOCK_SYMBOLS 의 {index}번째" in r.stdout
+        assert f"SESSION-END flat {symbol}" in r.stdout
+
+
+def test_m2_the_stagger_is_inside_the_whole_checks_budget(env: Env) -> None:
+    """Otherwise the cap would be «stagger + 600s», per tenant, on the flock."""
+    _data_parents(env)
+    r = env.daily(
+        f"STOCK:{_STOCK_SYMBOLS[1]}",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_BOOT_OFFSET_S="1",
+        CP3_DAILY_FLAT_CHECK_STAGGER_S="",
+        CP3_DAILY_FLAT_CHECK_CEILING_S="1",
+        FAKE_FLAT_RC="1",
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END 시차 1s" in r.stdout
+    assert "점검 예산 1s 를 다 썼다" in r.stdout
+    assert _flat_argv(env) == []
+
+
+def test_m2_the_retry_pause_outlasts_the_kis_token_minute() -> None:
+    """+20s/+40s landed inside the very minute that made the read fail."""
+    assert _FLAT_SLEEP_S >= 65, _FLAT_SLEEP_S
+    assert _FLAT_SLEEP_S == _BOOT_OFFSET_S, (_FLAT_SLEEP_S, _BOOT_OFFSET_S)
+
+
+def test_m2_the_ceiling_still_covers_the_whole_check() -> None:
+    """Stagger + every retry pause must leave the ATTEMPTS at least the 240 s the
+    whole check used to get — a cap that cannot fit its own retries is a cap that
+    reports «모름» on a working broker."""
+    worst_stagger = (len(_STOCK_SYMBOLS) - 1) * _BOOT_OFFSET_S
+    pauses = (_FLAT_TRIES - 1) * _FLAT_SLEEP_S
+    assert _FLAT_CEILING_S - worst_stagger - pauses >= 240, (
+        _FLAT_CEILING_S,
+        worst_stagger,
+        pauses,
+    )

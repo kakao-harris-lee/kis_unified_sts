@@ -173,6 +173,17 @@
 #                           already use — and this file otherwise. NEITHER means
 #                           the check is UNKNOWN and alerts: it never derives or
 #                           guesses which account it may read.
+#   CP3_DAILY_FLAT_CHECK_TOKEN_CACHE  $CP3_DAILY_STATE/flat-check-token — the ONE
+#                           directory the step-6c checks keep the 모의 app key's
+#                           KIS token in, shared by every stock tenant on this
+#                           host because the token is the APP KEY's, not a
+#                           tenant's (#1125). Created 0700 by this script; the
+#                           token file underneath is 0600 (shared/kis/auth.py).
+#                           NEVER a session directory, never the repo, never a log
+#                           line — it holds a credential. It is NOT the runtime's
+#                           own cache ($ST/kis-mock-token/stock-mock.json): a probe
+#                           that invalidated that one would yank the token out from
+#                           under a running session.
 #   CP3_DAILY_NOTIFY        1   — 0 logs the body instead of sending it
 #   ⛔ CP3_DAILY_TODAY      test-only date override (YYYY-MM-DD). Never in a cron
 #                           line: the runner itself still runs on the real clock.
@@ -181,11 +192,22 @@
 #   ⛔ CP3_DAILY_APPROVAL_WAIT_TRIES / _SLEEP_S  120 / 10 — test-only: the STOCK
 #                           `render ok` wait (20 minutes, PLUS this day's open
 #                           delay — #924). Never in a cron line.
-#   ⛔ CP3_DAILY_FLAT_CHECK_TRIES / _SLEEP_S / _CEILING_S  3 / 20 / 240 —
-#                           test-only: the step-6c check's attempts (a retry is
-#                           for rc 1, a broker read hiccup, and nothing else),
-#                           the pause between them, and the whole check's
-#                           wall-clock cap. Never in a cron line.
+#   ⛔ CP3_DAILY_FLAT_CHECK_TRIES / _SLEEP_S / _CEILING_S  3 / $BOOT_OFFSET_S / 600
+#                           — test-only: the step-6c check's attempts (a retry is
+#                           for rc 1, a broker read hiccup, and nothing else), the
+#                           pause between them, and the whole check's wall-clock
+#                           cap — the STAGGER below included, so three retries
+#                           cannot hold this wrapper's flock all evening. The
+#                           pause is the stock boot stagger's own constant (70 s =
+#                           KIS's token minute plus room), because a failed read
+#                           may BE that minute; the cap leaves the attempts more
+#                           than the whole check used to get. Never in a cron line.
+#   ⛔ CP3_DAILY_FLAT_CHECK_STAGGER_S  this tenant's boot stagger ($BOOT_DELAY_S =
+#                           STOCK_SYMBOLS position × $CP3_DAILY_BOOT_OFFSET_S) —
+#                           test-only: the pause before the FIRST attempt, so the
+#                           three tenants that stop at the same minute do not all
+#                           ask for the app key's token at once. Never in a cron
+#                           line: the derivation is the point.
 set -u
 umask 077
 
@@ -1374,14 +1396,26 @@ fi
 # from the same $MAIN/.env.mock the session got, and the pace window from the
 # same $TRANSPORT_CONFIG — so this read takes its slots from the queue the other
 # tenants' sessions are still pacing through (#1161).
+#
+# THE TOKEN IS THE APP KEY'S, NOT THE TENANT'S (#1125, the same reading the stock
+# boot stagger above is built on). The three stock tenants stop at the same minute,
+# so without a shared cache each evening's check issues its own token for the one
+# 모의 app key — and KIS issues at most one per minute per app key, which made two
+# of three fail. Three things, together: ONE host cache directory the checks share
+# (the first issues, the others read it), the tenant's OWN boot stagger before the
+# first attempt, and a retry pause that is longer than KIS's window.
+# SAFETY: 세 tenant 가 각자 토큰을 발급하면 KIS 분당 1회 제한에 서로 부딪혀 둘이 실패하고, 매 저녁 「모름」 알림 두 통이 와서 진짜 미평탄 저녁이 그 소음에 묻힌다
 FLAT_CHECK_TRIES=${CP3_DAILY_FLAT_CHECK_TRIES:-3}
-FLAT_CHECK_SLEEP_S=${CP3_DAILY_FLAT_CHECK_SLEEP_S:-20}
-FLAT_CHECK_CEILING_S=${CP3_DAILY_FLAT_CHECK_CEILING_S:-240}
+FLAT_CHECK_SLEEP_S=${CP3_DAILY_FLAT_CHECK_SLEEP_S:-${BOOT_OFFSET_S:-70}}
+FLAT_CHECK_CEILING_S=${CP3_DAILY_FLAT_CHECK_CEILING_S:-600}
+FLAT_CHECK_STAGGER_S=${CP3_DAILY_FLAT_CHECK_STAGGER_S:-${BOOT_DELAY_S:-0}}
 # `timeout 0s` disables the ceiling, so 0 and non-numbers fall back to the default.
 case $FLAT_CHECK_TRIES in '' | *[!0-9]* | 0) FLAT_CHECK_TRIES=3 ;; esac
-case $FLAT_CHECK_SLEEP_S in '' | *[!0-9]*) FLAT_CHECK_SLEEP_S=20 ;; esac
-case $FLAT_CHECK_CEILING_S in '' | *[!0-9]* | 0) FLAT_CHECK_CEILING_S=240 ;; esac
+case $FLAT_CHECK_SLEEP_S in '' | *[!0-9]*) FLAT_CHECK_SLEEP_S=70 ;; esac
+case $FLAT_CHECK_CEILING_S in '' | *[!0-9]* | 0) FLAT_CHECK_CEILING_S=600 ;; esac
+case $FLAT_CHECK_STAGGER_S in '' | *[!0-9]*) FLAT_CHECK_STAGGER_S=0 ;; esac
 ACCOUNT_FP_FILE=${CP3_DAILY_ACCOUNT_FP_FILE:-$HOME/.config/kis-probes/cp3-stock-account-fp}
+FLAT_CHECK_TOKEN_CACHE=${CP3_DAILY_FLAT_CHECK_TOKEN_CACHE:-$STATE/flat-check-token}
 
 # resolve_account_fp — the ONE account this check may read, into $ACCOUNT_FP.
 # rc 0 with the 12 hex; rc 1 with $ACCOUNT_FP_ERROR saying why (the caller logs
@@ -1445,6 +1479,24 @@ else
   flat_rc=0
   flat_try=0
   flat_started=$SECONDS
+  # ONE directory for the host's stock tenants, created here so no tenant has to
+  # find it: `shared/kis/auth.py` writes `<dir>/stock/.kis_token_mock` at 0600
+  # under an exclusive-create open, and reads it back only when its `app_key`
+  # matches. 0700 and outside both the session directory and the repo — the token
+  # is a credential: it is never logged and never exported.
+  # Not the RUNTIME's cache (`$ST/kis-mock-token/stock-mock.json`, #1125): that one
+  # is a different format under its own flock, and `mock_flat_check --help` says
+  # why a probe never touches it — invalidating it yanks the token out from under a
+  # running session.
+  flat_token_cache=$FLAT_CHECK_TOKEN_CACHE
+  if ! mkdir -m 700 -p "$flat_token_cache" 2>/dev/null; then
+    log "SESSION-END 공용 토큰 캐시를 만들지 못했다 ($flat_token_cache) — 이번 점검은 세션 트리의 프로브 전용 캐시를 쓴다 (토큰 한 장을 더 발급한다)"
+    flat_token_cache=
+  fi
+  if [ "$FLAT_CHECK_STAGGER_S" -gt 0 ]; then
+    log "SESSION-END 시차 ${FLAT_CHECK_STAGGER_S}s — $SYMBOL 은 STOCK_SYMBOLS 의 ${STOCK_INDEX}번째다 (앞 tenant 가 발급한 토큰을 읽는다)"
+    sleep "$FLAT_CHECK_STAGGER_S"
+  fi
   while :; do
     flat_try=$((flat_try + 1))
     # The CEILING is for the whole check, not per attempt: each one gets what is
@@ -1461,7 +1513,8 @@ else
       "$PY" -P -m tools.tos_cp3.ops.mock_flat_check "$SYMBOL" \
       --expect-account-fingerprint "$ACCOUNT_FP" \
       --env-file "$MAIN/.env.mock" \
-      --transport-yaml "$TRANSPORT_CONFIG" >>"$flat_out" 2>&1
+      --transport-yaml "$TRANSPORT_CONFIG" \
+      ${flat_token_cache:+--token-cache-dir "$flat_token_cache"} >>"$flat_out" 2>&1
     flat_rc=$?
     # Only rc 1 is retried: it is «the broker answered, but not with a reading
     # this tool may act on» (token, transport, an unreadable page). rc 2 is a
