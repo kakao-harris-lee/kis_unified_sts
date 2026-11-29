@@ -1,0 +1,2005 @@
+#!/usr/bin/env python3
+"""`sts tos day` — tenant·날짜별 진입·청산·손익·보유·미해결을 한 표로(읽기 전용).
+
+계획 ``docs/plans/2026-11-29-tos-full-loop-trial-plan.md`` §4 A3. 세는 규칙은 새로
+만들지 않는다 — 체결·FIFO 손익·집계 밖은 :mod:`tools.tos_cp3.perf`, 부팅 결과와
+포지션 값 부재는 :mod:`tools.tos_cp3.status_board`, 역할과 종목명은
+``config/tos_stock_tenants/TENANTS.yaml``, 리비전은 세션의 ``finality.yaml``
+(``source_revision``)이다. ``--json`` 은 ``tos-days/1`` 계약
+(``docs/plans/2026-11-29-kimi-ux-briefs.md`` K1)이다.
+
+읽기 전용이다. sqlite 는 ``perf``/``status_board`` 의 리더(``file:…?mode=ro``)로만
+열고, 쓰는 것은 ``sts tos export-days`` 의 목적지 문서 하나뿐이다.
+
+잎은 **세대**로 읽는다. 규칙을 바꿔 잎을 새로 열면 이전 세대는
+``<tree>-data/archive/<종목>.<꼬리표>`` 로 옮겨지고 새 잎이 **같은 자리**에 생기므로,
+세션이 적은 잎 경로만 믿으면 그 전 날들이 «거래 0 · 손익 0 · 깨끗» 으로 읽힌다. 세대
+마다 자기 기록이 말하는 날을 모아 그 날의 수를 그 세대에서 읽고, FIFO 와 보유는 세대를
+넘지 않는다(새 잎은 빈 장부로 시작한다). 셀 수 없는 날은 0 이 아니라 **모름**이다.
+
+판정(``clean``)은 **구간과 무관**하다 — 같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은
+값이어야 한다. 라이브 세대의 미해결 주문은 그 날과 그 **뒤의 모든 날**을 더럽히고(아직
+체결될 수 있다), 보관된 세대의 미해결은 이력이라 자기 날만 더럽힌다
+(:func:`_unresolved_taints`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import datetime as _dt
+import json
+import os
+import sys
+import unicodedata
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.tos_cp3 import (  # noqa: E402
+    export_bars,
+    export_symbols,
+    perf,
+    redact,
+    status_board,  # noqa: E402
+)
+from tools.tos_cp3 import session_day as sd  # noqa: E402
+from tools.tos_cp3 import session_inputs as si  # noqa: E402
+
+__all__ = [
+    "BOOT_NOT_RUN",
+    "BOOT_OK",
+    "BOOT_REFUSED",
+    "BOOT_RUNNING",
+    "DAYS_SCHEMA",
+    "DAYS_SUBDIR",
+    "DEFAULT_WINDOW_DAYS",
+    "DOCUMENT_NAME",
+    "GENERATION_ARCHIVED",
+    "GENERATION_LIVE",
+    "LIVE_GENERATION",
+    "PNL_BASIS_NOTE",
+    "ROLE_CANARY",
+    "ROLE_SIGNAL_ONLY",
+    "ROLE_STRATEGY",
+    "SESSION_REF_DEFAULT",
+    "SESSION_REF_ENV",
+    "TENANTS_FILE",
+    "boot_result",
+    "build_document",
+    "clean_days",
+    "day_report",
+    "document_path",
+    "export_days",
+    "load_stock_roles",
+    "main",
+    "pin_revision",
+    "render_text",
+    "run",
+    "tenant_block",
+    "transport_of",
+]
+
+#: 화면 작업자와 같은 글을 본다 — K1 블록의 계약 이름.
+DAYS_SCHEMA = "tos-days/1"
+
+#: ``export_bars`` 가 정한 목적지 규약(``$TOS_OPERATOR_PROJECTION_DIR`` 아래 하위
+#: 디렉터리 하나)을 그대로 쓴다. 파일 이름은 고정이라 route 에 경로 조각이 없다.
+DAYS_SUBDIR = "days"
+DOCUMENT_NAME = "window.json"
+
+#: 손익에 늘 붙는 말. 증거에 수수료·세금·슬리피지가 없다(``perf`` 의 집계 규칙).
+PNL_BASIS_NOTE = "수수료·세금·슬리피지 전"
+
+ROLE_STRATEGY = "strategy"
+ROLE_CANARY = "canary"
+ROLE_SIGNAL_ONLY = "signal_only"
+
+#: ``TENANTS.yaml::roles`` 의 역할 이름 중 판정 밖인 것. 그 밖의 주식 역할은
+#: 전략이고, 주식이 아닌 트리는 주문을 내지 않으므로 «신호만» 이다.
+CANARY_ROLE_NAME = "canary"
+
+TENANTS_FILE = REPO_ROOT / "config" / "tos_stock_tenants" / "TENANTS.yaml"
+
+BOOT_OK = "ok"
+BOOT_REFUSED = "refused"
+BOOT_NOT_RUN = "not_run"
+#: 아직 끝나지 않은 세션의 날. 판정하지 않는다 — «깨끗» 도 «더럽» 도 아니다.
+BOOT_RUNNING = "running"
+
+#: 라이브 자리에 있는 잎의 세대 이름. 보관된 세대는 디렉터리 이름의 꼬리표를 쓴다.
+LIVE_GENERATION = "live"
+
+#: 계약의 ``generation_state`` — 그 미해결·체결이 **지금 도는 잎**의 것인가, 보관된 잎의
+#: 것인가. 판정은 이 둘을 가른다: 라이브의 미해결 주문은 아직 체결될 수 있고, 보관된
+#: 잎의 것은 이력이다(:func:`_unresolved_taints`).
+GENERATION_LIVE = "live"
+GENERATION_ARCHIVED = "archived"
+
+#: 보관 디렉터리 이름 — 이전 세대의 잎이 옮겨지는 자리(``perf`` 와 같은 규약).
+ARCHIVE_DIRNAME = perf.ARCHIVE_DIRNAME
+
+#: 구간 밖 미해결 주문이 왜 날짜 행에 없는지. 「없다」 가 아니라 이 사유로 적는다.
+OUTSIDE_BEFORE = "구간 이전부터 열려 있다"
+OUTSIDE_AFTER = "구간 뒤의 날이다"
+OUTSIDE_NO_ROW = "구간 안이지만 그 tenant 의 거래일 행이 아니다"
+OUTSIDE_UNDATED = "날짜를 정할 수 없다"
+
+#: 짝 없는 매도가 집계 밖인 사유 — ``perf`` 의 같은 문장.
+UNMATCHED_SELL_REASON = "이 잎에 대응하는 매수 체결이 없다"
+
+BROKER_SCOPES_FILE = "broker_scopes.yaml"
+CALENDAR_FILE = "calendar.yaml"
+FINALITY_FILE = "finality.yaml"
+
+#: 세션이 그날 렌더한 트리가 놓이는 자리 — ``finality.yaml::source_revision`` 이
+#: 여기 있다(러너 로그가 같은 값을 적는다).
+SESSION_RENDER_SUBDIR = "render"
+
+#: ``broker_scopes.yaml`` 의 활성 scope 가 말하는 환경 → 계약의 transport 이름.
+#: 모르는 환경은 그 토큰을 그대로 내보낸다 — 「모의」로 둘러대지 않는다.
+TRANSPORT_BY_ENVIRONMENT: dict[str, str] = {
+    "MOCK_VTS": "KIS_MOCK",
+    "SYNTHETIC": "SYNTHETIC",
+}
+
+#: 운영 구간의 고정 리비전을 담은 호스트 파일. 경로는 환경변수로 덮을 수 있다.
+SESSION_REF_ENV = "CP3_DAILY_SESSION_REF"
+SESSION_REF_DEFAULT = "~/.config/kis-probes/tos-session-ref"
+
+#: ``--from`` 을 주지 않았을 때 보는 달력일 수(거래일 다섯 날이 들어가는 창).
+DEFAULT_WINDOW_DAYS = 7
+
+ExportRefusal = export_bars.ExportRefusal
+
+
+@dataclass(frozen=True)
+class Note:
+    """읽지 못한 것 하나. ``blocking`` 이면 그 수를 셀 수 없다는 뜻이다.
+
+    둘을 가른다 — 체결을 읽지 못하면 그 tenant 의 손익·왕복이 **모르는 수**이므로
+    종료코드로 올린다. 결정 기록만 읽지 못한 경우(규칙을 바꿔 **새로 연 잎**은 첫 봉
+    전까지 스냅샷이 없어 결정 리더가 거부한다)는 체결 쪽 수가 그대로 참이므로
+    사유만 적는다. 그것으로 매일 1 을 내면 구간 경계마다 종료코드를 못 쓴다.
+    """
+
+    text: str
+    # SAFETY: 결정 기록만 못 읽은 잎을 blocking 으로 올리면 잎을 새로 여는 날마다 종료코드가 1 이 되어 아무도 그 코드를 보지 않게 된다 — blocking 은 체결을 못 읽은 경우만이다
+    blocking: bool = False
+
+
+@dataclass(frozen=True)
+class _Leaf:
+    """한 잎을 두 리더로 한 번씩 읽은 결과 — 체결 쪽과 결정 쪽."""
+
+    path: Path
+    report: perf.LeafReport
+    facts: status_board.LeafFacts
+    #: ``attempt_id`` → 그 주문의 ``SEND_SEALED`` evidence seq.
+    sealed_seq: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def records(self) -> list[dict[str, Any]]:
+        return self.facts.records or []
+
+
+@dataclass(frozen=True)
+class _Index:
+    """한 잎을 **한 번만** 훑어 만든 색인 — 날짜별 결정 기록과 seq 로 찾는 봉·사유.
+
+    색인이 없으면 날마다·주문마다 잎의 모든 기록을 다시 훑는다(그 잎이 한 달을 쌓으면
+    날짜 행 하나가 수만 줄을 다시 읽는다).
+    """
+
+    records_by_day: dict[str, list[dict[str, Any]]]
+    seqs: list[int]
+    bars: list[str]
+    bar_days: list[str | None]
+    absence_seqs: list[int]
+    absence_reasons: list[str]
+
+    def _at_or_before(self, seq: int | None) -> int:
+        if seq is None or not self.seqs:
+            return -1
+        return bisect.bisect_right(self.seqs, seq) - 1
+
+    def bar_of_seq(self, seq: int | None) -> str | None:
+        """그 evidence seq 직전에 평가된 봉의 id — ``_bar_at_or_before`` 와 같은 도출."""
+        found = self._at_or_before(seq)
+        return None if found < 0 else self.bars[found]
+
+    def day_of_seq(self, seq: int | None) -> str | None:
+        """그 evidence seq 직전에 평가된 봉의 세션 날짜(``YYYYMMDD``)."""
+        found = self._at_or_before(seq)
+        return None if found < 0 else self.bar_days[found]
+
+    def absence_at(self, seq: int) -> str | None:
+        """그 seq 에 **서 있던** 포지션 값 부재 사유 — 사유는 변할 때만 기록된다."""
+        if not self.absence_seqs:
+            return None
+        found = bisect.bisect_right(self.absence_seqs, seq) - 1
+        return None if found < 0 else self.absence_reasons[found]
+
+
+@dataclass(frozen=True)
+class _Generation:
+    """한 잎 세대 — 그 잎 자기 기록이 말하는 날과, 그 날들의 체결 집계.
+
+    세대가 둘 이상인 이유: 규칙을 바꿔 잎을 새로 열면 이전 잎은 보관으로 가고 새 잎이
+    같은 자리에 생긴다. 그 둘은 **다른 장부**다.
+    """
+
+    tag: str
+    leaf: _Leaf
+    index: _Index
+    rows: dict[str, dict[str, Any]]
+    unresolved: dict[str, list[dict[str, Any]]]
+    undated: list[dict[str, Any]]
+    unattributed: list[dict[str, Any]]
+    unmatched: list[dict[str, Any]]
+    sends_by_day: dict[str, int]
+    days: frozenset[str]
+    #: 결정 리더까지 읽었나 — 구간에 닿지 않는 세대는 체결 쪽만 읽는다.
+    decisions_read: bool = True
+    #: 보관 디렉터리 아래 있나. 보관은 **이력**이다 — 런타임은 그 잎을 더 추적하지 않는다.
+    archived: bool = False
+    #: 이 세대의 첫 봉 시각(ms). 한 날에 걸친 세대들의 순서가 이것으로 정해진다.
+    started_ms: int | None = None
+    #: 그 잎 디렉터리의 mtime — 첫 봉을 읽지 못한 세대의 차선 순서(보관으로 옮겨진 때).
+    moved_ms: float = 0.0
+
+    @property
+    def state(self) -> str:
+        """계약의 ``generation_state``."""
+        return GENERATION_ARCHIVED if self.archived else GENERATION_LIVE
+
+    @property
+    def first_day(self) -> str | None:
+        return min(self.days) if self.days else None
+
+    @property
+    def last_day(self) -> str | None:
+        return max(self.days) if self.days else None
+
+    @property
+    def end_open_quantity(self) -> int:
+        """이 세대가 마지막으로 남긴 미청산 수량 — 다음 세대는 이것을 모른다."""
+        last = self.last_day
+        return 0 if last is None else _carry(self, last)
+
+
+def _num(value: str | None) -> int | float | None:
+    """문자열 수량·금액을 JSON 수로. 정수면 정수로(화면이 소수점을 그리지 않게)."""
+    if value is None:
+        return None
+    try:
+        parsed = Decimal(value)
+    except (InvalidOperation, ValueError):
+        return None
+    return int(parsed) if parsed == parsed.to_integral_value() else float(parsed)
+
+
+def _int(value: str | None) -> int:
+    parsed = _num(value)
+    return 0 if parsed is None else int(parsed)
+
+
+def load_stock_roles(path: Path = TENANTS_FILE) -> dict[str, dict[str, str]]:
+    """``TENANTS.yaml`` 의 종목 → 이름·역할. 읽지 못하면 빈 매핑(줄은 그대로 난다)."""
+    import yaml
+
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    tenants = raw.get("tenants") if isinstance(raw, dict) else None
+    if not isinstance(tenants, list):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for entry in tenants:
+        if not isinstance(entry, dict):
+            continue
+        symbol = entry.get("symbol")
+        if not isinstance(symbol, str) or not symbol:
+            continue
+        out[symbol] = {
+            "name": str(entry["name"]) if isinstance(entry.get("name"), str) else "",
+            "role": str(entry["role"]) if isinstance(entry.get("role"), str) else "",
+        }
+    return out
+
+
+def _role_of(tenant: export_symbols.Tenant, roles: dict[str, dict[str, str]]) -> str:
+    """계약의 역할 — 주식이 아닌 트리는 주문을 내지 않으므로 «신호만» 이다."""
+    if tenant.market != export_symbols.KIND_STOCK:
+        return ROLE_SIGNAL_ONLY
+    declared = roles.get(tenant.symbol or "", {}).get("role")
+    return ROLE_CANARY if declared == CANARY_ROLE_NAME else ROLE_STRATEGY
+
+
+def _label_of(
+    tenant: export_symbols.Tenant, roles: dict[str, dict[str, str]]
+) -> str | None:
+    """종목명. 선언한 곳이 없으면 ``None`` — 지어내지 않는다."""
+    name = roles.get(tenant.symbol or "", {}).get("name")
+    return name if name else None
+
+
+def transport_of(tree_dir: Path) -> str | None:
+    """그 트리의 활성 scope 가 말하는 전송 — ``KIS_MOCK`` 이거나 ``SYNTHETIC``.
+
+    값은 코드가 아니라 ``broker_scopes.yaml`` 이 말한다(비협상 규칙
+    «Configuration-driven only»). 읽지 못하면 ``None`` 이다.
+    """
+    import yaml
+
+    try:
+        raw = yaml.safe_load(
+            (tree_dir / BROKER_SCOPES_FILE).read_text(encoding="utf-8")
+        )
+    except (OSError, yaml.YAMLError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    active = raw.get("active_scope")
+    scopes = raw.get("scopes")
+    if not isinstance(active, str) or not isinstance(scopes, list):
+        return None
+    for scope in scopes:
+        if not isinstance(scope, dict) or scope.get("name") != active:
+            continue
+        profile = scope.get("profile_key")
+        environment = profile.get("environment") if isinstance(profile, dict) else None
+        if not isinstance(environment, str) or not environment:
+            return None
+        return TRANSPORT_BY_ENVIRONMENT.get(environment, environment)
+    return None
+
+
+def pin_revision(env: dict[str, str] | None = None) -> tuple[str | None, Path]:
+    """운영 구간의 고정 리비전과 그 파일 자리. 파일이 없으면 ``(None, 자리)``."""
+    source = os.environ if env is None else env
+    raw = source.get(SESSION_REF_ENV, "").strip() or SESSION_REF_DEFAULT
+    path = status_board.expand_path(raw)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None, path
+    for line in text.splitlines():
+        token = line.strip()
+        if token and not token.startswith("#"):
+            return token.split()[0], path
+    return None, path
+
+
+def session_revision(session: status_board.TenantSession) -> str | None:
+    """그 세션이 돈 리비전 — 러너 로그가 적은 ``source_revision``, 없으면 렌더 파일."""
+    if session.runner.source_revision:
+        return session.runner.source_revision
+    import yaml
+
+    finality = session.path / SESSION_RENDER_SUBDIR / FINALITY_FILE
+    try:
+        raw = yaml.safe_load(finality.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    value = raw.get("source_revision") if isinstance(raw, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
+def trading_days(
+    tree_dir: Path, start: _dt.date, end: _dt.date
+) -> tuple[list[_dt.date], str | None]:
+    """구간 안에서 그 트리가 거래하는 날. 캘린더를 읽지 못하면 구간의 모든 날과 사유."""
+    span = [
+        start + _dt.timedelta(days=offset) for offset in range((end - start).days + 1)
+    ]
+    try:
+        calendar = status_board.load_tree_calendar(tree_dir / CALENDAR_FILE)
+    except (OSError, sd.SessionDayError) as exc:
+        return span, f"{type(exc).__name__}: {exc}"
+    return [day for day in span if sd.is_trading_day(day, calendar.holidays)], None
+
+
+def _settled(session: status_board.TenantSession | None) -> bool:
+    """그 세션의 날을 판정할 수 있나 — 끝나지 않은 세션은 판정 대상이 아니다."""
+    return session is not None and session.status in status_board.SETTLED_STATUSES
+
+
+def _booted(session: status_board.TenantSession | None) -> bool:
+    """러너가 잎을 열고 봉을 돌렸나. 거부로 끝난 세션은 **열지 않았다**."""
+    if session is None:
+        return False
+    return session.runner.boot_at is not None and not session.runner.aborts
+
+
+def _ongoing(
+    session: status_board.TenantSession | None, today: _dt.date | None
+) -> bool:
+    """아직 끝나지 않은 날인가 — **오늘(또는 그 뒤)**의 세션이고 상태가 종료 상태가 아닐 때.
+
+    지난 날짜의 비종료 상태는 «도는 중» 이 아니라 그때 죽은 세션이다(지난 날짜에는
+    생존 확인을 하지 않는다 — ``_sessions_by_tenant``). 그것을 진행 중으로 적으면 그
+    날이 영원히 판정 밖에 남는다.
+    """
+    if session is None or _settled(session):
+        return False
+    return today is None or session.day >= today.strftime("%Y%m%d")
+
+
+def boot_result(
+    session: status_board.TenantSession | None,
+    scfg: status_board.StreakConfig,
+    *,
+    today: _dt.date | None = None,
+) -> tuple[str, str | None]:
+    """그날의 부팅 결과와 사유. 판정은 상태판의 :func:`status_board.day_clean` 것이다."""
+    if session is None:
+        return BOOT_NOT_RUN, None
+    runner = session.runner
+    if runner.aborts:
+        return BOOT_REFUSED, runner.aborts[0]
+    ongoing = _ongoing(session, today)
+    if runner.boot_at is None:
+        # SAFETY: 아직 부팅 전인 오늘을 «부팅 전에 끝났다» 로 적으면 운영자가 이미 끝난 날로 읽는다
+        if ongoing:
+            return BOOT_RUNNING, f"아직 부팅 전 — 세션 상태 {session.status}"
+        return BOOT_REFUSED, f"부팅 전에 끝났다 — 세션 상태 {session.status}"
+    why = status_board.day_clean(session, scfg)
+    # SAFETY: 끝나지 않은 세션의 날을 ok 로 적으면 그 날이 «깨끗한 날» 로 세어진다 — 아직 아무것도 판정할 수 없다
+    if ongoing:
+        return BOOT_RUNNING, f"{why} (아직 끝나지 않았다)" if why else None
+    if why:
+        return BOOT_REFUSED, why
+    return BOOT_OK, None
+
+
+def _sealed_seq(facts: status_board.LeafFacts) -> dict[str, int]:
+    """``attempt_id`` → 그 주문의 ``SEND_SEALED`` evidence seq."""
+    sealed: dict[str, int] = {}
+    for seq, kind, record in facts.extra_rows:
+        if kind != status_board.SEND_SEALED_KIND:
+            continue
+        seal = record.get("send_seal")
+        attempt = seal.get("attempt_id") if isinstance(seal, dict) else None
+        if isinstance(attempt, str):
+            sealed[attempt] = seq
+    return sealed
+
+
+def _index_leaf(leaf: _Leaf) -> _Index:
+    """잎의 기록을 한 번 훑어 색인으로 — 이후의 모든 질문은 이 색인에 한다."""
+    ordered = sorted(leaf.records, key=lambda record: int(record["evidence_seq"]))
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    seqs: list[int] = []
+    bars: list[str] = []
+    bar_days: list[str | None] = []
+    for record in ordered:
+        seq, bar = int(record["evidence_seq"]), str(record["raw_event_id"])
+        day = si.session_day_of(bar)
+        seqs.append(seq)
+        bars.append(bar)
+        bar_days.append(day)
+        if day is not None:
+            by_day.setdefault(day, []).append(record)
+    absence = sorted(
+        (seq, str(record["reason"]))
+        for seq, kind, record in leaf.facts.extra_rows
+        if kind == status_board.POSITION_CONTEXT_ABSENT_KIND
+        and isinstance(record.get("reason"), str)
+    )
+    return _Index(
+        records_by_day=by_day,
+        seqs=seqs,
+        bars=bars,
+        bar_days=bar_days,
+        absence_seqs=[seq for seq, _ in absence],
+        absence_reasons=[reason for _, reason in absence],
+    )
+
+
+def _absent_bars(gen: _Generation, day_key: str) -> Counter[str]:
+    """그날 **포지션 값이 없는 채로** 결정이 돈 봉 수, 사유별.
+
+    사유는 변할 때만 기록되므로(상태판 :func:`status_board.position_context_absence`
+    의 SAFETY 줄) 행을 세지 않고, 봉마다 그때 서 있던 사유를 찾아 센다.
+    """
+    counts: Counter[str] = Counter()
+    if not gen.index.absence_seqs:
+        return counts
+    for record in gen.index.records_by_day.get(day_key, []):
+        reason = gen.index.absence_at(int(record["evidence_seq"]))
+        if reason is not None and reason != status_board.POSITION_PRESENT_REASON:
+            counts[reason] += 1
+    return counts
+
+
+def _merge_day(into: dict[str, Any], row: dict[str, Any]) -> None:
+    """같은 날의 다른 잎·종목 줄을 하나로. 손익은 모르는 줄이 하나라도 있으면 모름."""
+    into["buy_fills"] += row["buy_fills"]
+    into["sell_fills"] += row["sell_fills"]
+    into["closed_round_trips"] += row["closed_round_trips"]
+    into["wins"] += row["wins"]
+    into["open_quantity_end"] = str(
+        Decimal(into["open_quantity_end"]) + Decimal(row["open_quantity_end"])
+    )
+    if row["pnl_krw"] is None or into["pnl_krw"] is None:
+        into["pnl_krw"] = None
+    else:
+        into["pnl_krw"] = str(Decimal(into["pnl_krw"]) + Decimal(row["pnl_krw"]))
+    into["bases"] |= _bases_of(row)
+
+
+def _bases_of(row: dict[str, Any]) -> set[str]:
+    """그 줄이 쓴 손익 기준 — ``perf`` 의 날짜 줄은 하나, 이미 합친 줄은 집합이다."""
+    found = row.get("bases")
+    if isinstance(found, set):
+        return set(found)
+    basis = row.get("pnl_basis")
+    return {basis} if basis is not None else set()
+
+
+def _day_rows(symbols: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """``perf`` 의 종목 문서들에서 날짜별 줄 하나씩."""
+    rows: dict[str, dict[str, Any]] = {}
+    for symbol in symbols:
+        for row in symbol["days"]:
+            current = rows.get(row["date"])
+            if current is None:
+                rows[row["date"]] = {
+                    "buy_fills": row["buy_fills"],
+                    "sell_fills": row["sell_fills"],
+                    "closed_round_trips": row["closed_round_trips"],
+                    "wins": row["wins"],
+                    "pnl_krw": row["pnl_krw"],
+                    "open_quantity_end": row["open_quantity_end"],
+                    "bases": _bases_of(row),
+                }
+                continue
+            _merge_day(current, row)
+    return rows
+
+
+def _unresolved_by_day(
+    leaf: _Leaf, index: _Index, symbols: Sequence[dict[str, Any]]
+) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """집계 밖 attempt 를 ``(날짜별, 날짜를 정할 수 없는 것)`` 으로.
+
+    거래일이 없는 attempt 는 그 주문을 낸 봉의 날로 떨어뜨리고, 그래도 날을 모르면
+    **버리지 않고** 두 번째 목록으로 낸다.
+    """
+    # SAFETY: 날을 정할 수 없는 미해결 주문을 버리면 브로커에 살아 있을 수 있는 주문이 어느 표에도 없이 사라진다
+    out: dict[str, list[dict[str, Any]]] = {}
+    undated: list[dict[str, Any]] = []
+    for symbol in symbols:
+        for attempt in symbol["unresolved_attempts"]:
+            day_key = attempt["trading_date"]
+            if not isinstance(day_key, str) or not day_key:
+                seq = leaf.sealed_seq.get(str(attempt["attempt_id"]))
+                day_key = index.day_of_seq(seq)
+            entry = {
+                "side": attempt["side"],
+                "qty": _num(attempt["quantity"]),
+                "limit_price": _num(attempt["order_price_krw"]),
+                "reason": (
+                    f"{perf._attempt_cause(attempt)} · "
+                    f"{perf._attempt_observation(attempt)}"
+                ),
+            }
+            if isinstance(day_key, str) and day_key:
+                out.setdefault(day_key, []).append(entry)
+            else:
+                undated.append(entry)
+    return out, undated
+
+
+def _stray_entries(
+    symbols: Sequence[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``perf`` 가 집계에 넣지 못한 체결 — ``(방향 모름·날 모름, 짝 없는 매도)``.
+
+    ``perf`` 는 이것들을 종목 문서에만 적는다. 날짜 행까지 오지 않으면 그 날이
+    «왕복 0 · 깨끗» 으로 읽히는데, 실제로는 세지 못한 체결이 있었던 날이다.
+    """
+    unattributed = [
+        {
+            "date": _iso(stray["trading_date"]),
+            "side": stray["side"],
+            "qty": _num(stray["quantity"]),
+            "reason": stray["reason"],
+        }
+        for symbol in symbols
+        for stray in symbol["unattributed_fills"]
+    ]
+    unmatched = [
+        {
+            "date": _iso(sell["trading_date"]),
+            "side": sell["side"],
+            "qty": _num(sell["quantity"]),
+            "reason": UNMATCHED_SELL_REASON,
+        }
+        for symbol in symbols
+        for sell in symbol["unmatched_sell_fills"]
+    ]
+    return unattributed, unmatched
+
+
+def _stray_cells(
+    entry: dict[str, Any], gen: _Generation, rendered_dates: Sequence[str]
+) -> dict[str, Any]:
+    """집계 밖 체결 하나에 세대와 판정 영향을 붙인다 — 이미 관측된 체결은 그 날만 뺀다."""
+    return {
+        **entry,
+        "leaf_generation": gen.tag,
+        "generation_state": gen.state,
+        "taints": _taints_entry(
+            archived=gen.archived,
+            day_key=entry["date"],
+            day_keys=rendered_dates,
+            forward=False,
+        ),
+    }
+
+
+def _iso(day_key: Any) -> str | None:
+    """``YYYYMMDD`` → ``YYYY-MM-DD``. 날이 아니면 ``None`` — 지어내지 않는다."""
+    if not isinstance(day_key, str) or len(day_key) != 8 or not day_key.isdigit():
+        return None
+    return f"{day_key[:4]}-{day_key[4:6]}-{day_key[6:]}"
+
+
+def _generation_tag(path: Path, bases: Sequence[str], live_name: str | None) -> str:
+    """그 잎 디렉터리의 세대 이름 — 보관이면 꼬리표, 지금 쓰는 잎이면 :data:`LIVE_GENERATION`.
+
+    보관이 아닌 잎이 둘 이상일 수 있다 — 선물 트리는 월물마다 잎이 하나이고 롤 뒤에도
+    지난 월물의 잎이 그 자리에 남는다.
+    """
+    if path.parent.name != ARCHIVE_DIRNAME:
+        # SAFETY: 월물이 구른 선물 트리의 잎 둘을 다 `live` 로 적으면 두 세대가 같은 이름으로 서서 어느 쪽 수인지 가릴 수 없다
+        return LIVE_GENERATION if path.name == live_name else path.name
+    for base in sorted(bases, key=len, reverse=True):
+        if path.name.startswith(f"{base}."):
+            return path.name[len(base) + 1 :]
+    return path.name
+
+
+def _is_this_leaf(name: str, bases: Sequence[str]) -> bool:
+    """그 보관 디렉터리가 이 잎의 이전 세대인가 — 다른 월물·다른 종목은 아니다."""
+    return any(name == base or name.startswith(f"{base}.") for base in bases)
+
+
+def _candidate_leaves(
+    *,
+    tenant: export_symbols.Tenant,
+    sessions: dict[str, status_board.TenantSession],
+    state_dir: Path,
+    live_name: str | None,
+) -> tuple[list[tuple[str, Path]], list[Note]]:
+    """이 tenant 의 잎 세대 전부 — 라이브 자리와 러너가 말한 자리, 그리고 보관된 것 전부.
+
+    세션이 적은 잎 경로만 모으면 **재창세 전의 날**이 새 잎에서 읽힌다(그 잎에는 그 날의
+    기록이 없으니 «거래 0 · 손익 0 · 깨끗» 으로 읽힌다). 보관 디렉터리를 같이 찾는다.
+    """
+    named: list[Path] = []
+    for day_key in sorted(sessions):
+        leaf = sessions[day_key].runner.data_leaf
+        if leaf:
+            named.append(Path(leaf))
+    fallback = export_symbols._leaf_path(state_dir, tenant)
+    if fallback is not None:
+        named.append(fallback)
+    bases = sorted(
+        {path.name for path in named} | ({live_name} if live_name else set())
+    )
+
+    notes: list[Note] = []
+    found: list[tuple[str, Path]] = []
+    seen: set[Path] = set()
+    data_root = state_dir / f"{tenant.tree_id}{perf.TENANT_DATA_PARENT_SUFFIX}"
+    archive = data_root / ARCHIVE_DIRNAME
+    children = sorted(archive.iterdir()) if archive.is_dir() else []
+    for child in children + named:
+        if child in seen:
+            continue
+        seen.add(child)
+        if not child.is_dir() or (
+            child.parent.name == ARCHIVE_DIRNAME
+            and not _is_this_leaf(child.name, bases)
+        ):
+            continue
+        tag = _generation_tag(child, bases, live_name)
+        if not (child / si.EVIDENCE_FILE_NAME).is_file():
+            notes.append(
+                Note(
+                    f"{tenant.tree_id} 세대 {tag}: 잎이 아니다(체결 기록 파일이 없다)"
+                    " — 세대로 세지 않았다"
+                    " (보관으로 옮겨진 잎일 수 있다 — `sts tos perf --leaf <보관 잎>` 로 읽는다)"
+                )
+            )
+            continue
+        found.append((tag, child))
+    return found, notes
+
+
+def _snapshot_facts(path: Path) -> tuple[frozenset[str] | None, int | None]:
+    """그 잎이 가진 봉의 날과 **첫 봉의 시각(ms)** — 시세 저장소만 읽는 싼 질의.
+
+    시각은 한 날에 걸친 세대들의 순서다(꼬리표 이름은 순서가 아니다). 읽지 못하면
+    ``(None, None)`` 이고 그때 순서는 디렉터리 mtime 으로 내려간다.
+    """
+    try:
+        snapshots = si.read_snapshots(path)
+    except Exception:  # noqa: BLE001 — 사유는 결정 리더가 다시 말한다
+        return None, None
+    days = {si.session_day_of(snapshot.raw_event_id) for snapshot in snapshots}
+    started = min((snapshot.as_of_ms for snapshot in snapshots), default=None)
+    return frozenset(day for day in days if day is not None), started
+
+
+def _moved_ms(path: Path) -> float:
+    """그 잎 디렉터리의 mtime — 보관으로 옮겨진 때. 읽지 못하면 ``0.0``."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _read_generation(
+    tag: str, path: Path, *, order: int, window: frozenset[str]
+) -> _Generation:
+    """한 세대 — 체결 리더는 늘, 결정 리더는 구간에 닿는 세대만."""
+    archived = path.parent.name == ARCHIVE_DIRNAME
+    moved = _moved_ms(path)
+    report = perf.read_leaf(path, leaf_order=order)
+    if report.error is not None:
+        blank = _Leaf(path=path, report=report, facts=status_board.LeafFacts())
+        return _Generation(
+            tag=tag,
+            leaf=blank,
+            index=_index_leaf(blank),
+            rows={},
+            unresolved={},
+            undated=[],
+            unattributed=[],
+            unmatched=[],
+            sends_by_day={},
+            days=frozenset(),
+            archived=archived,
+            moved_ms=moved,
+        )
+    document = perf.build_report([report])
+    rows = _day_rows(document["symbols"])
+    cheap, started = _snapshot_facts(path)
+    days = set(rows) | {fill.trading_date for fill in report.fills}
+    if cheap is not None:
+        days |= cheap
+    # SAFETY: 구간에 닿지 않는 세대까지 결정 리더로 읽으면 보관 세대가 쌓인 tenant 에서 이 명령이 분 단위로 길어진다 — 그 세대에서 쓰는 것은 체결과 날뿐이다
+    # SAFETY: 거래일이 없는 미해결 주문이 있는 세대는 건너뛰지 않는다 — 결정 기록을 읽지 않으면 그 주문의 날이 «정할 수 없다» 로 보이고, 그 한 건이 tenant 의 모든 날을 깨끗한 날에서 뺀다
+    full = (
+        cheap is None
+        or bool(days & window)
+        or any(
+            not isinstance(attempt["trading_date"], str) or not attempt["trading_date"]
+            for symbol in document["symbols"]
+            for attempt in symbol["unresolved_attempts"]
+        )
+    )
+    facts = status_board.read_leaf(path) if full else status_board.LeafFacts()
+    leaf = _Leaf(path=path, report=report, facts=facts, sealed_seq=_sealed_seq(facts))
+    index = _index_leaf(leaf)
+    days |= set(index.records_by_day)
+    unresolved, undated = _unresolved_by_day(leaf, index, document["symbols"])
+    days |= set(unresolved)
+    unattributed, unmatched = _stray_entries(document["symbols"])
+    sends: Counter[str] = Counter()
+    for seq in leaf.sealed_seq.values():
+        day = index.day_of_seq(seq)
+        if day is not None:
+            sends[day] += 1
+    return _Generation(
+        tag=tag,
+        leaf=leaf,
+        index=index,
+        rows=rows,
+        unresolved=unresolved,
+        undated=undated,
+        unattributed=unattributed,
+        unmatched=unmatched,
+        sends_by_day=dict(sends),
+        days=frozenset(days),
+        decisions_read=full,
+        archived=archived,
+        started_ms=started,
+        moved_ms=moved,
+    )
+
+
+def _generations(
+    *,
+    tenant: export_symbols.Tenant,
+    sessions: dict[str, status_board.TenantSession],
+    state_dir: Path,
+    live_name: str | None,
+    window: frozenset[str],
+) -> tuple[list[_Generation], list[Note], str | None]:
+    """세대 전부(오래된 것부터)와, 읽지 못한 사유들, 그리고 «셀 수 없다» 한 문장."""
+    candidates, notes = _candidate_leaves(
+        tenant=tenant, sessions=sessions, state_dir=state_dir, live_name=live_name
+    )
+    generations: list[_Generation] = []
+    unreadable: str | None = None
+    for order, (tag, path) in enumerate(candidates):
+        gen = _read_generation(tag, path, order=order, window=window)
+        error = gen.leaf.report.error
+        if error is not None:
+            notes.append(
+                Note(
+                    f"{tenant.tree_id} 세대 {tag}: 체결을 읽지 못했다 — {error}",
+                    blocking=True,
+                )
+            )
+            # SAFETY: 읽지 못한 tenant 의 손익을 0 으로, 그 날들을 «깨끗» 으로 적으면 운영자가 셀 수 없는 구간을 성과 0 과 무사고로 읽는다
+            unreadable = (
+                f"체결을 읽지 못했다({export_symbols._reduce_error(error)})"
+                " — 이 tenant 의 손익과 깨끗한 날은 셀 수 없다"
+            )
+            continue
+        if gen.leaf.facts.error is not None:
+            notes.append(
+                Note(
+                    f"{tenant.tree_id} 세대 {tag}: 결정 기록을 읽지 못했다 "
+                    f"(결정·전송·포지션 사유가 비었다) — {gen.leaf.facts.error}"
+                )
+            )
+        generations.append(gen)
+    generations.sort(key=_generation_order)
+    return generations, notes, unreadable
+
+
+def _generation_order(gen: _Generation) -> tuple[Any, ...]:
+    """세대의 순서 — 날, 그리고 한 날에 걸친 것은 **첫 봉의 시각**이 가른다.
+
+    꼬리표 이름은 순서가 아니다(사람이 붙인 말이다) — 이름으로 세우면 장중 재창세에서
+    «이전 세대 X 는 여기서 끝난다» 가 엉뚱한 세대를 가리킨다. 첫 봉을 읽지 못한 세대는
+    디렉터리 mtime(보관으로 옮겨진 때)으로, 그것도 같으면 꼬리표로 내려간다.
+    """
+    return (
+        gen.first_day or "99999999",
+        gen.last_day or "99999999",
+        gen.started_ms is None,
+        gen.started_ms or 0,
+        gen.moved_ms,
+        gen.tag,
+    )
+
+
+def _carry(gen: _Generation, day_key: str) -> int:
+    """그 세대의 장부가 그날 마감에 아는 미청산 수량 — 그 세대 안에서만 이어진다."""
+    prior = [row for date, row in sorted(gen.rows.items()) if date <= day_key]
+    return _int(prior[-1]["open_quantity_end"]) if prior else 0
+
+
+def _effective(generations: Sequence[_Generation], day_key: str) -> _Generation | None:
+    """그날 **서 있던** 세대 — 그날 이전에 시작한 세대 중 가장 새것."""
+    started = [
+        gen
+        for gen in generations
+        if gen.first_day is not None and gen.first_day <= day_key
+    ]
+    return started[-1] if started else None
+
+
+def _attributed(generations: Sequence[_Generation], day_key: str) -> list[_Generation]:
+    """그날의 기록을 실제로 가진 세대 — 한 날에 둘일 수 있다(장중 재창세)."""
+    return [gen for gen in generations if day_key in gen.days]
+
+
+def _holding(generations: Sequence[_Generation], day_key: str) -> int:
+    """그날 마감의 보유 — 그날을 가진 세대들의 합, 없으면 서 있던 세대의 이월."""
+    mine = _attributed(generations, day_key)
+    if not mine:
+        standing = _effective(generations, day_key)
+        mine = [] if standing is None else [standing]
+    return sum(_carry(gen, day_key) for gen in mine)
+
+
+def _merged_row(
+    generations: Sequence[_Generation], day_key: str
+) -> dict[str, Any] | None:
+    """그날의 체결 줄 — 세대가 둘이면 수를 합치고 손익은 둘 다 알 때만 더한다."""
+    rows = [gen.rows[day_key] for gen in generations if day_key in gen.rows]
+    if not rows:
+        return None
+    merged = {**rows[0], "bases": set(rows[0]["bases"])}
+    for row in rows[1:]:
+        _merge_day(merged, row)
+    return merged
+
+
+def _boundary_notes(generations: Sequence[_Generation]) -> dict[str, dict[str, Any]]:
+    """세대가 끝난 날 → 그 사실과 이전 세대가 남긴 미청산. 새 잎은 빈 장부로 시작한다.
+
+    한 세대의 끝은 **그 세대가 끝난 뒤에 처음 시작한 세대**의 첫 날이다. 한 날에 둘 이상이
+    끝났으면(장중에 잎을 여러 번 새로 연 날) 그 날에서 **더한다** — 날마다 덮어쓰면 미청산을
+    남긴 세대가 겹친 세대에 가려진다(A 가 미청산으로 끝나고 B 가 다음 날 하루만 돌고 같은
+    날 또 새 잎이 열리면, (A,B) 가 (B,새 잎) 에 덮여 A 의 미청산이 사라졌다).
+    """
+    # SAFETY: 한 날의 경계를 덮어쓰면 미청산을 남긴 세대가 겹친 세대에 가려져 그 날이 «깨끗» 으로 세어진다
+    out: dict[str, dict[str, Any]] = {}
+    for index, older in enumerate(generations):
+        if older.last_day is None:
+            continue
+        # SAFETY: 그 세대가 끝나기 전에 시작한 세대를 후임으로 보면 아직 그 세대가 돌던 날에 미청산을 적는다
+        newer = next(
+            (
+                gen
+                for gen in generations[index + 1 :]
+                if gen.first_day is not None and gen.first_day >= older.last_day
+            ),
+            None,
+        )
+        if newer is None or newer.first_day is None:
+            continue
+        day_key = newer.first_day
+        left = older.end_open_quantity
+        note = f"새 잎 `{newer.tag}` — 이전 세대 `{older.tag}` 는 여기서 끝난다"
+        if left:
+            note += f" · 그 세대는 미청산 {left}주로 끝났다(새 잎은 그것을 모른다)"
+        bucket = out.setdefault(day_key, {"note": "", "left": 0, "olders": []})
+        bucket["note"] = f"{bucket['note']} · {note}" if bucket["note"] else note
+        bucket["left"] += left
+        bucket["olders"].append((older.tag, left))
+    return out
+
+
+@dataclass(frozen=True)
+class _Taints:
+    """미해결 주문이 더럽히는 날 — **구간과 무관하게** 정해진다.
+
+    같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은 판정이어야 한다. 그래서 판정의
+    입력은 구간이 아니라 세대와 날이다: 라이브 세대의 미해결은 그 날**부터**,
+    보관된 세대의 미해결은 그 날**만**이다.
+    """
+
+    every_day: bool
+    live_from: str | None
+    archived_days: frozenset[str]
+
+    def hits(self, day_key: str) -> bool:
+        """그 날이 미해결 주문 때문에 깨끗한 날이 아닌가."""
+        if self.every_day:
+            return True
+        if self.live_from is not None and self.live_from <= day_key:
+            return True
+        return day_key in self.archived_days
+
+
+def _unresolved_taints(generations: Sequence[_Generation]) -> _Taints:
+    """세대별 미해결 주문 → :class:`_Taints`.
+
+    라이브 세대의 미해결 주문은 브로커에 아직 살아 있을 수 있어 **뒷날에도** 체결될 수
+    있다 — 그 날과 그 뒤의 모든 날을 «깨끗한 날» 에서 뺀다(잎이 그 주문을 해결로 적으면
+    그때부터 빠진다). 날을 정할 수 없으면 모든 날이다. 보관된 세대의 미해결은 이력이다.
+    """
+    # SAFETY: 보관된 세대의 미해결을 라이브처럼 뒷날까지 더럽히면 그 tenant 의 깨끗한 날이 영구히 0 에 묶인다 — 잎은 모의 계좌가 빈 것을 확인한 뒤에만 보관되고(런북 §7.2-f-1) 런타임은 보관 잎을 더 추적하지 않으므로 그 주문은 증거에서 결코 «해결됨» 이 될 수 없다
+    every_day = False
+    live_from: str | None = None
+    archived: set[str] = set()
+    for gen in generations:
+        if gen.archived:
+            archived |= set(gen.unresolved)
+            continue
+        for day_key in gen.unresolved:
+            live_from = day_key if live_from is None else min(live_from, day_key)
+        if gen.undated:
+            every_day = True
+    return _Taints(
+        every_day=every_day, live_from=live_from, archived_days=frozenset(archived)
+    )
+
+
+def _taints_entry(
+    *,
+    archived: bool,
+    day_key: str | None,
+    day_keys: Sequence[str],
+    forward: bool,
+) -> bool:
+    """이 한 건이 구간의 어느 날을 «깨끗한 날» 에서 빼나 — 계약의 ``taints``.
+
+    ``forward`` 는 «아직 체결될 수 있다»(라이브 세대의 미해결 주문)다 — 그 날과 뒤의
+    모든 날을 뺀다. 이미 관측된 체결은 그 날만 뺀다. 보관된 세대의 것은 자기 날만이고,
+    날을 정할 수 없는 보관 세대의 것은 아무 날도 빼지 않는다(이력이다).
+    """
+    if day_key is None:
+        return not archived and bool(day_keys)
+    if forward and not archived:
+        return any(day_key <= rendered for rendered in day_keys)
+    return day_key in day_keys
+
+
+def _rule_by_bar(bars_dir: Path | None, session_name: str | None) -> dict[str, str]:
+    """내보낸 봉 문서의 봉 → 그 봉이 발화한 규칙 id.
+
+    규칙 id 는 durable evidence 에 **없다**(``session_inputs.build_live_lineage``
+    의 ``rule_id``: always null) — 유일하게 그것을 아는 기록이 이 문서다. 없으면
+    빈 매핑이고, 그때 청산은 규칙별로 갈리지 않는다(지어내지 않는다).
+    """
+    if bars_dir is None or not session_name:
+        return {}
+    try:
+        raw = json.loads(
+            (bars_dir / export_bars.BARS_SUBDIR / f"{session_name}.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return {}
+    bars = raw.get("bars") if isinstance(raw, dict) else None
+    if not isinstance(bars, list):
+        return {}
+    out: dict[str, str] = {}
+    for bar in bars:
+        if not isinstance(bar, dict):
+            continue
+        event_id, rule_id = bar.get("raw_event_id"), bar.get("decision_rule_id")
+        if isinstance(event_id, str) and isinstance(rule_id, str) and rule_id:
+            out[event_id] = rule_id
+    return out
+
+
+def _exits_by_rule(
+    generations: Sequence[_Generation],
+    *,
+    day_key: str,
+    exit_side: str,
+    rule_by_bar: dict[str, str],
+) -> dict[str, int]:
+    """그날 닫힌 체결을 **닫은 규칙**별로. 규칙을 모르는 체결은 세지 않는다."""
+    if not rule_by_bar:
+        return {}
+    counts: Counter[str] = Counter()
+    for gen in generations:
+        for fill in gen.leaf.report.fills:
+            if fill.trading_date != day_key or fill.side != exit_side:
+                continue
+            bar = gen.index.bar_of_seq(fill.order_seq)
+            rule_id = None if bar is None else rule_by_bar.get(bar)
+            if rule_id is not None:
+                counts[rule_id] += 1
+    return dict(sorted(counts.items()))
+
+
+def _decisions(generations: Sequence[_Generation], day_key: str) -> dict[str, Any]:
+    """그날 **결정된 제안**과 **봉인된 주문**의 수, 그리고 마지막 흐름 정지.
+
+    둘을 따로 낸다 — 제안이 있고 전송이 0 인 tenant(선물 두 트리)는 «거래가 없었다»
+    가 아니라 «주문에 이르지 못했다» 이고, 한 수로 합치면 그 사실이 사라진다.
+    """
+    proposals = 0
+    sends = 0
+    halt: dict[str, Any] | None = None
+    for gen in generations:
+        today = gen.index.records_by_day.get(day_key, [])
+        proposals += sum(
+            1 for record in today if record["outcome_kind"] == si.PROPOSAL_KIND
+        )
+        sends += gen.sends_by_day.get(day_key, 0)
+        block = export_symbols._halt_block(today, day_key, None)
+        if block["last_flow"] is not None:
+            halt = block["last_flow"]
+    return {"proposals": proposals, "sends": sends, "halt": halt}
+
+
+def _pnl_cells(row: dict[str, Any] | None, *, countable: bool) -> dict[str, Any]:
+    """손익과 그 기준 — 셀 수 없는 날의 손익은 0 이 아니라 ``None`` 이다."""
+    if not countable:
+        return {"pnl_krw": None, "pnl_has_limit_price_fallback": False}
+    if row is None:
+        return {"pnl_krw": 0, "pnl_has_limit_price_fallback": False}
+    bases = row["bases"]
+    return {
+        "pnl_krw": _num(row["pnl_krw"]),
+        "pnl_has_limit_price_fallback": bool(
+            bases & {perf.BASIS_ORDER_PRICE, perf.BASIS_MIXED}
+        ),
+    }
+
+
+def _resolve_symbol(
+    tenant: export_symbols.Tenant,
+    sessions: dict[str, status_board.TenantSession],
+    day_keys: Sequence[str],
+) -> str | None:
+    """그 tenant 의 종목. 선물 트리는 계약 코드를 선언하지 않는다(월물이 구른다) —
+    그날 돈 세션이 말한 월물을 쓰고, 세션이 없으면 비운다(``export_symbols`` 와 같은 규칙).
+    """
+    symbol = tenant.symbol
+    for day_key in day_keys:
+        session = sessions.get(day_key)
+        if symbol is None and session is not None and session.runner.instrument:
+            symbol = session.runner.instrument
+    return symbol
+
+
+def _outside_days(
+    generations: Sequence[_Generation],
+    *,
+    rendered: frozenset[str],
+    day_keys: Sequence[str],
+) -> list[dict[str, Any]]:
+    """날짜 행에 설 수 없는 미해결 주문 — 날을 모르는 것과 구간 밖의 날에 열린 것.
+
+    행이 없는 날의 미해결을 조용히 버리면 «구간 전부 미해결 0» 이 된다. 이 목록에
+    있다는 것이 곧 «이 구간의 판정을 바꾼다» 는 뜻은 아니다 — 그것은 ``taints`` 가
+    말한다(보관된 세대의 것과 구간 뒤의 날에 열린 것은 바꾸지 않는다).
+    """
+    start_key = day_keys[0] if day_keys else None
+    end_key = day_keys[-1] if day_keys else None
+    out: list[dict[str, Any]] = []
+    for gen in generations:
+        for day_key, entries in sorted(gen.unresolved.items()):
+            if day_key in rendered:
+                continue
+            if start_key is not None and day_key < start_key:
+                why = OUTSIDE_BEFORE
+            elif end_key is not None and day_key > end_key:
+                why = OUTSIDE_AFTER
+            else:
+                why = OUTSIDE_NO_ROW
+            out.extend(
+                {
+                    **entry,
+                    "date": _iso(day_key),
+                    "why": why,
+                    "leaf_generation": gen.tag,
+                    "generation_state": gen.state,
+                    "taints": _taints_entry(
+                        archived=gen.archived,
+                        day_key=day_key,
+                        day_keys=day_keys,
+                        forward=True,
+                    ),
+                }
+                for entry in entries
+            )
+        out.extend(
+            {
+                **entry,
+                "date": None,
+                "why": OUTSIDE_UNDATED,
+                "leaf_generation": gen.tag,
+                "generation_state": gen.state,
+                "taints": _taints_entry(
+                    archived=gen.archived,
+                    day_key=None,
+                    day_keys=day_keys,
+                    forward=True,
+                ),
+            }
+            for entry in gen.undated
+        )
+    return out
+
+
+def _generation_note(
+    *,
+    tags: Sequence[str],
+    day_key: str,
+    unknown: bool,
+    boundary: dict[str, dict[str, Any]],
+) -> str | None:
+    """그 날의 잎 세대에 대해 수로는 보이지 않는 것."""
+    parts: list[str] = []
+    if unknown:
+        parts.append("어느 세대에도 그날의 기록이 없다 — 체결·손익을 셀 수 없다")
+    if len(tags) > 1:
+        body = " · ".join(f"`{tag}`" for tag in tags)
+        parts.append(
+            f"한 날에 세대 {len(tags)}개: {body}"
+            " — 수는 합쳤고 손익은 전부 아는 경우만 더했다"
+        )
+    found = boundary.get(day_key)
+    if found is not None:
+        parts.append(str(found["note"]))
+    return " · ".join(parts) if parts else None
+
+
+def tenant_block(
+    *,
+    tenant: export_symbols.Tenant,
+    roles: dict[str, dict[str, str]],
+    tree_dir: Path,
+    sessions: dict[str, status_board.TenantSession],
+    days: Sequence[_dt.date],
+    state_dir: Path,
+    scfg: status_board.StreakConfig,
+    bars_dir: Path | None,
+    today: _dt.date | None = None,
+) -> tuple[dict[str, Any], list[Note]]:
+    """한 tenant 의 날짜 행과 합계, 그리고 읽지 못한 것·셀 수 없는 것의 사유들."""
+    role = _role_of(tenant, roles)
+    can_trade = tenant.market == export_symbols.KIND_STOCK
+    day_keys = [day.strftime("%Y%m%d") for day in days]
+    rendered = frozenset(day_keys)
+    symbol = _resolve_symbol(tenant, sessions, day_keys)
+    generations, errors, unreadable = _generations(
+        tenant=tenant,
+        sessions=sessions,
+        state_dir=state_dir,
+        live_name=symbol,
+        window=rendered,
+    )
+    outside = _outside_days(generations, rendered=rendered, day_keys=day_keys)
+    rendered_dates = [day.isoformat() for day in days]
+    unattributed = [
+        _stray_cells(entry, gen, rendered_dates)
+        for gen in generations
+        for entry in gen.unattributed
+    ]
+    unmatched = [
+        _stray_cells(entry, gen, rendered_dates)
+        for gen in generations
+        for entry in gen.unmatched
+    ]
+    stray_days = {
+        entry["date"] for entry in unattributed + unmatched if entry["date"] is not None
+    }
+    # SAFETY: 라이브 세대에서 날을 정할 수 없는 집계 밖 체결을 어느 날에도 묻지 않으면 세지 못한 체결이 그 구간의 성과 0·무사고로 읽힌다
+    stray_everywhere = any(
+        entry["date"] is None and entry["generation_state"] == GENERATION_LIVE
+        for entry in unattributed + unmatched
+    )
+    # SAFETY: 판정을 구간에 의존하게 하면 같은 날이 --from/--to 에 따라 깨끗/더럽으로 뒤집혀 «깨끗한 날 누적» 이 볼 때마다 달라진다
+    taints = _unresolved_taints(generations)
+    boundary = _boundary_notes(generations)
+    for day_key, found in sorted(boundary.items()):
+        for older_tag, left in found["olders"]:
+            if not left:
+                continue
+            errors.append(
+                Note(
+                    f"{tenant.tree_id} {_iso(day_key)}: 이전 세대 {older_tag} 가"
+                    f" 미청산 {left}주로 끝났다 — 새 잎의 보유는 그것을 모른다"
+                )
+            )
+    entry_side, exit_side = (
+        (perf.SELL, perf.BUY) if tenant.direction == "SHORT" else (perf.BUY, perf.SELL)
+    )
+    rules_by_session: dict[str, dict[str, str]] = {}
+
+    day_blocks: list[dict[str, Any]] = []
+    for day, day_key in zip(days, day_keys, strict=True):
+        session = sessions.get(day_key)
+        boot, boot_reason = boot_result(session, scfg, today=today)
+        mine = _attributed(generations, day_key)
+        # SAFETY: 부팅한 날의 기록이 어느 세대에도 없으면 그 날은 «거래 0» 이 아니라 모름이다 — 0 으로 적으면 재창세 전의 날들이 깨끗한 날로 세어진다
+        unknown = _booted(session) and _settled(session) and not mine
+        if unknown:
+            errors.append(
+                Note(
+                    f"{tenant.tree_id} {day.isoformat()}: 부팅했는데 어느 세대에도"
+                    " 그날의 기록이 없다 — 체결·손익을 셀 수 없다",
+                    blocking=True,
+                )
+            )
+        row = _merged_row(mine, day_key)
+        fills = {perf.BUY: 0, perf.SELL: 0}
+        if row is not None:
+            fills = {perf.BUY: row["buy_fills"], perf.SELL: row["sell_fills"]}
+        day_unresolved = [
+            entry for gen in mine for entry in gen.unresolved.get(day_key, [])
+        ]
+        holding = _holding(generations, day_key)
+        countable = (
+            can_trade
+            and unreadable is None
+            and not unknown
+            and boot != BOOT_NOT_RUN
+            and not (boot == BOOT_RUNNING and row is None)
+        )
+        if session is not None and session.name not in rules_by_session:
+            rules_by_session[session.name] = _rule_by_bar(bars_dir, session.name)
+        tags = [gen.tag for gen in mine]
+        absent: Counter[str] = Counter()
+        for gen in mine:
+            absent += _absent_bars(gen, day_key)
+        day_blocks.append(
+            {
+                "date": day.isoformat(),
+                "boot": boot,
+                "boot_reason": boot_reason,
+                "entries": fills[entry_side],
+                "exits": fills[exit_side],
+                "round_trips": 0 if row is None else row["closed_round_trips"],
+                "wins": 0 if row is None else row["wins"],
+                **_pnl_cells(row, countable=countable),
+                "exits_by_rule": _exits_by_rule(
+                    mine,
+                    day_key=day_key,
+                    exit_side=exit_side,
+                    rule_by_bar=(
+                        {} if session is None else rules_by_session[session.name]
+                    ),
+                ),
+                "holding_at_close": holding,
+                "unresolved": day_unresolved,
+                "position_absent": [
+                    {"reason": reason, "bars": bars}
+                    for reason, bars in sorted(absent.items())
+                ],
+                "decisions": _decisions(mine, day_key),
+                "leaf_generation": tags[0] if len(tags) == 1 else None,
+                "leaf_generation_note": _generation_note(
+                    tags=tags, day_key=day_key, unknown=unknown, boundary=boundary
+                ),
+                "clean": (
+                    None
+                    if boot == BOOT_RUNNING
+                    else (
+                        unreadable is None
+                        and not unknown
+                        and boot == BOOT_OK
+                        and holding == 0
+                        and not day_unresolved
+                        and not taints.hits(day_key)
+                        and not stray_everywhere
+                        and day.isoformat() not in stray_days
+                        and not boundary.get(day_key, {}).get("left")
+                    )
+                ),
+            }
+        )
+
+    known = [day["pnl_krw"] for day in day_blocks if day["pnl_krw"] is not None]
+    return (
+        {
+            "tenant": tenant.tree_id,
+            "symbol": symbol,
+            "label": _label_of(tenant, roles),
+            "role": role,
+            "transport": transport_of(tree_dir),
+            "error": unreadable,
+            "generations": [
+                {
+                    "tag": gen.tag,
+                    "from": _iso(gen.first_day),
+                    "to": _iso(gen.last_day),
+                    "days_in_window": len(gen.days & rendered),
+                    "fills": len(gen.leaf.report.fills),
+                    "open_quantity_end": gen.end_open_quantity,
+                    "decisions_read": gen.decisions_read,
+                }
+                for gen in generations
+            ],
+            "unresolved_outside_days": outside,
+            "unattributed_fills": unattributed,
+            "unmatched_sell_fills": unmatched,
+            "days": day_blocks,
+            "totals": {
+                "round_trips": sum(day["round_trips"] for day in day_blocks),
+                "wins": sum(day["wins"] for day in day_blocks),
+                "pnl_krw": (
+                    _num(str(sum((Decimal(str(v)) for v in known), Decimal(0))))
+                    if can_trade and len(known) == len(day_blocks)
+                    else None
+                ),
+                "days_clean": sum(1 for day in day_blocks if day["clean"] is True),
+                "days_total": len(day_blocks),
+            },
+        },
+        errors,
+    )
+
+
+def _sessions_by_tenant(
+    *,
+    cfg: status_board.BoardConfig,
+    days: Sequence[_dt.date],
+    today: _dt.date,
+    proc_root: Path,
+) -> dict[str, dict[str, status_board.TenantSession]]:
+    """트리마다 ``{YYYYMMDD: 그날의 세션}`` — 상태판·종목 문서와 같은 고르기."""
+    out: dict[str, dict[str, status_board.TenantSession]] = {}
+    for day in days:
+        day_key = day.strftime("%Y%m%d")
+        found = export_symbols._sessions_by_tree(
+            cfg, day_key, proc_root=proc_root if day == today else None
+        )
+        for tree_id, session in found.items():
+            out.setdefault(tree_id, {})[day_key] = session
+    return out
+
+
+def build_document(
+    *,
+    cfg: status_board.BoardConfig,
+    start: _dt.date,
+    end: _dt.date,
+    today: _dt.date,
+    config_dir: Path,
+    bars_dir: Path | None,
+    roles_path: Path = TENANTS_FILE,
+    env: dict[str, str] | None = None,
+    proc_root: Path = Path("/proc"),
+    tree_glob: str = export_symbols.TENANT_TREE_GLOB_ALL,
+) -> tuple[dict[str, Any], list[Note]]:
+    """``tos-days/1`` 문서와, 읽지 못한 잎의 사유들."""
+    span = [
+        start + _dt.timedelta(days=offset) for offset in range((end - start).days + 1)
+    ]
+    sessions = _sessions_by_tenant(cfg=cfg, days=span, today=today, proc_root=proc_root)
+    roles = load_stock_roles(roles_path)
+    pinned_sha, pin_path = pin_revision(env)
+
+    tenants: list[dict[str, Any]] = []
+    errors: list[Note] = []
+    calendar_notes: list[Note] = []
+    revisions: set[str] = set()
+    unreadable_sessions = 0
+    for tenant in export_symbols.discover_tenants(
+        config_dir=config_dir, tree_glob=tree_glob
+    ):
+        tree_dir = config_dir / tenant.tree_id
+        days, calendar_error = trading_days(tree_dir, start, end)
+        if calendar_error is not None:
+            calendar_notes.append(
+                Note(
+                    f"{tenant.tree_id}: 캘린더를 읽지 못해 구간의 모든 날을 행으로 냈다"
+                    f" — {calendar_error}"
+                )
+            )
+        mine = sessions.get(tenant.tree_id, {})
+        for session in mine.values():
+            revision = session_revision(session)
+            if revision is not None:
+                revisions.add(revision)
+            elif _booted(session):
+                # SAFETY: 리비전을 읽지 못한 세션을 세지 않으면 «고정됨» 이 「전부 그 커밋에서 돌았다」 가 아니라 「읽힌 것 중에는 다른 게 없다」 가 된다
+                unreadable_sessions += 1
+        block, leaf_errors = tenant_block(
+            tenant=tenant,
+            roles=roles,
+            tree_dir=tree_dir,
+            sessions=mine,
+            days=days,
+            state_dir=cfg.state_dir,
+            scfg=cfg.clean_streak,
+            bars_dir=bars_dir,
+            today=today,
+        )
+        tenants.append(block)
+        errors.extend(leaf_errors)
+
+    sha = pinned_sha
+    if sha is None and len(revisions) == 1:
+        sha = next(iter(revisions))
+    document: dict[str, Any] = {
+        "schema": DAYS_SCHEMA,
+        "generated_at": _dt.datetime.now(status_board.KST).isoformat(
+            timespec="seconds"
+        ),
+        "window": {"from": start.isoformat(), "to": end.isoformat()},
+        "revision": {
+            "sha": sha,
+            "pinned": (
+                pinned_sha is not None
+                and unreadable_sessions == 0
+                and not (revisions - {pinned_sha})
+            ),
+            "unreadable_sessions": unreadable_sessions,
+        },
+        "pnl_basis_note": PNL_BASIS_NOTE,
+        "tenants": tenants,
+    }
+    # 마지막에 문서를 통째로 걸어 경로·계좌를 지운다 — 집계 밖 사유와 부팅 거부 사유는
+    # 런타임·러너가 적은 자유 텍스트라 언제든 호스트 경로를 물고 올 수 있고, 이 문서는
+    # 대시보드가 그대로 브라우저에 보낸다(``export_symbols`` 의 같은 이유).
+    redacted = redact.redact_mapping(
+        document,
+        account_values=redact.account_values_from_env(),
+        extra_paths=[str(cfg.state_dir), str(pin_path)],
+    )
+    return redacted, errors + calendar_notes
+
+
+_HEADERS: tuple[tuple[str, int], ...] = (
+    ("날짜", 10),
+    ("부팅", 8),
+    ("진입", 5),
+    ("청산", 5),
+    ("왕복", 5),
+    ("승", 4),
+    ("손익", 13),
+    ("보유", 5),
+    ("미해결", 7),
+)
+
+
+def _width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+
+
+def _row(cells: Sequence[str]) -> str:
+    out = []
+    for index, (cell, (_, width)) in enumerate(zip(cells, _HEADERS, strict=True)):
+        pad = " " * max(0, width - _width(cell))
+        out.append(cell + pad if index < 2 else pad + cell)
+    return "  ".join(out)
+
+
+def _money(value: Any) -> str:
+    if value is None:
+        return "—"
+    return f"{value:,}"
+
+
+ROLE_LABELS = {
+    ROLE_STRATEGY: "전략",
+    ROLE_CANARY: "카나리아",
+    ROLE_SIGNAL_ONLY: "신호만",
+}
+
+#: 표의 부팅 칸. 계약의 값은 그대로 두고, 아직 끝나지 않은 날만 말로 적는다.
+BOOT_LABELS = {BOOT_RUNNING: "진행 중"}
+
+
+def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list[str]:
+    """한 날 아래 펼치는 문장들 — 수로는 보이지 않는 것만."""
+    lines: list[str] = []
+    date = day["date"]
+    if day["boot"] == BOOT_REFUSED:
+        lines.append(f"    {date} 부팅 거부 — {day['boot_reason']}")
+    elif day["boot"] == BOOT_NOT_RUN:
+        lines.append(f"    {date} 세션이 돌지 않았다")
+    elif day["boot"] == BOOT_RUNNING:
+        why = f" — {day['boot_reason']}" if day["boot_reason"] else ""
+        lines.append(f"    {date} 진행 중{why} · 이 날은 판정하지 않는다")
+    elif day["boot_reason"]:
+        lines.append(f"    {date} {day['boot_reason']}")
+    if day["leaf_generation_note"]:
+        lines.append(f"    {date} {day['leaf_generation_note']}")
+    rules = day["exits_by_rule"]
+    if rules:
+        counted = sum(rules.values())
+        unknown = day["exits"] - counted
+        tail = f" · 규칙 미상 {unknown}" if unknown > 0 else ""
+        body = " · ".join(f"{rule} {count}" for rule, count in rules.items())
+        lines.append(f"    {date} 청산 규칙: {body}{tail}")
+    elif day["exits"]:
+        lines.append(
+            f"    {date} 청산 {day['exits']}건의 규칙 미상 — 내보낸 봉 문서가 없다"
+            "(규칙 id 는 증거에 없다)"
+        )
+    decisions = day["decisions"]
+    if decisions["proposals"] and not decisions["sends"]:
+        halt = decisions["halt"]
+        why = "" if halt is None else f" — {halt['reason']} ({halt['step']})"
+        lines.append(
+            f"    {date} 결정(제안) {decisions['proposals']} · 전송 0{why}"
+            f" · 전송 {transport or '모름'} · 역할 {ROLE_LABELS.get(role, role)}"
+        )
+    for item in day["unresolved"]:
+        lines.append(
+            f"    {date} 미해결 {item['side']} {item['qty']}주 "
+            f"@지정가 {_money(item['limit_price'])} — {item['reason']}"
+        )
+    for absent in day["position_absent"]:
+        lines.append(
+            f"    {date} 포지션 값 없음 {absent['reason']} {absent['bars']}봉 — "
+            "그 동안 포지션을 읽는 규칙은 전부 거짓이다"
+        )
+    return lines
+
+
+def clean_days(document: dict[str, Any]) -> tuple[int, int, int]:
+    """«깨끗한 날 n / m (진행 중 k일 제외)» — 판정 대상(전략 tenant)의 날을 센다.
+
+    tenant 마다의 수를 더하면 세 tenant 가 도는 날이 세 날로 세어진다. 판정은 구간의
+    **날**에 대한 것이므로(계획 §0-1), 그 날의 전략 tenant 행이 전부 깨끗해야 한다.
+    깨끗/더럽의 판정은 날짜 행의 ``clean`` 이고(``None`` 은 아직 판정할 수 없는 날),
+    이미 더러운 날이 섞여 있으면 그 날은 «진행 중» 이 아니라 더러운 날이다.
+    """
+    by_date: dict[str, list[bool | None]] = {}
+    for tenant in document["tenants"]:
+        if tenant["role"] != ROLE_STRATEGY:
+            continue
+        for day in tenant["days"]:
+            by_date.setdefault(day["date"], []).append(day["clean"])
+    clean = pending = 0
+    for marks in by_date.values():
+        if any(mark is False for mark in marks):
+            continue
+        # SAFETY: 아직 끝나지 않은 날을 분모에 넣으면 «3/5» 가 되어 운영자가 진행 중인 날을 실패한 날로 읽는다
+        if any(mark is None for mark in marks):
+            pending += 1
+            continue
+        clean += 1
+    return clean, len(by_date) - pending, pending
+
+
+#: 판정을 바꾸지 않는 집계 밖 항목에 붙는 말. 목록에 **있다**는 것과 날을 뺀다는 것은
+#: 다르다 — 보관된 세대의 미해결은 이력이고(그 잎은 모의 계좌가 빈 것을 확인한 뒤에만
+#: 보관된다), 구간 뒤의 날에 열린 주문은 그 전 날을 더럽히지 않는다.
+HISTORY_NOTE = "이력 · 이 구간의 «깨끗한 날» 수에 영향이 없다"
+
+
+def _mark(entry: dict[str, Any]) -> str:
+    return "⚠ " if entry["taints"] else ""
+
+
+def _history_tail(entry: dict[str, Any]) -> str:
+    return "" if entry["taints"] else f" · {HISTORY_NOTE}"
+
+
+def _outside_line(entry: dict[str, Any]) -> str:
+    """구간 밖 미해결 한 줄 — 어느 세대의 것인지(이력인지)까지 적는다."""
+    tail = " · 이력" if entry["generation_state"] == GENERATION_ARCHIVED else ""
+    return (
+        f"    {entry['date'] or '날짜 모름'} {entry['side']} {entry['qty']}주"
+        f" @지정가 {_money(entry['limit_price'])} — {entry['why']}"
+        f" · 세대 {entry['leaf_generation']}{tail} · {entry['reason']}"
+    )
+
+
+def _tenant_warn_lines(tenant: dict[str, Any]) -> list[str]:
+    """그 tenant 의 날짜 행 **밖**에 있는 것 — 세대, 구간 밖 미해결, 집계 밖 체결."""
+    lines: list[str] = []
+    generations = tenant["generations"]
+    if len(generations) > 1:
+        body = " · ".join(
+            f"{gen['tag']}({gen['from'] or '날 모름'}~{gen['to'] or '날 모름'}"
+            f", 구간 내 {gen['days_in_window']}일)"
+            for gen in generations
+        )
+        lines.append(f"  잎 세대 {len(generations)}개: {body}")
+    tainting = [e for e in tenant["unresolved_outside_days"] if e["taints"]]
+    history = [e for e in tenant["unresolved_outside_days"] if not e["taints"]]
+    if tainting:
+        lines.append("  ⚠ 날짜를 정할 수 없는 / 구간 이전부터 열린 미해결:")
+        lines.extend(_outside_line(entry) for entry in tainting)
+        lines.append(
+            "    이 미해결이 열린 날과 그 뒤의 날은 «깨끗한 날» 에 넣지 않는다"
+        )
+    if history:
+        lines.append(f"  구간 밖 미해결 {len(history)}건 — {HISTORY_NOTE}:")
+        lines.extend(_outside_line(entry) for entry in history)
+    for entry in tenant["unattributed_fills"]:
+        lines.append(
+            f"  {_mark(entry)}집계 못 한 체결 {entry['qty']}주 —"
+            f" {entry['date'] or '날짜 모름'} · 세대 {entry['leaf_generation']}"
+            f"{_history_tail(entry)} · {entry['reason']}"
+        )
+    for entry in tenant["unmatched_sell_fills"]:
+        lines.append(
+            f"  {_mark(entry)}짝 없는 매도 {entry['qty']}주 —"
+            f" {entry['date'] or '날짜 모름'} · 세대 {entry['leaf_generation']}"
+            f"{_history_tail(entry)} · {entry['reason']}"
+        )
+    pending = [day for day in tenant["days"] if day["clean"] is None]
+    if pending:
+        lines.append(f"  진행 중 {len(pending)}일 — 아직 판정하지 않는다")
+    return lines
+
+
+def _tenant_warned(tenant: dict[str, Any]) -> bool:
+    """그 tenant 의 «깨끗한 날» 수 옆에 경고를 붙이나 — 판정을 **바꾸는** 것이 있을 때만.
+
+    목록에 있다는 것만으로는 붙이지 않는다(이력이 영원히 경고로 남는다).
+    """
+    return bool(tenant["error"]) or any(
+        entry["taints"]
+        for key in (
+            "unresolved_outside_days",
+            "unattributed_fills",
+            "unmatched_sell_fills",
+        )
+        for entry in tenant[key]
+    )
+
+
+def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
+    """사람이 읽는 표 — 맨 위에 리비전 · 구간 · 깨끗한 날."""
+    window = document["window"]
+    revision = document["revision"]
+    clean, total, pending = clean_days(document)
+    unreadable = revision.get("unreadable_sessions") or 0
+    lines = [
+        "sts tos day — tenant·날짜별 진입·청산·손익 (읽기 전용)",
+        "",
+        f"리비전: {revision['sha'] or '모름'}"
+        f" ({'고정됨' if revision['pinned'] else '고정 안 됨'})"
+        + (f" · 리비전을 읽지 못한 세션 {unreadable}" if unreadable else ""),
+        f"구간: {window['from']} ~ {window['to']} · 깨끗한 날 {clean} / {total}"
+        + (f" (진행 중 {pending}일 제외)" if pending else "")
+        + " (전략 tenant 의 날)",
+        f"손익: {document['pnl_basis_note']} · 서로 다른 전송의 손익은 더하지 않는다",
+        "",
+    ]
+    for tenant in document["tenants"]:
+        role = tenant["role"]
+        lines.append(
+            f"[{ROLE_LABELS.get(role, role)}] {tenant['tenant']}"
+            f" · {tenant['symbol'] or '종목 모름'}"
+            f"{' ' + tenant['label'] if tenant['label'] else ''}"
+            f" · {tenant['transport'] or '전송 모름'}"
+        )
+        if tenant["error"]:
+            lines.append(f"  ⚠ {tenant['error']}")
+        lines.extend(_tenant_warn_lines(tenant))
+        lines.append(_row([name for name, _ in _HEADERS]))
+        notes_lines: list[str] = []
+        for day in tenant["days"]:
+            lines.append(
+                _row(
+                    [
+                        day["date"],
+                        BOOT_LABELS.get(day["boot"], day["boot"]),
+                        str(day["entries"]),
+                        str(day["exits"]),
+                        str(day["round_trips"]),
+                        str(day["wins"]),
+                        _money(day["pnl_krw"])
+                        + ("*" if day["pnl_has_limit_price_fallback"] else ""),
+                        str(day["holding_at_close"]),
+                        str(len(day["unresolved"])),
+                    ]
+                )
+            )
+            notes_lines.extend(
+                _day_notes(day, role=role, transport=tenant["transport"])
+            )
+        totals = tenant["totals"]
+        last = tenant["days"][-1] if tenant["days"] else None
+        lines.append(
+            _row(
+                [
+                    "합계",
+                    ("⚠ " if _tenant_warned(tenant) else "")
+                    + f"깨끗 {totals['days_clean']}/{totals['days_total']}",
+                    str(sum(day["entries"] for day in tenant["days"])),
+                    str(sum(day["exits"] for day in tenant["days"])),
+                    str(totals["round_trips"]),
+                    str(totals["wins"]),
+                    _money(totals["pnl_krw"]),
+                    "0" if last is None else str(last["holding_at_close"]),
+                    str(sum(len(day["unresolved"]) for day in tenant["days"])),
+                ]
+            )
+        )
+        lines.extend(notes_lines)
+        lines.append("")
+    lines.extend(_strategy_total_lines(document))
+    if notes:
+        lines.append("")
+        lines.append("읽지 못한 것:")
+        lines.extend(f"  {'✗' if note.blocking else '·'} {note.text}" for note in notes)
+    return "\n".join(lines) + "\n"
+
+
+def _strategy_total_lines(document: dict[str, Any]) -> list[str]:
+    """전략 tenant 만의 합계 — 카나리아 · 신호만은 빼고, 전송별로 따로 더한다."""
+    by_transport: dict[str, dict[str, Any]] = {}
+    for tenant in document["tenants"]:
+        if tenant["role"] != ROLE_STRATEGY:
+            continue
+        transport = tenant["transport"] or "전송 모름"
+        bucket = by_transport.setdefault(
+            transport,
+            {
+                "round_trips": 0,
+                "wins": 0,
+                "pnl": Decimal(0),
+                "known": True,
+                "clean": 0,
+                "days": 0,
+            },
+        )
+        totals = tenant["totals"]
+        bucket["round_trips"] += totals["round_trips"]
+        bucket["wins"] += totals["wins"]
+        bucket["clean"] += totals["days_clean"]
+        bucket["days"] += totals["days_total"]
+        if totals["pnl_krw"] is None:
+            bucket["known"] = False
+        else:
+            bucket["pnl"] += Decimal(str(totals["pnl_krw"]))
+    if not by_transport:
+        return ["전략 tenant 합계: (없음)"]
+    lines = []
+    for transport, bucket in sorted(by_transport.items()):
+        pnl = _money(_num(str(bucket["pnl"]))) if bucket["known"] else "모름"
+        lines.append(
+            f"전략 합계 ({transport}): 왕복 {bucket['round_trips']} · 승 "
+            f"{bucket['wins']} · 손익 {pnl} · 깨끗한 날 {bucket['clean']}"
+            f" / {bucket['days']}"
+        )
+    lines.append("  (카나리아 · 신호만 tenant 는 이 합계에서 뺀다)")
+    return lines
+
+
+def _window(
+    date_from: str | None, date_to: str | None, today: _dt.date
+) -> tuple[_dt.date, _dt.date]:
+    end = _dt.date.fromisoformat(date_to) if date_to else today
+    start = (
+        _dt.date.fromisoformat(date_from)
+        if date_from
+        else end - _dt.timedelta(days=DEFAULT_WINDOW_DAYS - 1)
+    )
+    if start > end:
+        raise ValueError(f"--from {start} 가 --to {end} 보다 늦다")
+    return start, end
+
+
+def day_report(
+    *,
+    config_path: Path = status_board.DEFAULT_CONFIG_PATH,
+    state_dir: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    config_dir: Path | None = None,
+    bars_dir: Path | None = None,
+    roles_path: Path = TENANTS_FILE,
+    proc_root: Path = Path("/proc"),
+    tree_glob: str = export_symbols.TENANT_TREE_GLOB_ALL,
+) -> tuple[dict[str, Any], list[Note]]:
+    """설정을 읽어 문서를 만든다 — ``run`` 과 ``export_days`` 가 같은 길을 쓴다."""
+    cfg = status_board.load_config(config_path)
+    if state_dir is not None:
+        cfg = status_board.BoardConfig(
+            **{**cfg.__dict__, "state_dir": status_board.expand_path(state_dir)}
+        )
+    today = status_board.today_kst()
+    start, end = _window(date_from, date_to, today)
+    resolved_bars = bars_dir
+    if resolved_bars is None:
+        try:
+            resolved_bars = export_bars.default_out_dir()
+        except ExportRefusal:
+            resolved_bars = None
+    return build_document(
+        cfg=cfg,
+        start=start,
+        end=end,
+        today=today,
+        config_dir=config_dir or (REPO_ROOT / "config" / "tos_runtime"),
+        bars_dir=resolved_bars,
+        roles_path=roles_path,
+        proc_root=proc_root,
+        tree_glob=tree_glob,
+    )
+
+
+def run(
+    *,
+    config_path: Path = status_board.DEFAULT_CONFIG_PATH,
+    state_dir: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    config_dir: Path | None = None,
+    bars_dir: Path | None = None,
+    as_json: bool = False,
+) -> tuple[str, int]:
+    """(출력, 종료코드). 수를 **셀 수 없는** 것이 있으면 1 — 판정이 아니라 읽기 결과다.
+
+    둘뿐이다: 어떤 세대의 체결을 읽지 못했거나, 부팅한 날의 기록이 어느 세대에도 없다.
+    """
+    document, notes = day_report(
+        config_path=config_path,
+        state_dir=state_dir,
+        date_from=date_from,
+        date_to=date_to,
+        config_dir=config_dir,
+        bars_dir=bars_dir,
+    )
+    text = (
+        json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+        if as_json
+        else render_text(document, notes=notes)
+    )
+    return text, (1 if any(note.blocking for note in notes) else 0)
+
+
+def document_path(out_dir: Path) -> Path:
+    """문서가 놓일 자리."""
+    return out_dir / DAYS_SUBDIR / DOCUMENT_NAME
+
+
+def export_days(
+    *,
+    config_path: Path = status_board.DEFAULT_CONFIG_PATH,
+    out_dir: Path | None = None,
+    state_dir: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    config_dir: Path | None = None,
+    bars_dir: Path | None = None,
+) -> Path:
+    """문서를 만들어 ``export-symbols`` 와 같은 디렉터리에 쓰고, 그 자리를 돌려준다."""
+    destination = export_bars.default_out_dir() if out_dir is None else out_dir
+    document, _ = day_report(
+        config_path=config_path,
+        state_dir=state_dir,
+        date_from=date_from,
+        date_to=date_to,
+        config_dir=config_dir,
+        bars_dir=bars_dir,
+    )
+    path = document_path(destination)
+    try:
+        export_bars._write_atomically(
+            path, json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n"
+        )
+    except OSError as exc:
+        raise ExportRefusal(f"{path}: 거래 일지 문서를 쓰지 못했다: {exc}") from exc
+    return path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="tools.tos_cp3.day_report",
+        description="tenant·날짜별 진입·청산·손익·보유·미해결을 한 표로(읽기 전용).",
+    )
+    parser.add_argument("--config", type=Path, default=status_board.DEFAULT_CONFIG_PATH)
+    parser.add_argument("--state-dir", default=None)
+    parser.add_argument("--from", dest="date_from", default=None, help="YYYY-MM-DD")
+    parser.add_argument("--to", dest="date_to", default=None, help="YYYY-MM-DD")
+    parser.add_argument(
+        "--bars-dir",
+        default=None,
+        help=f"내보낸 봉 문서 루트 (기본: ${export_bars.PROJECTION_DIR_ENV})",
+    )
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--export",
+        action="store_true",
+        help="표 대신 문서를 내보내기 디렉터리에 쓴다(sts tos export-days)",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=None,
+        help=f"--export 의 대상 루트 (기본: ${export_bars.PROJECTION_DIR_ENV})",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    bars_dir = None if args.bars_dir is None else Path(args.bars_dir)
+    try:
+        if args.export:
+            path = export_days(
+                config_path=args.config,
+                out_dir=None if args.out_dir is None else Path(args.out_dir),
+                state_dir=args.state_dir,
+                date_from=args.date_from,
+                date_to=args.date_to,
+                bars_dir=bars_dir,
+            )
+            print(f"wrote {path}")
+            return 0
+        text, code = run(
+            config_path=args.config,
+            state_dir=args.state_dir,
+            date_from=args.date_from,
+            date_to=args.date_to,
+            bars_dir=bars_dir,
+            as_json=args.json,
+        )
+    except (ExportRefusal, ValueError, OSError) as exc:
+        print(f"day refused: {exc}", file=sys.stderr)
+        return 2
+    sys.stdout.write(text)
+    return code
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI entry
+    raise SystemExit(main())

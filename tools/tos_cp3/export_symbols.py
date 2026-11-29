@@ -118,9 +118,9 @@ HOLDING_BASIS = "TOS_LEDGER_FIFO_OPEN_LOTS"
 #: 지어내지 않고, 그 주문을 **낸 결정 봉**의 시각을 적고 기준 이름을 같이 적는다.
 ORDER_BAR_TIME_BASIS = "ORDER_BAR"
 
-#: 모든 CP-3 tenant 트리 — 주식 셋과 선물 둘. ``perf.TENANT_TREE_GLOB`` 는 체결이
-#: 있는 주식만 훑지만, 이 문서는 «지금 도는 다섯» 을 한 장으로 보이는 것이 일이라
-#: 선물도 줄을 받는다. 어느 쪽인지는 코드가 아니라 각 트리의 ``RENDER.yaml`` 이
+#: 모든 CP-3 tenant 트리 — 주식 셋과 선물 둘. ``perf.TENANT_TREE_GLOB`` 도 2026-11-29
+#: 부터 같은 다섯을 훑는다(A3). 이 문서는 «지금 도는 다섯» 을 한 장으로 보이는 것이
+#: 일이라 선물도 줄을 받는다. 어느 쪽인지는 코드가 아니라 각 트리의 ``RENDER.yaml`` 이
 #: ``market`` 으로 말한다(비협상 규칙 «Configuration-driven only»).
 TENANT_TREE_GLOB_ALL = "cp3-setup-d-*"
 
