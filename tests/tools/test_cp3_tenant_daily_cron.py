@@ -2909,6 +2909,18 @@ def _dead_pid() -> str:
     return str(proc.pid)
 
 
+def _live_pid(*argv: str) -> subprocess.Popen[bytes]:
+    """A process that outlives the call under test; the caller kills it.
+
+    ``argv`` 는 /proc 의 cmdline 에 실리는 꼬리다 — `runner_alive` 가 거기서
+    러너의 신원을 확인하므로, 「러너가 살아 있다」는
+    ``_live_pid("run_tenant_session.sh")`` 이고 「남의 pid」는 ``_live_pid()`` 다.
+    """
+    return subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(600)", *argv]
+    )
+
+
 def _cut_stock_session(
     env: Env,
     day: str,
@@ -2916,12 +2928,17 @@ def _cut_stock_session(
     symbol: str = _STOCK_LEGACY_SYMBOL,
     pid: str | None = None,
     checked: bool = False,
+    marker: bool = True,
     run: int = 1,
 ) -> Path:
     """A session directory left behind by a cut: no end-check record, dead pid.
 
     ``pid`` 는 그 세션이 적은 러너 pid 다. 기본은 확실히 죽은 pid 이고,
     ``""`` 는 pid 를 적기 전에 끊긴 것, 살아 있는 pid 는 호출자가 넘긴다.
+
+    ``marker`` 는 `.end_check_expected` — 「이 세션은 종료 점검을 돌릴 래퍼가
+    시작했다」는 지문이다. ``False`` 는 이 기능 전의 세션과
+    `restart_stock_tenant.sh` 가 띄운 세션, 즉 보고되지 않아야 하는 것들이다.
     """
     if pid is None:
         pid = _dead_pid()
@@ -2930,6 +2947,8 @@ def _cut_stock_session(
     (session / "runner.out").write_text("cut by the reboot\n", encoding="utf-8")
     if pid:
         (session / "runner.pid").write_text(f"{pid}\n", encoding="utf-8")
+    if marker:
+        (session / ".end_check_expected").touch()
     if checked:
         (session / "session_end_check.json").write_text(
             json.dumps(
@@ -2986,14 +3005,49 @@ def test_m1_the_report_is_written_once(env: Env) -> None:
 def test_m1_a_session_whose_runner_is_alive_is_not_reported(env: Env) -> None:
     """The regular line's call is still running it — this is not a cut session."""
     _data_parents(env)
-    _cut_stock_session(env, _OPEN_DAY, pid=str(os.getpid()))
-    r = env.daily(
-        "STOCK", "--catch-up", "08:53", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
-    )
+    proc = _live_pid("run_tenant_session.sh")
+    try:
+        _cut_stock_session(env, _OPEN_DAY, pid=str(proc.pid))
+        r = env.daily(
+            "STOCK",
+            "--catch-up",
+            "08:53",
+            CP3_DAILY_TODAY=_OPEN_DAY,
+            CP3_DAILY_NOW="09:10",
+        )
+    finally:
+        proc.kill()
+        proc.wait()
     assert r.returncode == 0, r.stdout
     assert "CATCH-UP SKIP" in r.stdout
     assert "SESSION-END INTERRUPTED" not in r.stdout
     assert "notify-body" not in r.stdout
+
+
+def test_low5_a_reused_pid_is_not_this_sessions_runner(env: Env) -> None:
+    """pid 는 재사용된다 — 살아 있는 남의 pid 를 러너로 읽으면 그 저녁은 조용하다.
+
+    `kill -0` 만 보면 이 세션은 「아직 돈다」로 보인다. /proc 의 cmdline 이
+    run_tenant_session.sh 가 아니면 이 세션의 러너가 아니고, 끊긴 것이다.
+    """
+    _data_parents(env)
+    proc = _live_pid()
+    try:
+        session = _cut_stock_session(env, _OPEN_DAY, pid=str(proc.pid))
+        r = env.daily(
+            "STOCK",
+            "--catch-up",
+            "08:53",
+            CP3_DAILY_TODAY=_OPEN_DAY,
+            CP3_DAILY_NOW="09:10",
+        )
+    finally:
+        proc.kill()
+        proc.wait()
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END INTERRUPTED {_STOCK_LEGACY_SYMBOL} {_OPEN_DAY}" in r.stdout
+    doc = json.loads((session / "session_end_check.json").read_text(encoding="utf-8"))
+    assert doc["outcome"] == "unknown" and doc["reason"] == "interrupted"
 
 
 def test_m1_a_session_being_started_right_now_is_not_reported(env: Env) -> None:
@@ -3090,6 +3144,23 @@ def test_m1_the_regular_run_takes_the_newest_previous_session_by_date(
     assert not (older / "session_end_check.json").exists()
 
 
+def test_low6_the_run_number_within_a_day_is_compared_as_a_number(env: Env) -> None:
+    """r10 은 r2 보다 뒤의 run 이다 — 글자로 비교하면 r2 가 가장 최근이 된다."""
+    _data_parents(env)
+    older = _cut_stock_session(env, "2026-10-23", run=2)
+    newer = _cut_stock_session(env, "2026-10-23", run=10)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END INTERRUPTED" in r.stdout
+    assert (newer / "session_end_check.json").exists()
+    assert not (older / "session_end_check.json").exists()
+
+
 def test_m1_a_checked_previous_session_keeps_the_regular_run_quiet(env: Env) -> None:
     _data_parents(env)
     _cut_stock_session(env, "2026-10-23", checked=True)
@@ -3125,6 +3196,70 @@ def test_m1_a_futures_regular_run_sweeps_nothing(env: Env) -> None:
     assert r.returncode == 0, r.stdout
     assert "SESSION-END INTERRUPTED" not in r.stdout
     assert "SESSION-END SKIPPED" in r.stdout
+
+
+# --- 지문이 없는 세션은 이 기능의 것이 아니다 (리뷰 라운드 2 HIGH · 런북 §7.2-f-2) --
+# 「끊겼다」의 시험은 「점검 기록이 없고 러너 pid 가 죽었다」가 아니다. 이 기능 전의
+# 세션과 `restart_stock_tenant.sh` 가 띄운 세션은 **점검을 돌릴 래퍼가 없었다** —
+# 보고하면 거짓이고, 그 세션 디렉터리에 쓴 `unknown` 기록은 이미 지난 그 날을
+# `sts tos day` 에서 깨끗한 날에서 뺀다. 래퍼가 세션 디렉터리를 만들 때 쓰는
+# `.end_check_expected` 가 그 둘을 가른다.
+
+
+def test_m1b_a_session_without_the_marker_is_not_reported_by_the_catchup(
+    env: Env,
+) -> None:
+    """이 기능 전의 세션: 러너는 죽었고 기록은 없지만 점검할 래퍼가 없었다."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY, marker=False)
+    r = env.daily(
+        "STOCK", "--catch-up", "08:53", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
+    )
+    assert r.returncode == 0, r.stdout
+    assert "CATCH-UP SKIP" in r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert "notify-body" not in r.stdout
+    assert not (session / "session_end_check.json").exists()
+
+
+def test_m1b_a_previous_session_without_the_marker_keeps_the_regular_run_quiet(
+    env: Env,
+) -> None:
+    """`restart_stock_tenant.sh` 의 r2 세션: 그 날은 `end_check: null` 로 남는다."""
+    _data_parents(env)
+    old = _cut_stock_session(env, "2026-10-23", run=2, marker=False)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END INTERRUPTED" not in r.stdout
+    assert "세션이 끊겼다" not in r.stdout
+    assert not (old / "session_end_check.json").exists()
+    # 오늘 세션은 평소대로 돌고 점검됐다.
+    assert _end_check(env)["outcome"] == "flat"
+
+
+def test_m1b_the_regular_stock_run_marks_the_session_it_will_check(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert (_stock_session(env, _OPEN_DAY) / ".end_check_expected").exists()
+
+
+def test_m1b_a_futures_session_is_not_marked(env: Env) -> None:
+    """선물 tenant 는 종료 점검을 돌리지 않는다 — 끊긴 세션 보고의 대상도 아니다."""
+    _data_parents(env)
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    assert not (_long_session_dir(env) / ".end_check_expected").exists()
 
 
 def test_low2_a_holding_quantity_it_could_not_read_is_not_zero(env: Env) -> None:

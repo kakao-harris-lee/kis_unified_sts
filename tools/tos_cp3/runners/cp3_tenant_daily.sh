@@ -790,11 +790,22 @@ write_session_end_check() {
 # runner_alive SESSION_DIR — is the runner that session recorded still running?
 # The STOCK branch writes `runner.pid` in the same breath as it starts the runner,
 # so a session directory with no readable pid has nothing running for it either.
+#
+# `kill -0` alone does not answer it: pids are reused, so the number a cut session
+# left behind can belong to something else by the next morning. The identity is
+# confirmed from /proc the same way tools/tos_cp3/ops/restart_stock_tenant.sh
+# confirms it before sending a TERM — an unreadable or different cmdline is «not
+# the runner», which here means the session is reported, not skipped.
+#
+# SAFETY: 재사용된 pid 를 이 세션의 러너로 읽지 않는다 — 끊긴 세션이 「아직 돈다」로 보이면 그 저녁은 보유가 남았는지 아무도 묻지 않은 채 조용히 지나간다
 runner_alive() {
-  local pid
+  local pid cmdline
   pid=$(head -1 "$1/runner.pid" 2>/dev/null | tr -d '[:space:]')
   case $pid in '' | *[!0-9]*) return 1 ;; esac
-  kill -0 "$pid" 2>/dev/null
+  kill -0 "$pid" 2>/dev/null || return 1
+  cmdline=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || cmdline=
+  case $cmdline in *run_tenant_session.sh*) return 0 ;; esac
+  return 1
 }
 
 # report_interrupted_session SESSION_DIR TRADING_DATE — a STOCK session that ended
@@ -806,9 +817,14 @@ runner_alive() {
 # answer would be about a different trading day's book. «모름» is the answer, and
 # the operator's hand check (§7.2-f-2) is the next step.
 #
+# It reports only a session whose own directory carries `.end_check_expected` —
+# the marker the run path below writes for a STOCK session it will itself check.
+#
 # SAFETY: 끊긴 세션을 조용히 넘기지 않는다 — 운영자는 침묵을 「평탄」으로 읽고, 종료 점검이 아예 돌지 않은 저녁은 보유가 남았는지 아무도 묻지 않은 저녁이다
 report_interrupted_session() {
   local sdir=$1 day=$2
+  # SAFETY: 지문 없는 세션은 보고하지 않는다 — 이 기능 전의 세션과 restart_stock_tenant.sh 가 띄운 세션은 종료 점검을 돌릴 래퍼가 없었고, 거기에 `unknown` 기록을 쓰면 이미 지난 그 날이 `sts tos day` 에서 깨끗한 날에서 빠진다
+  [ -e "$sdir/.end_check_expected" ] || return 0
   [ -e "$sdir/session_end_check.json" ] && return 0
   log "SESSION-END INTERRUPTED $SYMBOL $day — 세션이 종료 점검 없이 끝났다 ($sdir)"
   write_session_end_check "$sdir" "$day" unknown null null null interrupted
@@ -825,22 +841,29 @@ $SYMBOL 이 평탄한지 알 수 없다 — 그 세션은 종료 점검 전에 �
 #
 # Ordered by trading DATE and then run number, never by directory NAME: a plain
 # name sort puts `…-r2-<어제>` after `…-r1-<오늘>`, so the newest session would be
-# the one it skips. The glob is the session twin of $WT_OLD_GLOB — it needs a
-# literal `-r` where another tenant's name has a digit, so `stock-r*` cannot reach
-# `stock-000660-r1-…`.
+# the one it skips. The run number is compared as a NUMBER for the same reason one
+# step down: as text `r10` stands before `r9`, so the newest run of a day that was
+# restarted ten times would be the one it skips. The glob is the session twin of
+# $WT_OLD_GLOB — it needs a literal `-r` where another tenant's name has a digit,
+# so `stock-r*` cannot reach `stock-000660-r1-…`.
 previous_stock_session() {
   PREV_SESSION=
   PREV_SESSION_DAY=
-  local dir name stamp key best=
+  local dir name stamp run best_stamp= best_run=
   for dir in "$STATE"/cp3-sessions/"$lc"-r*-2*; do
     [ -d "$dir" ] || continue
     [ "$dir" = "$SESSION" ] && continue
     name=${dir##*/}
     stamp=${name##*-}
     case $stamp in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) continue ;; esac
-    key=$stamp.$name
-    if [ -z "$best" ] || [ "$key" \> "$best" ]; then
-      best=$key
+    run=${name%-*}
+    run=${run##*-r}
+    case $run in '' | *[!0-9]*) continue ;; esac
+    run=$((10#$run))
+    if [ -z "$best_stamp" ] || [ "$stamp" -gt "$best_stamp" ] ||
+      { [ "$stamp" -eq "$best_stamp" ] && [ "$run" -gt "$best_run" ]; }; then
+      best_stamp=$stamp
+      best_run=$run
       PREV_SESSION=$dir
       PREV_SESSION_DAY=${stamp:0:4}-${stamp:4:2}-${stamp:6:2}
     fi
@@ -1174,6 +1197,10 @@ fi
 
 mkdir -p "$SESSION"
 if [ "$MARKET" = stock ]; then
+  # «이 세션은 종료 점검(6c)을 돌릴 래퍼가 시작했다» — the one thing the interrupted
+  # report reads before it says a word (§7.2-f-2). Written here, in the same breath
+  # as the directory, so a session cut one line later still carries it.
+  : >"$SESSION/.end_check_expected"
   # The stock session's TENANT_* set is the tracked env example IN THAT TREE — the
   # same file §7.2-f's start block sources, so there is one definition of it and
   # this wrapper only supplies the TOS_* values that name the host's paths.
