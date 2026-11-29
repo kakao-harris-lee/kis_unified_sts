@@ -369,7 +369,11 @@ for d in 2026-11-12 2026-11-13; do for dir in LONG SHORT; do
 `install_tenant_cron.sh --apply` 로 `~/.config/kis-probes/run-cp3-tenant-daily.sh` 를 새로
 복사하기 전까지, 고정 파일을 써 둬도 호스트 cron 은 그것을 읽지 않는다(설치본이 옛 판이다).
 설치됐는지는 `--preflight` 한 줄로 본다 — 고정이 있는데 `origin/main=` 꼴이 나오면 아직 옛
-판이다.
+판이다. `session_pin.sh show｜set` 도 설치본을 보고 같은 것을 알린다: 설치본이 없거나
+`--session-ref` 를 모르면 **cron 세션은 `install_tenant_cron.sh --apply` 로 설치본을 새로
+복사할 때까지 고정을 읽지 않고 `origin/main` 에서 뜬다**(저장소 복사본을 쓰는
+`restart_stock_tenant.sh` 는 이미 고정을 따른다)고 한 줄 경고한다 — 경고일 뿐이고 고정 파일은
+그대로 쓰인다(rc 0).
 
 ```bash
 cd /home/deploy/project/kis_unified_sts && git fetch -q origin

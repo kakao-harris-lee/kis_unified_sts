@@ -2225,6 +2225,40 @@ def test_session_pin_tool_shows_sets_and_clears_only_that_one_file(env: Env) -> 
     assert env.daily("--session-ref").stdout.strip() == "origin/main"
 
 
+def test_the_pin_tool_warns_while_the_installed_wrapper_cannot_read_the_pin(
+    env: Env,
+) -> None:
+    """cron reads the INSTALLED copy — a pin it cannot parse is origin/main there.
+
+    Warning only: the pin file is written, rc stays 0, and what has to be fixed is
+    the installed wrapper (§7.2-e `--apply`).
+    """
+    sha = _sha(env, "origin/main")
+    dest = env.dest_dir / "run-cp3-tenant-daily.sh"
+    needle = "install_tenant_cron.sh --apply"
+
+    # (1) nothing installed at all.
+    nothing = env.pin_tool("set", sha)
+    assert nothing.returncode == 0, nothing.stdout + nothing.stderr
+    assert f"설치된 래퍼가 없다 ({dest})" in nothing.stdout
+    assert needle in nothing.stdout and "restart_stock_tenant.sh" in nothing.stdout
+    assert _pin_path(env).read_text(encoding="utf-8").splitlines()[-1] == sha
+
+    # (2) installed, but a copy from before the pin existed.
+    _write(dest, "#!/bin/bash\n# pre-pin wrapper\nexit 0\n", 0o700)
+    old = env.pin_tool("show")
+    assert old.returncode == 0, old.stdout + old.stderr
+    assert f"설치된 래퍼가 옛 판이다 ({dest}" in old.stdout
+    assert needle in old.stdout
+
+    # (3) the installed copy understands `--session-ref` — no warning.
+    assert env.install("--apply").returncode == 0
+    for current in (env.pin_tool("show"), env.pin_tool("set", sha)):
+        assert current.returncode == 0, current.stdout + current.stderr
+        assert "⚠" not in current.stdout
+        assert needle not in current.stdout
+
+
 def test_session_pin_tool_refuses_what_the_wrapper_would_refuse(env: Env) -> None:
     (env.main / "UNMERGED").write_text("local only\n", encoding="utf-8")
     _git("add", "-A", cwd=env.main)

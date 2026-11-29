@@ -8,9 +8,10 @@
 # 이 스크립트는 그 파일 **하나만** 쓴다. crontab · 다른 호스트 설정 · 저장소는 건드리지 않는다.
 # 돌고 있는 세션에도 영향이 없다 — 고정은 **다음** 세션이 뜰 때 읽힌다.
 #
-# 환경 (래퍼와 같은 이름·기본값):
+# 환경 (래퍼·설치기와 같은 이름·기본값):
 #   CP3_DAILY_SESSION_REF  고정 파일 (기본 $HOME/.config/kis-probes/tos-session-ref)
 #   CP3_DAILY_MAIN         주 체크아웃 (기본 /home/deploy/project/kis_unified_sts)
+#   CP3_CRON_DEST_DIR      설치본이 있는 자리 (기본 $HOME/.config/kis-probes) — 설치기의 손잡이
 #
 # rc: 0 성공 · 2 거부(인자 · 래퍼가 받지 않는 sha) — 거부면 파일은 그대로다.
 set -uo pipefail
@@ -23,12 +24,31 @@ MAIN=${CP3_DAILY_MAIN:-/home/deploy/project/kis_unified_sts}
 RUNNER=$SCRIPT_DIR/../runners/cp3_tenant_daily.sh
 [ -f "$RUNNER" ] || { echo "ERROR: $RUNNER 가 없다" >&2; exit 2; }
 
+# 고정을 실제로 읽는 것은 **설치된 래퍼**다 — cron 이 부르는 그 복사본(설치기 install_tenant_cron.sh
+# 의 $DEST · 같은 이름·기본값). 저장소 복사본이 아니라 이것이 옛 판이면 고정은 cron 에 닿지 않는다.
+INSTALLED=${CP3_CRON_DEST_DIR:-$HOME/.config/kis-probes}/run-cp3-tenant-daily.sh
+
 USAGE="사용법: $0 show | set <40자 커밋 sha> | clear"
 
 # resolve [FILE] — 래퍼의 판정 한 줄. stdout 은 리비전(성공) 또는 사유(실패).
 resolve() {
   CP3_DAILY_MAIN=$MAIN CP3_DAILY_SESSION_REF=${1:-$REF_FILE} \
     bash "$RUNNER" --session-ref
+}
+
+# installed_warning — 설치본이 고정을 읽을 수 있는 판인가. 아니면 한 줄 경고, rc 는 그대로 0:
+# 고정 파일은 맞게 쓰였고 고쳐야 할 것은 설치본이다. 조용히 두면 운영자는 고정했다고 믿고
+# cron 세션은 origin/main 에서 뜬다 — 그 하루를 보고 나서야 알게 된다.
+installed_warning() {
+  local lead
+  if [ ! -f "$INSTALLED" ]; then
+    lead="설치된 래퍼가 없다 ($INSTALLED)"
+  elif grep -q -- '--session-ref' "$INSTALLED" 2>/dev/null; then
+    return 0
+  else
+    lead="설치된 래퍼가 옛 판이다 ($INSTALLED 에 --session-ref 가 없다)"
+  fi
+  echo "⚠ $lead — cron 세션은 §7.2-e 의 install_tenant_cron.sh --apply 로 설치본을 새로 복사할 때까지 고정을 읽지 않고 origin/main 에서 뜬다. 저장소 복사본을 쓰는 restart_stock_tenant.sh 는 이미 고정을 따른다."
 }
 
 case "${1:-}" in
@@ -42,6 +62,7 @@ show)
   ahead=$(git -C "$MAIN" rev-list --count "$out..origin/main" 2>/dev/null) || ahead='?'
   echo "고정 $out ($REF_FILE · origin/main 이 $ahead 커밋 앞)"
   git -C "$MAIN" --no-pager log -1 --format='  %h %ad %s' --date=short "$out" 2>/dev/null || true
+  installed_warning
   ;;
 set)
   SHA=${2:-}
@@ -63,6 +84,7 @@ set)
   ahead=$(git -C "$MAIN" rev-list --count "$out..origin/main" 2>/dev/null) || ahead='?'
   echo "고정 $out ($REF_FILE · origin/main 이 $ahead 커밋 앞)"
   echo "다음 세션부터 적용된다 — 돌고 있는 세션은 그대로다. 결정 계약을 바꾼 커밋으로 옮겼으면 런북 §7.2-f-1 의 잎 절차를 먼저 밟는다."
+  installed_warning
   ;;
 clear)
   [ -z "${2:-}" ] || { echo "$USAGE" >&2; exit 2; }
