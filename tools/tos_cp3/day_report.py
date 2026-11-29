@@ -1022,7 +1022,8 @@ def _generation_note(
     if len(tags) > 1:
         body = " · ".join(f"`{tag}`" for tag in tags)
         parts.append(
-            f"한 날에 두 세대: {body} — 수는 합쳤고 손익은 둘 다 아는 경우만 더했다"
+            f"한 날에 세대 {len(tags)}개: {body}"
+            " — 수는 합쳤고 손익은 전부 아는 경우만 더했다"
         )
     found = boundary.get(day_key)
     if found is not None:

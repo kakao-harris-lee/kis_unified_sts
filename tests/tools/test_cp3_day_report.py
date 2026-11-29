@@ -1317,7 +1317,7 @@ def test_two_generations_on_one_day_show_both_parts(world: World) -> None:
     assert day["pnl_krw"] == 2 * (TARGET_KRW - ENTRY_KRW)
     assert day["holding_at_close"] == 0
     assert day["leaf_generation"] is None
-    assert "한 날에 두 세대" in day["leaf_generation_note"]
+    assert "한 날에 세대 2개" in day["leaf_generation_note"]
     assert ARCHIVE_TAG in day["leaf_generation_note"]
 
 
