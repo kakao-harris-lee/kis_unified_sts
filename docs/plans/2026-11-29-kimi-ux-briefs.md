@@ -90,6 +90,8 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
         "pnl_krw": 1500, "pnl_has_limit_price_fallback": false,
         "exits_by_rule": {"R6-EXIT-TAKE-PROFIT": 1},
         "holding_at_close": 0,
+        "end_check": {"outcome": "flat", "holding_qty": 0, "open_order_count": 0, "reason": null},
+                                    // 아래 ⑰ — 그 저녁의 브로커 조회. null 이면 기록 없음(3차 개정)
         "unresolved": [],           // [{"side": "BUY", "qty": 1, "limit_price": 100000, "reason": "접수 불명 · …"}]
         "position_absent": [{"reason": "QUANTITY_UNSETTLED", "bars": 2}],
         "decisions": {"proposals": 12, "sends": 2,
@@ -132,6 +134,11 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
   깨끗한 날에서 빼는지다 — 목록에 **있다**는 것과 수를 바꾼다는 것은 다르다. 구간 뒤의 날(`--to` 보다 뒤)에 열린
   미해결은 그 전 날들을 더럽히지 않으므로 `taints: false` 다. 화면은 `taints: false` 인 항목을 «이력 · 이 구간의
   깨끗한 날 수에 영향이 없다» 로 따로 묶고, tenant 합계의 경고 표시는 `taints: true` 가 하나라도 있을 때만 붙인다.
+**3차 개정(2026-11-29)** — A4 리뷰로 날짜 행에 `end_check` 가 **늘었다**(아래 ⑰). 지워진 키는 없고
+`clean` 의 정의에 한 항이 붙었다: 그 날 세션의 종료 점검이 `not_flat` 이거나 「모름」이면 그 날은 깨끗한 날이
+아니고, `null`(기록 없음)이면 아무 영향이 없다. 「평탄」인데 증거의 `holding_at_close` 가 0 이 아니면(또는
+브로커가 주식이 남았다는데 증거가 0 이면) **갈렸다는 것 자체가 발견**이라 그 날도 깨끗한 날이 아니다.
+판정은 여전히 **구간과 무관**하다 — 그 날 세션 디렉터리의 성질이기 때문이다.
 ① `pnl_krw` 는 `number | null` 이다. `null` 은 ⑴ 체결 가격을 모르는 날(증거에 가격이 없는 체결이 섞인 날),
   ⑵ 실현 손익이라는 것이 **없는 tenant**(전송이 주문에 이르지 않는 `signal_only`), ⑶ 세션이 아예 없는 날
   (`boot: "not_run"` — 아무것도 측정하지 않았다), ⑷ 부팅했는데 어느 세대에도 그 날의 기록이 없는 날(⑪),
@@ -177,7 +184,8 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
   세대가 미청산으로 끝났으면 그 사실을 이 문장이 적고 그 날은 깨끗한 날이 아니다.
 ⑫ 날짜 행에 `clean`(`true | false | null`)이 있다. 판정의 **단일 정의**다 — 화면은 다시 계산하지 말고 이 값을
   쓴다. `true` 는 부팅 ok · 보유 0 · 그 날의 집계 밖 체결 없음 · 세대 경계의 미청산 없음 · 잎을 읽지 못한 tenant
-  아님(⑩) · 그 날을 더럽히는 미해결 없음(2차 개정의 세대 규칙 — 라이브는 그 날부터 앞으로, 보관은 그 날만)이다. `null` 은 **아직 판정할 수 없는 날**(세션이 그 날 아직 끝나지 않았다)이고
+  아님(⑩) · 그 날을 더럽히는 미해결 없음(2차 개정의 세대 규칙 — 라이브는 그 날부터 앞으로, 보관은 그 날만) ·
+  그 저녁의 종료 점검이 「모름」도 `not_flat` 도 아니고 증거와 갈리지도 않음(3차 개정 · ⑰)이다. `null` 은 **아직 판정할 수 없는 날**(세션이 그 날 아직 끝나지 않았다)이고
   그때 `boot` 은 새 값 `"running"` 이다(아직 부팅 전인 오늘 아침도 이 값이다 — 지난 날짜의 비종료 세션은
   `"refused"` 다). 화면은 «진행 중» 으로 그리고 깨끗/더럽 어느 쪽으로도 세지 않는다.
 ⑬ tenant 에 `unresolved_outside_days` 가 있다. 날짜 행에 설 수 없는 미해결 주문이다 —
@@ -197,6 +205,16 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 ⑯ tenant 에 `generations` 가 있다 — 찾은 잎 세대 전부(오래된 것부터). `decisions_read` 가 false 인 세대는
   구간에 닿지 않아 **체결만** 읽은 세대다(결정·전송·포지션 사유를 세지 않았다는 뜻이고, 그 세대의 날은 구간
   안에 없다). 세대가 하나뿐이면 화면은 이 블록을 그리지 않아도 된다.
+⑰ 날짜 행에 `end_check` 가 있다(3차 개정) — 그 저녁 cron 래퍼가 모의 계좌를 **조회해서** 적은 것이고
+  (`<세션>/session_end_check.json` · 런북 §7.2-f-2), ⑤ 의 `holding_at_close` 와 **다른 출처**다(그쪽은 TOS
+  원장의 FIFO). `{"outcome": "flat"|"not_flat"|"unknown", "holding_qty": number|null,
+  "open_order_count": number|null, "reason": string|null}` 이거나 **`null`** 이고, `null` 은 「기록이 없다」다 —
+  이 점검 전의 날이거나 물어볼 브로커가 없는 선물 tenant 다(그 날들의 판정은 전과 같다). `holding_qty` ·
+  `open_order_count` 의 `null` 은 **모름**이고 0 이 아니다. `reason` 은 조회가 아예 돌지 않은 이유로,
+  `"interrupted"`(세션이 점검 전에 끊겼다) · `"tool_absent"`(그 리비전에 점검 도구가 없다) ·
+  `"unreadable_record"`(기록이 아는 모양이 아니다 — 그런 기록은 **결코** 평탄으로 읽지 않는다)다.
+  화면은 `flat` 이고 ⑤ 와 어긋나지 않는 날에는 **아무것도 그리지 않고**(괜찮은 저녁은 조용하다), 그 밖의
+  날은 한 줄 적는다. 갈린 날은 «증거와 브로커 조회가 어긋난다» 로 적고 두 수를 나란히 보인다.
 
 만들 것:
 1. services/dashboard/routes/tos_days.py — GET /api/tos/days. tos_symbols.py 와 같은 방식(경로 설정 · 읽기 ·
@@ -318,5 +336,6 @@ side · held_qty · entry_price · entry_price_basis · unrealized · unrealized
   **이 문서의 K1 블록을 먼저 고친다** — 두 작업자가 같은 글을 본다. 2026-11-29 에 D1 구현이 그렇게 고쳤고
   (K1 의 «계약 주석» ①~⑩ · `sts tos export-days` 가 쓰는 자리는 `<projection>/days/window.json`), 같은 날
   D1 리뷰 대응이 ⑪~⑯ 과 «2026-11-29 개정» 줄을, D1 2차 리뷰 대응이 «2차 개정» 줄(`generation_state` ·
-  `taints` · 구간과 무관한 `clean`)을 더했다.
+  `taints` · 구간과 무관한 `clean`)을, A4 리뷰 대응이 «3차 개정» 줄과 ⑰(`end_check` — 그 저녁의 브로커
+  조회)를 더했다.
 - K2 가 «내보내기 쪽에 필요한 것» 을 적어 오면 그 부분(`tools/tos_cp3/export_bars.py`)은 이쪽에서 잇는다.

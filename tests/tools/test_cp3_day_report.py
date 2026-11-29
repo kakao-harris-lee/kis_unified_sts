@@ -722,6 +722,7 @@ def test_every_contract_key_is_present(world: World) -> None:
         "pnl_has_limit_price_fallback",
         "exits_by_rule",
         "holding_at_close",
+        "end_check",
         "unresolved",
         "position_absent",
         "decisions",
@@ -1918,3 +1919,222 @@ def test_a_second_month_leaf_of_a_futures_tree_is_not_also_called_live(
     assert len(tags) == 2
     assert tags.count(dr.LIVE_GENERATION) == 1
     assert "A00002" in tags or "A00001" in tags
+
+
+# --------------------------------------------------------------------------- #
+# 종료 점검 — 그 저녁 브로커가 말한 것 (리뷰 M3 · 런북 §7.2-f-2)
+# --------------------------------------------------------------------------- #
+
+
+def _sessions_root(world: World) -> Path:
+    return world.cfg.state_dir / sb.load_config().tenant_sessions_subdir
+
+
+def write_end_check(
+    world: World,
+    day: str,
+    *,
+    label: str = f"stock-{STRATEGY_SYMBOL}-r1",
+    outcome: str = dr.END_CHECK_FLAT,
+    holding_qty: int | None = 0,
+    open_order_count: int | None = 0,
+    reason: str | None = None,
+    schema: str | None = dr.END_CHECK_SCHEMA,
+    body: str | None = None,
+) -> Path:
+    """래퍼가 쓰는 그 문서 — 전부 지어낸 값이다(계좌도 지문도 없다)."""
+    path = _sessions_root(world) / f"{label}-{day}" / dr.END_CHECK_FILE
+    if body is not None:
+        path.write_text(body, encoding="utf-8")
+        return path
+    path.write_text(
+        json.dumps(
+            {
+                "schema": schema,
+                "tenant": "STOCK",
+                "symbol": STRATEGY_SYMBOL,
+                "trading_date": f"{day[:4]}-{day[4:6]}-{day[6:]}",
+                "checked_at": f"{day[:4]}-{day[4:6]}-{day[6:]}T15:45:00+09:00",
+                "outcome": outcome,
+                "rc": 0,
+                "holding_qty": holding_qty,
+                "open_order_count": open_order_count,
+                "reason": reason,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_m3_a_day_with_no_record_carries_null_and_keeps_its_verdict(
+    world: World,
+) -> None:
+    """이 점검 전의 날을 뒤늦게 더럽히지 않는다 — `null` 은 판정에 영향이 없다."""
+    document = _document(world)
+    tenant = _tenant(document, STRATEGY_TREE)
+    assert [day["end_check"] for day in tenant["days"]] == [None] * 5
+    assert tenant["totals"]["days_clean"] == 3
+    assert dr.clean_days(document)[0] == 3
+
+
+def test_m3_a_futures_tenant_has_no_broker_to_record(world: World) -> None:
+    document = _document(world)
+    futures = _tenant(document, FUTURES_TREE)
+    assert _day(futures, "2026-12-03")["end_check"] is None
+
+
+def test_m3_a_flat_record_is_read_and_changes_nothing(world: World) -> None:
+    """괜찮은 저녁은 래퍼도 조용하다 — 표도 줄을 늘리지 않는다."""
+    write_end_check(world, "20261203")
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
+    assert day["end_check"] == {
+        "outcome": dr.END_CHECK_FLAT,
+        "holding_qty": 0,
+        "open_order_count": 0,
+        "reason": None,
+    }
+    assert day["clean"] is True
+    assert _tenant(document, STRATEGY_TREE)["totals"]["days_clean"] == 3
+    assert "종료 점검" not in dr.render_text(document, notes=notes)
+
+
+def test_m3_a_not_flat_record_takes_the_day_out_of_the_clean_count(
+    world: World,
+) -> None:
+    write_end_check(
+        world,
+        "20261203",
+        outcome=dr.END_CHECK_NOT_FLAT,
+        holding_qty=0,
+        open_order_count=1,
+    )
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
+    assert day["clean"] is False
+    assert dr.clean_days(document)[0] == 2
+    text = dr.render_text(document, notes=notes)
+    assert "2026-12-03 종료 점검 — 평탄하지 않다 · 보유 0주 · 미체결 1건" in text
+    # 보유에 대해서는 두 기록이 같은 말을 한다 — 어긋남이 아니다.
+    assert dr.END_CHECK_DISAGREEMENT not in text
+
+
+def test_m3_an_unknown_record_is_not_a_clean_day(world: World) -> None:
+    """끊긴 세션(래퍼의 `interrupted`)도 「모름」이고, 모름은 평탄이 아니다."""
+    write_end_check(
+        world,
+        "20261203",
+        outcome=dr.END_CHECK_UNKNOWN,
+        holding_qty=None,
+        open_order_count=None,
+        reason="interrupted",
+    )
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
+    assert day["clean"] is False
+    assert day["end_check"]["reason"] == "interrupted"
+    text = dr.render_text(document, notes=notes)
+    assert "2026-12-03 종료 점검 — 확인하지 못했다(모름)" in text
+    assert "보유 모름 · 미체결 모름 · 사유 interrupted" in text
+
+
+def test_m3_flat_while_the_evidence_holds_shares_is_the_finding(
+    world: World,
+) -> None:
+    """12-09 는 증거가 보유 1 로 끝난 날이다 — 브로커가 평탄이라면 둘 중 하나가 틀렸다."""
+    write_end_check(world, "20261209")
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-09")
+    assert day["holding_at_close"] == 1
+    assert day["clean"] is False
+    text = dr.render_text(document, notes=notes)
+    assert f"2026-12-09 종료 점검 — {dr.END_CHECK_DISAGREEMENT}" in text
+    assert "증거의 마감 보유 1주" in text
+    blocking = [note for note in notes if note.blocking]
+    assert any(dr.END_CHECK_DISAGREEMENT in note.text for note in blocking)
+
+
+def test_m3_not_flat_shares_while_the_evidence_says_zero_is_the_finding(
+    world: World,
+) -> None:
+    write_end_check(
+        world,
+        "20261203",
+        outcome=dr.END_CHECK_NOT_FLAT,
+        holding_qty=2,
+        open_order_count=0,
+    )
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
+    assert day["holding_at_close"] == 0
+    assert day["clean"] is False
+    text = dr.render_text(document, notes=notes)
+    assert f"2026-12-03 종료 점검 — {dr.END_CHECK_DISAGREEMENT}" in text
+    assert any(
+        dr.END_CHECK_DISAGREEMENT in note.text and note.blocking for note in notes
+    )
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        {"body": "{ not json"},
+        {"schema": "tos-cp3-session-end-check/9"},
+        {"outcome": "probably-fine"},
+    ],
+)
+def test_m3_a_record_it_cannot_read_is_unknown_never_flat(
+    world: World, written: dict[str, Any]
+) -> None:
+    write_end_check(world, "20261203", **written)
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
+    assert day["end_check"] == {
+        "outcome": dr.END_CHECK_UNKNOWN,
+        "holding_qty": None,
+        "open_order_count": None,
+        "reason": dr.END_CHECK_UNREADABLE,
+    }
+    assert day["clean"] is False
+    assert any("모름으로 읽는다" in note.text for note in notes)
+
+
+def test_m3_a_quantity_that_is_not_a_number_is_unknown_not_zero(
+    world: World,
+) -> None:
+    write_end_check(
+        world,
+        "20261203",
+        outcome=dr.END_CHECK_NOT_FLAT,
+        holding_qty="1",  # type: ignore[arg-type]
+        open_order_count=True,  # type: ignore[arg-type]
+    )
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
+    assert day["end_check"]["holding_qty"] is None
+    assert day["end_check"]["open_order_count"] is None
+
+
+def test_m3_the_verdict_is_the_same_in_any_window(world: World) -> None:
+    """그 날 세션의 성질이다 — `--from`/`--to` 로 뒤집히지 않는다."""
+    write_end_check(world, "20261204", outcome=dr.END_CHECK_NOT_FLAT, holding_qty=0)
+    wide = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-04")
+    narrow_doc = _document(world, start=dt.date(2026, 12, 4), end=dt.date(2026, 12, 4))
+    narrow = _day(_tenant(narrow_doc, STRATEGY_TREE), "2026-12-04")
+    assert wide["clean"] is False and narrow["clean"] is False
+    assert wide["end_check"] == narrow["end_check"]
+
+
+def test_m3_a_running_day_is_still_not_judged(world: World) -> None:
+    """진행 중인 날은 기록이 있어도 판정 보류다 — 그 날은 아직 끝나지 않았다.
+
+    (실제로는 종료 점검이 세션이 멎은 뒤에만 돌므로 그런 기록은 없다. 그래도
+    판정 보류가 먼저라는 것을 고정한다 — 「모름」이 `null` 을 `false` 로 바꾸면
+    오늘 아침이 실패한 날로 읽힌다.)
+    """
+    _preboot_session(world, "20261207")
+    write_end_check(world, "20261207", outcome=dr.END_CHECK_NOT_FLAT, holding_qty=1)
+    document = _document(world, today=dt.date(2026, 12, 7))
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-07")
+    assert day["boot"] == dr.BOOT_RUNNING
+    assert day["clean"] is None
