@@ -2031,9 +2031,7 @@ def test_pin_decides_the_calendar_the_preflight_reads_and_the_worktree(
     assert f"운영 구간 고정: {pinned[:12]}" in run.stdout
     assert "(detached pinned revision)" in run.stdout
     assert _sha_of(_long_wt(env, _OPEN_DAY)) == pinned
-    assert (
-        env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}"
-    ).is_dir()
+    assert (env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}").is_dir()
 
 
 def test_pin_decides_the_env_example_the_stock_preflight_reads(env: Env) -> None:

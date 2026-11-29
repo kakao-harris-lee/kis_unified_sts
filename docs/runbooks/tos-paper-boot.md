@@ -365,6 +365,12 @@ for d in 2026-11-12 2026-11-13; do for dir in LONG SHORT; do
 **파일이 없는 것이 기본 상태**이고, 그때 동작은 고정이 생기기 전과 같다(`origin/main`, 같은
 로그 줄). 고정은 **다음** 세션부터 적용된다 — 돌고 있는 세션은 그대로다.
 
+⚠ 고정을 읽는 것은 **설치된 래퍼**다. 이 기능이 머지된 뒤 §7.2-e 의
+`install_tenant_cron.sh --apply` 로 `~/.config/kis-probes/run-cp3-tenant-daily.sh` 를 새로
+복사하기 전까지, 고정 파일을 써 둬도 호스트 cron 은 그것을 읽지 않는다(설치본이 옛 판이다).
+설치됐는지는 `--preflight` 한 줄로 본다 — 고정이 있는데 `origin/main=` 꼴이 나오면 아직 옛
+판이다.
+
 ```bash
 cd /home/deploy/project/kis_unified_sts && git fetch -q origin
 tools/tos_cp3/ops/session_pin.sh show                            # 지금 고정이 무엇인가

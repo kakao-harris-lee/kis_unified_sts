@@ -12,7 +12,7 @@
 # 「tenant 세션 cron 상시화 진행해」「SHORT도 같은 방식으로 상시화해」) and M2
 # (operator 2026-11-05: 「주식 트리 매일 cron 등록 진행해」 — the 11-03 delegated
 # one-off sequence, every trading day).
-# Runbook: docs/runbooks/tos-paper-boot.md §7.2-e (cron) · §7.2-f (the stock tenant).
+# Runbook: docs/runbooks/tos-paper-boot.md §7.2-e (cron) · §7.2-e-1 (운영 구간 고정) · §7.2-f (the stock tenant).
 #
 # LONG and SHORT are the two synthetic FUTURES tenants: they send nothing. The STOCK
 # tenants are kis-mock (1 share, Setup D LONG) and they DO send — to the KIS 모의투자
@@ -65,7 +65,7 @@
 #      the operator's call (runbook §7.2-d), never this script's.
 #   4. remove this direction's earlier worktrees (registered ones, never --force),
 #      fetch, add a fresh DETACHED worktree of the day's revision — `origin/main`,
-#      or the pinned sha when the 운영 구간 고정 file is there (§7.2-e, below).
+#      or the pinned sha when the 운영 구간 고정 file is there (§7.2-e-1, below).
 #   5. is the market open today — weekend, CP3_DAILY_EXTRA_CLOSED and the tenant
 #      calendar's `holidays` IN THAT TREE answer first, and otherwise the KIS
 #      국내휴장일조회(개장일여부) GET answers, cached once a day for every tenant
@@ -133,7 +133,7 @@
 # Environment knobs (defaults are the designated host paths, runbook §7.2-b):
 #   CP3_DAILY_MAIN          /home/deploy/project/kis_unified_sts
 #   CP3_DAILY_SESSION_REF   $HOME/.config/kis-probes/tos-session-ref — the 운영 구간
-#                           고정 file (§7.2-e). ABSENT is the default state and means
+#                           고정 file (§7.2-e-1). ABSENT is the default state and means
 #                           origin/main, exactly as before it existed.
 #   CP3_DAILY_STATE         $HOME/.local/state/tos
 #   CP3_DAILY_LOCK_DIR      /tmp
@@ -179,7 +179,7 @@ STOCK_LEGACY_SYMBOL=005930
 STOCK_ENV_INSTRUMENT_REF='${TOS_STOCK_SYMBOL:?TOS_STOCK_SYMBOL unset}'
 
 MAIN=${CP3_DAILY_MAIN:-/home/deploy/project/kis_unified_sts}
-# 운영 구간 고정 (런북 §7.2-e). ONE host-side file holding ONE 40-hex commit sha: while it
+# 운영 구간 고정 (런북 §7.2-e-1). ONE host-side file holding ONE 40-hex commit sha: while it
 # is there, that sha — not origin/main — is the code and config every session on this host
 # boots from, so an 운영 구간 can run several consecutive trading days on one revision while
 # development keeps merging. Absent (the default) is the behaviour that predates it.

@@ -436,7 +436,7 @@ def test_the_worktree_comes_from_origin_main_when_nothing_is_pinned(
 
 
 def test_a_pinned_revision_is_what_the_restart_boots(stage: _Stage) -> None:
-    """운영 구간 고정 (§7.2-e): the restart asks the wrapper, so one file decides both."""
+    """운영 구간 고정 (§7.2-e-1): the restart asks the wrapper, so one file decides both."""
     pinned = "a" * 40
     stage.pin.parent.mkdir(parents=True)
     stage.pin.write_text(f"# 운영 구간\n{pinned}\n", encoding="utf-8")
