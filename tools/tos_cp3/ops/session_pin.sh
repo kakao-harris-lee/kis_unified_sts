@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# 운영 구간 고정 — 호스트의 고정 파일 하나를 보고 · 쓰고 · 지운다. 런북 §7.2-e 「운영 구간 고정」.
+#
+#   session_pin.sh show        지금 고정이 무엇인가 (없으면 그렇게 말한다)
+#   session_pin.sh set <sha>   40자 커밋 sha 로 고정 — 래퍼와 **같은** 거부를 통과해야 쓴다
+#   session_pin.sh clear       고정 해제 — 다음 세션부터 origin/main
+#
+# 이 스크립트는 그 파일 **하나만** 쓴다. crontab · 다른 호스트 설정 · 저장소는 건드리지 않는다.
+# 돌고 있는 세션에도 영향이 없다 — 고정은 **다음** 세션이 뜰 때 읽힌다.
+#
+# 환경 (래퍼와 같은 이름·기본값):
+#   CP3_DAILY_SESSION_REF  고정 파일 (기본 $HOME/.config/kis-probes/tos-session-ref)
+#   CP3_DAILY_MAIN         주 체크아웃 (기본 /home/deploy/project/kis_unified_sts)
+#
+# rc: 0 성공 · 2 거부(인자 · 래퍼가 받지 않는 sha) — 거부면 파일은 그대로다.
+set -uo pipefail
+umask 077
+
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
+REF_FILE=${CP3_DAILY_SESSION_REF:-$HOME/.config/kis-probes/tos-session-ref}
+MAIN=${CP3_DAILY_MAIN:-/home/deploy/project/kis_unified_sts}
+# SAFETY: 받아도 되는 sha 인지는 래퍼가 판정한다 — 여기 판정을 따로 적으면 둘이 갈라지고, 래퍼가 거부하는 고정을 이 도구가 써 둘 수 있다
+RUNNER=$SCRIPT_DIR/../runners/cp3_tenant_daily.sh
+[ -f "$RUNNER" ] || { echo "ERROR: $RUNNER 가 없다" >&2; exit 2; }
+
+USAGE="사용법: $0 show | set <40자 커밋 sha> | clear"
+
+# resolve [FILE] — 래퍼의 판정 한 줄. stdout 은 리비전(성공) 또는 사유(실패).
+resolve() {
+  CP3_DAILY_MAIN=$MAIN CP3_DAILY_SESSION_REF=${1:-$REF_FILE} \
+    bash "$RUNNER" --session-ref
+}
+
+case "${1:-}" in
+show)
+  [ -z "${2:-}" ] || { echo "$USAGE" >&2; exit 2; }
+  if [ ! -f "$REF_FILE" ]; then
+    echo "고정 없음 — 세션은 origin/main 에서 뜬다 ($REF_FILE 없음)"
+    exit 0
+  fi
+  out=$(resolve) || { echo "고정이 쓸 수 없는 상태다 — $out" >&2; exit 2; }
+  ahead=$(git -C "$MAIN" rev-list --count "$out..origin/main" 2>/dev/null) || ahead='?'
+  echo "고정 $out ($REF_FILE · origin/main 이 $ahead 커밋 앞)"
+  git -C "$MAIN" --no-pager log -1 --format='  %h %ad %s' --date=short "$out" 2>/dev/null || true
+  ;;
+set)
+  SHA=${2:-}
+  [ -n "$SHA" ] && [ -z "${3:-}" ] || { echo "$USAGE" >&2; exit 2; }
+  tmp=$(mktemp) || exit 2
+  trap 'rm -f "$tmp"' EXIT
+  # 운영자가 왜 이 구간을 고정했는지는 `#` 줄에 적는다 — 래퍼가 주석을 떼고 읽는다.
+  printf '# 운영 구간 고정 — tools/tos_cp3/ops/session_pin.sh set · %s KST\n%s\n' \
+    "$(TZ=Asia/Seoul date '+%F %T')" "$SHA" >"$tmp"
+  # 래퍼는 자기가 읽은 파일을 사유에 적는다. 그 파일은 여기서는 검사용 임시본이므로, 운영자가
+  # 손댈 자리(`$REF_FILE`)와 혼동하지 않도록 이름을 바꿔 적는다.
+  if ! out=$(resolve "$tmp"); then
+    echo "ERROR: 고정하지 않았다 ($REF_FILE 은 그대로다) — ${out//$tmp/«검사한 후보»}" >&2
+    exit 2
+  fi
+  mkdir -p "$(dirname -- "$REF_FILE")" || exit 2
+  # 같은 파일시스템의 mktemp 가 아니라 `cp` 로 옮긴다 — /tmp 와 $HOME 이 다른 장치일 수 있다.
+  cp -- "$tmp" "$REF_FILE" || exit 2
+  ahead=$(git -C "$MAIN" rev-list --count "$out..origin/main" 2>/dev/null) || ahead='?'
+  echo "고정 $out ($REF_FILE · origin/main 이 $ahead 커밋 앞)"
+  echo "다음 세션부터 적용된다 — 돌고 있는 세션은 그대로다. 결정 계약을 바꾼 커밋으로 옮겼으면 런북 §7.2-f-1 의 잎 절차를 먼저 밟는다."
+  ;;
+clear)
+  [ -z "${2:-}" ] || { echo "$USAGE" >&2; exit 2; }
+  if [ -f "$REF_FILE" ]; then
+    rm -f -- "$REF_FILE" || exit 2
+    echo "고정 해제 ($REF_FILE 삭제) — 다음 세션부터 origin/main"
+  else
+    echo "고정 없음 — 지울 것이 없다 ($REF_FILE)"
+  fi
+  ;;
+-h | --help)
+  echo "$USAGE"
+  ;;
+*)
+  echo "$USAGE" >&2
+  exit 2
+  ;;
+esac

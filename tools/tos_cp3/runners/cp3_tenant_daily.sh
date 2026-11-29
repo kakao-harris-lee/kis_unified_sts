@@ -4,6 +4,7 @@
 #   cp3_tenant_daily.sh <TENANT>                      # the cron call (runs the session)
 #   cp3_tenant_daily.sh <TENANT> --preflight [DATE]   # read-only check for DATE (KST, default today)
 #   cp3_tenant_daily.sh <TENANT> --catch-up HH:MM     # @reboot: run the day's session if the HH:MM line was missed
+#   cp3_tenant_daily.sh --session-ref                 # read-only: the one revision today's sessions boot from
 #
 # <TENANT> is LONG | SHORT | STOCK | STOCK:<6-digit symbol>.
 #
@@ -63,7 +64,8 @@
 #   3. the durable-set parent must already exist (alerts) — its first genesis is
 #      the operator's call (runbook §7.2-d), never this script's.
 #   4. remove this direction's earlier worktrees (registered ones, never --force),
-#      fetch, add a fresh DETACHED worktree of origin/main.
+#      fetch, add a fresh DETACHED worktree of the day's revision — `origin/main`,
+#      or the pinned sha when the 운영 구간 고정 file is there (§7.2-e, below).
 #   5. is the market open today — weekend, CP3_DAILY_EXTRA_CLOSED and the tenant
 #      calendar's `holidays` IN THAT TREE answer first, and otherwise the KIS
 #      국내휴장일조회(개장일여부) GET answers, cached once a day for every tenant
@@ -77,7 +79,7 @@
 #          ($STATE/cp3-setup-d-stock-ops/kis_mock_transport.yaml) is written once
 #          at setup and never updated, so a new required key on main is a boot
 #          refusal and 0 sends (10-30 r1, runbook §7.2-f). Its top-level keys are
-#          compared with setup_stock_mock_once.sh's at origin/main.
+#          compared with setup_stock_mock_once.sh's at the session revision.
 #        * the standing approval artifact's path is FIXED, so yesterday's file has
 #          to leave it before the runtime boots — otherwise today's write is
 #          refused and, worse, boot binds the stale digest (review-1031 HIGH-1).
@@ -130,6 +132,9 @@
 #
 # Environment knobs (defaults are the designated host paths, runbook §7.2-b):
 #   CP3_DAILY_MAIN          /home/deploy/project/kis_unified_sts
+#   CP3_DAILY_SESSION_REF   $HOME/.config/kis-probes/tos-session-ref — the 운영 구간
+#                           고정 file (§7.2-e). ABSENT is the default state and means
+#                           origin/main, exactly as before it existed.
 #   CP3_DAILY_STATE         $HOME/.local/state/tos
 #   CP3_DAILY_LOCK_DIR      /tmp
 #   CP3_DAILY_STOP_AT       (unset) — HH:MM to force a stop time. Unset, the stop is
@@ -173,7 +178,83 @@ STOCK_LEGACY_SYMBOL=005930
 # committed line against this literal (including the `:?` guard).
 STOCK_ENV_INSTRUMENT_REF='${TOS_STOCK_SYMBOL:?TOS_STOCK_SYMBOL unset}'
 
+MAIN=${CP3_DAILY_MAIN:-/home/deploy/project/kis_unified_sts}
+# 운영 구간 고정 (런북 §7.2-e). ONE host-side file holding ONE 40-hex commit sha: while it
+# is there, that sha — not origin/main — is the code and config every session on this host
+# boots from, so an 운영 구간 can run several consecutive trading days on one revision while
+# development keeps merging. Absent (the default) is the behaviour that predates it.
+SESSION_REF_FILE=${CP3_DAILY_SESSION_REF:-$HOME/.config/kis-probes/tos-session-ref}
+
+# resolve_session_ref — the day's revision, once, into globals. rc 0 with $SESSION_REF set;
+# rc 1 with $SESSION_REF_ERROR saying why (the caller logs and alerts, this prints nothing).
+#
+#   SESSION_REF        the git revision every site reads: `origin/main` or the pinned sha
+#   SESSION_REF_LABEL  prose for log lines: `origin/main` or `pinned revision`
+#   SESSION_REF_PINNED the sha when pinned, empty otherwise
+#   SESSION_REF_AHEAD  commits origin/main is ahead of the pin (pinned only)
+#
+# SAFETY: every site that resolves a revision reads $SESSION_REF — the worktree, the calendar,
+# the producer config, the 정본 transport comparison, the env example, the preflight ref. One
+# site left on origin/main while the worktree is pinned runs the day on neither revision: a
+# session whose code is the pin and whose calendar or 정본 is tomorrow's.
+#
+# Three refusals, and NO silent fallback to origin/main in any of them: the file is there but
+# is not one 40-hex sha · that sha is not an object here (after the fetch) · that sha is not an
+# ancestor of origin/main. The last one is what keeps an unreviewed commit off the host.
+resolve_session_ref() {
+  SESSION_REF=origin/main
+  SESSION_REF_LABEL=origin/main
+  SESSION_REF_PINNED=
+  SESSION_REF_AHEAD=
+  SESSION_REF_ERROR=
+  local pin
+  [ -f "$SESSION_REF_FILE" ] || return 0
+  # `#` comments and blank lines are where the operator writes WHY this 구간 is pinned.
+  # What is left has to be one sha — two lines leave a newline in `$pin`, which is not hex.
+  pin=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$SESSION_REF_FILE" 2>/dev/null |
+    grep -v '^$') || pin=
+  case "$pin" in
+  "" | *[!0-9a-f]*)
+    SESSION_REF_ERROR="운영 구간 고정 파일이 40자 hex 커밋 sha 하나가 아니다: $SESSION_REF_FILE (고치거나 지운다 — origin/main 으로 조용히 되돌아가지 않는다)"
+    return 1
+    ;;
+  esac
+  [ "${#pin}" = 40 ] || {
+    SESSION_REF_ERROR="운영 구간 고정 sha 가 40자가 아니다 (${#pin}자): $SESSION_REF_FILE — 전체 sha 만 받는다"
+    return 1
+  }
+  git -C "$MAIN" rev-parse --verify --quiet "$pin^{commit}" >/dev/null 2>&1 || {
+    SESSION_REF_ERROR="운영 구간 고정 sha ${pin:0:12} 가 $MAIN 의 커밋이 아니다 ($SESSION_REF_FILE)"
+    return 1
+  }
+  git -C "$MAIN" rev-parse --verify --quiet origin/main >/dev/null 2>&1 || {
+    SESSION_REF_ERROR="origin/main 이 $MAIN 에 없다 — 고정 sha ${pin:0:12} 가 머지된 것인지 확인할 수 없다 (git fetch origin)"
+    return 1
+  }
+  git -C "$MAIN" merge-base --is-ancestor "$pin" origin/main >/dev/null 2>&1 || {
+    SESSION_REF_ERROR="운영 구간 고정 sha ${pin:0:12} 가 origin/main 의 조상이 아니다 ($SESSION_REF_FILE) — 고정은 머지된 커밋만 받는다"
+    return 1
+  }
+  SESSION_REF=$pin
+  SESSION_REF_LABEL="pinned revision"
+  SESSION_REF_PINNED=$pin
+  SESSION_REF_AHEAD=$(git -C "$MAIN" rev-list --count "$pin..origin/main" 2>/dev/null) ||
+    SESSION_REF_AHEAD='?'
+  return 0
+}
+
+# `--session-ref` — the resolved revision on stdout, nothing else, nothing written. The one
+# reader is tools/tos_cp3/ops/{restart_stock_tenant,session_pin}.sh: they ask this script
+# instead of parsing the pin file a second time, so there is one resolver on the host.
+if [ "${1:-}" = "--session-ref" ]; then
+  [ -z "${2:-}" ] || { echo "usage: $0 --session-ref" >&2; exit 2; }
+  resolve_session_ref || { printf '%s\n' "$SESSION_REF_ERROR"; exit 1; }
+  printf '%s\n' "$SESSION_REF"
+  exit 0
+fi
+
 USAGE="usage: $0 LONG|SHORT|STOCK|STOCK:<symbol> [--preflight [YYYY-MM-DD] | --catch-up HH:MM]
+       $0 --session-ref
        stock symbols: $STOCK_SYMBOLS (STOCK = $STOCK_LEGACY_SYMBOL)"
 
 DIR=${1:-}
@@ -225,7 +306,6 @@ case "${2:-}" in
 *) echo "$USAGE" >&2; exit 2 ;;
 esac
 
-MAIN=${CP3_DAILY_MAIN:-/home/deploy/project/kis_unified_sts}
 STATE=${CP3_DAILY_STATE:-$HOME/.local/state/tos}
 LOCK_DIR=${CP3_DAILY_LOCK_DIR:-/tmp}
 STOP_AT=${CP3_DAILY_STOP_AT:-}
@@ -437,7 +517,7 @@ session_day() {
 }
 
 # STOCK — stock_transport_keydiff: compare the operation transport config's
-# top-level keys with the canonical set in origin/main's setup_stock_mock_once.sh
+# top-level keys with the canonical set in $SESSION_REF's setup_stock_mock_once.sh
 # (its `mode: live` … `allow_plaintext…` heredoc). Exactly the §7.2-f eve-of-session
 # check, and the 11-03 wrapper's first step.
 #
@@ -451,14 +531,14 @@ session_day() {
 # 2 either side unreadable. Secret-free: key NAMES only, never values.
 stock_transport_keydiff() {
   local setup canon live
-  setup=$(git -C "$MAIN" show "origin/main:$SETUP_REL" 2>/dev/null) || {
-    echo "cannot read $SETUP_REL at origin/main in $MAIN"
+  setup=$(git -C "$MAIN" show "$SESSION_REF:$SETUP_REL" 2>/dev/null) || {
+    echo "cannot read $SETUP_REL at $SESSION_REF_LABEL in $MAIN"
     return 2
   }
   canon=$(printf '%s\n' "$setup" |
     sed -n '/^mode: live/,/^allow_plaintext/p' | grep -oE '^[a-z_A-Z]+:' | sort)
   [ -n "$canon" ] || {
-    echo "origin/main:$SETUP_REL has no 'mode: live' … 'allow_plaintext' block to compare against"
+    echo "$SESSION_REF:$SETUP_REL has no 'mode: live' … 'allow_plaintext' block to compare against"
     return 2
   }
   [ -f "$TRANSPORT_CONFIG" ] || {
@@ -589,21 +669,22 @@ write_standing_approval() {
 
 # ---------------------------------------------------------------- preflight --
 # Read-only: no lock, no fetch, no worktree, no telegram, writes nothing outside
-# a mktemp file. Reads the calendar from the LOCAL origin/main ref (fetch first)
+# a mktemp file. Reads the calendar from the LOCAL session revision (fetch first)
 # and the contract month from $MAIN's working tree.
 if [ "$MODE" = preflight ]; then
-  ref=$(git -C "$MAIN" rev-parse --short=12 origin/main 2>/dev/null) || {
-    log "PREFLIGHT origin/main not found in $MAIN"; exit 2; }
+  resolve_session_ref || { log "PREFLIGHT $SESSION_REF_ERROR"; exit 2; }
+  ref=$(git -C "$MAIN" rev-parse --short=12 "$SESSION_REF" 2>/dev/null) || {
+    log "PREFLIGHT $SESSION_REF_LABEL not found in $MAIN"; exit 2; }
   cal=$(mktemp) || exit 2
   pcfg=$(mktemp) || exit 2
-  # The readers come from origin/main too, like the files they read — never from
-  # $MAIN's working tree, whatever branch that is on (#963 review LOW-2).
+  # The readers come from the session revision too, like the files they read — never
+  # from $MAIN's working tree, whatever branch that is on (#963 review LOW-2).
   rdr=$(mktemp -d) || exit 2
   trap 'rm -f "$cal" "$pcfg"; rm -rf "$rdr"' EXIT
-  git -C "$MAIN" show "origin/main:$CAL_REL" >"$cal" 2>/dev/null || {
-    log "PREFLIGHT $CAL_REL missing at origin/main $ref"; exit 2; }
-  git -C "$MAIN" show "origin/main:$PRODUCER_REL" >"$pcfg" 2>/dev/null || {
-    log "PREFLIGHT $PRODUCER_REL missing at origin/main $ref"; exit 2; }
+  git -C "$MAIN" show "$SESSION_REF:$CAL_REL" >"$cal" 2>/dev/null || {
+    log "PREFLIGHT $CAL_REL missing at $SESSION_REF_LABEL $ref"; exit 2; }
+  git -C "$MAIN" show "$SESSION_REF:$PRODUCER_REL" >"$pcfg" 2>/dev/null || {
+    log "PREFLIGHT $PRODUCER_REL missing at $SESSION_REF_LABEL $ref"; exit 2; }
   mkdir -p "$rdr/tools/tos_cp3/ops"
   # The `__init__.py` files make `$rdr/tools/tos_cp3` a REGULAR package, which is
   # what actually gives these extracted copies the last word: `$MAIN` is on the
@@ -613,8 +694,8 @@ if [ "$MODE" = preflight ]; then
   : >"$rdr/tools/tos_cp3/__init__.py"
   : >"$rdr/tools/tos_cp3/ops/__init__.py"
   for _rel in tools/tos_cp3/session_day.py tools/tos_cp3/ops/market_open.py; do
-    git -C "$MAIN" show "origin/main:$_rel" >"$rdr/$_rel" 2>/dev/null || {
-      log "PREFLIGHT $_rel missing at origin/main $ref"; exit 2; }
+    git -C "$MAIN" show "$SESSION_REF:$_rel" >"$rdr/$_rel" 2>/dev/null || {
+      log "PREFLIGHT $_rel missing at $SESSION_REF_LABEL $ref"; exit 2; }
   done
   # `--cache-only`: this mode writes nothing outside its mktemp files and issues no
   # token, so it reports the day's CACHED broker answer (the morning cron's) and
@@ -640,23 +721,23 @@ if [ "$MODE" = preflight ]; then
     # checks it against the tree's `RENDER.yaml` instrument.pattern before the producer
     # starts. The env example must therefore REFER to it rather than name one — a hand-edit
     # that hardcoded a symbol there would send every tenant's session at that one symbol's
-    # tree, which the pattern check would refuse mid-session rather than here. Read from
-    # origin/main, like the files above, so the preflight never reports $MAIN's working tree.
+    # tree, which the pattern check would refuse mid-session rather than here. Read from the
+    # session revision, like the files above, so this never reports $MAIN's working tree.
     inst=$SYMBOL
-    env_inst=$(git -C "$MAIN" show "origin/main:$STOCK_ENV_REL" 2>/dev/null |
+    env_inst=$(git -C "$MAIN" show "$SESSION_REF:$STOCK_ENV_REL" 2>/dev/null |
       sed -n 's/^TENANT_INSTRUMENT=//p' | tail -1)
     [ -n "$env_inst" ] || {
-      log "PREFLIGHT TENANT_INSTRUMENT not found in origin/main:$STOCK_ENV_REL"; exit 2; }
+      log "PREFLIGHT TENANT_INSTRUMENT not found in $SESSION_REF:$STOCK_ENV_REL"; exit 2; }
     # The `:?` guard is part of the value: without it a session whose TOS_STOCK_SYMBOL was
     # never exported would quietly render `cp3-setup-d-stock-` and fail later and vaguer.
     [ "$env_inst" = "$STOCK_ENV_INSTRUMENT_REF" ] || {
-      log "PREFLIGHT origin/main:$STOCK_ENV_REL sets TENANT_INSTRUMENT=$env_inst, not $STOCK_ENV_INSTRUMENT_REF — a run would send every stock tenant at one symbol; refusing"
+      log "PREFLIGHT $SESSION_REF:$STOCK_ENV_REL sets TENANT_INSTRUMENT=$env_inst, not $STOCK_ENV_INSTRUMENT_REF — a run would send every stock tenant at one symbol; refusing"
       exit 2; }
     kd=$(stock_transport_keydiff)
     case $? in
     0) log "PREFLIGHT transport config keys = 정본 ($TRANSPORT_CONFIG)" ;;
     1)
-      log "PREFLIGHT transport config keys DIFFER from origin/main:$SETUP_REL — a run would refuse (송신 0):"
+      log "PREFLIGHT transport config keys DIFFER from $SESSION_REF:$SETUP_REL — a run would refuse (송신 0):"
       printf '%s\n' "$kd"
       ;;
     *) log "PREFLIGHT transport config not comparable — a run would refuse: $kd" ;;
@@ -678,7 +759,14 @@ print(get_front_month_code(product="mini", target_date=datetime.date.fromisoform
       log "PREFLIGHT front-month lookup failed: $inst"; exit 2; }
   fi
   leaf=$DATA_PARENT/$inst
-  log "PREFLIGHT date=$TODAY market=$open ($mreason) origin/main=$ref instrument=$inst"
+  # Which revision, said out loud: the pinned form names the file, so a surprising
+  # preflight answer points at the one thing to look at. Unpinned keeps the old line.
+  if [ -n "$SESSION_REF_PINNED" ]; then
+    log "PREFLIGHT date=$TODAY market=$open ($mreason) revision $ref (PINNED by $SESSION_REF_FILE) instrument=$inst"
+    log "PREFLIGHT origin/main is $SESSION_REF_AHEAD commit(s) ahead of the pin"
+  else
+    log "PREFLIGHT date=$TODAY market=$open ($mreason) origin/main=$ref instrument=$inst"
+  fi
   log "PREFLIGHT data parent $DATA_PARENT $([ -d "$DATA_PARENT" ] && echo present || echo MISSING)"
   log "PREFLIGHT leaf $leaf $([ -d "$leaf" ] && echo 'present (continues)' || echo 'absent (first session genesis)')"
   log "PREFLIGHT session dir $SESSION $([ -e "$SESSION" ] && echo 'EXISTS (run would refuse)' || echo free)"
@@ -744,10 +832,16 @@ for old in "$STATE"/measure/$WT_OLD_GLOB; do
 done
 
 git -C "$MAIN" fetch -q origin || fail 1 "git fetch failed in $MAIN"
+# After the fetch, because two of the three refusals ask git about the sha, and before the
+# worktree, because a pin this host cannot honour must not become a session on some other
+# revision. A refusal here alerts and starts nothing.
+resolve_session_ref || fail 2 "$SESSION_REF_ERROR"
+[ -z "$SESSION_REF_PINNED" ] ||
+  log "운영 구간 고정: ${SESSION_REF_PINNED:0:12} ($SESSION_REF_FILE · origin/main 이 $SESSION_REF_AHEAD 커밋 앞)"
 [ -e "$WT" ] && fail 2 "$WT already exists — refusing"
 mkdir -p "$STATE/measure"
-git -C "$MAIN" worktree add -q --detach "$WT" origin/main || fail 1 "worktree add failed: $WT"
-log "worktree $WT @ $(git -C "$WT" rev-parse --short=12 HEAD) (detached origin/main)"
+git -C "$MAIN" worktree add -q --detach "$WT" "$SESSION_REF" || fail 1 "worktree add failed: $WT"
+log "worktree $WT @ $(git -C "$WT" rev-parse --short=12 HEAD) (detached $SESSION_REF_LABEL)"
 
 mreason=$(market_open "$WT" "$WT/$CAL_REL" --producer-config "$WT/$PRODUCER_REL" 2>&1)
 mrc=$?
@@ -817,7 +911,7 @@ if [ "$MARKET" = stock ]; then
   kd=$(stock_transport_keydiff)
   case $? in
   0) log "transport config keys = 정본 ($TRANSPORT_CONFIG)" ;;
-  1) fail_wt 2 "운영 전송 설정 키가 정본(origin/main:$SETUP_REL)과 다르다 — 이대로 부팅하면 거부되고 송신 0 이다. 그 키를 정본과 같은 값으로 손으로 넣을 것 (런북 §7.2-f):
+  1) fail_wt 2 "운영 전송 설정 키가 정본($SESSION_REF:$SETUP_REL)과 다르다 — 이대로 부팅하면 거부되고 송신 0 이다. 그 키를 정본과 같은 값으로 손으로 넣을 것 (런북 §7.2-f):
 $kd" ;;
   *) fail_wt 2 "전송 설정 키 대조 실패 — $kd" ;;
   esac
@@ -982,7 +1076,7 @@ elif [ ! -f "$WT/tools/tos_cp3/export_bars.py" ]; then
   # `-f` alone: the file is run as `"$PY" <script>`, so its execute bit is
   # irrelevant and the earlier `! -x && ! -f` pair could only ever agree with
   # `! -f`.
-  log "=== BARS EXPORT SKIPPED — $WT/tools/tos_cp3/export_bars.py is absent at this origin/main revision (this does NOT affect the session)"
+  log "=== BARS EXPORT SKIPPED — $WT/tools/tos_cp3/export_bars.py is absent at this $SESSION_REF_LABEL revision (this does NOT affect the session)"
 else
   # ⚠ The `--kill-after` SIGKILL can land between the exporter's `mkstemp` and
   # its `os.replace`, leaving one `.<name>.<rand>.tmp` in the bars directory.
@@ -1022,7 +1116,7 @@ else
   # export-symbols` is safe to run at any time — and is an operator decision,
   # not something this wrapper should decide by running more often.
   if [ ! -f "$WT/tools/tos_cp3/export_symbols.py" ]; then
-    log "=== SYMBOLS EXPORT SKIPPED — $WT/tools/tos_cp3/export_symbols.py is absent at this origin/main revision (this does NOT affect the session)"
+    log "=== SYMBOLS EXPORT SKIPPED — $WT/tools/tos_cp3/export_symbols.py is absent at this $SESSION_REF_LABEL revision (this does NOT affect the session)"
   else
     log "=== SYMBOLS EXPORT -> ${TOS_OPERATOR_PROJECTION_DIR}/symbols ceiling ${BARS_CEILING_S}s"
     timeout --kill-after=5s "${BARS_CEILING_S}s" \
@@ -1054,7 +1148,7 @@ else
   # any time — and is an operator decision, not something this wrapper decides
   # by running more often.
   if [ ! -f "$WT/tools/tos_cp3/export_status.py" ]; then
-    log "=== STATUS EXPORT SKIPPED — $WT/tools/tos_cp3/export_status.py is absent at this origin/main revision (this does NOT affect the session)"
+    log "=== STATUS EXPORT SKIPPED — $WT/tools/tos_cp3/export_status.py is absent at this $SESSION_REF_LABEL revision (this does NOT affect the session)"
   else
     log "=== STATUS EXPORT -> ${TOS_OPERATOR_PROJECTION_DIR}/status ceiling ${BARS_CEILING_S}s"
     timeout --kill-after=5s "${BARS_CEILING_S}s" \
