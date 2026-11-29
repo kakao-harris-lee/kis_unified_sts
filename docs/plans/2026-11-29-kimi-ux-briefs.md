@@ -1,0 +1,207 @@
+# Kimi 에게 줄 UX 작업 지시문 (`/tos` 운영자 화면)
+
+작성 2026-11-29 · [한 바퀴 계획](2026-11-29-tos-full-loop-trial-plan.md) §6 의 D6 · D7 · D8 과 그 주변.
+작업 하나 = 브랜치 하나 = PR 하나. **「공통 지시」 전체 + 작업 하나의 블록**을 그대로 붙여 넣으면 된다.
+순서 추천: K1 → K2 → K4 → K3 → K5. K1 · K2 · K4 는 서로 독립이라 동시에 줘도 된다.
+
+## 왜 이 작업들인가
+
+운영자는 12-03 부터 5거래일 동안 모의 거래를 손대지 않고 돌리고, 매일 저녁 «오늘 무엇을 사고팔았고 얼마였고
+무엇이 안 닫혔나» 를 읽는다. 지금 화면은 오늘 하루와 봉 단위 근거는 보여 주지만 **며칠치를 한 표로**,
+**지금 들고 있는 포지션과 손절까지의 거리**, **안 닫힌 주문**을 한눈에 보여 주지 않는다.
+
+## 공통 지시 (모든 작업에 붙인다)
+
+```text
+저장소: kis_unified_sts (GitHub 공개 저장소). 이 작업은 읽기 전용 운영자 화면 `/tos` 를 고친다.
+
+읽을 것(먼저):
+- 루트 CLAUDE.md 의 「Web/API Surface」「Official Layer Names」
+- strategy-builder-ui/src/app/tos/page.tsx  (화면 구성과 각 구역이 답하는 질문)
+- strategy-builder-ui/src/app/tos/queries.ts (읽기 모델마다 키 하나 · 수락 단계 하나)
+- strategy-builder-ui/src/lib/dashboard/tosSymbols.ts, tosBars.ts, tosGlossary.ts, tosMoney.ts
+- services/dashboard/routes/tos_symbols.py  (문서를 «경로로만» 여는 읽기 전용 라우트의 본보기)
+- strategy-builder-ui/src/test/tosFixture.ts, tosBarsFixture.ts (고정본 쓰는 법)
+
+구조(바꾸지 않는다):
+  호스트의 내보내기 도구(sts tos export-*)가 JSON 문서를 디렉터리에 쓴다
+  → services/dashboard 의 GET 라우트가 그 파일을 경로로만 열어 pydantic 으로 검증해 돌려준다
+  → strategy-builder-ui 가 react-query 로 읽어 그린다.
+
+지켜야 할 것:
+1. 화면과 API 는 읽기 전용이다. 주문 · 재시작 · 설정 변경 버튼을 만들지 않는다. POST/PUT/DELETE 라우트 금지.
+2. services/ 와 strategy-builder-ui/ 는 `tos`, `tos_runtime` 을 import 하지 않는다(CI 의 방화벽이 막는다).
+   `tos/`, `tools/`, `config/tos_runtime/`, `shared/`, `cli/` 는 이 작업의 범위 밖이다. 고쳐야 할 것 같으면
+   고치지 말고 PR 본문에 «필요한 것» 으로 적는다.
+3. 라우트는 문서가 없거나 못 읽거나 스키마가 다르면 5xx 가 아니라 `available: false` + `reason` 을 돌려준다
+   (tos_symbols.py 와 같은 모양). 예외 메시지에 파일 내용 · 경로 · 계좌 모양 값을 싣지 않는다.
+4. 새 읽기 모델은 queries.ts 에 키 하나와 수락 함수 하나를 더한다. 같은 문서를 두 키로 읽지 않는다.
+5. 화면 문구는 한국어, 운영자가 읽는 말로 쓴다. 내부 용어(잎 · capsule · seal 등)는 `Term` 컴포넌트와
+   tosGlossary.ts 로 풀어 쓴다. 상승 · 이익은 빨강, 하락 · 손실은 파랑이다(globals.css 의 --color-profit).
+6. 금액은 tosMoney.ts 의 포매터를 쓴다. 손익에는 항상 «수수료 · 세금 · 슬리피지 전» 표시를 붙인다.
+   모의 체결과 리플레이 가상 손익을 한 합계로 더하지 않는다.
+7. 공개 저장소다. 실제 시세 · 실제 체결 · 계좌번호 · 실제 손익 숫자를 고정본이나 테스트에 넣지 않는다.
+   고정본은 지어낸 값으로 만든다(가격은 100,000 근처의 둥근 수).
+8. 새 의존성(npm · pip)을 더하지 않는다. 차트가 필요하면 기존 BarsChart.tsx 의 방식을 따른다.
+9. 이 저장소의 git 이력 · 설정 파일에 있는 비밀값을 출력하거나 옮기지 않는다. `.env*` 를 읽지 않는다.
+
+확인(전부 통과해야 한다):
+  cd strategy-builder-ui && npm run lint && npm test && npm run build
+  pytest tests/unit/dashboard -q
+  ruff check services/ tests/unit/dashboard
+
+PR 본문에 적을 것: 무엇을 · 왜 · 화면 캡처 또는 렌더된 구조 설명 · 위 명령의 결과 · 등급 B ·
+«범위 밖이라 손대지 않은 것». 커밋 메시지는 `feat(ui): …` / `feat(dashboard): …` 꼴의 한국어 한 줄.
+main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다른 레인이 본다).
+```
+
+## K1 — 거래 일지: 며칠치 진입 · 청산 · 손익을 한 표로
+
+```text
+작업: `/tos` 에 「거래 일지」 구역을 더한다. tenant · 날짜별로 진입 · 청산 · 왕복 · 손익 · 보유 · 미해결을 보여 준다.
+
+데이터 계약(새 문서 `tos-days/1` — 내보내기 도구는 다른 작업자가 같은 계약으로 만든다. 너는 라우트와 화면을
+이 계약의 고정본으로 만든다):
+{
+  "schema": "tos-days/1",
+  "generated_at": "2026-12-03T16:05:00+09:00",
+  "window": {"from": "2026-12-03", "to": "2026-12-09"},
+  "revision": {"sha": "0123abcd4567", "pinned": true},
+  "pnl_basis_note": "수수료·세금·슬리피지 전",
+  "tenants": [
+    {"tenant": "cp3-setup-d-stock-000660", "symbol": "000660", "label": "SK하이닉스",
+     "role": "strategy",            // "strategy" | "canary" | "signal_only"
+     "transport": "KIS_MOCK",       // "KIS_MOCK" | "SYNTHETIC"
+     "days": [
+       {"date": "2026-12-03",
+        "boot": "ok",               // "ok" | "refused" | "not_run"
+        "boot_reason": null,
+        "entries": 1, "exits": 1, "round_trips": 1, "wins": 1,
+        "pnl_krw": 1500, "pnl_has_limit_price_fallback": false,
+        "exits_by_rule": {"R5-EXIT-STOP-LOSS": 0, "R6-EXIT-TAKE-PROFIT": 1, "R2-EXIT-VWAP-REVERT": 0, "R3-EXIT-EOD": 0},
+        "holding_at_close": 0,
+        "unresolved": [],           // [{"side": "BUY", "qty": 1, "limit_price": 100000, "reason": "접수 불명"}]
+        "position_absent": [{"reason": "QUANTITY_UNSETTLED", "bars": 2}]
+       }
+     ],
+     "totals": {"round_trips": 1, "wins": 1, "pnl_krw": 1500, "days_clean": 1, "days_total": 1}
+    }
+  ]
+}
+`days_clean` = 부팅 ok 이고 holding_at_close 0 이고 unresolved 가 빈 날의 수.
+
+만들 것:
+1. services/dashboard/routes/tos_days.py — GET /api/tos/days. tos_symbols.py 와 같은 방식(경로 설정 · 읽기 ·
+   _redact · pydantic 검증 · available/reason). app.py 에 라우터 등록. tests/unit/dashboard/test_tos_days.py.
+2. strategy-builder-ui/src/lib/dashboard/tosDays.ts (타입 · 수락 함수 · 상태 함수 · api) + 테스트.
+3. strategy-builder-ui/src/app/tos/DaysJournal.tsx + 테스트, src/test/tosDaysFixture.ts, queries.ts 에 DAYS_KEY.
+4. page.tsx 에서 「종목별 현황」 아래, 「판단 근거」 위에 놓는다.
+
+화면이 답해야 할 것(위에서 아래로):
+- 맨 위 한 줄: «고정 리비전 0123abcd · 12-03 ~ 12-09 · 깨끗한 날 3 / 5». pinned 가 false 면 «고정 안 됨» 경고.
+- tenant 마다 한 블록. 역할 배지(전략 / 카나리아 / 신호만). 카나리아와 신호만은 접혀 있고 합계에서 빠진다.
+- 날짜 행: 부팅 · 진입 · 청산 · 왕복(승) · 손익 · 보유 · 미해결. 손절로 닫힌 수와 목표로 닫힌 수를 따로 보인다.
+- 보유가 0 이 아니거나 미해결이 있는 날은 행 전체를 경고색으로, 사유 문장을 그 행 아래에 편다.
+- 부팅이 거부된 날은 사유를 그대로 보인다. 거래가 0 인 날과 «안 돈 날» 을 구분한다.
+- 전략 tenant 합계 한 줄. 서로 다른 transport 의 손익은 더하지 않는다.
+- 문서가 없으면: «아직 거래 일지가 없습니다 — 장 마감 뒤 만들어집니다».
+
+합격 기준:
+- 고정본(전략 2 · 카나리아 1 · 신호만 2, 5일, 그중 하루는 미해결 1건 · 하루는 부팅 거부)으로 위 항목이
+  전부 렌더되는 테스트.
+- 라우트: 정상 · 파일 없음 · 깨진 JSON · 스키마 불일치 · 계좌 모양 값이 섞인 문서(가려진다) 테스트.
+- 공통 지시의 확인 명령 전부 통과.
+```
+
+## K2 — tenant 카드에 지금 포지션: 보유 · 진입가 · 손절과 목표까지의 거리
+
+```text
+작업: TenantCards.tsx 의 각 카드에 «지금 포지션» 한 구역을 더한다.
+
+먼저 확인할 것: 세션의 bars 문서(services/dashboard/routes/tos_bars.py::TosBarsDocument, 고정본
+src/test/tosBarsFixture.ts)에 봉마다의 포지션 값이 실려 있는지 본다. 커널이 내는 값은
+side · held_qty · entry_price · entry_price_basis · unrealized · unrealized_bp · bars_held 일곱 개이고,
+값을 못 읽은 봉에는 그 대신 사유(reason)가 있다. 문서에 이 값이 없으면 **내보내기 도구를 고치지 말고**
+아래 «계약» 대로 라우트 모델과 화면을 선택 필드(optional)로 만들고, PR 본문에 «내보내기 쪽에 필요한 것» 을 적는다.
+
+계약(bars 문서의 각 bar 에 선택 필드 하나):
+  "position": {"state": "held", "side": "LONG", "held_qty": 1, "entry_price": 10000000,
+               "entry_price_basis": "ORDER", "unrealized_bp": -42, "bars_held": 7}
+  | {"state": "flat"}
+  | {"state": "absent", "reason": "QUANTITY_UNSETTLED"}
+그리고 문서 머리의 bindings 에 손절 · 목표가 있으면 `stop_loss_bp`, `take_profit_bp` 로 온다.
+가격 정수는 문서의 price_scale 로 나눠 표시한다(기존 봉 가격과 같은 처리).
+
+화면:
+- 보유 중: «LONG 1주 · 진입 100,000원(주문가 기준) · 지금 −42bp · 7봉째».
+  그 아래 가로 막대 하나: 왼쪽 끝이 손절(−100bp), 오른쪽 끝이 목표(+150bp), 지금 위치에 표시.
+  손절 · 목표가 선언되지 않은 tenant 는 막대 대신 «이 전략은 손절을 선언하지 않았습니다».
+- 평탄: «보유 없음».
+- 값 없음: 경고색으로 «포지션 값을 읽지 못함 — <사유를 풀어 쓴 문장>. 이 동안 손절 · 목표 규칙은 발화하지
+  않습니다». 사유 코드의 한국어 풀이는 tosGlossary.ts 에 더한다(코드 12개 — 모르는 코드는 코드 그대로 보인다).
+- 필드가 아예 없는 문서(포지션 기능을 끈 tenant · 옛 세션): 이 구역을 그리지 않는다.
+- entry_price_basis 가 "ORDER" 면 «주문가 기준», "EXECUTION" 이면 «체결가 기준» 이라고 반드시 적는다.
+
+합격 기준: 네 상태(held · flat · absent · 필드 없음)와 손절 미선언 각각의 렌더 테스트, 막대의 위치 계산
+단위 테스트(경계값: 손절 정확히 · 목표 정확히 · 범위 밖은 끝에 붙는다), 공통 확인 명령 통과.
+```
+
+## K3 — «오늘 왜 거래가 없었나» 한 문장
+
+```text
+작업: 각 tenant 카드와 SymbolsPanel 에, 그날 진입이 0 이면 그 이유를 한 문장으로 보인다.
+
+재료: bars 문서의 summary(BarsSummary — 규칙별 · 비교별로 «참이었던 봉 수»)와 BlockingConditions.tsx 가 이미
+쓰는 계산. 새 API 는 만들지 않는다. BlockingConditions 의 계산을 lib 로 옮겨 두 곳이 같이 쓰게 한다.
+
+화면: «오늘 진입 0 — 진입 조건 5개 중 `z 점수 ≤ −1.8` 이 380봉 중 3봉만 참이었습니다(가장 좁은 조건)».
+- 조건 이름은 tosGlossary / bars 문서의 explain 을 써서 사람이 읽는 말로.
+- 진입이 있었던 날은 이 문장을 그리지 않는다.
+- 진입 조건이 전부 참이었는데 주문이 없었던 봉이 있으면(다른 단계가 막음) 그 수를 따로 적는다:
+  «조건은 12봉에서 맞았으나 주문 단계에서 막혔습니다 — 사건 기록을 보세요».
+- 세션이 아직 도는 중이면 «지금까지» 를 붙인다.
+
+합격 기준: 고정본 세 가지(조건이 좁아서 0 · 조건은 맞았는데 막힘 · 진입 있음)의 렌더 테스트,
+옮긴 계산의 단위 테스트가 기존 BlockingConditions 테스트와 같은 결과, 공통 확인 명령 통과.
+```
+
+## K4 — 안 닫힌 것 경고 띠: 미해결 주문과 익일 보유
+
+```text
+작업: 화면 맨 위 StatusStrip 바로 아래에, 안 닫힌 것이 있을 때만 나타나는 경고 띠를 더한다.
+
+재료: 이미 있는 symbols 문서(tosSymbols.ts)의 종목별 holding 과 unresolved. 새 API 없음.
+
+화면:
+- 조건: 어느 종목이든 (세션이 끝났는데 보유 > 0) 또는 (unresolved 가 1건 이상).
+- 문장: «안 닫힌 것 2건 — 000660 보유 1주(세션 종료 뒤) · 005930 매수 1주 접수 불명».
+  각 항목을 누르면 그 종목의 SymbolsPanel 행으로 스크롤한다.
+- 세션이 도는 중의 보유는 정상이다 — 경고하지 않는다(queries.ts 의 sessionPhase 를 쓴다).
+- 아무것도 없으면 띠를 그리지 않는다. «이상 없음» 띠를 만들지 않는다.
+- 문서가 오래됐으면(기존 stale 판정) 띠에 «n분 전 기준» 을 붙인다.
+
+합격 기준: 다섯 경우(없음 · 종료 뒤 보유 · 장중 보유 · 미해결 · 둘 다)의 렌더 테스트, 공통 확인 명령 통과.
+```
+
+## K5 — 휴대폰에서 읽기
+
+```text
+작업: 운영자는 이 화면을 휴대폰(폭 360~430px)으로 자주 본다. 가로 스크롤 없이 읽히게 한다.
+
+범위: StatusStrip · TenantCards · SymbolsPanel · (있으면) DaysJournal · 경고 띠. 봉 차트와 봉 표는 가로
+스크롤을 그 구역 안에서만 허용한다. 구성 순서와 문구는 바꾸지 않는다.
+
+- 표는 좁은 폭에서 «행 = 카드» 로 접는다. 숫자 열은 오른쪽 정렬을 유지한다.
+- 누를 수 있는 것의 크기는 44px 이상. 색만으로 상태를 전하지 않는다(글자나 기호를 같이).
+- 기존 Tailwind v4 토큰과 다크 모드를 그대로 쓴다. 새 CSS 프레임워크 · 새 폰트를 더하지 않는다.
+
+합격 기준: 폭 360px 에서 문서 전체에 가로 스크롤이 없다는 테스트(컨테이너 클래스 단언으로 충분),
+기존 테스트 전부 통과, 공통 확인 명령 통과. PR 에 360px · 1280px 캡처를 붙인다.
+```
+
+## 받은 뒤에 이쪽에서 하는 일
+
+- 독립 리뷰(등급 B) 한 번 → CI green → 머지. LOW 는 고쳐서 머지하거나 이슈로.
+- K1 의 `tos-days/1` 문서는 `sts tos day --json`(한 바퀴 계획 A3)이 같은 계약으로 낸다. 계약을 바꿔야 하면
+  **이 문서의 K1 블록을 먼저 고친다** — 두 작업자가 같은 글을 본다.
+- K2 가 «내보내기 쪽에 필요한 것» 을 적어 오면 그 부분(`tools/tos_cp3/export_bars.py`)은 이쪽에서 잇는다.

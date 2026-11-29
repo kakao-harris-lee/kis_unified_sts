@@ -280,7 +280,7 @@ sts tos replay --tree <tree> --from D --to D --data-root data/market
                                   # guards. The output counts the two decisions live may not
                                   # reproduce (`exit_first_visible_bar`, `reentry_next_bar`).
                                   # `--golden check`
-                                  # replays the five shipped trees (all with the feature off) on
+                                  # replays the five shipped trees (000660 has the feature on) on
                                   # the committed SYNTHETIC fixtures and
                                   # compares the decisions; real bars live only on the host
                                   # (`data/` is gitignored and this repo is public)
@@ -408,6 +408,7 @@ in git history (`git log -- CLAUDE.md`).
 | 2026-11-13 | 명세·증거 코퍼스(`tos-spec/` · `tos-evidence/`)와 그 검사기, `shared/execution/executor.py` · `shared/kis/client.py` 와 그 폐쇄 삭제. |
 | 2026-11-14 | 끝난 계획·증거는 `docs/` 가 아니라 git 이력에 둔다. |
 | 2026-11-20 | Agent/skill roster trimmed to what exists: 18 agents, 8 skills. The removed ones described deleted runtimes. |
+| 2026-11-29 | **운영 구간.** Tenant sessions run on a pinned revision for a 5-trading-day window; development continues on main and is promoted only at window boundaries (`docs/plans/2026-11-29-tos-full-loop-trial-plan.md`). External agents (Kimi · Codex) may be given bounded **implementation** tasks from that plan's §6 — never kernel/runtime, session scripts, shipped tenant trees or anything touching credentials; the Codex scope rule above governs the *review* lane and is unchanged. Their PRs get the same independent review (R1). |
 
 ## Documentation Map
 
