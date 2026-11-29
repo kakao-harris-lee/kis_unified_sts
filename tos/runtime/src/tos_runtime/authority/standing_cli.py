@@ -20,11 +20,15 @@ from tos_runtime.authority.epoch import AuthorityRuntimeConfig, load_authority_c
 from tos_runtime.authority.standing import (
     STANDING_APPROVAL_RELPATH,
     STANDING_APPROVAL_SCHEMA,
+    SYNTHETIC_ORDER_CLASS,
     StandingApprovalError,
     parse_standing_approval,
 )
 from tos_runtime.brokercap import (
+    BrokerScopesConfig,
+    InstanceDocument,
     is_mock_order_class,
+    is_synthetic_order_class,
     load_active_instance_document,
     load_broker_scopes,
 )
@@ -64,7 +68,7 @@ _DEFAULT_MAX_USES_PER_ACTION = 1
 
 
 class StandingApprovalRefused(RuntimeError):
-    """The tree is not a MOCK stock tree, or a bound cannot be derived — nothing written."""
+    """The tree is neither named order class, or a bound cannot be derived — nothing written."""
 
 
 @dataclass(frozen=True)
@@ -172,6 +176,33 @@ def _max_uses_per_action(
     return _DEFAULT_MAX_USES_PER_ACTION if configured is None else configured
 
 
+def _authorization_class(
+    config_dir: Path,
+    scopes: BrokerScopesConfig,
+    instance: InstanceDocument | None,
+    authority: AuthorityRuntimeConfig,
+) -> str | None:
+    """``None`` for a MOCK tree (no key is written), the synthetic class for an opted-in"""
+    scope = scopes.active_scope
+    if is_mock_order_class(scope, instance):
+        return None
+    if is_synthetic_order_class(scope, instance):
+        # SAFETY: refuse the write when the tree has not opted in, or an artifact sits in custody that the runtime's own opt-in gate will never read — the operator would read «approved» where nothing is
+        if authority.standing_approval_max_uses_per_action is None:
+            raise StandingApprovalRefused(
+                f"{config_dir}: the active broker scope is the SYNTHETIC order class, but this "
+                f"tree's {_AUTHORITY_CONFIG_NAME} declares no "
+                "standing_approval_max_uses_per_action — the tree has not opted in; "
+                "nothing written"
+            )
+        return SYNTHETIC_ORDER_CLASS
+    raise StandingApprovalRefused(
+        f"{config_dir}: the active broker scope is neither the KIS MOCK order class bound to a "
+        "BROKER_SIMULATION profile nor the SYNTHETIC order class — a standing approval is "
+        "MOCK-or-SYNTHETIC only; nothing written"
+    )
+
+
 def derive_standing_document(args: StandingApprovalArgs) -> dict[str, Any]:
     """Build the artifact mapping for ``args`` (module docstring)."""
     config_dir = args.config_dir
@@ -180,15 +211,11 @@ def derive_standing_document(args: StandingApprovalArgs) -> dict[str, Any]:
         environment_label=args.environment_label,
     )
     instance = load_active_instance_document(scopes)
-    if not is_mock_order_class(scopes.active_scope, instance):
-        raise StandingApprovalRefused(
-            f"{config_dir}: the active broker scope is not the KIS MOCK order class bound to a "
-            "BROKER_SIMULATION profile — a standing approval is MOCK-only; nothing written"
-        )
+    authority = load_authority_config(config_dir / _AUTHORITY_CONFIG_NAME)
+    authorization_class = _authorization_class(config_dir, scopes, instance, authority)
     if not args.actions or set(args.actions) - set(_ACTION_CHOICES):
         raise StandingApprovalRefused(f"actions must be a subset of {_ACTION_CHOICES}")
     strategy = _strategy(config_dir)
-    authority = load_authority_config(config_dir / _AUTHORITY_CONFIG_NAME)
     instrument, actions = _actions(
         config_dir,
         strategy,
@@ -209,6 +236,8 @@ def derive_standing_document(args: StandingApprovalArgs) -> dict[str, Any]:
         "trading_approval_policy_generation": authority.trading_approval_policy_generation,
         "trading_approval_policy_digest": None,
     }
+    if authorization_class is not None:
+        document["authorization_class"] = authorization_class
     try:
         parse_standing_approval(document, config_dir)
     except StandingApprovalError as exc:
@@ -257,8 +286,10 @@ def add_standing_approval_subparser(subparsers: argparse._SubParsersAction) -> N
     parser = subparsers.add_parser(
         COMMAND,
         help=(
-            "Write the standing session approval for ONE KIS MOCK stock session "
-            "(custody_root/approvals/standing-session.yaml). Refuses any non-MOCK tree."
+            "Write the standing session approval for ONE session of a KIS MOCK tree, or of "
+            "a SYNTHETIC tree that opted in with authority.yaml::"
+            "standing_approval_max_uses_per_action "
+            "(custody_root/approvals/standing-session.yaml). Refuses every other tree."
         ),
     )
     parser.add_argument("--config-dir", required=True, type=Path)
