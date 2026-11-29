@@ -1,31 +1,49 @@
 import { apiClient } from './client';
-import { glossaryLabel } from './tosGlossary';
+import { glossaryLabel, haltPairLabel } from './tosGlossary';
 import { sessionDayLabel } from './tosBars';
 
 // Wire contract: services/dashboard/routes/tos_days.py, the `tos-days/1`
 // document of docs/plans/2026-11-29-kimi-ux-briefs.md K1 (exported on the host
-// by `sts tos day --json`).
+// by `sts tos day --json` / `sts tos export-days` into
+// `<projection>/days/window.json`).
 //
 // Every leaf is optional and nullable because the exporter's own sources report
 // "no source == null" and this reader must not turn absence into a fact. The
 // document deliberately carries NO filesystem path: this body reaches a browser
 // that holds the dashboard API key in its bundle.
 //
-// Three rules hold across every figure here, and they live in this module so
+// Four rules hold across every figure here, and they live in this module so
 // the panel cannot drift from them:
 //
 // * **Absent is never 0.** A day the tenant did not run sends null counts, and
 //   a zero would claim «it traded and came out even» where the truth is «there
 //   was no session».
+// * **`clean` is the single definition of «깨끗한 날».** The exporter decides it
+//   per day (contract note ⑫) and this module never re-derives it from a
+//   holding of zero: a day whose evening broker read came back `not_flat` is
+//   dirty even with an empty ledger, and that was exactly the case the first
+//   cut of this reader rendered with no warning at all.
+// * **Clean days are counted by DATE, not by tenant.** Three tenants running
+//   one day is one day. `cleanDays` groups the rows by date and a day no one
+//   can judge yet leaves the denominator rather than counting as a failure.
 // * **Two transports are two totals, never one.** A KIS mock fill and a
 //   synthetic fill are different kinds of money; `journalTotals` groups by
-//   `transport` and no code path adds across groups.
-// * **Canary and signal-only tenants are never summed.** They are folded away
-//   on the page and excluded from every total — `strategyTenants` is the only
-//   list a total is built from.
+//   `transport` and no code path adds across groups. Canary and signal-only
+//   tenants are never summed at all — `strategyTenants` is the only list a
+//   total is built from.
 
 /** The document schema string this reader understands (the route checks it too). */
 export const SUPPORTED_DAYS_SCHEMA = 'tos-days/1';
+
+/** `boot` on a day whose session has not finished — never judged either way. */
+export const BOOT_RUNNING = 'running';
+
+/** The `end_check.outcome` values the contract names (note ⑰). */
+export const END_CHECK_FLAT = 'flat';
+export const END_CHECK_NOT_FLAT = 'not_flat';
+
+/** `generation_state` — which leaf an out-of-band item belongs to. */
+export const GENERATION_ARCHIVED = 'archived';
 
 export interface TosDaysUnresolved {
   side?: string | null;
@@ -41,9 +59,43 @@ export interface TosDaysPositionAbsent {
   bars?: number | null;
 }
 
+/**
+ * That evening's broker read of the mock account (contract note ⑰).
+ *
+ * A DIFFERENT source from `holding_at_close`, which is TOS's own FIFO ledger.
+ * `holding_qty` and `open_order_count` are null for **unknown**, never for
+ * zero, and a record this page cannot read is never shown as flat.
+ */
+export interface TosDaysEndCheck {
+  /** `flat` / `not_flat` / `unknown`. */
+  outcome?: string | null;
+  holding_qty?: number | null;
+  open_order_count?: number | null;
+  /** Why the read never ran: `interrupted` / `tool_absent` / `unreadable_record`. */
+  reason?: string | null;
+}
+
+export interface TosDaysHalt {
+  reason?: string | null;
+  step?: string | null;
+  time_kst?: string | null;
+}
+
+/**
+ * Proposals decided and orders sealed that day (contract note ②).
+ *
+ * Two numbers, never one: proposals with zero sends is «주문에 이르지 못함»,
+ * not «거래 없음», and the futures trees are that every single day.
+ */
+export interface TosDaysDecisions {
+  proposals?: number | null;
+  sends?: number | null;
+  halt?: TosDaysHalt | null;
+}
+
 export interface TosDaysDay {
   date?: string | null;
-  /** `ok` / `refused` / `not_run` — which shape the day is. */
+  /** `ok` / `refused` / `not_run` / `running` — which shape the day is. */
   boot?: string | null;
   /** The exporter's own sentence for a refusal, shown verbatim. */
   boot_reason?: string | null;
@@ -55,18 +107,70 @@ export interface TosDaysDay {
   /** True when at least one leg fell back to the sealed order price. */
   pnl_has_limit_price_fallback?: boolean | null;
   exits_by_rule?: Record<string, number> | null;
+  /** TOS's own FIFO ledger at the close — not a broker balance. */
   holding_at_close?: number | null;
+  end_check?: TosDaysEndCheck | null;
   unresolved?: TosDaysUnresolved[] | null;
   position_absent?: TosDaysPositionAbsent[] | null;
+  decisions?: TosDaysDecisions | null;
+  /** The generation the day's counts were read from (contract note ⑪). */
+  leaf_generation?: string | null;
+  leaf_generation_note?: string | null;
+  /**
+   * The judgement, decided once by the exporter: `true` / `false` / `null` for
+   * a day that cannot be judged yet. The page USES this and never recomputes
+   * it — see this module's header.
+   */
+  clean?: boolean | null;
 }
 
 export interface TosDaysTotals {
   round_trips?: number | null;
   wins?: number | null;
   pnl_krw?: number | null;
-  /** Days that booted ok, closed flat and left nothing unresolved. */
+  /** This tenant's own days with `clean === true`, as the exporter counted them. */
   days_clean?: number | null;
   days_total?: number | null;
+}
+
+/** One leaf generation the exporter found (contract note ⑯). */
+export interface TosDaysGeneration {
+  tag?: string | null;
+  from?: string | null;
+  to?: string | null;
+  days_in_window?: number | null;
+  fills?: number | null;
+  open_quantity_end?: number | null;
+  /** False when the generation sits outside the window — fills only. */
+  decisions_read?: boolean | null;
+}
+
+/**
+ * An unresolved order that can stand on no date row (contract note ⑬).
+ *
+ * `taints` is what the item does to THIS window's judgement, which is not the
+ * same as being on the list: an archived generation's order is history, and an
+ * order opened after `window.to` does not dirty the days before it.
+ */
+export interface TosDaysOutsideUnresolved extends TosDaysUnresolved {
+  date?: string | null;
+  /** Which of the four shapes it is — «구간 이전부터 열려 있다» and friends. */
+  why?: string | null;
+  leaf_generation?: string | null;
+  /** `live` / `archived`. */
+  generation_state?: string | null;
+  taints?: boolean | null;
+}
+
+/** A fill the PnL could not account for (contract note ⑮). */
+export interface TosDaysStrayFill {
+  date?: string | null;
+  side?: string | null;
+  qty?: number | null;
+  reason?: string | null;
+  leaf_generation?: string | null;
+  generation_state?: string | null;
+  taints?: boolean | null;
 }
 
 export interface TosDaysTenant {
@@ -77,6 +181,16 @@ export interface TosDaysTenant {
   role?: string | null;
   /** `KIS_MOCK` / `SYNTHETIC` — the line PnL may never cross. */
   transport?: string | null;
+  /**
+   * One sentence when some generation's fills could not be read at all
+   * (contract note ⑩). Every `pnl_krw` is then null and no day is clean, so a
+   * page that drops this key renders «셀 수 없는 구간» as «성과 0 · 무사고».
+   */
+  error?: string | null;
+  generations?: TosDaysGeneration[] | null;
+  unresolved_outside_days?: TosDaysOutsideUnresolved[] | null;
+  unattributed_fills?: TosDaysStrayFill[] | null;
+  unmatched_sell_fills?: TosDaysStrayFill[] | null;
   days?: TosDaysDay[] | null;
   totals?: TosDaysTotals | null;
 }
@@ -89,6 +203,8 @@ export interface TosDaysWindow {
 export interface TosDaysRevision {
   sha?: string | null;
   pinned?: boolean | null;
+  /** Booted sessions whose revision could not be read (contract note ⑭). */
+  unreadable_sessions?: number | null;
 }
 
 export interface TosDaysDocument {
@@ -191,50 +307,101 @@ export function transportLabel(transport: string | null | undefined): string {
   return TRANSPORT_LABELS[transport] ?? transport;
 }
 
-/** The boot state in plain Korean; an unknown code prints itself. */
+/**
+ * The boot state in plain Korean; an unknown code prints itself.
+ *
+ * `running` is «진행 중», not the raw word and not «안 돈 날»: the session has
+ * not finished, so the day is neither clean nor dirty and nothing about it is
+ * a finding yet (contract note ⑫).
+ */
 export function bootLabel(boot: string | null | undefined): string {
   if (boot == null) return '알 수 없음';
   if (boot === 'ok') return '정상';
   if (boot === 'refused') return '부팅 거부';
   if (boot === 'not_run') return '안 돈 날';
+  if (boot === BOOT_RUNNING) return '진행 중';
   return boot;
 }
 
-// The exit-rule ids the contract names, in the order the page lists them.
-// This is a LABEL map, not a filter: a rule id nobody listed still prints,
-// under its raw code, rather than vanishing from the day's breakdown.
-const EXIT_RULE_LABELS: [string, string][] = [
-  ['R5-EXIT-STOP-LOSS', '손절'],
-  ['R6-EXIT-TAKE-PROFIT', '목표'],
-  ['R2-EXIT-VWAP-REVERT', '복귀'],
-  ['R3-EXIT-EOD', '마감'],
+/** A day whose session has not finished — judged neither way, counted nowhere. */
+export function isRunningDay(day: TosDaysDay): boolean {
+  return day.boot === BOOT_RUNNING;
+}
+
+/**
+ * A day that MEASURED something, whichever way it came out.
+ *
+ * `ok` and `running` both did; `not_run` and a refused boot did not, which is
+ * why their missing counts read «—» rather than «알 수 없음».
+ */
+export function isMeasuredDay(day: TosDaysDay): boolean {
+  return day.boot === 'ok' || day.boot === BOOT_RUNNING;
+}
+
+// The exit rules are matched on their ID SUFFIX, not on a full id: the stop
+// and the target carry a different rule NUMBER in every tenant tree
+// (`R5-EXIT-STOP-LOSS` on 000660, `R4-EXIT-STOP-LOSS` on 005380), and a map
+// keyed on one tree's numbers printed the raw id everywhere else.
+const EXIT_RULE_SUFFIXES: readonly [string, string][] = [
+  ['-EXIT-STOP-LOSS', '손절'],
+  ['-EXIT-TAKE-PROFIT', '목표'],
 ];
+
+/** The label «규칙 미상» exits ride under — closed, but by a rule nobody wrote down. */
+export const UNKNOWN_EXIT_RULE_LABEL = '규칙 미상';
+
+/**
+ * One exit rule id as a word.
+ *
+ * The two the brief names resolve by suffix; everything else goes through the
+ * page's one glossary, which falls back to the raw id rather than hiding it.
+ */
+export function exitRuleLabel(ruleId: string): string {
+  for (const [suffix, label] of EXIT_RULE_SUFFIXES) {
+    if (ruleId.endsWith(suffix)) return label;
+  }
+  return glossaryLabel(ruleId);
+}
 
 /**
  * The day's exits split by the rule that closed them — 손절 and 목표 first,
  * always separable, because «closed at the stop» and «closed at the target»
  * are the two facts the operator reads the column for. Zero counts are
  * omitted: a row of four zeros would bury the one rule that fired.
+ *
+ * Exits the breakdown cannot account for become «규칙 미상 n» rather than
+ * vanishing: the rule id is not in durable evidence (contract note ④), so the
+ * sum of this map is BELOW `exits` on every day whose bars document was never
+ * exported, and silently dropping the difference would say the stop closed
+ * nothing on a day it closed everything.
  */
 export function exitBreakdown(day: TosDaysDay): { label: string; count: number }[] {
-  const byRule = day.exits_by_rule;
-  if (!byRule) return [];
-  const known = EXIT_RULE_LABELS.filter(([id]) => (byRule[id] ?? 0) > 0).map(([id, label]) => ({
-    label,
-    count: byRule[id] ?? 0,
-  }));
-  const knownIds = new Set(EXIT_RULE_LABELS.map(([id]) => id));
-  const rest = Object.entries(byRule)
-    .filter(([id, count]) => !knownIds.has(id) && count > 0)
-    .map(([id, count]) => ({ label: id, count }));
-  return [...known, ...rest];
+  const counted = Object.entries(day.exits_by_rule ?? {}).filter(([, count]) => count > 0);
+  const rank = (ruleId: string) => {
+    const index = EXIT_RULE_SUFFIXES.findIndex(([suffix]) => ruleId.endsWith(suffix));
+    return index === -1 ? EXIT_RULE_SUFFIXES.length : index;
+  };
+  const parts = counted
+    .map(([ruleId, count], order) => ({ ruleId, count, order }))
+    .sort((a, b) => rank(a.ruleId) - rank(b.ruleId) || a.order - b.order)
+    .map(({ ruleId, count }) => ({ label: exitRuleLabel(ruleId), count }));
+  const attributed = counted.reduce((sum, [, count]) => sum + count, 0);
+  const unattributed = day.exits == null ? 0 : day.exits - attributed;
+  if (unattributed > 0) parts.push({ label: UNKNOWN_EXIT_RULE_LABEL, count: unattributed });
+  return parts;
 }
 
 const SIDE_LABELS: Record<string, string> = { BUY: '매수', SELL: '매도' };
 
+/** `BUY` → 매수; an unknown side prints its raw code. */
+export function sideLabel(side: string | null | undefined): string {
+  if (side == null) return '방향 모름';
+  return SIDE_LABELS[side] ?? side;
+}
+
 /** One unresolved attempt as a sentence: «매수 1주 · 지정가 100,000원 — 접수 불명». */
 export function unresolvedLabel(attempt: TosDaysUnresolved): string {
-  const side = attempt.side == null ? '방향 모름' : (SIDE_LABELS[attempt.side] ?? attempt.side);
+  const side = sideLabel(attempt.side);
   const quantity = attempt.qty == null ? '수량 모름' : `${attempt.qty.toLocaleString('ko-KR')}주`;
   const price =
     attempt.limit_price == null
@@ -256,19 +423,118 @@ export function positionAbsentLabel(entry: TosDaysPositionAbsent): string {
   return `포지션 값을 읽지 못함 — ${glossaryLabel(entry.reason)} · ${bars}`;
 }
 
-/** A day that needs the operator's eye: something is still open or unresolved. */
-export function isWarningDay(day: TosDaysDay): boolean {
-  return (day.holding_at_close ?? 0) > 0 || (day.unresolved ?? []).length > 0;
+/**
+ * Whether the evening's broker read and TOS's own ledger disagree about
+ * «is stock still held».
+ *
+ * `tools/tos_cp3/day_report.py::_end_check_disagrees`, restated: a `not_flat`
+ * with no shares (an open order only) is not a disagreement — both records say
+ * «주식은 없다», and that day is already not clean on `not_flat` alone.
+ */
+export function endCheckDisagrees(day: TosDaysDay): boolean {
+  const check = day.end_check;
+  if (!check) return false;
+  const holding = day.holding_at_close;
+  if (check.outcome === END_CHECK_FLAT) return holding != null && holding > 0;
+  if (check.outcome === END_CHECK_NOT_FLAT) {
+    return check.holding_qty != null && check.holding_qty > 0 && holding === 0;
+  }
+  return false;
+}
+
+const END_CHECK_WORDS: Record<string, string> = {
+  [END_CHECK_FLAT]: '평탄',
+  [END_CHECK_NOT_FLAT]: '평탄하지 않음',
+  unknown: '확인하지 못함(모름)',
+};
+
+/** One end-check record as a phrase; a missing number is «모름», never 0. */
+export function endCheckPhrase(check: TosDaysEndCheck): string {
+  const body = check.outcome == null ? '결과 모름' : (END_CHECK_WORDS[check.outcome] ?? check.outcome);
+  const held = check.holding_qty == null ? '보유 모름' : `보유 ${check.holding_qty.toLocaleString('ko-KR')}주`;
+  const orders =
+    check.open_order_count == null
+      ? '미체결 모름'
+      : `미체결 ${check.open_order_count.toLocaleString('ko-KR')}건`;
+  const tail = check.reason ? ` · 사유 ${glossaryLabel(check.reason)}` : '';
+  return `${body} · ${held} · ${orders}${tail}`;
+}
+
+/** The sentence a split between the two records is written as. */
+export const END_CHECK_DISAGREEMENT = '증거와 브로커 조회가 어긋납니다';
+
+/**
+ * The day's end-check line, or null when the evening was quiet.
+ *
+ * A quiet evening draws NOTHING: `flat` that agrees with the ledger is the
+ * ordinary case and a line on every row would teach the operator to skip the
+ * column. Everything else gets one line, and a split shows both numbers side
+ * by side because the split itself is the finding (contract note ⑰).
+ */
+export function endCheckNote(day: TosDaysDay): string | null {
+  const check = day.end_check;
+  if (!check) return null;
+  const split = endCheckDisagrees(day);
+  if (!split && check.outcome === END_CHECK_FLAT) return null;
+  const head = split ? `${END_CHECK_DISAGREEMENT} — ` : '';
+  const evidence =
+    day.holding_at_close == null
+      ? '증거의 마감 보유 알 수 없음'
+      : `증거의 마감 보유 ${day.holding_at_close.toLocaleString('ko-KR')}주`;
+  return `종료 점검 — ${head}브로커 조회 ${endCheckPhrase(check)} · ${evidence}`;
 }
 
 /**
- * The sentences a warning day unfolds beneath its row. The row's colour says
- * «look here»; these say what there is to look at, so the hue never carries
- * the fact alone.
+ * «결정 12 · 전송 0 — …» — the line a day with proposals and no order needs.
+ *
+ * Proposals with zero sends is not «거래 없음»: the strategy decided and the
+ * kernel stopped it, which is what the futures trees do every day. Without
+ * this line their `entries: 0` reads as «기회가 없었다».
  */
-export function dayWarnings(day: TosDaysDay): string[] {
+export function decisionsNote(day: TosDaysDay): string | null {
+  const decisions = day.decisions;
+  if (!decisions) return null;
+  const { proposals, sends, halt } = decisions;
+  if (proposals == null || sends == null) return null;
+  if (proposals === 0 || sends > 0) return null;
+  const head = `결정 ${proposals.toLocaleString('ko-KR')} · 전송 ${sends.toLocaleString('ko-KR')}`;
+  const where = halt?.step ?? halt?.reason ?? null;
+  const gate = where == null ? '' : ` · ${haltPairLabel(halt?.reason ?? null, halt?.step ?? null)}(${where})`;
+  const at = halt?.time_kst ? ` · ${halt.time_kst}` : '';
+  return `${head} — 주문에 이르지 못했습니다${gate}${at}`;
+}
+
+/** A day that needs the operator's eye. The exporter's judgement, not ours. */
+export function isWarningDay(day: TosDaysDay): boolean {
+  return day.clean === false;
+}
+
+/**
+ * The sentences a day unfolds beneath its row — everything the numbers do not
+ * show. The row's colour says «look here»; these say what there is to look at,
+ * so the hue never carries the fact alone.
+ *
+ * A running day's holding is NOT one of them: a position inside a session that
+ * has not ended is the strategy working, and «세션이 끝났는데 … 익일 보유» on
+ * today's row at 11:00 is simply false.
+ */
+export function dayNotes(day: TosDaysDay): string[] {
   const sentences: string[] = [];
-  if ((day.holding_at_close ?? 0) > 0) {
+  const running = isRunningDay(day);
+  if (day.boot === 'refused') {
+    sentences.push(`부팅 거부 — ${day.boot_reason ?? '사유가 기록되지 않았습니다'}`);
+  } else if (day.boot === 'not_run') {
+    sentences.push('세션이 돌지 않았습니다 — 거래 0 인 날과 다릅니다.');
+  } else if (running) {
+    const why = day.boot_reason ? ` — ${day.boot_reason}` : '';
+    sentences.push(`진행 중${why} · 이 날은 아직 판정하지 않습니다.`);
+  } else if (day.boot_reason) {
+    sentences.push(day.boot_reason);
+  }
+  if (day.leaf_generation_note) sentences.push(day.leaf_generation_note);
+  const decisions = decisionsNote(day);
+  if (decisions) sentences.push(decisions);
+  if (!running && (day.holding_at_close ?? 0) > 0) {
     sentences.push(
       `세션이 끝났는데 ${(day.holding_at_close ?? 0).toLocaleString('ko-KR')}주가 남아 있습니다 — 익일 보유입니다.`,
     );
@@ -279,7 +545,91 @@ export function dayWarnings(day: TosDaysDay): string[] {
   for (const entry of day.position_absent ?? []) {
     sentences.push(positionAbsentLabel(entry));
   }
+  const endCheck = endCheckNote(day);
+  if (endCheck) sentences.push(endCheck);
   return sentences;
+}
+
+// ---------------------------------------------------------------------------
+// Tenant-level warnings — the items that stand beside no date row.
+// ---------------------------------------------------------------------------
+
+/**
+ * The caption on the items that change nothing in this window.
+ *
+ * It rides beside the «이력» badge the panel draws, so the two together read
+ * as the exporter's own line: «이력 · 이 구간의 깨끗한 날 수에 영향이 없다».
+ */
+export const HISTORY_NOTE = '이 구간의 깨끗한 날 수에 영향이 없습니다';
+
+function dateWord(date: string | null | undefined): string {
+  return date == null ? '날짜 모름' : sessionDayLabel(date);
+}
+
+function generationWord(item: { leaf_generation?: string | null; generation_state?: string | null }): string {
+  const tag = item.leaf_generation ?? '세대 모름';
+  return item.generation_state === GENERATION_ARCHIVED ? `${tag} · 보관된 세대` : tag;
+}
+
+function outsideSentence(item: TosDaysOutsideUnresolved): string {
+  const why = item.why ? ` · ${item.why}` : '';
+  return `미해결 주문 — ${dateWord(item.date)} ${unresolvedLabel(item)}${why} · 잎 ${generationWord(item)}`;
+}
+
+function straySentence(item: TosDaysStrayFill, kind: string): string {
+  const quantity = item.qty == null ? '수량 모름' : `${item.qty.toLocaleString('ko-KR')}주`;
+  const reason = item.reason ? ` — ${item.reason}` : '';
+  return `${kind} — ${dateWord(item.date)} ${sideLabel(item.side)} ${quantity}${reason} · 잎 ${generationWord(item)}`;
+}
+
+export interface TenantAlerts {
+  /** Sentences for the things that DO change this window's clean-day count. */
+  warnings: string[];
+  /** The same kinds of item where `taints` is false — on the list, not in the count. */
+  history: string[];
+  /** The generations, listed only when there is more than one. */
+  generations: string[];
+}
+
+/**
+ * The warning lines above a tenant's block.
+ *
+ * Three sources the first cut of this panel dropped entirely: the tenant's own
+ * `error` (note ⑩), the unresolved orders that stand on no date row (note ⑬),
+ * and the fills the PnL could not account for (note ⑮). With them gone a
+ * window whose orders nobody could place rendered «미해결 없음» on every row.
+ *
+ * The split on `taints` is the 2nd revision's whole point: being on the list
+ * and changing the count are different facts, and warning on both alike pins
+ * the 005930 canary's clean days at zero for ever.
+ */
+export function tenantAlerts(tenant: TosDaysTenant): TenantAlerts {
+  const warnings: string[] = [];
+  const history: string[] = [];
+  if (tenant.error) {
+    warnings.push(`기록을 읽지 못해 이 tenant 의 수를 셀 수 없습니다 — ${tenant.error}`);
+  }
+  for (const item of tenant.unresolved_outside_days ?? []) {
+    (item.taints === true ? warnings : history).push(outsideSentence(item));
+  }
+  for (const item of tenant.unattributed_fills ?? []) {
+    (item.taints === true ? warnings : history).push(straySentence(item, '집계 밖 체결'));
+  }
+  for (const item of tenant.unmatched_sell_fills ?? []) {
+    (item.taints === true ? warnings : history).push(straySentence(item, '짝 없는 매도 체결'));
+  }
+  const found = tenant.generations ?? [];
+  const generations =
+    found.length > 1
+      ? found.map((generation) => {
+          const span = `${dateWord(generation.from)} ~ ${dateWord(generation.to)}`;
+          const days = generation.days_in_window == null ? '알 수 없음' : `${generation.days_in_window}일`;
+          const fills = generation.fills == null ? '알 수 없음' : `${generation.fills}건`;
+          const read = generation.decisions_read === false ? ' · 결정은 읽지 않았습니다' : '';
+          return `잎 ${generation.tag ?? '세대 모름'} · ${span} · 이 구간 ${days} · 체결 ${fills}${read}`;
+        })
+      : [];
+  return { warnings, history, generations };
 }
 
 // ---------------------------------------------------------------------------
@@ -309,14 +659,62 @@ function sumOrNull(values: (number | null | undefined)[]): number | null {
     : null;
 }
 
+export interface CleanDayCount {
+  /** Days every one of these tenants came out clean on. */
+  clean: number;
+  /** Days that could be judged at all — the denominator. */
+  total: number;
+  /** Days left out of the denominator because they are not over yet. */
+  pending: number;
+}
+
+/**
+ * «깨끗한 날 n / m (진행 중 k일 제외)», counted by DATE.
+ *
+ * `tools/tos_cp3/day_report.py::clean_days`, restated so the page and the
+ * export cannot disagree: a day is clean when every one of these tenants'
+ * rows for it says `clean === true`, dirty when any says `false`, and
+ * otherwise undecided and out of the denominator.
+ *
+ * Adding each tenant's own `days_clean` instead — which is what this panel
+ * first did — makes three tenants running one day into three days: two
+ * strategies over five days printed «깨끗한 날 8 / 10» where the window has
+ * five days in it.
+ *
+ * A row with no date cannot be grouped and is skipped; the exporter always
+ * writes one.
+ */
+export function cleanDays(tenants: TosDaysTenant[]): CleanDayCount {
+  const byDate = new Map<string, (boolean | null)[]>();
+  for (const tenant of tenants) {
+    for (const day of tenant.days ?? []) {
+      if (day.date == null) continue;
+      byDate.set(day.date, [...(byDate.get(day.date) ?? []), day.clean ?? null]);
+    }
+  }
+  let clean = 0;
+  let pending = 0;
+  for (const marks of byDate.values()) {
+    // A dirty row settles the day even next to an undecided one: the day
+    // already has a finding, so calling it «진행 중» would hide it.
+    if (marks.some((mark) => mark === false)) continue;
+    if (marks.some((mark) => mark == null)) {
+      pending += 1;
+      continue;
+    }
+    clean += 1;
+  }
+  return { clean, total: byDate.size - pending, pending };
+}
+
 export interface TransportTotals {
   transport: string | null;
   tenants: number;
   round_trips: number | null;
   wins: number | null;
   pnl_krw: number | null;
-  days_clean: number | null;
-  days_total: number | null;
+  /** Counted by date over this transport's tenants — never a sum of theirs. */
+  days: CleanDayCount;
 }
 
 /**
@@ -339,20 +737,14 @@ export function journalTotals(tenants: TosDaysTenant[]): TransportTotals[] {
     round_trips: sumOrNull(group.map((tenant) => tenant.totals?.round_trips)),
     wins: sumOrNull(group.map((tenant) => tenant.totals?.wins)),
     pnl_krw: sumOrNull(group.map((tenant) => tenant.totals?.pnl_krw)),
-    days_clean: sumOrNull(group.map((tenant) => tenant.totals?.days_clean)),
-    days_total: sumOrNull(group.map((tenant) => tenant.totals?.days_total)),
+    days: cleanDays(group),
   }));
 }
 
-/** The header's «깨끗한 날 X / Y» — the strategy tenants' clean days over the window. */
-export function cleanDays(tenants: TosDaysTenant[]): {
-  clean: number | null;
-  total: number | null;
-} {
-  return {
-    clean: sumOrNull(tenants.map((tenant) => tenant.totals?.days_clean)),
-    total: sumOrNull(tenants.map((tenant) => tenant.totals?.days_total)),
-  };
+/** `깨끗한 날 3 / 4 (진행 중 1일 제외)` — one phrase, used by header and totals. */
+export function cleanDaysLabel(count: CleanDayCount): string {
+  const tail = count.pending > 0 ? ` (진행 중 ${count.pending}일 제외)` : '';
+  return `깨끗한 날 ${count.clean} / ${count.total}${tail}`;
 }
 
 /** `0123abcd4567` → `0123abcd`; a missing sha stays missing. */

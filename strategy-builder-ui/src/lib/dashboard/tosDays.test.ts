@@ -5,17 +5,25 @@ import {
   SUPPORTED_DAYS_SCHEMA,
   bootLabel,
   cleanDays,
-  dayWarnings,
+  cleanDaysLabel,
+  dayNotes,
   daysState,
+  decisionsNote,
+  endCheckDisagrees,
+  endCheckNote,
   exitBreakdown,
+  exitRuleLabel,
   foldedTenants,
   isAcceptedDaysDocument,
+  isMeasuredDay,
+  isRunningDay,
   isWarningDay,
   journalTotals,
   positionAbsentLabel,
   roleLabel,
   shortSha,
   strategyTenants,
+  tenantAlerts,
   transportLabel,
   unresolvedLabel,
   windowLabel,
@@ -54,6 +62,14 @@ function tenant(overrides: Partial<TosDaysTenant> = {}): TosDaysTenant {
     totals: { round_trips: 2, wins: 1, pnl_krw: -500, days_clean: 3, days_total: 5 },
     ...overrides,
   };
+}
+
+/** `clean` marks over a run of dates, as one tenant's day rows. */
+function daysWith(marks: (boolean | null)[], from = 3): TosDaysDay[] {
+  return marks.map((clean, index) => ({
+    date: `2026-12-${String(from + index).padStart(2, '0')}`,
+    clean,
+  }));
 }
 
 describe('days reason prefixes', () => {
@@ -132,51 +148,108 @@ describe('the vocabulary', () => {
     expect(bootLabel('not_run')).toBe('안 돈 날');
     expect(bootLabel(null)).toBe('알 수 없음');
   });
+
+  it('words a session that has not finished as «진행 중», never as the raw code', () => {
+    // The failing input: a day whose `boot` is the 2026-11-29 revision's new
+    // value rendered the literal word «running» on the operator's row.
+    expect(bootLabel('running')).toBe('진행 중');
+    expect(isRunningDay({ boot: 'running' })).toBe(true);
+    expect(isRunningDay({ boot: 'ok' })).toBe(false);
+    // A running day DID measure something, so a missing count there is
+    // «알 수 없음» — «—» would say no session had run.
+    expect(isMeasuredDay({ boot: 'running' })).toBe(true);
+    expect(isMeasuredDay({ boot: 'ok' })).toBe(true);
+    expect(isMeasuredDay({ boot: 'refused' })).toBe(false);
+    expect(isMeasuredDay({ boot: 'not_run' })).toBe(false);
+  });
 });
 
 describe('exitBreakdown', () => {
-  const day = (exits_by_rule: Record<string, number> | null): TosDaysDay => ({ exits_by_rule });
+  const day = (
+    exits_by_rule: Record<string, number> | null,
+    exits?: number | null,
+  ): TosDaysDay => ({ exits_by_rule, exits });
 
   it('lists 손절 before 목표, and omits the rules that closed nothing', () => {
     expect(
-      exitBreakdown(
-        day({
-          'R5-EXIT-STOP-LOSS': 1,
-          'R6-EXIT-TAKE-PROFIT': 2,
-          'R2-EXIT-VWAP-REVERT': 0,
-          'R3-EXIT-EOD': 0,
-        }),
-      ),
+      exitBreakdown(day({ 'R6-EXIT-TAKE-PROFIT': 2, 'R5-EXIT-STOP-LOSS': 1 }, 3)),
     ).toEqual([
       { label: '손절', count: 1 },
       { label: '목표', count: 2 },
     ]);
+    expect(exitBreakdown(day({ 'R5-EXIT-STOP-LOSS': 0, 'R6-EXIT-TAKE-PROFIT': 2 }, 2))).toEqual([
+      { label: '목표', count: 2 },
+    ]);
+  });
+
+  it('names the stop and the target by ID SUFFIX, whatever the rule number is', () => {
+    // The failing input: the labels were keyed on ONE tree's rule ids, so
+    // 005380 (R4/R5) and 000660's VWAP exit printed raw codes on the row.
+    expect(exitRuleLabel('R4-EXIT-STOP-LOSS')).toBe('손절');
+    expect(exitRuleLabel('R5-EXIT-STOP-LOSS')).toBe('손절');
+    expect(exitRuleLabel('R5-EXIT-TAKE-PROFIT')).toBe('목표');
+    expect(exitRuleLabel('R6-EXIT-TAKE-PROFIT')).toBe('목표');
+    expect(
+      exitBreakdown(day({ 'R5-EXIT-TAKE-PROFIT': 1, 'R4-EXIT-STOP-LOSS': 2 }, 3)),
+    ).toEqual([
+      { label: '손절', count: 2 },
+      { label: '목표', count: 1 },
+    ]);
+  });
+
+  it('words the other exits through the page’s one glossary', () => {
+    expect(exitRuleLabel('R2-EXIT-VWAP-REVERTED')).toBe('VWAP 복귀 청산');
+    expect(exitRuleLabel('R2-EXIT-RSI-RECOVERED')).toBe('RSI 회복 청산');
+    expect(exitRuleLabel('R3-EXIT-EOD')).toBe('장 마감 청산');
   });
 
   it('prints a rule id it never heard of under its raw code, not dropped', () => {
-    expect(exitBreakdown(day({ 'R9-EXIT-TRAILING': 3 }))).toEqual([
+    expect(exitBreakdown(day({ 'R9-EXIT-TRAILING': 3 }, 3))).toEqual([
       { label: 'R9-EXIT-TRAILING', count: 3 },
     ]);
   });
 
-  it('is empty when the document carries no breakdown', () => {
+  it('calls the exits the breakdown cannot account for «규칙 미상»', () => {
+    // The failing input: the rule id is not in durable evidence, so a day with
+    // no exported bars document carries `{}` — and dropping the difference
+    // said the stop closed nothing on a day it closed everything.
+    expect(exitBreakdown(day({}, 1))).toEqual([{ label: '규칙 미상', count: 1 }]);
+    expect(exitBreakdown(day(null, 2))).toEqual([{ label: '규칙 미상', count: 2 }]);
+    expect(exitBreakdown(day({ 'R5-EXIT-STOP-LOSS': 1 }, 3))).toEqual([
+      { label: '손절', count: 1 },
+      { label: '규칙 미상', count: 2 },
+    ]);
+  });
+
+  it('is empty when the document carries neither a breakdown nor an exit count', () => {
     expect(exitBreakdown(day(null))).toEqual([]);
     expect(exitBreakdown({})).toEqual([]);
+    expect(exitBreakdown(day({}, 0))).toEqual([]);
   });
 });
 
 describe('warning days', () => {
-  it('flags a day with a holding or an unresolved attempt, and no other', () => {
-    expect(isWarningDay({ holding_at_close: 0, unresolved: [] })).toBe(false);
-    expect(isWarningDay({ holding_at_close: 1, unresolved: [] })).toBe(true);
-    expect(isWarningDay({ holding_at_close: 0, unresolved: [{ side: 'BUY' }] })).toBe(true);
-    // A refused boot sends nulls: nothing is known to be open, so nothing is
-    // flagged — the boot cell is where that day speaks.
-    expect(isWarningDay({ holding_at_close: null, unresolved: null })).toBe(false);
+  it('reads the judgement off the document’s own `clean`, never off a holding', () => {
+    // The failing input: `end_check: not_flat` with `holding_at_close: 0` and
+    // `clean: false`. Inferring the warning from the holding rendered that day
+    // with no colour and no sentence at all.
+    expect(
+      isWarningDay({
+        clean: false,
+        holding_at_close: 0,
+        unresolved: [],
+        end_check: { outcome: 'not_flat', holding_qty: 1, open_order_count: 0 },
+      }),
+    ).toBe(true);
+    expect(isWarningDay({ clean: true, holding_at_close: 0 })).toBe(false);
+    // A day nobody can judge yet is neither — it is «진행 중».
+    expect(isWarningDay({ clean: null, holding_at_close: 1, boot: 'running' })).toBe(false);
   });
 
   it('unfolds every reason as a sentence, so the hue carries nothing alone', () => {
-    const sentences = dayWarnings({
+    const sentences = dayNotes({
+      boot: 'ok',
+      clean: false,
       holding_at_close: 1,
       unresolved: [{ side: 'BUY', qty: 1, limit_price: 100000, reason: '접수 불명 — 브로커 응답 없음' }],
       position_absent: [{ reason: 'QUANTITY_UNSETTLED', bars: 2 }],
@@ -185,6 +258,35 @@ describe('warning days', () => {
     expect(sentences[0]).toContain('1주가 남아 있습니다');
     expect(sentences[1]).toBe('미해결 주문 — 매수 1주 · 지정가 100,000원 — 접수 불명 — 브로커 응답 없음');
     expect(sentences[2]).toBe('포지션 값을 읽지 못함 — 수량 미확정 · 2봉');
+  });
+
+  it('never calls a running session’s holding an overnight position', () => {
+    // The failing input: today's row, `boot: running` · `holding_at_close: 1`.
+    // «세션이 끝났는데 1주가 남아 있습니다» is simply false at 11:00.
+    const notes = dayNotes({ boot: 'running', clean: null, holding_at_close: 1, unresolved: [] });
+    expect(notes.some((sentence) => sentence.includes('남아 있습니다'))).toBe(false);
+    expect(notes[0]).toBe('진행 중 · 이 날은 아직 판정하지 않습니다.');
+  });
+
+  it('tells a refused boot, an unrun day and an ordinary one apart in its notes', () => {
+    expect(dayNotes({ boot: 'refused', boot_reason: 'digest 불일치', clean: false })[0]).toBe(
+      '부팅 거부 — digest 불일치',
+    );
+    expect(dayNotes({ boot: 'not_run', clean: false })[0]).toBe(
+      '세션이 돌지 않았습니다 — 거래 0 인 날과 다릅니다.',
+    );
+    expect(dayNotes({ boot: 'ok', clean: true })).toEqual([]);
+  });
+
+  it('carries the leaf-generation sentence a re-created leaf leaves behind', () => {
+    expect(
+      dayNotes({
+        boot: 'ok',
+        clean: false,
+        leaf_generation: null,
+        leaf_generation_note: '새 잎 — 이전 세대 r1 은 여기서 끝난다',
+      }),
+    ).toContain('새 잎 — 이전 세대 r1 은 여기서 끝난다');
   });
 
   it('words an unresolved attempt with its side, size, price and reason', () => {
@@ -198,6 +300,190 @@ describe('warning days', () => {
     expect(positionAbsentLabel({ reason: 'SOME_FUTURE_CODE', bars: 1 })).toBe(
       '포지션 값을 읽지 못함 — SOME_FUTURE_CODE · 1봉',
     );
+  });
+});
+
+describe('the evening’s end check', () => {
+  it('stays silent on a flat evening that agrees with the ledger', () => {
+    expect(
+      endCheckNote({
+        holding_at_close: 0,
+        end_check: { outcome: 'flat', holding_qty: 0, open_order_count: 0, reason: null },
+      }),
+    ).toBeNull();
+    // No record at all is «기록이 없다», not a finding.
+    expect(endCheckNote({ holding_at_close: 0, end_check: null })).toBeNull();
+  });
+
+  it('shows both numbers when the broker read and the evidence disagree', () => {
+    // The failing input from the review: `not_flat` with 1 share at the broker
+    // and 0 in the evidence rendered «보유 0 · 미해결 없음 · 경고색 없음».
+    const day: TosDaysDay = {
+      holding_at_close: 0,
+      end_check: { outcome: 'not_flat', holding_qty: 1, open_order_count: 0, reason: null },
+    };
+    expect(endCheckDisagrees(day)).toBe(true);
+    expect(endCheckNote(day)).toBe(
+      '종료 점검 — 증거와 브로커 조회가 어긋납니다 — 브로커 조회 평탄하지 않음 · 보유 1주 · 미체결 0건 · 증거의 마감 보유 0주',
+    );
+  });
+
+  it('writes one line for a not-flat evening the evidence agrees with', () => {
+    const day: TosDaysDay = {
+      holding_at_close: 1,
+      end_check: { outcome: 'not_flat', holding_qty: 1, open_order_count: 1, reason: null },
+    };
+    expect(endCheckDisagrees(day)).toBe(false);
+    expect(endCheckNote(day)).toBe(
+      '종료 점검 — 브로커 조회 평탄하지 않음 · 보유 1주 · 미체결 1건 · 증거의 마감 보유 1주',
+    );
+  });
+
+  it('calls an unreadable record unknown and never flat', () => {
+    expect(
+      endCheckNote({
+        holding_at_close: 0,
+        end_check: {
+          outcome: 'unknown',
+          holding_qty: null,
+          open_order_count: null,
+          reason: 'unreadable_record',
+        },
+      }),
+    ).toBe(
+      '종료 점검 — 브로커 조회 확인하지 못함(모름) · 보유 모름 · 미체결 모름 · 사유 unreadable_record · 증거의 마감 보유 0주',
+    );
+  });
+
+  it('is no disagreement when a not-flat evening left only an open order', () => {
+    // Both records say «주식은 없다»; the day is already dirty on not_flat.
+    expect(
+      endCheckDisagrees({
+        holding_at_close: 0,
+        end_check: { outcome: 'not_flat', holding_qty: 0, open_order_count: 1 },
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('decisionsNote', () => {
+  it('says a day with proposals and no order did not reach one', () => {
+    // The failing input: the futures trees' `entries: 0` read as «기회가
+    // 없었다» with the whole `decisions` block dropped.
+    expect(
+      decisionsNote({
+        decisions: {
+          proposals: 12,
+          sends: 0,
+          halt: { reason: 'STAGE_DENIED', step: 'INDEPENDENT_APPROVAL', time_kst: '13:02' },
+        },
+      }),
+    ).toBe('결정 12 · 전송 0 — 주문에 이르지 못했습니다 · 독립 승인 — 단계에서 거절(INDEPENDENT_APPROVAL) · 13:02');
+  });
+
+  it('says nothing on a day that did send, or that decided nothing', () => {
+    expect(decisionsNote({ decisions: { proposals: 2, sends: 2, halt: null } })).toBeNull();
+    expect(decisionsNote({ decisions: { proposals: 0, sends: 0, halt: null } })).toBeNull();
+    expect(decisionsNote({ decisions: null })).toBeNull();
+    expect(decisionsNote({ decisions: { proposals: null, sends: null } })).toBeNull();
+  });
+});
+
+describe('tenantAlerts', () => {
+  it('warns that a tenant whose fills could not be read is not «성과 0 · 무사고»', () => {
+    const alerts = tenantAlerts(tenant({ error: '잎 디렉터리를 읽지 못했다 (PermissionError)' }));
+    expect(alerts.warnings).toHaveLength(1);
+    expect(alerts.warnings[0]).toContain('수를 셀 수 없습니다');
+    expect(alerts.warnings[0]).toContain('PermissionError');
+  });
+
+  it('warns about an unresolved order outside the day rows only when it taints', () => {
+    // The failing input: the whole `unresolved_outside_days` list was dropped,
+    // so a window whose orders nobody could place read «미해결 없음» on every
+    // row.
+    const alerts = tenantAlerts(
+      tenant({
+        unresolved_outside_days: [
+          {
+            date: '2026-12-02',
+            side: 'BUY',
+            qty: 1,
+            limit_price: 100000,
+            reason: '미접수',
+            why: '구간 이전부터 열려 있다',
+            leaf_generation: 'live',
+            generation_state: 'live',
+            taints: true,
+          },
+          {
+            date: '2026-11-05',
+            side: 'BUY',
+            qty: 1,
+            limit_price: 101000,
+            reason: '미접수',
+            why: '구간 이전부터 열려 있다',
+            leaf_generation: 'r1',
+            generation_state: 'archived',
+            taints: false,
+          },
+        ],
+      }),
+    );
+    expect(alerts.warnings).toHaveLength(1);
+    expect(alerts.warnings[0]).toContain('12-02');
+    expect(alerts.history).toHaveLength(1);
+    expect(alerts.history[0]).toContain('보관된 세대');
+  });
+
+  it('warns about the fills the PnL could not account for, by the same rule', () => {
+    const alerts = tenantAlerts(
+      tenant({
+        unattributed_fills: [
+          {
+            date: null,
+            side: 'BUY',
+            qty: 1,
+            reason: '집계 밖 — 진입 봉인을 찾지 못했다',
+            leaf_generation: 'live',
+            generation_state: 'live',
+            taints: true,
+          },
+        ],
+        unmatched_sell_fills: [
+          {
+            date: '2026-12-04',
+            side: 'SELL',
+            qty: 1,
+            reason: '짝지을 매수가 없다',
+            leaf_generation: 'live',
+            generation_state: 'live',
+            taints: true,
+          },
+        ],
+      }),
+    );
+    expect(alerts.warnings).toHaveLength(2);
+    expect(alerts.warnings[0]).toContain('집계 밖 체결 — 날짜 모름 매수 1주');
+    expect(alerts.warnings[1]).toContain('짝 없는 매도 체결 — 12-04 매도 1주');
+  });
+
+  it('lists the leaf generations only when there is more than one', () => {
+    expect(tenantAlerts(tenant({ generations: [{ tag: 'live' }] })).generations).toEqual([]);
+    const alerts = tenantAlerts(
+      tenant({
+        generations: [
+          { tag: 'r1', from: '2026-11-05', to: '2026-11-13', days_in_window: 0, fills: 2, decisions_read: false },
+          { tag: 'live', from: '2026-12-03', to: '2026-12-09', days_in_window: 5, fills: 4, decisions_read: true },
+        ],
+      }),
+    );
+    expect(alerts.generations).toHaveLength(2);
+    expect(alerts.generations[0]).toContain('잎 r1 · 11-05 ~ 11-13 · 이 구간 0일 · 체결 2건');
+    expect(alerts.generations[0]).toContain('결정은 읽지 않았습니다');
+  });
+
+  it('has nothing to say about a tenant with nothing outside its rows', () => {
+    expect(tenantAlerts(tenant())).toEqual({ warnings: [], history: [], generations: [] });
   });
 });
 
@@ -239,14 +525,7 @@ describe('aggregation', () => {
       }),
     ]);
     expect(totals).toHaveLength(1);
-    expect(totals[0]).toMatchObject({
-      tenants: 2,
-      round_trips: 3,
-      wins: 1,
-      pnl_krw: -200,
-      days_clean: 9,
-      days_total: 10,
-    });
+    expect(totals[0]).toMatchObject({ tenants: 2, round_trips: 3, wins: 1, pnl_krw: -200 });
   });
 
   it('is null — not a silent partial sum — when one tenant’s figure is missing', () => {
@@ -261,17 +540,75 @@ describe('aggregation', () => {
     expect(totals[0].round_trips).toBe(3);
   });
 
-  it('reads the header’s clean-day count off the strategy tenants only', () => {
+  it('counts a transport’s clean days by DATE, never by adding each tenant’s', () => {
+    // The exact failing input: two strategy tenants over five trading days,
+    // one of them dirty on two of them. Adding `days_clean` gave «8 / 10» for
+    // a window with five days in it.
+    const totals = journalTotals([
+      strategy({
+        days: daysWith([true, true, true, false, false]),
+        totals: { round_trips: 2, wins: 1, pnl_krw: -500, days_clean: 3, days_total: 5 },
+      }),
+      strategy({
+        tenant: 'cp3-setup-d-stock-005930',
+        days: daysWith([true, true, true, true, true]),
+        totals: { round_trips: 5, wins: 3, pnl_krw: 4800, days_clean: 5, days_total: 5 },
+      }),
+    ]);
+    expect(totals).toHaveLength(1);
+    expect(totals[0].days).toEqual({ clean: 3, total: 5, pending: 0 });
+  });
+});
+
+describe('cleanDays', () => {
+  it('counts the days every strategy tenant came out clean on', () => {
     expect(
       cleanDays([
-        strategy(),
-        strategy({
-          tenant: 'cp3-setup-d-stock-005930',
-          totals: { round_trips: 5, wins: 3, pnl_krw: 4800, days_clean: 5, days_total: 5 },
-        }),
+        tenant({ days: daysWith([true, true, true, false, false]) }),
+        tenant({ tenant: 'b', days: daysWith([true, true, true, true, true]) }),
       ]),
-    ).toEqual({ clean: 8, total: 10 });
-    expect(cleanDays([strategy({ totals: null })])).toEqual({ clean: null, total: null });
+    ).toEqual({ clean: 3, total: 5, pending: 0 });
+  });
+
+  it('leaves a day nobody can judge yet out of the denominator', () => {
+    // The failing input: today's row with `clean: null`. Counting it as a
+    // failure read «깨끗한 날 3 / 5» on a window with one day still running.
+    expect(
+      cleanDays([
+        tenant({ days: daysWith([true, true, true, false, null]) }),
+        tenant({ tenant: 'b', days: daysWith([true, true, true, true, null]) }),
+      ]),
+    ).toEqual({ clean: 3, total: 4, pending: 1 });
+  });
+
+  it('lets a dirty row settle a day even beside an undecided one', () => {
+    // The day already has a finding; «진행 중» would hide it.
+    expect(
+      cleanDays([
+        tenant({ days: daysWith([false]) }),
+        tenant({ tenant: 'b', days: daysWith([null]) }),
+      ]),
+    ).toEqual({ clean: 0, total: 1, pending: 0 });
+  });
+
+  it('treats a missing `clean` as undecided rather than as clean', () => {
+    expect(cleanDays([tenant({ days: [{ date: '2026-12-03' }] })])).toEqual({
+      clean: 0,
+      total: 0,
+      pending: 1,
+    });
+  });
+
+  it('is 0 / 0 for a tenant with no day rows at all', () => {
+    expect(cleanDays([tenant({ days: [] })])).toEqual({ clean: 0, total: 0, pending: 0 });
+    expect(cleanDays([])).toEqual({ clean: 0, total: 0, pending: 0 });
+  });
+
+  it('words the count, naming the days it left out', () => {
+    expect(cleanDaysLabel({ clean: 3, total: 5, pending: 0 })).toBe('깨끗한 날 3 / 5');
+    expect(cleanDaysLabel({ clean: 3, total: 4, pending: 1 })).toBe(
+      '깨끗한 날 3 / 4 (진행 중 1일 제외)',
+    );
   });
 });
 
