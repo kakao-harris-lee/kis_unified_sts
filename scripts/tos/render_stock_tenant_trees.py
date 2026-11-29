@@ -206,6 +206,38 @@ def _within(path: Path, root: Path, *, where: str) -> Path:
     return resolved
 
 
+def is_host_tool_state_dir(name: str) -> bool:
+    """True for one DIRECTORY name that is host tool state rather than tenant content.
+
+    # SAFETY: for the callers that hold a bare child NAME instead of a path, where
+    # :func:`is_host_tool_state`'s "every component but the last" would never match. The
+    # caller must have established the child IS a directory — a dot-prefixed FILE is tenant
+    # content, for the reason spelled out in :func:`is_host_tool_state`.
+    """
+    return name == "__pycache__" or name.startswith(".")
+
+
+def is_host_tool_state(relative: Path | str) -> bool:
+    """True for a ROOT-RELATIVE path (leaf NAME included) inside host tool state.
+
+    # SAFETY: only the DIRECTORY chain counts, never the leaf. A checkout can hold an ignored
+    # tool-state directory INSIDE the base tree (one host has
+    # `config/tos_runtime/cp3-setup-d-stock-005930/.omc/`); reading one as a tenant file would
+    # make `--write` COPY that host's tool state into every sibling tree, and `check` report
+    # it missing from the siblings on that host alone. A dot-prefixed LEAF is the opposite
+    # case: `Path(".extra.strategy.yaml").suffix == ".yaml"`, so a committed
+    # `<tree>/strategies/.extra.strategy.yaml` is a strategy `tos_runtime.strategy.loader`
+    # LOADS and `_refuse_stray_files` does not refuse — skipping it here would hide a LIVE
+    # STRATEGY from this render check. Every unknown leaf, dot-prefixed or not, must still be
+    # rendered and still be reported.
+    #
+    # The same predicate gates `_refuse_symlinks`: nothing it skips is ever read, so a link
+    # under a skipped DIRECTORY cannot smuggle content in, while a symlinked leaf — dot or
+    # not — is still refused. Widening either one without the other breaks that pairing.
+    """
+    return any(is_host_tool_state_dir(part) for part in Path(relative).parts[:-1])
+
+
 def _refuse_symlinks(root: Path, *, where: str) -> None:
     """Refuse any symlink under ``root``.
 
@@ -214,7 +246,9 @@ def _refuse_symlinks(root: Path, *, where: str) -> None:
     # into a committed tree, with every containment check above seeing only the link's path.
     """
     links = sorted(
-        str(path.relative_to(root)) for path in root.rglob("*") if path.is_symlink()
+        str(path.relative_to(root))
+        for path in root.rglob("*")
+        if path.is_symlink() and not is_host_tool_state(path.relative_to(root))
     )
     if links:
         raise RenderError(f"{where}: symlink(s) refused: {links}")
@@ -223,7 +257,9 @@ def _refuse_symlinks(root: Path, *, where: str) -> None:
 def _relative_files(root: Path) -> tuple[str, ...]:
     return tuple(
         sorted(
-            str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()
+            str(path.relative_to(root))
+            for path in root.rglob("*")
+            if path.is_file() and not is_host_tool_state(path.relative_to(root))
         )
     )
 
@@ -651,10 +687,28 @@ def write(spec: StockTenants, *, committed_root: Path) -> dict[str, Path]:
         for name, source in rendered.items():
             target = committed_root / name
             if target.exists():
-                shutil.rmtree(target)
-            shutil.copytree(source, target)
+                _clear_rendered_content(target)
+            shutil.copytree(source, target, dirs_exist_ok=True)
             written[name] = target
     return written
+
+
+def _clear_rendered_content(target: Path) -> None:
+    """Empty ``target`` of everything this renderer renders, and nothing else.
+
+    # SAFETY: `rmtree(target)` would also delete an ignored tool-state DIRECTORY a host keeps
+    # inside the committed tree (`.omc/`, `__pycache__`) — content this renderer does not read,
+    # does not render and therefore must not destroy on a re-render. A dot-prefixed FILE is
+    # NOT that: it is tenant content (a `.yaml` leaf under `strategies/` is a strategy the
+    # runtime loads), so it is cleared like any other file the render does not produce.
+    """
+    for child in sorted(target.iterdir()):
+        if child.is_dir() and not child.is_symlink():
+            if is_host_tool_state_dir(child.name):
+                continue
+            shutil.rmtree(child)
+        else:
+            child.unlink()
 
 
 # ---------------------------------------------------------------------------

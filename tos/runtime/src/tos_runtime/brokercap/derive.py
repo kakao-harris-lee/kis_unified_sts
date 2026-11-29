@@ -6,8 +6,11 @@ from dataclasses import dataclass
 
 from tos.brokercap import (
     Admissibility,
+    AuthorizationClass,
     BrokerCapabilityProfile,
     BrokerEnvironment,
+    CapabilityTuple,
+    EconomicEffect,
     RequiredCapabilitySet,
 )
 from tos.brokercap.routing import (
@@ -27,6 +30,7 @@ __all__ = [
     "derive_item6_item12",
     "is_broker_reaching",
     "is_mock_order_class",
+    "is_synthetic_order_class",
     "load_active_instance_document",
 ]
 
@@ -87,6 +91,32 @@ def is_mock_order_class(scope: BrokerScope, instance: InstanceDocument | None) -
         _is_mock_class(scope, instance)
         and instance is not None
         and _kernel_profile(instance) is not None
+    )
+
+
+def _synthetic_order_tuples(capability_tuples: tuple[CapabilityTuple, ...]) -> bool:
+    """Whether every one of ``capability_tuples`` is the SYNTHETIC order class, on all 3 axes."""
+    if not capability_tuples:
+        return False
+    return all(
+        isinstance(t, CapabilityTuple)
+        and t.environment is BrokerEnvironment.SYNTHETIC
+        and t.economic_effect is EconomicEffect.NONE
+        and t.authorization_class is AuthorizationClass.SYNTHETIC_ORDER
+        for t in capability_tuples
+    )
+
+
+def is_synthetic_order_class(
+    scope: BrokerScope, instance: InstanceDocument | None
+) -> bool:
+    """The SECOND named order class a standing approval may bind: a synthetic venue fill."""
+    # SAFETY: every conjunct is load-bearing — drop the endpoint/instance pair and a scope that reaches a real broker while naming itself SYNTHETIC on the capability axes would be granted standing approvals, which is the one thing the MOCK gate was written to prevent
+    return (
+        instance is None
+        and scope.endpoint_class is EndpointClass.SYNTHETIC
+        and scope.admissibility is Admissibility.ADMISSIBLE
+        and _synthetic_order_tuples(scope.capability_tuples)
     )
 
 

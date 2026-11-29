@@ -19,6 +19,7 @@ from tos_runtime.venue import (
     load_venue_constraint_policy,
 )
 
+from .conftest import is_host_tool_state
 from .test_deploy_policies import (
     _ADOPTED_LOT,
     _ADOPTED_MIN_QTY,
@@ -125,7 +126,7 @@ def _files(directory: Path) -> frozenset[str]:
     return frozenset(
         str(path.relative_to(directory))
         for path in directory.rglob("*")
-        if path.is_file()
+        if path.is_file() and not is_host_tool_state(path.relative_to(directory))
     )
 
 

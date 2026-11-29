@@ -25,6 +25,7 @@ from tos_runtime.rcl.log import SqliteCommitLog
 __all__ = [
     "STANDING_APPROVAL_RELPATH",
     "STANDING_APPROVAL_SCHEMA",
+    "SYNTHETIC_ORDER_CLASS",
     "StandingAction",
     "StandingApproval",
     "StandingApprovalError",
@@ -35,6 +36,9 @@ __all__ = [
 
 STANDING_APPROVAL_RELPATH = Path("approvals") / "standing-session.yaml"
 STANDING_APPROVAL_SCHEMA = "tos-standing-session-approval/1"
+
+SYNTHETIC_ORDER_CLASS = "SYNTHETIC_ORDER"
+_MOCK_ORDER_CLASS = "MOCK_ORDER"
 
 _SLOT_PREFIX = "standing-approval"
 _CONSUMPTION_PREFIX = "iap-consumption"
@@ -60,6 +64,9 @@ _TOP_KEYS = frozenset(
     }
 )
 _ACTION_KEYS = frozenset({"position_effect", "direction", "side", "max_uses"})
+
+# SAFETY: the key is OPTIONAL and its only admitted value is the synthetic class — a required key would change every KIS MOCK artifact's bytes (and so its digest) on the day this landed, and a free-form value would let an operator write a class this runtime never checks
+_OPTIONAL_TOP_KEYS = frozenset({"authorization_class"})
 
 _SCHEME = get_scheme(EV_L1_PROVISIONAL_VERSION)
 _OPEN_EFFECT = "OPEN"
@@ -99,6 +106,7 @@ class StandingApproval:
     trading_approval_policy_id: str
     trading_approval_policy_generation: int
     trading_approval_policy_digest: str | None
+    authorization_class: str | None
 
 
 def standing_approval_digest(raw: Mapping[str, Any]) -> str:
@@ -146,12 +154,26 @@ def _parse_actions(raw: Any, path: Path) -> tuple[StandingAction, ...]:
     return tuple(actions)
 
 
+def _parse_authorization_class(raw: Mapping[str, Any], path: Path) -> str | None:
+    """``None`` for a MOCK artifact (the key is absent), else exactly the synthetic class."""
+    if "authorization_class" not in raw:
+        return None
+    value = raw["authorization_class"]
+    if value != SYNTHETIC_ORDER_CLASS:
+        raise StandingApprovalError(
+            f"{path}: 'authorization_class' must be {SYNTHETIC_ORDER_CLASS!r} when present "
+            f"(got {value!r}) — it is the only non-MOCK order class a standing approval binds"
+        )
+    return SYNTHETIC_ORDER_CLASS
+
+
 def parse_standing_approval(raw: Any, path: Path) -> StandingApproval:
     """Parse ``raw`` strictly: exact key set, no defaults, no unknown field."""
-    if not isinstance(raw, dict) or set(raw) != _TOP_KEYS:
+    if not isinstance(raw, dict) or set(raw) - _OPTIONAL_TOP_KEYS != _TOP_KEYS:
         got = sorted(raw) if isinstance(raw, dict) else type(raw).__name__
         raise StandingApprovalError(
-            f"{path}: must be a mapping with exactly {sorted(_TOP_KEYS)} (got {got})"
+            f"{path}: must be a mapping with exactly {sorted(_TOP_KEYS)} "
+            f"(plus optionally {sorted(_OPTIONAL_TOP_KEYS)}) (got {got})"
         )
     if raw["schema"] != STANDING_APPROVAL_SCHEMA:
         raise StandingApprovalError(
@@ -187,6 +209,7 @@ def parse_standing_approval(raw: Any, path: Path) -> StandingApproval:
             raw, "trading_approval_policy_generation", path
         ),
         trading_approval_policy_digest=policy_digest,
+        authorization_class=_parse_authorization_class(raw, path),
     )
 
 
@@ -229,6 +252,16 @@ class _PendingUse:
     command_digest: str
 
 
+def _not_synthetic() -> bool:
+    """The default for ``synthetic_class``: a caller that names no synthetic tree has none."""
+    return False
+
+
+def _document_class(approval: StandingApproval) -> str:
+    """Which order class this artifact was derived for — an absent key means MOCK."""
+    return approval.authorization_class or _MOCK_ORDER_CLASS
+
+
 class StandingApprovalSource:
     """Resolves step-4 decisions from the standing artifact (module docstring)."""
 
@@ -240,6 +273,7 @@ class StandingApprovalSource:
         code_digest: str,
         uid: int,
         mock_class: Callable[[], bool],
+        synthetic_class: Callable[[], bool] = _not_synthetic,
         trading_date_reader: Callable[[], str | None],
         construction_reader: Callable[[], Any],
         rcl_log: SqliteCommitLog,
@@ -253,6 +287,7 @@ class StandingApprovalSource:
         self._code_digest = code_digest
         self._uid = uid
         self._mock_class = mock_class
+        self._synthetic_class = synthetic_class
         self._trading_date_reader = trading_date_reader
         self._construction_reader = construction_reader
         self._rcl_log = rcl_log
@@ -274,12 +309,26 @@ class StandingApprovalSource:
         """Why THIS request was not covered, or ``None`` — read by the recording stage."""
         return self._not_covered_reason
 
+    def order_class(self) -> str | None:
+        """This tree's order class — the explicit MOCK-or-SYNTHETIC union, else ``None``."""
+        mock = self._mock_class() is True
+        synthetic = self._synthetic_class() is True
+        # SAFETY: ambiguity grants nothing — a scope both predicates claim is not one of the two named classes, and «not real» was never the test
+        if mock and synthetic:
+            return None
+        if mock:
+            return _MOCK_ORDER_CLASS
+        if synthetic:
+            return SYNTHETIC_ORDER_CLASS
+        return None
+
     def bind_at_boot(self) -> None:
         """Bind (and evidence) the artifact if it is already present at boot — never on a"""
-        if self._mock_class() is True and self._path.is_file():
-            self._load_bound()
+        order_class = self.order_class()
+        if order_class is not None and self._path.is_file():
+            self._load_bound(order_class)
 
-    def _load_bound(self) -> StandingApproval | None:
+    def _load_bound(self, order_class: str) -> StandingApproval | None:
         """Load the artifact, binding its digest on first sight and refusing any other digest"""
         try:
             approval = load_standing_approval(
@@ -290,6 +339,10 @@ class StandingApprovalSource:
             return None
         if approval.environment_label != self._environment_label:
             self._refuse("environment_label_mismatch", approval.digest)
+            return None
+        # SAFETY: a document derived for one order class must never be read by a tree of the other — without this the MOCK stock tenant's artifact (no `authorization_class`) would satisfy a SYNTHETIC futures tree whose strategy/instrument happened to match, and the operator act that wrote it approved neither tree
+        if _document_class(approval) != order_class:
+            self._refuse("authorization_class_not_for_this_tree", approval.digest)
             return None
         if self._bound_digest is None:
             self._bound_digest = approval.digest
@@ -341,11 +394,12 @@ class StandingApprovalSource:
         """The decision for ``request`` if the artifact covers it, else ``None``."""
         self._pending = None
         self.begin_request()
-        if self._mock_class() is not True:
+        order_class = self.order_class()
+        if order_class is None:
             return None
         if not self._path.is_file():
             return None
-        approval = self._load_bound()
+        approval = self._load_bound(order_class)
         if approval is None:
             return None
         covered = self._covered(approval, request)
