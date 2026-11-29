@@ -1483,8 +1483,9 @@ def render(
             must already exist); REFUSED in ``synthetic_bootproof`` mode, where the renderer
             writes the journal itself.
         band_journal_path: The ③ band probe's ``band.jsonl``, REQUIRED by a tree whose
-            manifest declares a ``band_journal_path`` slot (today: ``cp3-setup-d-long``
-            only — CP-3 band 원천 경로 변경 plan §3.2) and refused by one that does not.
+            manifest declares a ``band_journal_path`` slot (today: both futures tenant
+            trees — CP-3 band 원천 경로 변경 plan §3.2, extended to ``cp3-setup-d-short``
+            on 2026-11-29) and refused by one that does not (today: the resident tree).
             ⚠ Unlike ``journal_path`` the file need NOT exist yet: the runner launches the
             band probe at ``open + one boundary``, which can be after the render, and a
             render that demanded the file would move that deadline earlier for no gain. An

@@ -67,11 +67,12 @@ _DIRECTION_SOURCES = frozenset(
 )
 
 #: The trees whose venue policy declares ``_runtime.band_source`` (CP-3 band 원천 경로 변경,
-#: ``docs/plans/2026-10-15-tos-cp3-band-via-producer-plan.md`` §4 "켜는 배포: LONG tenant 만";
-#: band plan 2026-10-08 §5 keeps the resident tree and SHORT null).
-_TREES_WITH_A_BAND_SOURCE = frozenset({"cp3-setup-d-long"})
+#: ``docs/plans/2026-10-15-tos-cp3-band-via-producer-plan.md`` §4; 2026-11-29 F3 added the
+#: SHORT tenant — band plan 2026-10-08 §5 keeps only the RESIDENT tree null, because its
+#: observations are synthetic and a band there would make every attempt INADMISSIBLE).
+_TREES_WITH_A_BAND_SOURCE = frozenset({"cp3-setup-d-long", "cp3-setup-d-short"})
 
-#: The dotted keys of the three LONG-only slots, in manifest order.
+#: The dotted keys of the three band slots, in manifest order.
 _BAND_SLOT_KEYS = (
     "_runtime.band_source.instrument",
     "_runtime.band_source.band_journal_path",
@@ -145,7 +146,7 @@ def _expected_slots(tree: str) -> tuple[tuple[str, str, str, str], ...]:
             '  instruments: ["TBD"]',
             '  instruments: ["{value}"]',
         ),
-        *(band_slots if tree == "cp3-setup-d-long" else ()),
+        *(band_slots if tree in _TREES_WITH_A_BAND_SOURCE else ()),
         (
             "order_construction_policy.yaml",
             "order_construction_policy.yaml::scope.accounts",
@@ -343,7 +344,7 @@ def _render(
     out: Path,
     *,
     direction: str,
-    journal_path: Path,
+    journal_path: Path | None = None,
     band_journal_path: Path | None = None,
 ) -> rpc.RenderResult:
     return rpc.render(
@@ -442,17 +443,13 @@ def test_the_two_trees_expected_slots_differ_in_exactly_the_direction_and_strate
     rows those tokens reach, so "the two trees' slot tables are the same table" is checkable
     rather than assumed. Four direction rows + three strategy-file rows = seven.
 
-    The LONG tree's three band-source rows are set aside first — they are not a per-tree
-    SPELLING of a shared row, they are rows the SHORT tree does not have at all, and
-    :func:`test_only_the_long_tree_declares_band_slots` is where that is pinned.
+    The three band-source rows are in BOTH tables since 2026-11-29 F3 and carry no direction
+    token, so they are compared along with everything else rather than set aside;
+    :func:`test_both_futures_trees_declare_the_band_slots` pins them positively.
     """
-    long_slots = tuple(
-        row
-        for row in _expected_slots("cp3-setup-d-long")
-        if "band_source" not in row[1]
-    )
+    long_slots = _expected_slots("cp3-setup-d-long")
     short_slots = _expected_slots("cp3-setup-d-short")
-    assert len(long_slots) == len(short_slots) == 20
+    assert len(long_slots) == len(short_slots) == 23
     differing = {
         long_row[1].split("::", 1)[1]
         for long_row, short_row in zip(long_slots, short_slots, strict=True)
@@ -1103,27 +1100,23 @@ def _rendered_band_source(rendered: dict[str, Any], tree: str) -> dict[str, Any]
     return band_source
 
 
-def test_only_the_long_tree_declares_band_slots() -> None:
-    """Plan §4 "켜는 배포: LONG tenant 만" / band plan §5, read off the expected-slot tables.
+def test_both_futures_trees_declare_the_band_slots() -> None:
+    """Plan §4 / band plan §5 + 2026-11-29 F3, read off the expected-slot tables.
 
     Stated as its own assertion rather than left implicit in
-    :func:`test_the_two_trees_expected_slots_differ_in_exactly_the_direction_and_strategy_rows`,
-    which sets these rows aside: a fact that is only ever subtracted is never checked.
+    :func:`test_the_two_trees_expected_slots_differ_in_exactly_the_direction_and_strategy_rows`:
+    a fact that is only ever subtracted is never checked. The RESIDENT tree is the one that
+    still has no band slots, and it is not a tenant tree, so it is not in this table.
     """
-    long_band = [
-        key.split("::", 1)[1]
-        for _file, key, _anchor, _replacement in _expected_slots("cp3-setup-d-long")
-        if "band_source" in key
-    ]
-    short_band = [
-        key
-        for _file, key, _anchor, _replacement in _expected_slots("cp3-setup-d-short")
-        if "band_source" in key
-    ]
+    for tree in sorted(_TREES_WITH_A_BAND_SOURCE):
+        band = tuple(
+            key.split("::", 1)[1]
+            for _file, key, _anchor, _replacement in _expected_slots(tree)
+            if "band_source" in key
+        )
+        assert band == _BAND_SLOT_KEYS, tree
 
-    assert tuple(long_band) == _BAND_SLOT_KEYS
-    assert short_band == []
-    assert sorted(_TREES_WITH_A_BAND_SOURCE) == ["cp3-setup-d-long"]
+    assert sorted(_TREES_WITH_A_BAND_SOURCE) == sorted(_TREE_IDS)
 
 
 @pytest.mark.parametrize("tree", _TREE_IDS)
@@ -1149,11 +1142,12 @@ def test_the_committed_tree_matches_its_declared_band_posture(tree: str) -> None
     assert ("price_scale" in document["_runtime"]) == declares
 
 
-def test_the_rendered_long_policy_carries_the_band_source(
-    rendered: dict[str, Any],
+@pytest.mark.parametrize("tree", _TREE_IDS)
+def test_the_rendered_tenant_policy_carries_the_band_source(
+    tree: str, rendered: dict[str, Any]
 ) -> None:
     """Plan §3.2/§3.3 — the three slots land, and the rest of the block is the committed one."""
-    band_source = _rendered_band_source(rendered, "cp3-setup-d-long")
+    band_source = _rendered_band_source(rendered, tree)
 
     assert band_source["kind"] == "producer_journal"
     assert band_source["instrument"] == _FAKE_INSTRUMENT
@@ -1165,8 +1159,9 @@ def test_the_rendered_long_policy_carries_the_band_source(
     assert "TBD" not in _leaf_values(band_source)
 
 
+@pytest.mark.parametrize("tree", _TREE_IDS)
 def test_the_rendered_approved_prefixes_equal_the_guards_own_constant(
-    rendered: dict[str, Any],
+    tree: str, rendered: dict[str, Any]
 ) -> None:
     """**Plan §3.4 C1's "렌더 결과 == 그 상수" pin.**
 
@@ -1176,7 +1171,7 @@ def test_the_rendered_approved_prefixes_equal_the_guards_own_constant(
     policy would be a SECOND list, and the day an operator approved a new producer only one of
     the two would learn about it.
     """
-    band_source = _rendered_band_source(rendered, "cp3-setup-d-long")
+    band_source = _rendered_band_source(rendered, tree)
 
     assert band_source["approved_source_prefixes"] == list(
         bootproof_guard.APPROVED_REAL_PRODUCER_PREFIXES
@@ -1195,7 +1190,7 @@ def test_red_proof_an_unapproved_source_id_is_what_the_rendered_list_rejects(
     ``bootproof_guard``'s own matcher, because the delimiter rule is the part a reimplementation
     gets wrong.
     """
-    prefixes = _rendered_band_source(rendered, "cp3-setup-d-long")[
+    prefixes = _rendered_band_source(rendered, "cp3-setup-d-short")[
         "approved_source_prefixes"
     ]
 
@@ -1208,30 +1203,33 @@ def test_red_proof_an_unapproved_source_id_is_what_the_rendered_list_rejects(
     )
 
 
-def test_a_long_render_without_a_band_journal_path_is_refused(tmp_path: Path) -> None:
-    """Fail-closed, like ``--journal-path`` (design §2.4). Rendering the LONG tree without one
+@pytest.mark.parametrize("tree", _TREE_IDS)
+def test_a_tenant_render_without_a_band_journal_path_is_refused(
+    tree: str, tmp_path: Path
+) -> None:
+    """Fail-closed, like ``--journal-path`` (design §2.4). Rendering a tenant tree without one
     would leave ``band_journal_path: "TBD"`` in the policy — the runtime refuses that at boot,
-    but hours later and with no mention of the missing flag."""
+    but hours later and with no mention of the missing flag. Since 2026-11-29 F3 this binds
+    the SHORT tenant too, which is why its render path must start passing the flag."""
     with pytest.raises(rpc.RenderError) as excinfo:
         _render(
-            _tree("cp3-setup-d-long"),
+            _tree(tree),
             tmp_path / "out",
-            direction="LONG",
+            direction=_TENANT_TREES[tree][0],
             journal_path=_journal(tmp_path),
         )
 
     assert "--band-journal-path" in str(excinfo.value)
 
 
-def test_a_short_render_WITH_a_band_journal_path_is_refused(tmp_path: Path) -> None:
-    """The mirror. The SHORT tree has no band slot, so the path would land nowhere — and a
+def test_a_resident_render_WITH_a_band_journal_path_is_refused(tmp_path: Path) -> None:
+    """The mirror. The RESIDENT tree has no band slot, so the path would land nowhere — and a
     silent no-op reads, to the operator who passed it, as a band that was wired."""
     with pytest.raises(rpc.RenderError) as excinfo:
         _render(
-            _tree("cp3-setup-d-short"),
+            _CONFIG_ROOT / "paper",
             tmp_path / "out",
-            direction="SHORT",
-            journal_path=_journal(tmp_path),
+            direction="LONG",
             band_journal_path=_band_journal(tmp_path),
         )
 

@@ -68,7 +68,7 @@ CP-3 tenant 설정 트리 — Setup D VWAP 되돌림, **SHORT 배포**. 착지 2
 | `marketfeed.yaml` | `direction` **LONG → SHORT** (+ 주석). ⚠ LONG 트리에서 이 파일은 상주와 **바이트 동일**이었는데 이 트리에서는 갈라진다 |
 | `strategies/setup_d_short.strategy.yaml` | **SHORT 전용 파일.** R1 진입 `direction: SHORT`/`OPEN` + 비교 **GE** · R2·R3 `direction: LONG`/`CLOSE`(숏을 **매수로** 닫는다) · rationale 토큰 전부 |
 | `strategy_bindings.yaml` | 키 `setup_d_short.strategy` · 바인딩 **`z_entry_min_x1000: 1800`**(LONG 은 `z_entry_max_x1000: -1800`) |
-| `venue_constraint_policy.yaml` | `policy_id` SHORT 전용 (+ 헤더 제목·주석). **값은 LONG 과 같다**(`tick_size: 2` · `max_quantity: 10000`) |
+| `venue_constraint_policy.yaml` | `policy_id` SHORT 전용 (+ 헤더 제목·주석). **값은 LONG 과 같다**(`tick_size: 2` · `max_quantity: 10000`, 그리고 2026-11-29 F3 부터 `_runtime.price_scale: 100` + `_runtime.band_source`(`producer_journal`) — 방향 내용이 없어 LONG 의 블록과 **값이 같다**) |
 | `critical_input_policy.yaml` | `policy_id`·`issuer_principal_id` SHORT 전용 (+ 헤더 제목). **열다섯 필드와 다섯 값은 LONG 과 같다**(`max_age_ms: 800` 포함) |
 | `RENDER.yaml` | 렌더 매니페스트(2026-10-10 PR-B). `tree_id` · `direction.value` **LONG → SHORT** · `slots` 의 **방향 결속 다섯 줄과 전략 파일 이름**. 모드는 둘 다 `declared` + `external` 이다. `slots` 는 리스트라 경로 비교에서 **한 잎으로 접히므로** 전용 좁히기 테스트(`test_the_render_manifest_slot_list_differs_only_in_the_direction_bearing_rows`)가 따로 있다 |
 | `README.md` (이 파일) | **산문이 다름** — 각 트리가 자기 방향의 배포를 설명한다. YAML 이 아니라 경로 비교 대상이 아니므로 테스트가 「자기 트리를 설명하는가」로 검사한다 |
@@ -264,8 +264,13 @@ FLAT 규칙의 `direction` 은 **닫는 액션의 방향**이고(`tos/src/tos/ds
      --env-file .env.mock \
      --instrument <근월물 mini 코드> \
      --direction SHORT \
-     --journal-path <③ 생산자의 출력>
+     --journal-path <③ 생산자의 출력> \
+     --band-journal-path <③ band 프로브의 출력 band.jsonl>
    ```
+
+   ⛔ **`--band-journal-path` 는 2026-11-29 F3 부터 필수다** — 이 트리의 `RENDER.yaml` 이
+   band 슬롯 셋을 선언하므로, 빼면 렌더가 `band journal path required` 로 **거부**한다
+   (LONG 과 같은 규율). 파일은 렌더 시점에 없어도 된다(프로브는 렌더 뒤에 돈다).
 
    등록 슬롯 밖 변경은 `--check` 로 본다 — ⛔ **`--source` 를 반드시 같이 준다**(리뷰 L2):
    기본값이 상주 `config/tos_runtime/paper` 라, 빼면 **거짓 차이**를 내고 rc 1 로 끝난다.
@@ -296,7 +301,15 @@ FLAT 규칙의 `direction` 은 **닫는 액션의 방향**이고(`tos/src/tos/ds
    ⚠ 그 parity 실행은 **clock-free `tos.backtest`** 라 위 1 의 `max_age_ms` = 800 문제와
    무관하다(주입된 시간 경계로 신선도를 판정한다 — 선언된 차이 **B1b-D3**). parity 가 생긴
    것이 ③·그 append-시각 요구를 대신하지 않는다.
-5. **체결·영수증 증거 없음** — band 가 null 인 동안 step 3 는 UNKNOWN 이다.
+5. **체결·영수증 증거 없음** — ✅ **band 원천 공백은 2026-11-29 F3 로 닫혔다**(§3 표의
+   `venue_constraint_policy.yaml` 줄 · LONG 과 값이 같은 `_runtime.band_source`). 그 전까지
+   이 트리는 band 가 **선언조차 되지 않아** `price_min`/`price_max` 가 null 로 남고 step 3
+   `order_shape_admissible` 이 tick 을 보기도 전에 UNKNOWN 이었다 — LONG 보다 **한 단계
+   앞서** 멈췄다. 이제 두 트리가 같은 자리에서 판정된다: 저널에 이 거래일자의 승인된 band
+   줄이 있으면 step 3 가 풀리고, 없으면 `VENUE_BAND_OBSERVED{outcome: REFUSED,
+   reason: journal_absent}` 한 행 뒤 여전히 UNKNOWN 이다(`failure: unknown` — 보수 방향이고
+   부팅 거부가 아니다). 그 뒤의 step 4 는 상시 승인 SYNTHETIC arm 의 트리별 opt-in 사안이고,
+   **체결·영수증은 합성 venue 원장**에서 나온다.
    실주문은 어느 경우에도 0 이다(채택 스코프 `SYNTHETIC_FUTURES_ORDER`, `broker_scopes.yaml`).
 6. **활성화 0** — 이 **커밋된** 트리의 `safety_activation.yaml::members` 는 `null` 이고 그대로
    둔다. digest 리터럴을 지어내지 않았다. 렌더는 그 칸을 **산출 dir 에서만** 채운다

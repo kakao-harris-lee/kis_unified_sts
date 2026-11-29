@@ -54,9 +54,11 @@ _CONFIG_ROOT = _REPO_ROOT / "config" / "tos_runtime"
 
 _SHIPPED_TREES = ("paper", "cp3-setup-d-long", "cp3-setup-d-short")
 
-_TREES_WITH_NO_BAND_SOURCE = ("paper", "cp3-setup-d-short")
+# 2026-11-29 F3: the SHORT tenant joined the LONG one; only the resident tree keeps it OFF
+# (its observations are synthetic, so a band there would make every attempt INADMISSIBLE).
+_TREES_WITH_NO_BAND_SOURCE = ("paper",)
 
-_TREE_WITH_A_BAND_SOURCE = "cp3-setup-d-long"
+_TREES_WITH_A_BAND_SOURCE = ("cp3-setup-d-long", "cp3-setup-d-short")
 
 _POLICY_BOUND_KEYS = (
     "policy_id",
@@ -152,7 +154,7 @@ def _tree_runtime_block(tree: str) -> dict[str, Any]:
 
 
 class TestShippedTreesDeclareNoBandSource:
-    """Band plan §5 / §8 1 — the trees that keep the source OFF, read off the real files."""
+    """Band plan §5 / §8 1 — the tree that keeps the source OFF, read off the real file."""
 
     @pytest.mark.parametrize("tree", _TREES_WITH_NO_BAND_SOURCE)
     def test_the_runtime_block_carries_neither_key(self, tree: str) -> None:
@@ -192,11 +194,14 @@ class TestShippedTreesDeclareNoBandSource:
         assert read_declared_instrument(_CONFIG_ROOT / tree / "kis_quote.yaml") is None
 
 
-class TestTheLongTenantTreeDeclaresTheProducerJournal:
-    """2026-10-15 plan §4 "켜는 배포: LONG tenant 만" — the one tree that is ON, read off the"""
+@pytest.mark.parametrize("tree", _TREES_WITH_A_BAND_SOURCE)
+class TestTheFuturesTenantTreesDeclareTheProducerJournal:
+    """2026-10-15 plan §4 + 2026-11-29 F3 — the two tenant trees that are ON, read off the"""
 
-    def test_the_runtime_block_declares_the_producer_journal_kind(self) -> None:
-        runtime = _tree_runtime_block(_TREE_WITH_A_BAND_SOURCE)
+    def test_the_runtime_block_declares_the_producer_journal_kind(
+        self, tree: str
+    ) -> None:
+        runtime = _tree_runtime_block(tree)
 
         assert runtime["price_scale"] == 100
         band_source = runtime["band_source"]
@@ -209,9 +214,9 @@ class TestTheLongTenantTreeDeclaresTheProducerJournal:
         assert band_source["band_journal_path"] == "TBD"
         assert band_source["approved_source_prefixes"] == ["TBD"]
 
-    def test_it_declares_no_leaf_of_the_other_kind(self) -> None:
+    def test_it_declares_no_leaf_of_the_other_kind(self, tree: str) -> None:
         """The loader refuses one (``_refuse_keys_of_the_other_kind``); this says the shipped"""
-        band_source = _tree_runtime_block(_TREE_WITH_A_BAND_SOURCE)["band_source"]
+        band_source = _tree_runtime_block(tree)["band_source"]
 
         assert set(band_source) == {
             "kind",
@@ -225,12 +230,12 @@ class TestTheLongTenantTreeDeclaresTheProducerJournal:
         }
 
     def test_the_committed_tree_loads_once_its_coordinates_are_filled(
-        self, tmp_path: Path
+        self, tree: str, tmp_path: Path
     ) -> None:
         """The REAL file, coordinate slots filled the way the renderer fills them, through the"""
-        text = (
-            _CONFIG_ROOT / _TREE_WITH_A_BAND_SOURCE / "venue_constraint_policy.yaml"
-        ).read_text(encoding="utf-8")
+        text = (_CONFIG_ROOT / tree / "venue_constraint_policy.yaml").read_text(
+            encoding="utf-8"
+        )
         raw = yaml.safe_load(text)
         raw["scope"]["environments"] = [_VENUE_POLICY_ENVIRONMENT]
         raw["scope"]["accounts"] = [_VENUE_POLICY_ACCOUNT]

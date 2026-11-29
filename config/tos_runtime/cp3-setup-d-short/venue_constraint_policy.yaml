@@ -188,3 +188,13 @@ _runtime:
   instrument_class: "krx-index-futures"
   quantity_unit: "CONTRACTS"
   currency: "KRW"
+  price_scale: 100
+  band_source:
+    kind: "producer_journal"
+    instrument: "TBD"
+    price_scale: 100
+    bound: "trading_date_kst"
+    read_on: ["boot", "phase_change"]
+    failure: "unknown"
+    band_journal_path: "TBD"
+    approved_source_prefixes: ["TBD"]

@@ -21,6 +21,21 @@ slots:
     anchor: '  instruments: ["TBD"]'
     replacement: '  instruments: ["{value}"]'
     value: "instrument"
+  - file: "venue_constraint_policy.yaml"
+    key: "_runtime.band_source.instrument"
+    anchor: '    instrument: "TBD"'
+    replacement: '    instrument: "{value}"'
+    value: "instrument"
+  - file: "venue_constraint_policy.yaml"
+    key: "_runtime.band_source.band_journal_path"
+    anchor: '    band_journal_path: "TBD"'
+    replacement: '    band_journal_path: "{value}"'
+    value: "band_journal_path"
+  - file: "venue_constraint_policy.yaml"
+    key: "_runtime.band_source.approved_source_prefixes"
+    anchor: '    approved_source_prefixes: ["TBD"]'
+    replacement: '    approved_source_prefixes: ["{value}"]'
+    value: "approved_source_prefixes"
   - file: "order_construction_policy.yaml"
     key: "scope.accounts"
     anchor: '  accounts: ["TBD"]'

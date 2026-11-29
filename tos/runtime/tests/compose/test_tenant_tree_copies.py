@@ -43,9 +43,10 @@ _DIFFERS_SHORT_ONLY: dict[str, str] = {
 _DIFFERS_FROM_RESIDENT: dict[str, str] = {
     "venue_constraint_policy.yaml": (
         "max_quantity null -> 10000 (decision 9 (a), 2026-10-08) + tick_size 5 -> 2 "
-        "(mini regulation 시행세칙 제4조의9 제2호, 2026-10-09) + tenant policy_id. LONG only, "
-        "2026-10-16: _runtime.price_scale 100 + _runtime.band_source (kind producer_journal) "
-        "-- the band 원천 경로 변경 plan's §4 'LONG tenant 만' switch-on; the resident tree's "
+        "(mini regulation 시행세칙 제4조의9 제2호, 2026-10-09) + tenant policy_id. BOTH tenant "
+        "trees since 2026-11-29 F3 (LONG only from 2026-10-16): _runtime.price_scale 100 + "
+        "_runtime.band_source (kind producer_journal) -- the band 원천 경로 변경 plan's §4 "
+        "switch-on, extended to the SHORT tenant by 「선물 한 바퀴」; the RESIDENT tree's "
         "observations are synthetic, so a band there would make every attempt INADMISSIBLE"
     ),
     "critical_input_policy.yaml": (

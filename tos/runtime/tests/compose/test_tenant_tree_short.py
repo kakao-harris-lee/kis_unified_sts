@@ -94,13 +94,9 @@ _DIFFERS_FROM_LONG: dict[str, frozenset[str]] = {
     "order_construction_policy.yaml": frozenset(
         {"policy_id", "_runtime.construction.axes"}
     ),
-    "venue_constraint_policy.yaml": frozenset(
-        {
-            "policy_id",
-            "_runtime.band_source",
-            "_runtime.price_scale",
-        }
-    ),
+    # 2026-11-29 F3: the band 원천 block is in BOTH trees now, byte-identical, so the
+    # only parsed-YAML path left is the tenant-specific policy_id.
+    "venue_constraint_policy.yaml": frozenset({"policy_id"}),
     "critical_input_policy.yaml": frozenset({"policy_id", "issuer_principal_id"}),
     "strategy_bindings.yaml": frozenset({"strategies"}),
     "RENDER.yaml": frozenset({"tree_id", "direction.value", "slots"}),
@@ -111,7 +107,6 @@ _FOLDED_PREFIXES: frozenset[tuple[str, str]] = frozenset(
         ("order_construction_policy.yaml", "_runtime.construction.axes"),
         ("strategy_bindings.yaml", "strategies"),
         ("RENDER.yaml", "slots"),
-        ("venue_constraint_policy.yaml", "_runtime.band_source"),
     }
 )
 
@@ -266,24 +261,25 @@ def test_prose_files_differ_and_each_describes_its_own_tree(rel: str) -> None:
     assert "LEGACY_ONLY_ENTRY" not in long_text
 
 
-def test_the_band_source_block_is_long_only_and_fully_pinned() -> None:
-    """The narrowing test for the ``_runtime.band_source`` fold (2026-10-16, CP-3 band 원천"""
+def test_the_band_source_block_is_in_both_trees_and_fully_pinned() -> None:
+    """2026-11-29 F3: the SHORT tree's band 원천 gap is closed — the block is direction-free,"""
     long_runtime = _mapping(_LONG_DIR, "venue_constraint_policy.yaml")["_runtime"]
     short_runtime = _mapping(_SHORT_DIR, "venue_constraint_policy.yaml")["_runtime"]
 
-    assert "band_source" not in short_runtime
-    assert "price_scale" not in short_runtime
-    assert long_runtime["price_scale"] == 100
-    assert long_runtime["band_source"] == {
-        "kind": "producer_journal",
-        "instrument": "TBD",
-        "price_scale": 100,
-        "bound": "trading_date_kst",
-        "read_on": ["boot", "phase_change"],
-        "failure": "unknown",
-        "band_journal_path": "TBD",
-        "approved_source_prefixes": ["TBD"],
-    }
+    for runtime in (long_runtime, short_runtime):
+        assert runtime["price_scale"] == 100
+        assert runtime["band_source"] == {
+            "kind": "producer_journal",
+            "instrument": "TBD",
+            "price_scale": 100,
+            "bound": "trading_date_kst",
+            "read_on": ["boot", "phase_change"],
+            "failure": "unknown",
+            "band_journal_path": "TBD",
+            "approved_source_prefixes": ["TBD"],
+        }
+    # SAFETY: equality, not two separate pins — the loader makes _runtime.price_scale mandatory once a band is declared and refuses it against band_source.price_scale, so a tree that drifted on either value would refuse at boot instead of here
+    assert long_runtime == short_runtime
 
 
 def test_every_folded_prefix_has_a_narrowing_test() -> None:
@@ -359,20 +355,18 @@ def test_the_render_manifest_slot_list_differs_only_in_the_direction_bearing_row
     None
 ):
     """``slots`` is a LIST, so :func:`_leaves` folds the whole render manifest's rule table into"""
-    long_slots_all = _mapping(_LONG_DIR, "RENDER.yaml")["slots"]
+    long_slots = _mapping(_LONG_DIR, "RENDER.yaml")["slots"]
     short_slots = _mapping(_SHORT_DIR, "RENDER.yaml")["slots"]
 
-    long_band = [row for row in long_slots_all if "band_source" in row["key"]]
-    short_band = [row for row in short_slots if "band_source" in row["key"]]
-    assert [row["key"] for row in long_band] == [
-        "_runtime.band_source.instrument",
-        "_runtime.band_source.band_journal_path",
-        "_runtime.band_source.approved_source_prefixes",
-    ]
-    assert short_band == []
+    # 2026-11-29 F3: both manifests declare the three band slots, in the same positions.
+    for slots in (long_slots, short_slots):
+        assert [row["key"] for row in slots if "band_source" in row["key"]] == [
+            "_runtime.band_source.instrument",
+            "_runtime.band_source.band_journal_path",
+            "_runtime.band_source.approved_source_prefixes",
+        ]
 
-    long_slots = [row for row in long_slots_all if "band_source" not in row["key"]]
-    assert len(long_slots) == len(short_slots) == 20
+    assert len(long_slots) == len(short_slots) == 23
     for row in (*long_slots, *short_slots):
         assert set(row) == {"file", "key", "anchor", "replacement", "value"}
 
