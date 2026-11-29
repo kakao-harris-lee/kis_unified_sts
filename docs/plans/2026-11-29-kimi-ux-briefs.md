@@ -60,28 +60,30 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 ```text
 작업: `/tos` 에 「거래 일지」 구역을 더한다. tenant · 날짜별로 진입 · 청산 · 왕복 · 손익 · 보유 · 미해결을 보여 준다.
 
-데이터 계약(새 문서 `tos-days/1` — 내보내기 도구는 다른 작업자가 같은 계약으로 만든다. 너는 라우트와 화면을
-이 계약의 고정본으로 만든다):
+데이터 계약(새 문서 `tos-days/1` — 내보내기 도구(`sts tos day --json` · `sts tos export-days`)가
+`<projection>/days/window.json` 에 **같은** 문서를 쓴다. 너는 라우트와 화면을 이 계약의 고정본으로 만든다):
 {
   "schema": "tos-days/1",
   "generated_at": "2026-12-03T16:05:00+09:00",
   "window": {"from": "2026-12-03", "to": "2026-12-09"},
-  "revision": {"sha": "0123abcd4567", "pinned": true},
+  "revision": {"sha": "0123abcd4567", "pinned": true},   // sha 는 null 일 수 있다(아래 ③)
   "pnl_basis_note": "수수료·세금·슬리피지 전",
   "tenants": [
     {"tenant": "cp3-setup-d-stock-000660", "symbol": "000660", "label": "SK하이닉스",
      "role": "strategy",            // "strategy" | "canary" | "signal_only"
-     "transport": "KIS_MOCK",       // "KIS_MOCK" | "SYNTHETIC"
+     "transport": "KIS_MOCK",       // "KIS_MOCK" | "SYNTHETIC" (둘 다 null 일 수 있다)
      "days": [
        {"date": "2026-12-03",
         "boot": "ok",               // "ok" | "refused" | "not_run"
         "boot_reason": null,
         "entries": 1, "exits": 1, "round_trips": 1, "wins": 1,
         "pnl_krw": 1500, "pnl_has_limit_price_fallback": false,
-        "exits_by_rule": {"R5-EXIT-STOP-LOSS": 0, "R6-EXIT-TAKE-PROFIT": 1, "R2-EXIT-VWAP-REVERT": 0, "R3-EXIT-EOD": 0},
+        "exits_by_rule": {"R6-EXIT-TAKE-PROFIT": 1},
         "holding_at_close": 0,
-        "unresolved": [],           // [{"side": "BUY", "qty": 1, "limit_price": 100000, "reason": "접수 불명"}]
-        "position_absent": [{"reason": "QUANTITY_UNSETTLED", "bars": 2}]
+        "unresolved": [],           // [{"side": "BUY", "qty": 1, "limit_price": 100000, "reason": "접수 불명 · …"}]
+        "position_absent": [{"reason": "QUANTITY_UNSETTLED", "bars": 2}],
+        "decisions": {"proposals": 12, "sends": 2,
+                      "halt": {"reason": "STAGE_DENIED", "step": "INDEPENDENT_APPROVAL", "time_kst": "13:02"}}
        }
      ],
      "totals": {"round_trips": 1, "wins": 1, "pnl_krw": 1500, "days_clean": 1, "days_total": 1}
@@ -89,6 +91,34 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
   ]
 }
 `days_clean` = 부팅 ok 이고 holding_at_close 0 이고 unresolved 가 빈 날의 수.
+
+계약 주석(2026-11-29 · D1 구현이 증거에서 **실제로 도출되는 것**에 맞춰 고친 자리. 바꿀 일이 생기면 이 블록을
+먼저 고친다):
+① `pnl_krw` 는 `number | null` 이다. `null` 은 ⑴ 체결 가격을 모르는 날(증거에 가격이 없는 체결이 섞인 날)이거나
+  ⑵ 실현 손익이라는 것이 **없는 tenant**(전송이 주문에 이르지 않는 `signal_only`)다. 0 을 쓰지 않는다 — 0 은
+  «오늘 본전» 으로 읽힌다. `totals.pnl_krw` 도 같다(구간의 어느 날이 null 이면 합계도 null).
+② `decisions` 는 새 키다. `proposals` = 그날 **결정된 제안** 수, `sends` = 봉인된 주문 수, `halt` = 그날 마지막
+  흐름 정지(없으면 null). 제안이 있고 전송이 0 인 날은 «거래 없음» 이 아니라 «주문에 이르지 못함» 이다 —
+  선물 두 트리가 늘 그렇고, 화면은 그 줄을 그렇게 적어야 한다(예: «결정 12 · 전송 0 — INDEPENDENT_APPROVAL»).
+  그런 tenant 의 `entries` · `exits` · `round_trips` 는 0 이고, 그 0 은 «체결이 없었다» 라는 뜻일 뿐이다.
+③ `revision.sha` 는 호스트의 고정 파일(`~/.config/kis-probes/tos-session-ref`, 환경변수 `TOS_SESSION_REF` 로
+  덮을 수 있다)이 가리키는 커밋이고, 그 파일이 없으면 구간의 세션이 실제로 돈 리비전(세션의
+  `finality.yaml::source_revision`)이다. 둘 다 없으면 `null`. `pinned` 는 «고정 파일이 있고 구간의 모든 세션이
+  그 커밋에서 돌았다» 다 — false 면 구간 중 리비전이 바뀌었거나 고정이 없었다는 뜻이고, 화면은 경고한다.
+④ `exits_by_rule` 은 **빈 객체일 수 있다**. 청산을 닫은 규칙 id 는 durable evidence 에 없다(런타임이 적지
+  않는다 — `session_inputs.build_live_lineage` 의 `rule_id`: always null). 내보낸 봉 문서
+  (`<projection>/bars/<session>.json`)가 있는 날만 규칙별로 갈린다. 값의 합이 `exits` 보다 작을 수 있고, 그
+  차이는 «규칙 미상» 이다 — 0 으로 그리지 말고 미상으로 그린다.
+⑤ `holding_at_close` 는 그날 마감에 **TOS 원장이 아는 미청산 수량**(FIFO)이다. 체결이 없는 날에도 직전에
+  남아 있던 수량이 그대로 적힌다(익일 보유가 사라지지 않게). 브로커 잔고 조회가 아니다.
+⑥ `unresolved[].limit_price` 와 `qty` 는 null 일 수 있다(증거가 그 값을 담지 않은 주문). `reason` 은
+  `sts tos perf` 의 «집계 밖» 과 **같은 문장**이다.
+⑦ `position_absent[].bars` 는 그 사유가 서 있는 동안 **결정이 돈 봉 수**다(행 수가 아니다 — 사유는 변할 때만
+  기록된다).
+⑧ `label` 은 종목명(`config/tos_stock_tenants/TENANTS.yaml`)이고, 선언이 없는 트리(선물)는 null 이다.
+⑨ 맨 위 «깨끗한 날 n / m» 은 **전략 tenant 의 날**이다 — 그 날의 전략 tenant 행이 모두 깨끗하면 한 날로 세고,
+  m 은 전략 tenant 의 거래일 수다. tenant 마다의 `days_clean` 을 더하지 않는다(세 tenant 가 도는 날이 세 날이
+  된다). 행은 그 tenant 의 캘린더가 말하는 **거래일**만 난다(주말·휴장일은 행이 없다).
 
 만들 것:
 1. services/dashboard/routes/tos_days.py — GET /api/tos/days. tos_symbols.py 와 같은 방식(경로 설정 · 읽기 ·
@@ -203,5 +233,6 @@ side · held_qty · entry_price · entry_price_basis · unrealized · unrealized
 
 - 독립 리뷰(등급 B) 한 번 → CI green → 머지. LOW 는 고쳐서 머지하거나 이슈로.
 - K1 의 `tos-days/1` 문서는 `sts tos day --json`(한 바퀴 계획 A3)이 같은 계약으로 낸다. 계약을 바꿔야 하면
-  **이 문서의 K1 블록을 먼저 고친다** — 두 작업자가 같은 글을 본다.
+  **이 문서의 K1 블록을 먼저 고친다** — 두 작업자가 같은 글을 본다. 2026-11-29 에 D1 구현이 그렇게 고쳤다
+  (K1 의 «계약 주석» ①~⑨ · `sts tos export-days` 가 쓰는 자리는 `<projection>/days/window.json`).
 - K2 가 «내보내기 쪽에 필요한 것» 을 적어 오면 그 부분(`tools/tos_cp3/export_bars.py`)은 이쪽에서 잇는다.
