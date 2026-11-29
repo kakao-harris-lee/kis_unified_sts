@@ -278,6 +278,92 @@ export function tradingRows(document: TosSymbolsDocument | null | undefined): To
   return (document?.symbols ?? []).filter((row) => !isDecisionOnlyRow(row));
 }
 
+/**
+ * The anchor id a SymbolsPanel row carries, so another section can link to it.
+ *
+ * One function with two callers — the panel that renders the row and the
+ * warning band that links to it. Two copies of the format would drift, and a
+ * link that lands nowhere is worse than no link.
+ *
+ * The TREE id comes first and the symbol is only the fallback: a symbol is not
+ * unique across tenants (the order-path canary and a strategy tenant have both
+ * traded 005930), and two rows sharing one `id` make the document invalid and
+ * send every band link to whichever row the browser finds first.
+ */
+export function symbolRowId(row: TosSymbolRow): string | null {
+  const key = row.tree_id ?? row.symbol;
+  return key ? `tos-symbol-${key}` : null;
+}
+
+/** One thing the day left open: a holding nothing is closing, or an order the FIFO could not account for. */
+export type UnclosedItem =
+  | {
+      kind: 'holding';
+      symbol: string;
+      rowId: string;
+      /** The exporter's decimal string, still unformatted. */
+      quantity: string;
+      /** Never 'running': a holding inside a live session is the strategy working. */
+      phase: Exclude<SessionPhase, 'running'>;
+    }
+  | {
+      kind: 'unresolved';
+      symbol: string;
+      rowId: string;
+      side: string | null;
+      quantity: string | null;
+      /** The CLI's own word for the status, when the document carries one. */
+      statusLabel: string | null;
+    };
+
+/**
+ * The day's unclosed items, per symbol, in document order.
+ *
+ * A holding counts only once no session is running it. While a session runs,
+ * holding is the strategy doing its job and the band stays silent; once the
+ * session settles — or stops badly, or never booted today — the same quantity
+ * is a position nothing is closing. Unresolved order attempts count one item
+ * per attempt, matching the panel's own list, so the count the band shows and
+ * the rows it lands on never disagree.
+ *
+ * Decision-only tenants never appear: their holding and PnL leaves are null,
+ * and null is skipped here, never read as zero.
+ *
+ * `RUNNING` is believed only on TODAY's document (KST). A document from an
+ * earlier day — or one naming no day at all — says what was running when it
+ * was written, and a stopped exporter would otherwise keep yesterday's
+ * `RUNNING` row silencing the band for ever. Such a row is treated as
+ * `unknown`: «세션 확인 필요», which is what is actually known.
+ */
+export function unclosedItems(
+  document: TosSymbolsDocument | null | undefined,
+  now: Date = new Date(),
+): UnclosedItem[] {
+  const items: UnclosedItem[] = [];
+  const current = isTodaysDocument(document, now) === true;
+  for (const row of document?.symbols ?? []) {
+    const rowId = symbolRowId(row);
+    const symbol = row.symbol ?? row.tree_id;
+    if (!rowId || !symbol) continue;
+    const observed = sessionPhase(row.session);
+    const phase = !current && observed === 'running' ? 'unknown' : observed;
+    if (phase !== 'running' && row.holding?.quantity != null && Number(row.holding.quantity) > 0) {
+      items.push({ kind: 'holding', symbol, rowId, quantity: row.holding.quantity, phase });
+    }
+    for (const attempt of row.pnl?.unresolved?.attempts ?? []) {
+      items.push({
+        kind: 'unresolved',
+        symbol,
+        rowId,
+        side: attempt.side ?? null,
+        quantity: attempt.quantity ?? null,
+        statusLabel: attempt.status_label ?? attempt.status ?? null,
+      });
+    }
+  }
+  return items;
+}
+
 export const tosSymbolsApi = {
   getSymbolsToday: async () => {
     const { data } = await apiClient.get<TosSymbolsResponse>('/api/tos/symbols/today');

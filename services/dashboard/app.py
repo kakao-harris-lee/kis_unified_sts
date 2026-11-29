@@ -2,7 +2,7 @@
 
 After the legacy-removal plan's L4
 (``docs/plans/2026-11-07-legacy-removal-plan.md`` §3) this app mounts exactly
-five things:
+six things:
 
 * ``GET /api/tos/projection`` (``routes/tos_projection.py``) — the read-only
   tos_runtime operator projection the Next.js ``/tos`` page polls.
@@ -17,6 +17,11 @@ five things:
   ``tools/tos_cp3/export_symbols.py`` (usage plan
   ``docs/plans/2026-11-19-tos-usage-plan.md`` §5). Same boundary again, and no
   broker call: the holding is TOS's FIFO open lots, never a KIS balance read.
+* ``GET /api/tos/days`` (``routes/tos_days.py``) — the read-only multi-day
+  trading journal (per tenant and trading day: entries, exits, round trips,
+  realized PnL, holding at close, unresolved attempts), exported on the host by
+  ``sts tos day --json`` (UX briefs
+  ``docs/plans/2026-11-29-kimi-ux-briefs.md`` K1). Same boundary again.
 * ``GET /api/tos/status`` (``routes/tos_status.py``) — the read-only one-page
   status board (per-tenant session state, the issue list, the clean-day count,
   the resident paper session), exported on the host by
@@ -142,9 +147,10 @@ def create_app(
 
 
 def _register_routes(app: FastAPI) -> None:
-    """Register the four TOS read-model routers and the container health endpoint."""
+    """Register the five TOS read-model routers and the container health endpoint."""
     from services.dashboard.routes import (
         tos_bars,
+        tos_days,
         tos_projection,
         tos_status,
         tos_symbols,
@@ -153,6 +159,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(tos_projection.router)
     app.include_router(tos_bars.router)
     app.include_router(tos_symbols.router)
+    app.include_router(tos_days.router)
     app.include_router(tos_status.router)
 
     @app.get("/health")

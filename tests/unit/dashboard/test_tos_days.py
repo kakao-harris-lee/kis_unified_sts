@@ -1,0 +1,1021 @@
+"""``GET /api/tos/days`` — the read-only multi-day trading journal."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from services.dashboard.routes import tos_days
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_days.py"
+_REASONS_FIXTURE = _REPO_ROOT / "tests" / "fixtures" / "tos" / "days-reasons.json"
+
+#: A quiet evening: the broker read agrees with TOS's own ledger (note ⑰).
+_FLAT_CHECK: dict[str, Any] = {
+    "outcome": "flat",
+    "holding_qty": 0,
+    "open_order_count": 0,
+    "reason": None,
+}
+
+#: No proposal reached an order stage, because none was made (note ②).
+_NO_DECISIONS: dict[str, Any] = {"proposals": 0, "sends": 0, "halt": None}
+
+
+def _clean_day(date: str, **overrides: Any) -> dict[str, Any]:
+    """A day the tenant ran, closed flat and left nothing open."""
+    return {
+        "date": date,
+        "boot": "ok",
+        "boot_reason": None,
+        "entries": 0,
+        "exits": 0,
+        "round_trips": 0,
+        "wins": 0,
+        "pnl_krw": 0,
+        "pnl_has_limit_price_fallback": False,
+        "exits_by_rule": {},
+        "holding_at_close": 0,
+        "end_check": dict(_FLAT_CHECK),
+        "unresolved": [],
+        "position_absent": [],
+        "decisions": dict(_NO_DECISIONS),
+        "leaf_generation": "live",
+        "leaf_generation_note": None,
+        "clean": True,
+        **overrides,
+    }
+
+
+def _not_run_day(date: str) -> dict[str, Any]:
+    """A day no session existed: every count ``None`` — never ``0``."""
+    return {
+        "date": date,
+        "boot": "not_run",
+        "boot_reason": None,
+        "entries": None,
+        "exits": None,
+        "round_trips": None,
+        "wins": None,
+        "pnl_krw": None,
+        "pnl_has_limit_price_fallback": None,
+        "exits_by_rule": None,
+        "holding_at_close": None,
+        "end_check": None,
+        "unresolved": [],
+        "position_absent": [],
+        "decisions": None,
+        "leaf_generation": None,
+        "leaf_generation_note": None,
+        "clean": False,
+    }
+
+
+def _signal_day(date: str, proposals: int) -> dict[str, Any]:
+    """A signal-only tenant's day: proposals decided, nothing ordered, no PnL."""
+    halt = {
+        "reason": "STAGE_DENIED",
+        "step": "INDEPENDENT_APPROVAL",
+        "time_kst": "13:02",
+    }
+    return {
+        "date": date,
+        "boot": "ok",
+        "boot_reason": None,
+        "entries": 0,
+        "exits": 0,
+        "round_trips": None,
+        "wins": None,
+        "pnl_krw": None,
+        "pnl_has_limit_price_fallback": None,
+        "exits_by_rule": None,
+        "holding_at_close": None,
+        "end_check": None,
+        "unresolved": [],
+        "position_absent": [],
+        "decisions": (
+            {"proposals": proposals, "sends": 0, "halt": halt}
+            if proposals
+            else dict(_NO_DECISIONS)
+        ),
+        "leaf_generation": "live",
+        "leaf_generation_note": None,
+        "clean": True,
+    }
+
+
+def _generation(tag: str, start: str, end: str, **overrides: Any) -> dict[str, Any]:
+    """One leaf generation the exporter found (note ⑯)."""
+    return {
+        "tag": tag,
+        "from": start,
+        "to": end,
+        "days_in_window": 5,
+        "fills": 0,
+        "open_quantity_end": 0,
+        "decisions_read": True,
+        **overrides,
+    }
+
+
+#: The ``tos-days/1`` shape of the UX briefs K1 block — including its 2nd and
+#: 3rd revisions (``clean``, ``running``, ``end_check``, ``generation_state`` /
+#: ``taints``) — with invented values (round numbers near 100,000 — this is a
+#: public repository, so no real fill, price or PnL may appear here). Two
+#: strategy tenants on DIFFERENT transports (the page must never sum across
+#: them), one canary and two signal-only tenants; five trading days; 12-08
+#: carries the unresolved attempt and 12-09 the refused boot.
+#:
+#: Two shapes are pinned deliberately, because the first cut of this reader
+#: assumed the opposite of each.
+#:
+#: * A refused boot's counts are the exporter's own ZEROS and `clean: False`
+#:   is what makes the day a finding (note ①): the runner recorded «잎을 열지
+#:   않았다», and that record is what the 0 rests on.
+#: * ``exits_by_rule`` holds only the rules that FIRED — the exporter builds it
+#:   from a ``Counter`` — so a day with no exported bars document carries ``{}``
+#:   and its exits are «규칙 미상» (note ④).
+_VALID_DOCUMENT: dict[str, Any] = {
+    "schema": "tos-days/1",
+    "generated_at": "2026-12-09T16:05:00+09:00",
+    "window": {"from": "2026-12-03", "to": "2026-12-09"},
+    "revision": {"sha": "0123abcd4567", "pinned": True, "unreadable_sessions": 0},
+    "pnl_basis_note": "수수료·세금·슬리피지 전",
+    "tenants": [
+        {
+            "tenant": "cp3-setup-d-stock-000660",
+            "symbol": "000660",
+            "label": "SK하이닉스",
+            "role": "strategy",
+            "transport": "KIS_MOCK",
+            "error": None,
+            "generations": [
+                _generation(
+                    "live", "2026-12-03", "2026-12-09", fills=4, open_quantity_end=1
+                )
+            ],
+            "unresolved_outside_days": [],
+            "unattributed_fills": [],
+            "unmatched_sell_fills": [],
+            "days": [
+                _clean_day(
+                    "2026-12-03",
+                    entries=1,
+                    exits=1,
+                    round_trips=1,
+                    wins=1,
+                    pnl_krw=1500,
+                    exits_by_rule={"R6-EXIT-TAKE-PROFIT": 1},
+                    decisions={"proposals": 2, "sends": 2, "halt": None},
+                ),
+                _clean_day(
+                    "2026-12-04",
+                    entries=1,
+                    exits=1,
+                    round_trips=1,
+                    pnl_krw=-2000,
+                    exits_by_rule={"R5-EXIT-STOP-LOSS": 1},
+                    decisions={"proposals": 2, "sends": 2, "halt": None},
+                ),
+                _clean_day("2026-12-07"),
+                # The dirty day: an order out, one share still held, two bars
+                # whose position value the kernel could not read — and the
+                # evening's broker read agreeing the account is not flat.
+                _clean_day(
+                    "2026-12-08",
+                    entries=1,
+                    holding_at_close=1,
+                    end_check={
+                        "outcome": "not_flat",
+                        "holding_qty": 1,
+                        "open_order_count": 1,
+                        "reason": None,
+                    },
+                    unresolved=[
+                        {
+                            "side": "BUY",
+                            "qty": 1,
+                            "limit_price": 100000,
+                            "reason": "접수 불명 — 브로커 응답 없음",
+                        }
+                    ],
+                    position_absent=[{"reason": "QUANTITY_UNSETTLED", "bars": 2}],
+                    decisions={"proposals": 1, "sends": 1, "halt": None},
+                    clean=False,
+                ),
+                _clean_day(
+                    "2026-12-09",
+                    boot="refused",
+                    boot_reason="필드 digest 불일치 — 고정 리비전과 다름",
+                    end_check=None,
+                    decisions=None,
+                    leaf_generation=None,
+                    clean=False,
+                ),
+            ],
+            "totals": {
+                "round_trips": 2,
+                "wins": 1,
+                "pnl_krw": -500,
+                "days_clean": 3,
+                "days_total": 5,
+            },
+        },
+        {
+            "tenant": "cp3-setup-d-stock-005930",
+            "symbol": "005930",
+            "label": "삼성전자",
+            "role": "strategy",
+            "transport": "SYNTHETIC",
+            "error": None,
+            "generations": [
+                _generation("live", "2026-12-03", "2026-12-09", fills=10)
+            ],
+            "unresolved_outside_days": [],
+            "unattributed_fills": [],
+            "unmatched_sell_fills": [],
+            "days": [
+                _clean_day(
+                    "2026-12-03",
+                    entries=2,
+                    exits=2,
+                    round_trips=2,
+                    wins=1,
+                    pnl_krw=3200,
+                    exits_by_rule={
+                        "R6-EXIT-TAKE-PROFIT": 1,
+                        "R2-EXIT-VWAP-REVERTED": 1,
+                    },
+                    decisions={"proposals": 4, "sends": 4, "halt": None},
+                ),
+                _clean_day("2026-12-04"),
+                _clean_day(
+                    "2026-12-07",
+                    entries=1,
+                    exits=1,
+                    round_trips=1,
+                    wins=1,
+                    pnl_krw=800,
+                    exits_by_rule={"R6-EXIT-TAKE-PROFIT": 1},
+                    decisions={"proposals": 2, "sends": 2, "halt": None},
+                ),
+                _clean_day(
+                    "2026-12-08",
+                    entries=1,
+                    exits=1,
+                    round_trips=1,
+                    wins=1,
+                    pnl_krw=1500,
+                    # No bars document that day, so the rule that closed it is
+                    # unknown — never «손절 0 · 목표 0».
+                    exits_by_rule={},
+                    decisions={"proposals": 2, "sends": 2, "halt": None},
+                ),
+                _clean_day(
+                    "2026-12-09",
+                    entries=1,
+                    exits=1,
+                    round_trips=1,
+                    pnl_krw=-700,
+                    pnl_has_limit_price_fallback=True,
+                    exits_by_rule={"R5-EXIT-STOP-LOSS": 1},
+                    decisions={"proposals": 2, "sends": 2, "halt": None},
+                ),
+            ],
+            "totals": {
+                "round_trips": 5,
+                "wins": 3,
+                "pnl_krw": 4800,
+                "days_clean": 5,
+                "days_total": 5,
+            },
+        },
+        {
+            # The canary carries the 2nd revision's real case: two unresolved
+            # orders from an ARCHIVED leaf. They are on the list and they
+            # dirty NO day in this window (`taints: false`) — treating them as
+            # live is what pinned this tenant's clean days at zero for ever.
+            "tenant": "cp3-order-path-canary",
+            "symbol": "005930",
+            "label": "주문 경로 카나리아",
+            "role": "canary",
+            "transport": "KIS_MOCK",
+            "error": None,
+            "generations": [
+                _generation(
+                    "r1",
+                    "2026-11-05",
+                    "2026-11-13",
+                    days_in_window=0,
+                    fills=2,
+                    decisions_read=False,
+                ),
+                _generation("live", "2026-12-03", "2026-12-09", fills=2),
+            ],
+            "unresolved_outside_days": [
+                {
+                    "date": "2026-11-05",
+                    "side": "BUY",
+                    "qty": 1,
+                    "limit_price": 100000,
+                    "reason": "미접수(마지막 결과 UNKNOWN → 재조회로 확인)",
+                    "why": "구간 이전부터 열려 있다",
+                    "leaf_generation": "r1",
+                    "generation_state": "archived",
+                    "taints": False,
+                },
+                {
+                    "date": "2026-11-13",
+                    "side": "BUY",
+                    "qty": 1,
+                    "limit_price": 101000,
+                    "reason": "미접수(마지막 결과 UNKNOWN → 재조회로 확인)",
+                    "why": "구간 이전부터 열려 있다",
+                    "leaf_generation": "r1",
+                    "generation_state": "archived",
+                    "taints": False,
+                },
+            ],
+            "unattributed_fills": [],
+            "unmatched_sell_fills": [],
+            "days": [
+                _clean_day(
+                    "2026-12-03",
+                    entries=1,
+                    exits=1,
+                    round_trips=1,
+                    wins=1,
+                    pnl_krw=100,
+                    exits_by_rule={"R3-EXIT-EOD": 1},
+                    decisions={"proposals": 2, "sends": 2, "halt": None},
+                ),
+                _clean_day("2026-12-04"),
+                _clean_day("2026-12-07"),
+                _clean_day("2026-12-08"),
+                _clean_day("2026-12-09"),
+            ],
+            "totals": {
+                "round_trips": 1,
+                "wins": 1,
+                "pnl_krw": 100,
+                "days_clean": 5,
+                "days_total": 5,
+            },
+        },
+        {
+            "tenant": "cp3-setup-d-long",
+            "symbol": "A05612",
+            "label": "코스피200 미니 LONG",
+            "role": "signal_only",
+            "transport": "SYNTHETIC",
+            "error": None,
+            "generations": [_generation("live", "2026-12-03", "2026-12-09")],
+            "unresolved_outside_days": [],
+            "unattributed_fills": [],
+            "unmatched_sell_fills": [],
+            "days": [
+                _signal_day("2026-12-03", 12),
+                _signal_day("2026-12-04", 0),
+                _signal_day("2026-12-07", 8),
+                _signal_day("2026-12-08", 0),
+                _signal_day("2026-12-09", 3),
+            ],
+            "totals": {
+                "round_trips": None,
+                "wins": None,
+                "pnl_krw": None,
+                "days_clean": 5,
+                "days_total": 5,
+            },
+        },
+        {
+            "tenant": "cp3-setup-d-short",
+            "symbol": None,
+            "label": "코스피200 미니 SHORT",
+            "role": "signal_only",
+            "transport": "SYNTHETIC",
+            "error": None,
+            "generations": [
+                _generation("live", "2026-12-03", "2026-12-09", days_in_window=4)
+            ],
+            "unresolved_outside_days": [],
+            "unattributed_fills": [],
+            "unmatched_sell_fills": [],
+            "days": [
+                _signal_day("2026-12-03", 1),
+                # A day the tenant never ran — distinct from a day it ran and
+                # traded nothing.
+                _not_run_day("2026-12-04"),
+                _signal_day("2026-12-07", 0),
+                _signal_day("2026-12-08", 0),
+                _signal_day("2026-12-09", 0),
+            ],
+            "totals": {
+                "round_trips": None,
+                "wins": None,
+                "pnl_krw": None,
+                "days_clean": 4,
+                "days_total": 5,
+            },
+        },
+    ],
+}
+
+
+@pytest.fixture
+def document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The container-side document path, derived from the projection env var."""
+    projection = tmp_path / "mount" / "operator_projection.json"
+    projection.parent.mkdir(parents=True)
+    monkeypatch.setenv("TOS_OPERATOR_PROJECTION_PATH", str(projection))
+    directory = projection.parent / "days"
+    directory.mkdir()
+    # The exporter's own name — `tools/tos_cp3/day_report.py::DOCUMENT_NAME`.
+    # It is a WINDOW of trading days, not one day, and a reader that opened
+    # `days.json` found nothing on every evening the export had succeeded.
+    return directory / "window.json"
+
+
+def _write(path: Path, payload: object) -> Path:
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def client() -> TestClient:
+    """A client over just this router, so the test does not depend on auth wiring."""
+    app = FastAPI()
+    app.include_router(tos_days.router)
+    return TestClient(app)
+
+
+def _get(client: TestClient) -> dict[str, Any]:
+    response = client.get("/api/tos/days")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    return response.json()
+
+
+def test_a_valid_document_is_served_with_every_tenant(
+    client: TestClient, document: Path
+) -> None:
+    """All five tenants reach the body — the K1 acceptance, at the wire."""
+    _write(document, _VALID_DOCUMENT)
+    body = _get(client)
+    assert body["available"] is True
+    assert body["reason"] is None
+    assert body["redacted"] is False
+    served = body["document"]
+    assert [tenant["role"] for tenant in served["tenants"]] == [
+        "strategy",
+        "strategy",
+        "canary",
+        "signal_only",
+        "signal_only",
+    ]
+    assert [tenant["transport"] for tenant in served["tenants"]] == [
+        "KIS_MOCK",
+        "SYNTHETIC",
+        "KIS_MOCK",
+        "SYNTHETIC",
+        "SYNTHETIC",
+    ]
+    assert served["schema"] == "tos-days/1"
+    assert served["window"] == {"from": "2026-12-03", "to": "2026-12-09"}
+    assert served["revision"] == {
+        "sha": "0123abcd4567",
+        "pinned": True,
+        "unreadable_sessions": 0,
+    }
+    assert served["pnl_basis_note"] == "수수료·세금·슬리피지 전"
+    assert body["age_seconds"] is not None and body["age_seconds"] >= 0
+
+
+def test_a_traded_day_keeps_its_counts_rules_and_fallback_flag(
+    client: TestClient, document: Path
+) -> None:
+    """The numbers an operator reads off the row survive the DTO verbatim."""
+    _write(document, _VALID_DOCUMENT)
+    day = _get(client)["document"]["tenants"][0]["days"][0]
+    assert day["date"] == "2026-12-03"
+    assert day["boot"] == "ok"
+    assert (day["entries"], day["exits"], day["round_trips"], day["wins"]) == (
+        1,
+        1,
+        1,
+        1,
+    )
+    assert day["pnl_krw"] == 1500
+    assert day["pnl_has_limit_price_fallback"] is False
+    assert day["exits_by_rule"]["R6-EXIT-TAKE-PROFIT"] == 1
+    assert day["holding_at_close"] == 0
+    # The judgement is the exporter's own, and the page uses it rather than
+    # inferring «깨끗» from a holding of zero (note ⑫).
+    assert day["clean"] is True
+    assert day["leaf_generation"] == "live"
+    assert day["leaf_generation_note"] is None
+    assert day["decisions"] == {"proposals": 2, "sends": 2, "halt": None}
+
+
+def test_the_unresolved_day_keeps_its_attempt_and_absent_positions(
+    client: TestClient, document: Path
+) -> None:
+    """미해결 주문과 포지션 값 없음은 그날의 행에 그대로 실린다."""
+    _write(document, _VALID_DOCUMENT)
+    day = _get(client)["document"]["tenants"][0]["days"][3]
+    assert day["date"] == "2026-12-08"
+    assert day["holding_at_close"] == 1
+    (attempt,) = day["unresolved"]
+    assert attempt == {
+        "side": "BUY",
+        "qty": 1,
+        "limit_price": 100000,
+        "reason": "접수 불명 — 브로커 응답 없음",
+    }
+    assert day["position_absent"] == [{"reason": "QUANTITY_UNSETTLED", "bars": 2}]
+    assert day["clean"] is False
+
+
+def test_the_days_judgement_and_its_evening_broker_read_reach_the_body(
+    client: TestClient, document: Path
+) -> None:
+    """``clean`` 과 ``end_check`` 는 버려지면 안 된다 — 그 날이 조용해진다.
+
+    실패 입력은 리뷰의 것이다: ``end_check: {"outcome": "not_flat",
+    "holding_qty": 1}`` · ``holding_at_close: 0`` · ``clean: false`` 인 날.
+    두 키를 DTO 에서 지우면 화면은 «보유 0 · 미해결 없음 · 경고색 없음» 으로
+    그 저녁을 조용히 넘긴다.
+    """
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    split = payload["tenants"][0]["days"][2]
+    split["holding_at_close"] = 0
+    split["end_check"] = {
+        "outcome": "not_flat",
+        "holding_qty": 1,
+        "open_order_count": 0,
+        "reason": None,
+    }
+    split["clean"] = False
+    _write(document, payload)
+
+    day = _get(client)["document"]["tenants"][0]["days"][2]
+    assert day["clean"] is False
+    assert day["end_check"] == {
+        "outcome": "not_flat",
+        "holding_qty": 1,
+        "open_order_count": 0,
+        "reason": None,
+    }
+    # A quiet evening keeps its own record, and a day before this check has
+    # none at all — `None` is «기록이 없다», not «평탄».
+    assert _get(client)["document"]["tenants"][0]["days"][0]["end_check"] == {
+        "outcome": "flat",
+        "holding_qty": 0,
+        "open_order_count": 0,
+        "reason": None,
+    }
+    assert _get(client)["document"]["tenants"][0]["days"][4]["end_check"] is None
+
+
+def test_an_unreadable_end_check_keeps_unknown_as_unknown(
+    client: TestClient, document: Path
+) -> None:
+    """``holding_qty: null`` 은 **모름**이다 — 0 으로 떨어뜨리면 보유가 사라진다."""
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["tenants"][0]["days"][2]["end_check"] = {
+        "outcome": "unknown",
+        "holding_qty": None,
+        "open_order_count": None,
+        "reason": "unreadable_record",
+    }
+    _write(document, payload)
+    check = _get(client)["document"]["tenants"][0]["days"][2]["end_check"]
+    assert check["outcome"] == "unknown"
+    assert check["holding_qty"] is None
+    assert check["open_order_count"] is None
+    assert check["reason"] == "unreadable_record"
+
+
+def test_a_running_day_is_served_as_running_and_unjudged(
+    client: TestClient, document: Path
+) -> None:
+    """아직 끝나지 않은 날은 ``boot: "running"`` · ``clean: null`` 로 온다(⑫)."""
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    today = payload["tenants"][0]["days"][4]
+    today["boot"] = "running"
+    today["boot_reason"] = None
+    today["pnl_krw"] = None
+    today["holding_at_close"] = 1
+    today["clean"] = None
+    _write(document, payload)
+    day = _get(client)["document"]["tenants"][0]["days"][4]
+    assert day["boot"] == "running"
+    assert day["clean"] is None
+    assert day["holding_at_close"] == 1
+
+
+def test_a_refused_boot_serves_the_exporters_own_zeros(
+    client: TestClient, document: Path
+) -> None:
+    """부팅 거부일의 0 은 0 이다 — 러너가 «잎을 열지 않았다» 를 적었고 그것이 근거다.
+
+    그 날이 발견인 것은 수가 아니라 ``clean: false`` 다(계약 주석 ①). 전에는
+    고정본이 이 날을 전부 ``null`` 로 적어 내보내기의 실제 모양과 달랐다.
+    """
+    _write(document, _VALID_DOCUMENT)
+    day = _get(client)["document"]["tenants"][0]["days"][4]
+    assert day["boot"] == "refused"
+    assert day["boot_reason"] == "필드 digest 불일치 — 고정 리비전과 다름"
+    assert (day["entries"], day["exits"], day["round_trips"], day["wins"]) == (0, 0, 0, 0)
+    assert day["pnl_krw"] == 0
+    assert day["holding_at_close"] == 0
+    assert day["clean"] is False
+
+
+def test_a_day_the_tenant_never_ran_keeps_its_nulls(
+    client: TestClient, document: Path
+) -> None:
+    """세션이 아예 없던 날은 수가 ``null`` 이다 — 거래 0 인 날과 다르다(①⑶)."""
+    _write(document, _VALID_DOCUMENT)
+    day = _get(client)["document"]["tenants"][4]["days"][1]
+    assert day["boot"] == "not_run"
+    assert day["entries"] is None
+    assert day["pnl_krw"] is None
+    assert day["clean"] is False
+
+
+def test_a_fractional_figure_does_not_fail_the_whole_document(
+    client: TestClient, document: Path
+) -> None:
+    """한 자리의 소수 하나가 문서 전체를 schema mismatch 로 떨구면 안 된다.
+
+    내보내기는 이 수들을 ``_num`` 으로 적고, Decimal 에 소수부가 있으면 그대로
+    남는다. ``int`` 만 받는 필드는 그 하루 때문에 구간 전체를 빈 화면으로 만든다.
+    """
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["tenants"][0]["days"][0]["pnl_krw"] = 1500.5
+    payload["tenants"][0]["days"][3]["unresolved"][0]["qty"] = 1.5
+    payload["tenants"][0]["days"][3]["unresolved"][0]["limit_price"] = 100000.25
+    payload["tenants"][0]["totals"]["pnl_krw"] = -499.5
+    _write(document, payload)
+
+    body = _get(client)
+    assert body["available"] is True
+    tenant = body["document"]["tenants"][0]
+    assert tenant["days"][0]["pnl_krw"] == 1500.5
+    assert tenant["days"][3]["unresolved"][0]["qty"] == 1.5
+    assert tenant["days"][3]["unresolved"][0]["limit_price"] == 100000.25
+    assert tenant["totals"]["pnl_krw"] == -499.5
+
+
+def test_the_items_outside_the_day_rows_reach_the_body(
+    client: TestClient, document: Path
+) -> None:
+    """날짜 행에 설 수 없는 미해결·집계 밖 체결·세대는 버려지면 안 된다(⑬⑮⑯).
+
+    실패 입력: ``unresolved_outside_days`` 에 ``taints: true`` 항목이 있는
+    tenant. 그 목록을 DTO 에서 지우면 구간 전부가 «미해결 0» 으로 읽힌다.
+    """
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    tenant = payload["tenants"][0]
+    tenant["unresolved_outside_days"] = [
+        {
+            "date": "2026-12-02",
+            "side": "BUY",
+            "qty": 1,
+            "limit_price": 100000,
+            "reason": "미접수(마지막 결과 UNKNOWN → 재조회로 확인)",
+            "why": "구간 이전부터 열려 있다",
+            "leaf_generation": "live",
+            "generation_state": "live",
+            "taints": True,
+        }
+    ]
+    tenant["unattributed_fills"] = [
+        {
+            "date": None,
+            "side": "BUY",
+            "qty": 1,
+            "reason": "집계 밖 — 진입 봉인을 찾지 못했다",
+            "leaf_generation": "live",
+            "generation_state": "live",
+            "taints": True,
+        }
+    ]
+    tenant["unmatched_sell_fills"] = [
+        {
+            "date": "2026-12-04",
+            "side": "SELL",
+            "qty": 1,
+            "reason": "짝지을 매수가 없다",
+            "leaf_generation": "live",
+            "generation_state": "live",
+            "taints": True,
+        }
+    ]
+    _write(document, payload)
+
+    served = _get(client)["document"]["tenants"][0]
+    (outside,) = served["unresolved_outside_days"]
+    assert outside["why"] == "구간 이전부터 열려 있다"
+    assert (outside["generation_state"], outside["taints"]) == ("live", True)
+    (unattributed,) = served["unattributed_fills"]
+    assert unattributed["date"] is None and unattributed["taints"] is True
+    (unmatched,) = served["unmatched_sell_fills"]
+    assert unmatched["date"] == "2026-12-04"
+    # …and the archived-generation items the canary carries stay FALSE, which
+    # is what keeps its clean days from being pinned at zero (2차 개정).
+    canary = _get(client)["document"]["tenants"][2]
+    assert [item["taints"] for item in canary["unresolved_outside_days"]] == [False, False]
+    assert [item["generation_state"] for item in canary["unresolved_outside_days"]] == [
+        "archived",
+        "archived",
+    ]
+    assert [generation["tag"] for generation in canary["generations"]] == ["r1", "live"]
+    assert canary["generations"][0]["from"] == "2026-11-05"
+    assert canary["generations"][0]["decisions_read"] is False
+
+
+def test_a_tenant_whose_fills_could_not_be_read_says_so(
+    client: TestClient, document: Path
+) -> None:
+    """``error`` 를 버리면 «셀 수 없는 구간» 이 «성과 0 · 무사고» 로 읽힌다(⑩)."""
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["tenants"][0]["error"] = "잎 디렉터리를 읽지 못했다 (PermissionError)"
+    _write(document, payload)
+    assert (
+        _get(client)["document"]["tenants"][0]["error"]
+        == "잎 디렉터리를 읽지 못했다 (PermissionError)"
+    )
+
+
+def test_the_unreadable_session_count_reaches_the_body(
+    client: TestClient, document: Path
+) -> None:
+    """``pinned`` 혼자서는 «리비전을 읽지 못한 세션» 을 말하지 못한다(⑭)."""
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["revision"] = {"sha": "0123abcd4567", "pinned": False, "unreadable_sessions": 2}
+    _write(document, payload)
+    assert _get(client)["document"]["revision"] == {
+        "sha": "0123abcd4567",
+        "pinned": False,
+        "unreadable_sessions": 2,
+    }
+
+
+def test_the_tenant_totals_reach_the_body(client: TestClient, document: Path) -> None:
+    """합계는 납품업체가 계산한 값을 그대로 옮긴다 — 이 계층은 다시 세지 않는다."""
+    _write(document, _VALID_DOCUMENT)
+    tenants = _get(client)["document"]["tenants"]
+    assert tenants[0]["totals"] == {
+        "round_trips": 2,
+        "wins": 1,
+        "pnl_krw": -500,
+        "days_clean": 3,
+        "days_total": 5,
+    }
+    # A signal-only tenant has no round trip to sum — null, never zero.
+    assert tenants[3]["totals"]["round_trips"] is None
+    assert tenants[3]["totals"]["pnl_krw"] is None
+
+
+def test_no_host_path_reaches_the_body(client: TestClient, document: Path) -> None:
+    """The exporter emits none, and nothing here adds one back."""
+    _write(document, _VALID_DOCUMENT)
+    assert "/home/deploy" not in json.dumps(_get(client))
+    assert str(document) not in json.dumps(_get(client))
+
+
+def test_a_missing_document_is_absent(client: TestClient, document: Path) -> None:
+    """Before the first export there is no document, and that is a 200."""
+    body = _get(client)
+    assert (body["available"], body["document"]) == (False, None)
+    assert body["reason"].startswith("days document absent")
+
+
+def test_an_unreadable_document_names_permissions_not_the_data(
+    client: TestClient, document: Path
+) -> None:
+    """A directory where a file belongs is the mount/uid hazard, not bad JSON."""
+    document.mkdir()
+    body = _get(client)
+    assert body["available"] is False
+    assert body["reason"].startswith("cannot read days document")
+
+
+def test_invalid_json_is_reported_by_type(client: TestClient, document: Path) -> None:
+    """The exception type, never the offending bytes."""
+    _write(document, "{not json")
+    body = _get(client)
+    assert body["available"] is False
+    assert body["reason"].startswith("invalid json")
+    assert "not json" not in body["reason"]
+
+
+def test_a_non_object_document_is_invalid_json(
+    client: TestClient, document: Path
+) -> None:
+    """A JSON array parses but is not a document."""
+    _write(document, [1, 2, 3])
+    body = _get(client)
+    assert body["available"] is False
+    assert body["reason"] == "invalid json: top-level value is not an object"
+
+
+def test_a_foreign_schema_is_unsupported(client: TestClient, document: Path) -> None:
+    """A schema string this reader does not understand is refused."""
+    _write(document, {**_VALID_DOCUMENT, "schema": "tos-days/2"})
+    body = _get(client)
+    assert body["available"] is False
+    assert body["reason"].startswith("unsupported schema")
+    assert "tos-days/2" not in body["reason"]
+
+
+def test_a_missing_schema_key_is_unsupported_not_a_mismatch(
+    client: TestClient, document: Path
+) -> None:
+    """No ``schema`` key at all is the same refusal, by type name only."""
+    payload = {key: value for key, value in _VALID_DOCUMENT.items() if key != "schema"}
+    _write(document, payload)
+    body = _get(client)
+    assert body["available"] is False
+    assert body["reason"].startswith("unsupported schema")
+    assert "NoneType" in body["reason"]
+
+
+def test_a_non_string_schema_is_unsupported_by_type(
+    client: TestClient, document: Path
+) -> None:
+    """``1 == True``-style traps do not apply to strings, but types still rule."""
+    _write(document, {**_VALID_DOCUMENT, "schema": 1})
+    body = _get(client)
+    assert body["available"] is False
+    assert body["reason"].startswith("unsupported schema")
+    assert "int" in body["reason"]
+
+
+def test_a_schema_mismatch_reports_only_the_exception_type(
+    client: TestClient, document: Path
+) -> None:
+    """Pydantic's own message embeds the offending slice; this one must not."""
+    _write(document, {**_VALID_DOCUMENT, "tenants": {"not": "a list"}})
+    body = _get(client)
+    assert body["available"] is False
+    assert body["reason"].startswith("schema mismatch")
+    assert "not" not in body["reason"]
+    assert "a list" not in body["reason"]
+
+
+def test_an_unknown_extra_key_is_ignored_not_rejected(
+    client: TestClient, document: Path
+) -> None:
+    """An exporter-side field addition must not blank the page."""
+    payload = {
+        **_VALID_DOCUMENT,
+        "a_future_key": {"x": 1},
+        "tenants": [
+            {**_VALID_DOCUMENT["tenants"][0], "a_future_tenant_key": 7},
+            *_VALID_DOCUMENT["tenants"][1:],
+        ],
+    }
+    _write(document, payload)
+    body = _get(client)
+    assert body["available"] is True
+    assert "a_future_key" not in body["document"]
+    assert "a_future_tenant_key" not in body["document"]["tenants"][0]
+    assert body["document"]["tenants"][0]["tenant"] == "cp3-setup-d-stock-000660"
+
+
+def test_an_account_shaped_value_in_a_free_text_field_is_redacted(
+    client: TestClient, document: Path
+) -> None:
+    """``boot_reason`` 과 미해결 ``reason`` 은 런타임이 쓴 **자유 텍스트**다.
+
+    언제든 계좌·경로를 물고 올 수 있으므로(#1179 에서 자매 라우트가 그렇게 샜다)
+    읽는 쪽이 한 번 더 가린다.
+    """
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["tenants"][0]["days"][4][
+        "boot_reason"
+    ] = "부팅 거부 — cannot open /home/deploy/.local/state/tos/tenant/evidence.sqlite3"
+    attempt = payload["tenants"][0]["days"][3]["unresolved"][0]
+    attempt["reason"] = "접수 불명 — 계좌 12345678 확인 필요, 주문 1234567890"
+    _write(document, payload)
+
+    body = _get(client)
+    assert body["available"] is True
+    assert body["redacted"] is True
+    rendered = json.dumps(body, ensure_ascii=False)
+    for needle in ("/home", "state/tos", "12345678", "1234567890"):
+        assert needle not in rendered, needle
+    # 사유의 뼈대는 남는다.
+    assert "부팅 거부" in rendered
+    assert "접수 불명" in rendered
+
+
+def test_every_emitted_reason_prefix_is_in_the_shared_fixture() -> None:
+    """The UI matcher asserts the same file, so an unlisted prefix fails there too."""
+    listed = {
+        entry["prefix"]
+        for entry in json.loads(_REASONS_FIXTURE.read_text(encoding="utf-8"))["reasons"]
+    }
+    source = _ROUTE_MODULE.read_text(encoding="utf-8")
+    emitted = {
+        '"days document absent"',
+        'f"cannot read days document',
+        'f"invalid json',
+        '"invalid json: top-level value is not an object"',
+        'f"unsupported schema',
+        'f"schema mismatch',
+    }
+    for literal in emitted:
+        assert literal in source, f"reason literal vanished from the route: {literal}"
+    assert listed == {
+        "days document absent",
+        "cannot read days document",
+        "invalid json",
+        "schema mismatch",
+        "unsupported schema",
+    }
+
+
+def test_the_route_imports_nothing_from_tos() -> None:
+    """The reverse firewall, restated where a reader of this suite sees it."""
+    for line in _ROUTE_MODULE.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        assert not stripped.startswith(("import tos", "from tos ")), line
+        assert not stripped.startswith(("import tos_runtime", "from tos_runtime")), line
+        assert not stripped.startswith("from tos."), line
+
+
+def test_the_web_tier_never_reaches_a_broker() -> None:
+    """No KIS call from the web tier — the journal is the exporter's document."""
+    source = _ROUTE_MODULE.read_text(encoding="utf-8").lower()
+    for forbidden in ("shared.kis", "import requests", "import httpx", "aiohttp"):
+        assert forbidden not in source, forbidden
+
+
+def test_an_absent_document_logs_at_info_and_a_fault_at_warning(
+    client: TestClient, document: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No export yet is normal; an unreadable document is not."""
+    with caplog.at_level(logging.INFO, logger=tos_days.logger.name):
+        _get(client)
+    assert [record.levelno for record in caplog.records] == [logging.INFO]
+
+    caplog.clear()
+    _write(document, "{not json")
+    with caplog.at_level(logging.INFO, logger=tos_days.logger.name):
+        _get(client)
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+
+
+def test_the_route_is_registered_on_the_app() -> None:
+    """A router nobody includes is a read model nobody can read."""
+    from services.dashboard.app import create_app
+
+    paths = {route.path for route in create_app().routes}  # type: ignore[attr-defined]
+    assert "/api/tos/days" in paths
+    assert "/api/tos/symbols/today" in paths
+    assert "/api/tos/projection" in paths
+
+
+def test_the_document_lives_beside_the_symbols_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Both readers derive from one env var, so they cannot land on two mounts."""
+    from services.dashboard.routes import tos_symbols
+
+    projection = tmp_path / "mount" / "operator_projection.json"
+    monkeypatch.setenv("TOS_OPERATOR_PROJECTION_PATH", str(projection))
+    assert (
+        tos_days._document_path().parent.parent
+        == tos_symbols._document_path().parent.parent
+    )
+    assert tos_days._document_path() == projection.parent / "days" / "window.json"
+
+
+def test_the_document_name_is_the_one_the_exporter_writes() -> None:
+    """이 이름이 어긋나면 **정상 종료한 저녁**에 일지가 영원히 비고 정상으로 보인다.
+
+    실패 입력: ``sts tos export-days`` 가 끝까지 돈 저녁. 내보내기는
+    ``<projection>/days/window.json`` 을 쓰는데 이 라우트가
+    ``days.json`` 을 열면 ``available: false`` 를 돌려주고, 화면은 «아직 거래
+    일지가 없습니다» 로 그린다 — 유일하게 정상 상태와 똑같이 보이는 고장이다.
+
+    내보내기 도구는 컨테이너에 없으므로 **문자열로** 대조한다. `tools/` 의
+    상수를 import 하면 이 계층이 그 트리에 의존하게 된다.
+    """
+    exporter = (_REPO_ROOT / "tools" / "tos_cp3" / "day_report.py").read_text(
+        encoding="utf-8"
+    )
+    assert f'DOCUMENT_NAME = "{tos_days._DOCUMENT_NAME}"' in exporter
+    assert f'DAYS_SUBDIR = "{tos_days._DAYS_SUBDIR}"' in exporter

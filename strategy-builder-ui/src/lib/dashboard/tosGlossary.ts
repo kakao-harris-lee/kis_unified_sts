@@ -389,6 +389,64 @@ export const GLOSSARY: Record<string, GlossaryTerm> = {
       '상시 승인의 거래일이 지금과 다르거나 세션이 닫혔습니다. 승인이 적용되지 않으므로 주문이 나가지 않습니다 — 봐야 하는 상태입니다.',
   },
 
+  // --- position absence reasons (the kernel's PositionContextReason) -------------
+  //
+  // Why one bar carries no position value. `PRESENT` is the enum's own success
+  // marker and never an absence reason — it is listed so the whole enum
+  // resolves through one map.
+
+  PRESENT: {
+    label: '포지션 값 있음',
+    meaning: '그 봉의 포지션 값이 정상적으로 실렸다는 표식입니다. «읽지 못함»의 사유로 오면 안 되는 코드입니다.',
+  },
+  PRICE_FIELD_UNUSABLE: {
+    label: '가격 필드 사용 불가',
+    meaning: '그 봉의 가격 필드를 쓸 수 없어 평가 손익을 계산하지 못했습니다.',
+  },
+  STORE_READ_FAILED: {
+    label: '기록 저장소 읽기 실패',
+    meaning: '포지션 기록이 있는 저장소를 읽지 못했습니다.',
+  },
+  QUANTITY_UNSETTLED: {
+    label: '수량 미확정',
+    meaning:
+      '결과가 확정되지 않은 주문이 있어 보유 수량을 확정하지 못했습니다. 확정 전까지 포지션 값은 비워 둡니다.',
+  },
+  BOUND_REFUSED: {
+    label: '진입 봉인 거절',
+    meaning:
+      '남은 보유를 뒷받침하는 진입 봉인을 읽지 못해 포지션을 확정하지 못했습니다. 상세 사유는 기록의 bound_refusal 에 있습니다.',
+  },
+  HELD_QUANTITY_UNUSABLE: {
+    label: '보유 수량 사용 불가',
+    meaning: '기록된 보유 수량이 양의 정수가 아니라 쓸 수 없습니다.',
+  },
+  READINGS_DISAGREE: {
+    label: '기록끼리 불일치',
+    meaning:
+      '보유를 나타내는 두 기록(체결 net 과 잔여 수량)이 서로 어긋납니다. 어느 쪽이 맞는지 알 수 없어 값을 비워 둡니다.',
+  },
+  SIDE_DISAGREES_WITH_SEAL: {
+    label: '방향 불일치',
+    meaning: '기록된 보유 방향이 진입 봉인이 정한 방향과 다릅니다.',
+  },
+  ENTRY_SEAL_NOT_SOLE: {
+    label: '진입 봉인 미확정',
+    meaning: '그 진입 시도의 봉인 기록이 하나로 확정되지 않았습니다(없거나 여럿).',
+  },
+  ENTRY_PRICE_UNUSABLE: {
+    label: '진입가 사용 불가',
+    meaning: '진입가를 읽을 수 없어 평가 손익을 계산하지 못했습니다.',
+  },
+  ENTRY_EVENT_MISSING: {
+    label: '진입 사건 없음',
+    meaning: '진입 결정 봉의 사건 기록이 없어 보유 시작 시각을 알 수 없습니다.',
+  },
+  PROJECTION_REFUSED: {
+    label: '포지션 투영 거절',
+    meaning: '이 봉의 포지션 투영이 입력값 검사에서 거절됐습니다.',
+  },
+
   // --- bases ------------------------------------------------------------------------
   TOS_LEDGER_FIFO_OPEN_LOTS: {
     label: 'TOS 기준 보유',
@@ -397,6 +455,10 @@ export const GLOSSARY: Record<string, GlossaryTerm> = {
   ORDER_BAR: {
     label: '주문 봉 시각',
     meaning: '브로커가 체결한 시각이 아니라 그 주문을 낸 결정 봉의 시각입니다.',
+  },
+  ORDER: {
+    label: '주문가 기준',
+    meaning: '진입가로, 실제 체결가가 아니라 주문을 낼 때의 지정가를 썼다는 뜻입니다. 실제 체결가와 다를 수 있습니다.',
   },
 };
 
@@ -553,6 +615,17 @@ export function issueExplanation(
 /** `uses_exhausted:OPEN-LONG-BUY` → `uses_exhausted`; the action is not the reason. */
 export function reasonBase(reason: string): string {
   return reason.split(':')[0];
+}
+
+/**
+ * Why a bar carries no position value, in one plain sentence.
+ *
+ * The code itself when this page has never seen it — a reason the kernel adds
+ * one day must show up verbatim, not disappear behind «알 수 없음».
+ */
+export function positionAbsentSentence(reason: string | null | undefined): string {
+  if (!reason) return '사유가 기록되지 않았습니다';
+  return glossaryTerm(reason)?.meaning ?? reason;
 }
 
 /** The suffix the kernel appends to an approval halt: `· standing: <reason>`. */

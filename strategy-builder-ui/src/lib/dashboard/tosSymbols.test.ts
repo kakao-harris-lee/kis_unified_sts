@@ -10,7 +10,9 @@ import {
   isTodaysDocument,
   kstToday,
   sessionPhase,
+  symbolRowId,
   symbolsState,
+  unclosedItems,
   type TosSymbolRow,
   type TosSymbolsDocument,
   type TosSymbolsResponse,
@@ -139,6 +141,161 @@ describe('sessionPhase', () => {
     for (const status of ['FAILED', 'ABORT', 'LOST', 'NOT-BOOTED']) {
       expect(sessionPhase({ status })).toBe('unknown');
     }
+  });
+});
+
+describe('symbolRowId', () => {
+  it('anchors on the TREE id, falling back to the symbol, and names nothing it cannot', () => {
+    // The tree id comes first because a symbol is not unique across tenants:
+    // the order-path canary and a strategy tenant have both traded 005930,
+    // and one `id` on two rows sends every band link to the first of them.
+    expect(symbolRowId({ symbol: '005930', tree_id: 'cp3-setup-d-stock-005930' })).toBe(
+      'tos-symbol-cp3-setup-d-stock-005930',
+    );
+    expect(symbolRowId({ symbol: '005930', tree_id: 'cp3-order-path-canary' })).toBe(
+      'tos-symbol-cp3-order-path-canary',
+    );
+    expect(symbolRowId({ symbol: '005930', tree_id: null })).toBe('tos-symbol-005930');
+    expect(symbolRowId({ symbol: null, tree_id: 'cp3-setup-d-long' })).toBe(
+      'tos-symbol-cp3-setup-d-long',
+    );
+    // A row with neither name gets no anchor — a link to it could land nowhere.
+    expect(symbolRowId({ symbol: null, tree_id: null })).toBeNull();
+  });
+});
+
+describe('unclosedItems', () => {
+  // The KST day the documents below describe, and the instant the suite reads
+  // them at. `unclosedItems` only believes a RUNNING row on today's document,
+  // so both have to be stated rather than left to the wall clock.
+  const TODAY = '2026-11-25';
+  const NOW = new Date('2026-11-25T06:00:00Z'); // 15:00 KST
+
+  function today(symbols: TosSymbolRow[]): TosSymbolsDocument {
+    return document({ date: TODAY, symbols });
+  }
+
+  function row(overrides: Partial<TosSymbolRow>): TosSymbolRow {
+    return {
+      symbol: '005930',
+      tree_id: 'cp3-setup-d-stock-005930',
+      session: { status: 'ENDED' },
+      holding: { quantity: '0', lots: 0 },
+      pnl: { unresolved: { count: 0, attempts: [] } },
+      ...overrides,
+    };
+  }
+
+  it('is empty for a document that closed everything, and for no document at all', () => {
+    expect(unclosedItems(today([row({})]), NOW)).toEqual([]);
+    expect(unclosedItems(today([]), NOW)).toEqual([]);
+    expect(unclosedItems(null, NOW)).toEqual([]);
+    expect(unclosedItems(undefined, NOW)).toEqual([]);
+  });
+
+  it('counts a holding only once no session is running it', () => {
+    const holding = { quantity: '1', lots: 1 };
+    const settled = unclosedItems(today([row({ holding, session: { status: 'ENDED' } })]), NOW);
+    expect(settled).toEqual([
+      {
+        kind: 'holding',
+        symbol: '005930',
+        rowId: 'tos-symbol-cp3-setup-d-stock-005930',
+        quantity: '1',
+        phase: 'settled',
+      },
+    ]);
+    // A live session's holding is the strategy working — never an item.
+    expect(unclosedItems(today([row({ holding, session: { status: 'RUNNING' } })]), NOW)).toEqual([]);
+    expect(unclosedItems(today([row({ holding, session: { status: 'PRE-BOOT' } })]), NOW)).toEqual([]);
+  });
+
+  it('does not believe RUNNING on a document that is not today’s', () => {
+    // The failing input: a stopped exporter's document from yesterday, still
+    // saying RUNNING. Believing it silences the band for ever, so the claim
+    // becomes «세션 확인 필요», which is what is actually known.
+    const holding = { quantity: '1', lots: 1 };
+    const stale = document({
+      date: '2026-11-24',
+      symbols: [row({ holding, session: { status: 'RUNNING' } })],
+    });
+    expect(unclosedItems(stale, NOW).map((item) => item.kind === 'holding' && item.phase)).toEqual([
+      'unknown',
+    ]);
+    // A document that names no day is not today's either.
+    const undated = document({ symbols: [row({ holding, session: { status: 'RUNNING' } })] });
+    expect(unclosedItems(undated, NOW).map((item) => item.kind === 'holding' && item.phase)).toEqual(
+      ['unknown'],
+    );
+  });
+
+  it('keeps the phase of a holding nothing is closing, including a bad stop', () => {
+    const holding = { quantity: '2', lots: 1 };
+    const items = unclosedItems(
+      today([
+        row({ symbol: '000660', tree_id: 'a', holding, session: { status: null } }),
+        row({ symbol: '005380', tree_id: 'b', holding, session: { status: 'LOST' } }),
+      ]),
+      NOW,
+    );
+    expect(items.map((item) => (item.kind === 'holding' ? item.phase : null))).toEqual([
+      'none',
+      'unknown',
+    ]);
+  });
+
+  it('lists every unresolved attempt as its own item, after the holding', () => {
+    const items = unclosedItems(
+      today([
+        row({
+          holding: { quantity: '1', lots: 1 },
+          pnl: {
+            unresolved: {
+              count: 2,
+              attempts: [
+                { side: 'BUY', quantity: '1', status_label: '비체결 종료' },
+                { side: 'SELL', quantity: '1', status_label: '미해결' },
+              ],
+            },
+          },
+        }),
+      ]),
+      NOW,
+    );
+    expect(items).toHaveLength(3);
+    expect(items[0].kind).toBe('holding');
+    expect(items[1]).toMatchObject({ kind: 'unresolved', statusLabel: '비체결 종료' });
+    expect(items[2]).toMatchObject({ kind: 'unresolved', statusLabel: '미해결' });
+  });
+
+  it('falls back to the raw status when the attempt carries no label', () => {
+    const items = unclosedItems(
+      today([
+        row({
+          pnl: { unresolved: { count: 1, attempts: [{ side: 'BUY', status: 'UNRESOLVED' }] } },
+        }),
+      ]),
+      NOW,
+    );
+    expect(items[0]).toMatchObject({ kind: 'unresolved', statusLabel: 'UNRESOLVED' });
+  });
+
+  it('never counts a decision-only tenant — null leaves are skipped, not read as zero', () => {
+    const decisionOnly = row({
+      symbol: 'A05612',
+      tree_id: 'cp3-setup-d-long',
+      kind: TENANT_KIND_FUTURES,
+      decision_only: true,
+      buy: { fills: null, quantity: null },
+      holding: { quantity: null, lots: null },
+      pnl: null,
+    });
+    expect(unclosedItems(today([decisionOnly]), NOW)).toEqual([]);
+  });
+
+  it('skips a row it cannot anchor rather than linking nowhere', () => {
+    const nameless = row({ symbol: null, tree_id: null, holding: { quantity: '1', lots: 1 } });
+    expect(unclosedItems(today([nameless]), NOW)).toEqual([]);
   });
 });
 

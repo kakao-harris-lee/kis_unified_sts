@@ -1,0 +1,540 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import DaysJournal from './DaysJournal';
+import { useDaysDocument } from './queries';
+import { tosDaysApi, type TosDaysResponse } from '@/lib/dashboard/tosDays';
+import {
+  cleanDay,
+  daysDocument,
+  oneTenantDocument,
+  runningDay,
+  strategyTenant,
+} from '@/test/tosDaysFixture';
+
+vi.mock('@/lib/dashboard/tosDays', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/dashboard/tosDays')>(
+    '@/lib/dashboard/tosDays',
+  );
+  return { ...actual, tosDaysApi: { getDays: vi.fn() } };
+});
+
+function response(overrides: Partial<TosDaysResponse> = {}): TosDaysResponse {
+  return { available: true, reason: null, age_seconds: 42, document: daysDocument(), ...overrides };
+}
+
+/**
+ * The panel is presentational — the page owns the query so every section reads
+ * the same document. This harness calls the real hook, so the suite still
+ * exercises the acceptance and banner paths end to end.
+ */
+function Harness() {
+  return <DaysJournal read={useDaysDocument()} />;
+}
+
+function renderPanel() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <Harness />
+    </QueryClientProvider>,
+  );
+}
+
+const mocked = vi.mocked(tosDaysApi.getDays);
+
+beforeEach(() => {
+  mocked.mockReset();
+});
+
+/** One tenant's day table, found by the tenant's accessible caption. */
+async function tableFor(name: RegExp): Promise<HTMLElement> {
+  // findBy, not getBy: the document arrives over the (mocked) query, so the
+  // first look at a table must wait for the read to land.
+  return screen.findByRole('table', { name });
+}
+
+/** One day row inside a tenant's table, by its MM-DD row header. */
+function dayRow(table: HTMLElement, day: string): HTMLElement {
+  return within(table).getByRole('rowheader', { name: day }).closest('tr') as HTMLElement;
+}
+
+/** The sentences a day unfolds, from the note row right beneath its own. */
+function notesUnder(table: HTMLElement, day: string): HTMLElement {
+  return dayRow(table, day).nextElementSibling as HTMLElement;
+}
+
+/**
+ * The header strip — the line with the revision, the window and the count.
+ *
+ * Scoped, because the transport totals print the same clean-day phrase: the
+ * two are the same figure for a one-transport window, and an unscoped query
+ * would match both and pass for the wrong reason.
+ */
+async function headerStrip(): Promise<HTMLElement> {
+  return (await screen.findByText('12-03 ~ 12-09')).closest('div') as HTMLElement;
+}
+
+/** A folded tenant's disclosure, found by the label in its summary. */
+async function foldedBlock(name: RegExp): Promise<HTMLDetailsElement> {
+  // The selector keeps the match on the summary's own label span — without it
+  // every ancestor whose text contains the label would match too. findBy, not
+  // getBy: the document arrives over the (mocked) query.
+  return (await screen.findByText(name, { selector: 'span' })).closest(
+    'details',
+  ) as HTMLDetailsElement;
+}
+
+describe('DaysJournal — the K1 acceptance fixture', () => {
+  beforeEach(() => {
+    mocked.mockResolvedValue(response());
+  });
+
+  it('answers the header line: revision, window and clean days', async () => {
+    renderPanel();
+    const section = screen.getByRole('region', { name: '거래 일지' });
+    expect(await within(section).findByText('고정 리비전 0123abcd')).toBeInTheDocument();
+    expect(within(section).getByText('12-03 ~ 12-09')).toBeInTheDocument();
+    // Counted by DATE over the two strategy tenants: 000660 is dirty on 12-08
+    // and 12-09, and a dirty row settles the day. Adding each tenant's own
+    // `days_clean` instead said «8 / 10» for a five-day window.
+    expect(within(await headerStrip()).getByText('깨끗한 날 3 / 5')).toBeInTheDocument();
+    expect(within(section).queryByText(/8 \/ 10/)).not.toBeInTheDocument();
+  });
+
+  it('warns when the window was not pinned to one revision', async () => {
+    mocked.mockResolvedValue(
+      response({ document: daysDocument({ revision: { sha: '0123abcd4567', pinned: false } }) }),
+    );
+    renderPanel();
+    expect(await screen.findByText(/고정 안 됨/)).toBeInTheDocument();
+    expect(screen.queryByText('고정 리비전 0123abcd')).not.toBeInTheDocument();
+  });
+
+  it('says how many sessions’ revisions could not be read at all', async () => {
+    // `pinned` alone would read «고정됨» while a session nobody could read
+    // sits in the window (contract note ⑭).
+    mocked.mockResolvedValue(
+      response({
+        document: daysDocument({
+          revision: { sha: '0123abcd4567', pinned: false, unreadable_sessions: 2 },
+        }),
+      }),
+    );
+    renderPanel();
+    expect(
+      await screen.findByText(/리비전을 읽지 못한 세션 2개 — 고정 여부를 확정할 수 없습니다/),
+    ).toBeInTheDocument();
+  });
+
+  it('renders the strategy tenants with their role and transport badges', async () => {
+    renderPanel();
+    const kis = await tableFor(/SK하이닉스/);
+    const synthetic = await tableFor(/삼성전자/);
+    expect(within(kis).getAllByRole('rowheader')).toHaveLength(6); // 5 days + 합계
+    expect(within(synthetic).getAllByRole('rowheader')).toHaveLength(6);
+    // The canary and the two signal-only tenants are folded into disclosures.
+    for (const name of [/주문 경로 카나리아/, /코스피200 미니 LONG/, /코스피200 미니 SHORT/]) {
+      expect((await foldedBlock(name)).open).toBe(false);
+    }
+  });
+
+  it('shows one day’s boot, entries, exits, round trips, PnL, holding and unresolved', async () => {
+    renderPanel();
+    const row = dayRow(await tableFor(/SK하이닉스/), '12-03');
+    // Cells in column order: 부팅 · 진입 · 청산 · 왕복(승) · 손익 · 보유 · 미해결.
+    const cells = within(row).getAllByRole('cell');
+    expect(cells[0]).toHaveTextContent('정상');
+    expect(cells[1]).toHaveTextContent('1');
+    expect(cells[2]).toHaveTextContent('1');
+    expect(cells[2]).toHaveTextContent('목표 1');
+    expect(cells[3]).toHaveTextContent('1');
+    expect(cells[3]).toHaveTextContent('승 1');
+    expect(cells[4]).toHaveTextContent('+1,500원');
+    expect(cells[4]).toHaveTextContent('이익');
+    expect(cells[5]).toHaveTextContent('0');
+    expect(cells[6]).toHaveTextContent('없음');
+  });
+
+  it('keeps the stop-loss count and the take-profit count apart', async () => {
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    expect(within(dayRow(table, '12-03')).getByText('목표 1')).toBeInTheDocument();
+    expect(within(dayRow(table, '12-03')).queryByText(/손절/)).not.toBeInTheDocument();
+    expect(within(dayRow(table, '12-04')).getByText('손절 1')).toBeInTheDocument();
+    expect(within(dayRow(table, '12-04')).getByText('-2,000원')).toBeInTheDocument();
+    expect(within(dayRow(table, '12-04')).getByText('손실')).toBeInTheDocument();
+  });
+
+  it('calls an exit whose rule nobody recorded «규칙 미상», not «손절 0»', async () => {
+    renderPanel();
+    // 삼성전자's 12-08 closed one position on a day with no exported bars
+    // document, so `exits_by_rule` is empty and the difference shows.
+    const row = dayRow(await tableFor(/삼성전자/), '12-08');
+    expect(within(row).getByText('규칙 미상 1')).toBeInTheDocument();
+  });
+
+  it('marks the unresolved day amber and unfolds every reason beneath it', async () => {
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    const row = dayRow(table, '12-08');
+    expect(row.className).toContain('bg-amber-50');
+    const cells = within(row).getAllByRole('cell');
+    expect(cells[5]).toHaveTextContent('1'); // 보유
+    expect(cells[6]).toHaveTextContent('1건'); // 미해결
+    // The sentences ride in the row right below, so the hue carries nothing alone.
+    const notes = within(notesUnder(table, '12-08'));
+    expect(notes.getByText(/세션이 끝났는데 1주가 남아 있습니다/)).toBeInTheDocument();
+    expect(
+      notes.getByText(/미해결 주문 — 매수 1주 · 지정가 100,000원 — 접수 불명/),
+    ).toBeInTheDocument();
+    expect(notes.getByText(/포지션 값을 읽지 못함 — 수량 미확정 · 2봉/)).toBeInTheDocument();
+    // …and the evening's broker read, which is a different source from the
+    // ledger's own closing holding.
+    expect(
+      notes.getByText(/종료 점검 — 브로커 조회 평탄하지 않음 · 보유 1주 · 미체결 1건/),
+    ).toBeInTheDocument();
+  });
+
+  it('shows both numbers when the broker read and the evidence disagree', async () => {
+    // The failing input: `end_check.outcome: not_flat` with one share at the
+    // broker and zero in the evidence, on a day the exporter marked dirty.
+    // Dropping `end_check` rendered it as «보유 0 · 미해결 없음 · 경고색 없음».
+    const split = cleanDay('2026-12-03', {
+      holding_at_close: 0,
+      end_check: { outcome: 'not_flat', holding_qty: 1, open_order_count: 0, reason: null },
+      clean: false,
+    });
+    mocked.mockResolvedValue(
+      response({ document: oneTenantDocument(strategyTenant({ days: [split] })) }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    expect(dayRow(table, '12-03').className).toContain('bg-amber-50');
+    expect(
+      within(notesUnder(table, '12-03')).getByText(
+        /증거와 브로커 조회가 어긋납니다 — 브로커 조회 평탄하지 않음 · 보유 1주 · 미체결 0건 · 증거의 마감 보유 0주/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('draws nothing at all for the end check on a quiet, flat evening', async () => {
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    // 12-07 ran, closed flat and the broker agreed — no line, because a line
+    // on every ordinary row teaches the operator to skip the column.
+    expect(dayRow(table, '12-07').nextElementSibling).not.toHaveTextContent('종료 점검');
+  });
+
+  it('shows the refused boot’s own sentence, with the exporter’s own zeros', async () => {
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    const row = within(dayRow(table, '12-09'));
+    expect(row.getByText('부팅 거부')).toBeInTheDocument();
+    expect(row.getByText('필드 digest 불일치 — 고정 리비전과 다름')).toBeInTheDocument();
+    // The runner recorded «잎을 열지 않았다», and that record is what the 0 is
+    // built on (contract note ①) — the day is a finding through `clean`, not
+    // through a row of dashes.
+    expect(dayRow(table, '12-09').className).toContain('bg-amber-50');
+    expect(within(notesUnder(table, '12-09')).getByText(/부팅 거부 — 필드 digest 불일치/)).toBeInTheDocument();
+  });
+
+  it('tells «안 돈 날» apart from a day that ran and traded nothing', async () => {
+    renderPanel();
+    const table = await tableFor(/코스피200 미니 SHORT/);
+    expect(within(dayRow(table, '12-04')).getByText('안 돈 날')).toBeInTheDocument();
+    expect(
+      within(notesUnder(table, '12-04')).getByText(/세션이 돌지 않았습니다/),
+    ).toBeInTheDocument();
+    const ran = within(dayRow(table, '12-07'));
+    expect(ran.getByText('정상')).toBeInTheDocument();
+    expect(ran.getAllByText('0').length).toBeGreaterThanOrEqual(2); // 진입 0 · 청산 0
+  });
+
+  it('says a day with proposals and no order never reached one', async () => {
+    renderPanel();
+    // The signal-only trees decide and are stopped before the order stage —
+    // their `entries: 0` is «주문에 이르지 못함», not «기회가 없었다».
+    const table = await tableFor(/코스피200 미니 LONG/);
+    expect(
+      within(notesUnder(table, '12-03')).getByText(
+        /결정 12 · 전송 0 — 주문에 이르지 못했습니다 · 독립 승인 — 단계에서 거절\(INDEPENDENT_APPROVAL\) · 13:02/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('sums the strategy tenants per transport, and never across transports', async () => {
+    renderPanel();
+    const block = (await screen.findByText('전략 합계')).closest('div') as HTMLElement;
+    const lines = within(block).getAllByRole('listitem');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toHaveTextContent('KIS 모의');
+    expect(lines[0]).toHaveTextContent('-500원');
+    expect(lines[0]).toHaveTextContent('깨끗한 날 3 / 5');
+    expect(lines[1]).toHaveTextContent('합성');
+    expect(lines[1]).toHaveTextContent('+4,800원');
+    expect(lines[1]).toHaveTextContent('깨끗한 날 5 / 5');
+    // The canary's +100 is nowhere in the totals.
+    expect(block).not.toHaveTextContent('+100원');
+    // …and every totals line carries the basis note.
+    for (const line of lines) {
+      expect(line).toHaveTextContent('수수료·세금·슬리피지 전');
+    }
+  });
+
+  it('keeps each tenant’s own totals as its table’s footer row', async () => {
+    renderPanel();
+    const footer = within(dayRow(await tableFor(/SK하이닉스/), '합계'));
+    expect(footer.getByText('깨끗한 날 3 / 5')).toBeInTheDocument();
+    expect(footer.getByText('-500원')).toBeInTheDocument();
+    expect(footer.getByText('승 1')).toBeInTheDocument();
+  });
+
+  it('marks a PnL that fell back to the limit price, and never calls it a fill price', async () => {
+    renderPanel();
+    const row = within(dayRow(await tableFor(/삼성전자/), '12-09'));
+    expect(row.getByText('일부 지정가 기준')).toBeInTheDocument();
+    expect(within(dayRow(await tableFor(/삼성전자/), '12-03')).queryByText('일부 지정가 기준')).not.toBeInTheDocument();
+  });
+
+  it('words a signal-only tenant’s trading columns as 해당 없음, not zero and not unknown', async () => {
+    renderPanel();
+    const block = await foldedBlock(/코스피200 미니 LONG/);
+    const row = within(dayRow(block, '12-03'));
+    expect(row.getAllByText('해당 없음').length).toBeGreaterThanOrEqual(3); // 왕복 · 손익 · 보유
+    expect(row.queryByText('알 수 없음')).not.toBeInTheDocument();
+  });
+
+  it('files the canary’s archived unresolved orders as history, not as a warning', async () => {
+    renderPanel();
+    // The 2nd revision's real case: two orders from an archived leaf, on the
+    // list and changing no day's judgement. Warning on them is what pinned
+    // this tenant's clean days at zero.
+    const block = await foldedBlock(/주문 경로 카나리아/);
+    expect(within(block).getByText('이력 2건')).toBeInTheDocument();
+    expect(
+      within(block).getByText('이 구간의 깨끗한 날 수에 영향이 없습니다'),
+    ).toBeInTheDocument();
+    expect(within(block).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(block).getByText(/깨끗한 날 5 \/ 5/)).toBeInTheDocument();
+  });
+
+  it('carries the PnL basis note next to every figure block', async () => {
+    renderPanel();
+    const section = screen.getByRole('region', { name: '거래 일지' });
+    expect(
+      await within(section).findByText(/모든 손익은 수수료·세금·슬리피지 전입니다/),
+    ).toBeInTheDocument();
+    expect(within(section).getAllByText(/수수료·세금·슬리피지 전/).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('folds day rows into cards at 360px without widening the document', async () => {
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    expect(table).toHaveClass('block', 'w-full', 'min-w-0', 'lg:table');
+    expect(table.parentElement).toHaveClass('min-w-0', 'lg:overflow-x-auto');
+    expect(table.parentElement).not.toHaveClass('overflow-x-auto');
+    const row = dayRow(table, '12-08');
+    expect(row).toHaveClass('block', 'lg:table-row');
+    expect(within(row).getByText('1건').closest('td')).toHaveAttribute('data-label', '미해결');
+    expect(within(row).getByText('1건').closest('td')).toHaveClass('text-right');
+    const folded = await foldedBlock(/코스피200 미니 LONG/);
+    expect(folded.querySelector('summary')).toHaveClass('min-h-11');
+  });
+
+  it('writes every table role out, because the cells become blocks at phone width', async () => {
+    renderPanel();
+    // `display: block` drops the implicit table semantics in some browsers, so
+    // the roles the suite queries by are the ones the markup declares.
+    const table = await tableFor(/SK하이닉스/);
+    expect(table).toHaveAttribute('role', 'table');
+    expect(within(table).getAllByRole('columnheader')).toHaveLength(8);
+    const row = dayRow(table, '12-03');
+    expect(row).toHaveAttribute('role', 'row');
+    expect(within(row).getByRole('rowheader')).toHaveAttribute('role', 'rowheader');
+    for (const cell of within(row).getAllByRole('cell')) {
+      expect(cell).toHaveAttribute('role', 'cell');
+    }
+  });
+});
+
+describe('DaysJournal — a day that is not over', () => {
+  it('draws «진행 중», counts it nowhere, and calls no holding an overnight one', async () => {
+    // The failing input: today's row with `boot: "running"` ·
+    // `holding_at_close: 1` · `clean: null`. It rendered the raw word
+    // «running», a «—» PnL, and «세션이 끝났는데 1주가 남아 있습니다».
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            days: [cleanDay('2026-12-03'), runningDay('2026-12-04')],
+            totals: { round_trips: 0, wins: 0, pnl_krw: null, days_clean: 1, days_total: 2 },
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    const row = dayRow(table, '12-04');
+    expect(within(row).getByText('진행 중')).toBeInTheDocument();
+    expect(within(row).queryByText('running')).not.toBeInTheDocument();
+    // Not a warning row, and the holding is not flagged.
+    expect(row.className).not.toContain('bg-amber-50');
+    const cells = within(row).getAllByRole('cell');
+    expect(cells[5]).toHaveTextContent('1');
+    expect(cells[5].className).not.toContain('text-amber-700');
+    // A running day measured something, so its missing PnL is «알 수 없음» —
+    // «—» would claim no session had run.
+    expect(cells[4]).toHaveTextContent('알 수 없음');
+    const notes = within(notesUnder(table, '12-04'));
+    expect(notes.getByText(/진행 중 · 이 날은 아직 판정하지 않습니다/)).toBeInTheDocument();
+    expect(notes.queryByText(/남아 있습니다/)).not.toBeInTheDocument();
+    // …and it is out of the denominator rather than counted as a failure.
+    expect(
+      within(await headerStrip()).getByText('깨끗한 날 1 / 1 (진행 중 1일 제외)'),
+    ).toBeInTheDocument();
+  });
+});
+
+describe('DaysJournal — what stands beside no date row', () => {
+  it('warns that a tenant whose fills could not be read is not «성과 0 · 무사고»', async () => {
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            error: '잎 디렉터리를 읽지 못했다 (PermissionError)',
+            days: [cleanDay('2026-12-03', { pnl_krw: null, clean: false })],
+            totals: { round_trips: 0, wins: 0, pnl_krw: null, days_clean: 0, days_total: 1 },
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    expect(await screen.findByText('이 구간의 깨끗한 날 수를 바꾸는 것 1건')).toBeInTheDocument();
+    expect(
+      screen.getByText(/수를 셀 수 없습니다 — 잎 디렉터리를 읽지 못했다 \(PermissionError\)/),
+    ).toBeInTheDocument();
+    // The PnL stays «알 수 없음» — a 0 here would read as «traded and broke even».
+    const row = dayRow(await tableFor(/SK하이닉스/), '12-03');
+    expect(within(row).getAllByRole('cell')[4]).toHaveTextContent('알 수 없음');
+  });
+
+  it('warns about the unresolved orders and stray fills that DO dirty the window', async () => {
+    // The failing input: `unresolved_outside_days` with a `taints: true` item
+    // was dropped entirely, so the whole window read «미해결 없음».
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            unresolved_outside_days: [
+              {
+                date: '2026-12-02',
+                side: 'BUY',
+                qty: 1,
+                limit_price: 100000,
+                reason: '미접수(마지막 결과 UNKNOWN → 재조회로 확인)',
+                why: '구간 이전부터 열려 있다',
+                leaf_generation: 'live',
+                generation_state: 'live',
+                taints: true,
+              },
+            ],
+            unattributed_fills: [
+              {
+                date: null,
+                side: 'BUY',
+                qty: 1,
+                reason: '집계 밖 — 진입 봉인을 찾지 못했다',
+                leaf_generation: 'live',
+                generation_state: 'live',
+                taints: true,
+              },
+            ],
+            days: [cleanDay('2026-12-03', { clean: false })],
+            totals: { round_trips: 0, wins: 0, pnl_krw: 0, days_clean: 0, days_total: 1 },
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    expect(await screen.findByText('이 구간의 깨끗한 날 수를 바꾸는 것 2건')).toBeInTheDocument();
+    expect(screen.getByText(/미해결 주문 — 12-02 매수 1주 · 지정가 100,000원/)).toBeInTheDocument();
+    expect(screen.getByText(/집계 밖 체결 — 날짜 모름 매수 1주/)).toBeInTheDocument();
+    expect(screen.queryByText(/이력 \d+건/)).not.toBeInTheDocument();
+  });
+
+  it('lists the leaf generations when the rules changed inside the window', async () => {
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            generations: [
+              { tag: 'r1', from: '2026-12-03', to: '2026-12-04', days_in_window: 2, fills: 2, decisions_read: true },
+              { tag: 'live', from: '2026-12-07', to: '2026-12-09', days_in_window: 3, fills: 1, decisions_read: true },
+            ],
+            days: [cleanDay('2026-12-03')],
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    expect(await screen.findByText(/잎 세대 2개 — 구간 중 규칙이 바뀌었습니다/)).toBeInTheDocument();
+    expect(screen.getByText(/잎 r1 · 12-03 ~ 12-04 · 이 구간 2일 · 체결 2건/)).toBeInTheDocument();
+  });
+
+  it('says «알 수 없음», not «없음», when a day that ran carries no unresolved list', async () => {
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({ days: [cleanDay('2026-12-03', { unresolved: null })] }),
+        ),
+      }),
+    );
+    renderPanel();
+    const row = dayRow(await tableFor(/SK하이닉스/), '12-03');
+    const cells = within(row).getAllByRole('cell');
+    expect(cells[6]).toHaveTextContent('알 수 없음');
+    expect(cells[6]).not.toHaveTextContent('없음 ');
+  });
+});
+
+describe('DaysJournal — unavailable shapes', () => {
+  it('says the journal does not exist yet before the first export', async () => {
+    mocked.mockResolvedValue(
+      response({ available: false, reason: 'days document absent', document: null }),
+    );
+    renderPanel();
+    expect(
+      await screen.findByText('아직 거래 일지가 없습니다 — 장 마감 뒤 만들어집니다'),
+    ).toBeInTheDocument();
+  });
+
+  it('reports an unreadable file as a permission problem, not bad data', async () => {
+    mocked.mockResolvedValue(
+      response({ available: false, reason: 'cannot read days document: PermissionError', document: null }),
+    );
+    renderPanel();
+    expect(await screen.findByText('거래 일지 파일을 열지 못했습니다')).toBeInTheDocument();
+  });
+
+  it('reports broken JSON and a foreign schema without leaking the reason', async () => {
+    mocked.mockResolvedValue(
+      response({ available: false, reason: 'invalid json: JSONDecodeError', document: null }),
+    );
+    const { unmount } = renderPanel();
+    expect(await screen.findByText('거래 일지 형식 오류')).toBeInTheDocument();
+    unmount();
+    mocked.mockResolvedValue(
+      response({ available: false, reason: 'unsupported schema (expected tos-days/1, got str)', document: null }),
+    );
+    renderPanel();
+    expect(await screen.findByText('지원하지 않는 거래 일지 버전')).toBeInTheDocument();
+  });
+
+  it('treats an available-but-unusable document as invalid, not as an empty journal', async () => {
+    mocked.mockResolvedValue(response({ document: null }));
+    renderPanel();
+    expect(await screen.findByText('거래 일지 형식 오류')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
+});

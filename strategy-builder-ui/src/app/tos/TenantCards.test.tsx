@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TenantCards from './TenantCards';
@@ -8,7 +8,10 @@ import { tosBarsApi, type TosBarsDocument, type TosSessionEntry } from '@/lib/da
 import type { TosSymbolsDocument } from '@/lib/dashboard/tosSymbols';
 import {
   futuresBarsDocument,
+  HELD_POSITION,
+  positionStockBarsDocument,
   quietBar,
+  quietThenTradeDocument,
   stockBarsDocument,
   symbolsDocument,
 } from '@/test/tosBarsFixture';
@@ -145,6 +148,17 @@ describe('tenant 카드', () => {
     expect(await stock.findByText('모의 계좌')).toBeInTheDocument();
     expect(stock.getByText('매수').closest('div')).toHaveTextContent('1건');
     expect(stock.getByText('보유').closest('div')).toHaveTextContent('0주');
+  });
+
+  it('keeps card metrics within a 360px container', async () => {
+    mount();
+    const stock = within(card('주식 005930'));
+    await stock.findByText('모의 계좌');
+    expect(stock.getByText('매수').closest('dl')).toHaveClass(
+      'grid-cols-2',
+      'sm:grid-cols-4',
+    );
+    expect(screen.getByRole('radiogroup')).toHaveClass('grid', 'min-w-0');
   });
 
   it('badges the probe as a probe, with how often it fired', async () => {
@@ -321,8 +335,173 @@ describe('tenant 카드', () => {
     expect(screen.getByText(/세션 목록을 가져오지 못했습니다/)).toBeInTheDocument();
   });
 
+  it('answers «오늘 왜 거래가 없었나» on a card whose day had no entry', async () => {
+    // The default mock serves the stock fixture (conditions never stood) and
+    // the futures fixture (conditions held once, then a gate stopped it).
+    mount();
+    await screen.findByText('선물 LONG');
+    await waitFor(() =>
+      expect(card('주식 005930')).toHaveTextContent(
+        '오늘 진입 0 — 진입 조건 5개 중 극단 이탈 뒤 멈춤이 3봉 중 0봉만 참이었습니다(가장 좁은 조건)',
+      ),
+    );
+    await waitFor(() =>
+      expect(card('선물 LONG')).toHaveTextContent(
+        '조건은 1봉에서 맞았으나 주문 단계에서 막혔습니다 — 사건 기록을 보세요',
+      ),
+    );
+  });
+
+  it('says 지금까지 on a card whose session is still running', async () => {
+    const running = symbolsDocument();
+    rowFor(running, 'stock-r1-20261125').session!.status = 'RUNNING';
+    mount({}, symbols(running));
+    await screen.findByText('주식 005930');
+    await waitFor(() => expect(card('주식 005930')).toHaveTextContent('오늘 지금까지 진입 0 —'));
+    // The ended futures card states the day without it.
+    await waitFor(() => expect(card('선물 LONG')).toHaveTextContent('오늘 진입 0 —'));
+    expect(card('선물 LONG')).not.toHaveTextContent('지금까지');
+  });
+
+  it('carries no such sentence on a day that entered', async () => {
+    vi.mocked(tosBarsApi.getBars).mockImplementation(async (session: string) => ({
+      available: true,
+      reason: null,
+      age_seconds: 10,
+      session,
+      document: quietThenTradeDocument(),
+    }));
+    mount();
+    await screen.findByText('선물 LONG');
+    expect(screen.queryByText(/오늘 진입 0/)).not.toBeInTheDocument();
+  });
+
   it('distinguishes «nothing exported yet» from «listing failed»', () => {
     mount({ sessions: [], failed: false });
     expect(screen.getByText('내보낸 세션이 아직 없습니다.')).toBeInTheDocument();
+  });
+});
+
+
+describe('지금 포지션', () => {
+  /** Serve the position-feature document for the stock session, with mutations. */
+  function servePositionDocument(mutate?: (document: TosBarsDocument) => void) {
+    vi.mocked(tosBarsApi.getBars).mockImplementation(async (session: string) => {
+      const document = session.startsWith('long')
+        ? futuresBarsDocument()
+        : positionStockBarsDocument();
+      if (!session.startsWith('long') && mutate) mutate(document);
+      return { available: true, reason: null, age_seconds: 10, session, document };
+    });
+  }
+
+  it('shows the held position: quantity, entry price with its basis, bp, bars held', async () => {
+    servePositionDocument();
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(section).toHaveTextContent('LONG 1주');
+    expect(section).toHaveTextContent('진입 100,000원 (주문가 기준)');
+    expect(section).toHaveTextContent('지금 -42bp');
+    expect(section).toHaveTextContent('7봉째');
+  });
+
+  it('names the execution-price basis when the entry price is an execution', async () => {
+    servePositionDocument((document) => {
+      document.bars![2].position = { ...HELD_POSITION, entry_price_basis: 'EXECUTION' };
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    expect(await stock.findByText(/체결가 기준/)).toBeInTheDocument();
+  });
+
+  it('draws the stop→target bar with the marker where the position is now', async () => {
+    servePositionDocument((document) => {
+      // 0bp on a −100…+150 bar sits at exactly 40% — no float dust in the style.
+      document.bars![2].position = { ...HELD_POSITION, unrealized_bp: 0 };
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const bar = await stock.findByTitle('손절 -100bp ~ 목표 +150bp');
+    expect(bar.querySelector('span')).toHaveStyle({ left: '40%' });
+    expect(bar).toHaveTextContent('손절 -100bp');
+    expect(bar).toHaveTextContent('목표 +150bp');
+  });
+
+  it('says 보유 없음 on a flat position, and draws no bar', async () => {
+    servePositionDocument((document) => {
+      document.bars![2].position = { state: 'flat' };
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    expect(await stock.findByText('보유 없음')).toBeInTheDocument();
+    expect(stock.queryByTitle(/손절 -100bp/)).not.toBeInTheDocument();
+  });
+
+  it('warns when the value is unreadable, and that stops cannot fire meanwhile', async () => {
+    servePositionDocument((document) => {
+      document.bars![2].position = { state: 'absent', reason: 'QUANTITY_UNSETTLED' };
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    expect(await stock.findByText('포지션 값을 읽지 못함')).toBeInTheDocument();
+    expect(
+      stock.getByText(/결과가 확정되지 않은 주문이 있어 보유 수량을 확정하지 못했습니다/),
+    ).toBeInTheDocument();
+    expect(stock.getByText(/이 동안 손절 · 목표 규칙은 발화하지 않습니다/)).toBeInTheDocument();
+  });
+
+  it('shows a reason code it has never seen as itself, not as «알 수 없음»', async () => {
+    servePositionDocument((document) => {
+      document.bars![2].position = { state: 'absent', reason: 'SOME_FUTURE_REASON' };
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    expect(await stock.findByText(/SOME_FUTURE_REASON/)).toBeInTheDocument();
+  });
+
+  it('renders no position section at all when no bar carries one', async () => {
+    // The default mock serves documents with no position key anywhere — a
+    // tenant with the feature off, or an export that predates it. «보유 없음»
+    // would be a fact those documents do not state.
+    mount();
+    const stock = within(card('주식 005930'));
+    await stock.findByText('모의 계좌');
+    expect(stock.queryByText('지금 포지션')).not.toBeInTheDocument();
+    expect(within(card('선물 LONG')).queryByText('지금 포지션')).not.toBeInTheDocument();
+  });
+
+  it('does not call a missing current value a reversed stop/target range', async () => {
+    servePositionDocument((document) => {
+      document.bars![2].position = { ...HELD_POSITION, unrealized_bp: null };
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    expect(await stock.findByText(/지금 값이 없어 손절 · 목표 사이 위치를/)).toBeInTheDocument();
+    expect(stock.queryByText(/범위가 뒤집혀/)).not.toBeInTheDocument();
+  });
+
+  it('says the strategy declared no stop instead of drawing the bar', async () => {
+    servePositionDocument((document) => {
+      document.bindings = { values: {} };
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    expect(await stock.findByText('이 전략은 손절을 선언하지 않았습니다')).toBeInTheDocument();
+    expect(stock.queryByTitle(/손절 -100bp/)).not.toBeInTheDocument();
+    // The held line itself still shows.
+    expect(stock.getByText(/7봉째/)).toBeInTheDocument();
+  });
+
+  it('reads the stop/target out of bindings.values when the head keys are absent', async () => {
+    // The declaring tenant binds them like any other value, so a document from
+    // an exporter that predates the head keys still draws the bar.
+    servePositionDocument((document) => {
+      const values = document.bindings?.values ?? {};
+      document.bindings = { values };
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    expect(await stock.findByTitle('손절 -100bp ~ 목표 +150bp')).toBeInTheDocument();
   });
 });

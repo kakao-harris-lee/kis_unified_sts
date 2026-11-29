@@ -3,6 +3,7 @@ import {
   GLOSSARY,
   glossaryKey,
   issueExplanation,
+  positionAbsentSentence,
   standingReason,
   glossaryLabel,
   glossaryTerm,
@@ -257,5 +258,48 @@ describe('승인 단계의 standing 사유', () => {
     expect(standingReason('no independent approval decision is available')).toBeNull();
     expect(haltExplanation('STAGE_UNKNOWN', approval, 'no independent approval decision is available'))
       .toMatch(/모르는 것은 허가로 치지 않으므로/);
+  });
+});
+
+describe('포지션 값이 없는 사유', () => {
+  // The kernel's whole PositionContextReason enum — the twelve codes a bars
+  // document can carry as `position.reason`. PRESENT is the success marker,
+  // never an absence reason; it is here so the enum resolves whole.
+  const CODES = [
+    'PRESENT',
+    'PRICE_FIELD_UNUSABLE',
+    'STORE_READ_FAILED',
+    'QUANTITY_UNSETTLED',
+    'BOUND_REFUSED',
+    'HELD_QUANTITY_UNUSABLE',
+    'READINGS_DISAGREE',
+    'SIDE_DISAGREES_WITH_SEAL',
+    'ENTRY_SEAL_NOT_SOLE',
+    'ENTRY_PRICE_UNUSABLE',
+    'ENTRY_EVENT_MISSING',
+    'PROJECTION_REFUSED',
+  ];
+
+  it('explains every one of the twelve codes in plain Korean', () => {
+    for (const code of CODES) {
+      const term = glossaryTerm(code);
+      expect(term, code).not.toBeNull();
+      // A sentence, not the code repeated — the card prints this verbatim.
+      expect(positionAbsentSentence(code), code).toBe(term?.meaning);
+      expect(positionAbsentSentence(code), code).not.toBe(code);
+    }
+  });
+
+  it('shows a code this page has never seen as itself, rather than hiding it', () => {
+    expect(positionAbsentSentence('SOME_FUTURE_REASON')).toBe('SOME_FUTURE_REASON');
+    expect(positionAbsentSentence(null)).toBe('사유가 기록되지 않았습니다');
+    expect(positionAbsentSentence(undefined)).toBe('사유가 기록되지 않았습니다');
+  });
+
+  it('names the entry price bases the held line must state', () => {
+    // «주문가 기준» / «체결가 기준» — the card must say which one the entry
+    // price is, and a raw ORDER/EXECUTION on screen would be jargon.
+    expect(glossaryLabel('ORDER')).toBe('주문가 기준');
+    expect(glossaryLabel('EXECUTION')).toBe('체결가 기준');
   });
 });

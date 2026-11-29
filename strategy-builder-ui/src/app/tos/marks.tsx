@@ -43,7 +43,7 @@ export function Badge({
   return (
     <span
       title={title}
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${TONE_CLASSES[tone]}`}
+      className={`inline-flex max-w-full min-w-0 flex-wrap items-center gap-1 break-words rounded-full border px-2 py-0.5 text-xs ${TONE_CLASSES[tone]}`}
     >
       {children}
     </span>
@@ -113,7 +113,7 @@ export function AttentionMark({ children }: { children: ReactNode }) {
  * look identical, which is the single way this page could mislead.
  */
 export function AsOf({ children }: { children: ReactNode }) {
-  return <p className="text-xs text-slate-500 dark:text-slate-400">{children}</p>;
+  return <p className="min-w-0 break-words text-xs text-slate-500 dark:text-slate-400">{children}</p>;
 }
 
 /** Seconds since export, as the banners word it. */

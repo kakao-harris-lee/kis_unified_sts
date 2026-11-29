@@ -1,0 +1,330 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import UnclosedStrip from './UnclosedStrip';
+import type { SymbolsRead } from './queries';
+import type {
+  SymbolsState,
+  TosSymbolRow,
+  TosSymbolsDocument,
+} from '@/lib/dashboard/tosSymbols';
+
+const TODAY = '2026-11-25';
+
+/** A settled row with nothing open — the ordinary evening. */
+function settledFlat(symbol: string): TosSymbolRow {
+  return {
+    symbol,
+    tree_id: `cp3-setup-d-stock-${symbol}`,
+    session: { name: `stock-${symbol}-r1-20261125`, status: 'ENDED', boot_at: '09:01:09', end_at: '15:40:01', run_rc: 0 },
+    buy: { fills: 1, quantity: '1', last: null },
+    sell: { fills: 1, quantity: '1', last: null },
+    holding: { quantity: '0', lots: 0, basis: 'TOS_LEDGER_FIFO_OPEN_LOTS' },
+    pnl: {
+      today: { pnl_krw: '0', pnl_basis: 'EXECUTION', closed_round_trips: 1, wins: 0 },
+      unresolved: { count: 0, attempts: [] },
+    },
+    ticks: 380,
+    error: null,
+  };
+}
+
+/** A row still holding `quantity` shares, in whatever session state is passed. */
+function holdingRow(
+  symbol: string,
+  quantity: string,
+  session: TosSymbolRow['session'],
+): TosSymbolRow {
+  return {
+    ...settledFlat(symbol),
+    session,
+    buy: { fills: 1, quantity, last: null },
+    sell: { fills: 0, quantity: '0', last: null },
+    holding: { quantity, lots: 1, basis: 'TOS_LEDGER_FIFO_OPEN_LOTS' },
+  };
+}
+
+/** A row whose FIFO could not account for one buy attempt. */
+function unresolvedRow(symbol: string): TosSymbolRow {
+  return {
+    ...settledFlat(symbol),
+    pnl: {
+      today: { pnl_krw: '-1000', pnl_basis: 'EXECUTION', closed_round_trips: 1, wins: 0 },
+      unresolved: {
+        count: 1,
+        attempts: [
+          {
+            status: 'NO_FILL',
+            status_label: '비체결 종료',
+            side: 'BUY',
+            quantity: '1',
+            order_price_krw: '100000',
+            broker_execution_id: null,
+            trading_date: '20261123',
+            reason: '미접수(마지막 결과 UNKNOWN → 재조회로 확인)',
+            observation: '전송되지 않음(체결 없음)',
+          },
+        ],
+      },
+    },
+  };
+}
+
+function documentOf(symbols: TosSymbolRow[], date = TODAY): TosSymbolsDocument {
+  return {
+    schema_version: 1,
+    date,
+    generated_kst: `${date}T15:41:02+09:00`,
+    holding_basis: 'TOS_LEDGER_FIFO_OPEN_LOTS',
+    symbols,
+  };
+}
+
+/**
+ * The band reads the whole symbols read, not just the document: «no document»
+ * and «no unclosed item» are different facts and the band says which.
+ */
+function readOf(
+  document: TosSymbolsDocument | null,
+  { ageSeconds = 30, state }: { ageSeconds?: number | null; state?: SymbolsState } = {},
+): SymbolsRead {
+  return {
+    state: state ?? (document ? 'ready' : 'missing'),
+    document,
+    response: {
+      available: document != null,
+      reason: null,
+      age_seconds: ageSeconds,
+      document,
+    },
+    authError: false,
+  };
+}
+
+beforeEach(() => {
+  // The staleness judgement compares the document's date against today in
+  // KST — pin the clock so the suite reads the same at any hour.
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.setSystemTime(new Date('2026-11-25T06:00:00Z')); // 15:00 KST
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  window.location.hash = '';
+});
+
+describe('UnclosedStrip', () => {
+  it('renders nothing when the day closed everything it opened', () => {
+    // No «이상 없음» band: an ordinary evening shows no band at all.
+    const { container } = render(
+      <UnclosedStrip read={readOf(documentOf([settledFlat('005930'), settledFlat('000660')]))} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('renders nothing on the first load, before anything has come back', () => {
+    const { container } = render(
+      <UnclosedStrip read={readOf(null, { ageSeconds: null, state: 'loading' })} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('says so when it cannot tell whether anything is open', () => {
+    // The failing input: the symbols read came back `available: false` (or
+    // errored). An empty band then looks exactly like a clean close, which is
+    // the one way this band could mislead.
+    for (const state of ['missing', 'unreadable', 'invalid', 'unsupported', 'error', 'unknown'] as const) {
+      const { unmount } = render(
+        <UnclosedStrip read={readOf(null, { ageSeconds: null, state })} />,
+      );
+      expect(screen.getByText('안 닫힌 것 확인 불가')).toBeInTheDocument();
+      expect(screen.getByText(/안 닫힌 것이 없다는 뜻이 아닙니다/)).toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it('warns about a holding the ended session left behind', () => {
+    const row = holdingRow('005380', '1', {
+      name: 'stock-005380-r1-20261125',
+      status: 'ENDED',
+      boot_at: '09:02:18',
+      end_at: '15:40:01',
+      run_rc: 0,
+    });
+    render(<UnclosedStrip read={readOf(documentOf([row]))} />);
+    expect(screen.getByText('안 닫힌 것 1건')).toBeInTheDocument();
+    const link = screen.getByRole('link', { name: '005380 보유 1주(세션 종료 뒤)' });
+    expect(link).toHaveAttribute('href', '#tos-symbol-cp3-setup-d-stock-005380');
+  });
+
+  it('stays silent about a holding while its session is still running', () => {
+    // 장중 보유는 정상이다 — the strategy is doing its job, not leaving
+    // something behind.
+    const row = holdingRow('005380', '1', {
+      name: 'stock-005380-r1-20261125',
+      status: 'RUNNING',
+      boot_at: '09:02:18',
+      end_at: null,
+      run_rc: null,
+    });
+    const { container } = render(<UnclosedStrip read={readOf(documentOf([row]))} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('does not believe a RUNNING row on a document that is not today’s', () => {
+    // The failing input: yesterday's document, still saying RUNNING because
+    // the exporter stopped. Trusting it silences the band for ever.
+    const row = holdingRow('005380', '1', {
+      name: 'stock-005380-r1-20261124',
+      status: 'RUNNING',
+      boot_at: '09:02:18',
+      end_at: null,
+      run_rc: null,
+    });
+    render(<UnclosedStrip read={readOf(documentOf([row], '2026-11-24'), { ageSeconds: 25 * 60 })} />);
+    expect(screen.getByText('안 닫힌 것 1건')).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: '005380 보유 1주(세션 확인 필요)' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/25분 전 기준/)).toBeInTheDocument();
+  });
+
+  it('does not believe a RUNNING row on a document that names no day at all', () => {
+    const row = holdingRow('005380', '1', {
+      name: 'stock-005380-r1',
+      status: 'RUNNING',
+      boot_at: '09:02:18',
+      end_at: null,
+      run_rc: null,
+    });
+    render(<UnclosedStrip read={readOf({ ...documentOf([row]), date: null })} />);
+    expect(
+      screen.getByRole('link', { name: '005380 보유 1주(세션 확인 필요)' }),
+    ).toBeInTheDocument();
+  });
+
+  it('warns about a holding whose session never ran today or stopped badly', () => {
+    const neverRan = holdingRow('000660', '2', {
+      name: null,
+      status: null,
+      boot_at: null,
+      end_at: null,
+      run_rc: null,
+    });
+    const failed = holdingRow('005930', '1', {
+      name: 'stock-r1-20261125',
+      status: 'FAILED',
+      boot_at: '09:01:09',
+      end_at: null,
+      run_rc: 1,
+    });
+    render(<UnclosedStrip read={readOf(documentOf([neverRan, failed]))} />);
+    expect(screen.getByText('안 닫힌 것 2건')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '000660 보유 2주(오늘 세션 없음)' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '005930 보유 1주(세션 확인 필요)' })).toBeInTheDocument();
+  });
+
+  it('lists each unresolved order attempt as its own item', () => {
+    render(<UnclosedStrip read={readOf(documentOf([unresolvedRow('005930')]))} />);
+    expect(screen.getByText('안 닫힌 것 1건')).toBeInTheDocument();
+    const link = screen.getByRole('link', { name: '005930 매수 1주 비체결 종료' });
+    expect(link).toHaveAttribute('href', '#tos-symbol-cp3-setup-d-stock-005930');
+  });
+
+  it('counts a leftover holding and an unresolved order together', () => {
+    const row = holdingRow('000660', '1', {
+      name: 'stock-000660-r1-20261125',
+      status: 'ENDED',
+      boot_at: '09:02:18',
+      end_at: '15:40:01',
+      run_rc: 0,
+    });
+    render(<UnclosedStrip read={readOf(documentOf([row, unresolvedRow('005930')]))} />);
+    expect(screen.getByText('안 닫힌 것 2건')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '000660 보유 1주(세션 종료 뒤)' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '005930 매수 1주 비체결 종료' })).toBeInTheDocument();
+  });
+
+  it('gives two rows on the same symbol two distinct links', () => {
+    // The canary and a strategy tenant have both traded 005930: anchoring on
+    // the symbol gave them one id, and every link landed on the first row.
+    const strategy = holdingRow('005930', '1', {
+      name: 'stock-005930-r1-20261125',
+      status: 'ENDED',
+      boot_at: '09:01:09',
+      end_at: '15:40:01',
+      run_rc: 0,
+    });
+    const canary: TosSymbolRow = {
+      ...holdingRow('005930', '2', {
+        name: 'canary-20261125',
+        status: 'ENDED',
+        boot_at: '09:01:09',
+        end_at: '15:40:01',
+        run_rc: 0,
+      }),
+      tree_id: 'cp3-order-path-canary',
+    };
+    render(<UnclosedStrip read={readOf(documentOf([strategy, canary]))} />);
+    const links = screen.getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '#tos-symbol-cp3-setup-d-stock-005930',
+      '#tos-symbol-cp3-order-path-canary',
+    ]);
+  });
+
+  it('never counts a decision-only tenant — its leaves are null, not zero', () => {
+    const decisionOnly: TosSymbolRow = {
+      symbol: 'A05612',
+      tree_id: 'cp3-setup-d-long',
+      kind: 'futures',
+      direction: 'LONG',
+      decision_only: true,
+      session: { name: 'long-20261125', status: 'ENDED', boot_at: '08:46:08', end_at: '15:50:01', run_rc: 0 },
+      buy: { fills: null, quantity: null, last: null },
+      sell: { fills: null, quantity: null, last: null },
+      holding: { quantity: null, lots: null, basis: 'TOS_LEDGER_FIFO_OPEN_LOTS' },
+      pnl: null,
+      ticks: 409,
+      error: null,
+    };
+    const { container } = render(<UnclosedStrip read={readOf(documentOf([decisionOnly]))} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('says «n분 전 기준» when the document is not today’s', () => {
+    // A stopped exporter leaves yesterday's band on screen; an old «unclosed»
+    // is still unclosed, so the band stays — but it says which moment it
+    // describes.
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([unresolvedRow('005930')], '2026-11-24'), { ageSeconds: 25 * 60 })}
+      />,
+    );
+    expect(screen.getByText('안 닫힌 것 1건')).toBeInTheDocument();
+    expect(screen.getByText(/25분 전 기준/)).toBeInTheDocument();
+  });
+
+  it('says the basis time is unknown when a stale document carries no age', () => {
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([unresolvedRow('005930')], '2026-11-24'), { ageSeconds: null })}
+      />,
+    );
+    expect(screen.getByText(/기준 시각 알 수 없음/)).toBeInTheDocument();
+  });
+
+  it('carries no staleness note while the document is today’s', () => {
+    render(<UnclosedStrip read={readOf(documentOf([unresolvedRow('005930')]))} />);
+    expect(screen.queryByText(/전 기준/)).not.toBeInTheDocument();
+  });
+
+  it('moves the viewport to the symbol’s row when an item is followed', async () => {
+    render(<UnclosedStrip read={readOf(documentOf([unresolvedRow('005930')]))} />);
+    const link = screen.getByRole('link', { name: '005930 매수 1주 비체결 종료' });
+    await userEvent.click(link);
+    // The link is an ordinary same-page anchor, so the browser's own
+    // navigation is the scroll mechanism — jsdom performs the hash change.
+    expect(window.location.hash).toBe('#tos-symbol-cp3-setup-d-stock-005930');
+  });
+});

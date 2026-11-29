@@ -14,6 +14,7 @@ import {
   isProbeRule,
   latestCountedBar,
   latestInWindowProgress,
+  noEntryReason,
   parseCompare,
   probePredicate,
   probeTally,
@@ -27,6 +28,7 @@ import {
   ZERO_POSITION_DETAIL,
   futuresBarsDocument,
   quietBar,
+  quietThenTradeDocument,
   rsiStockBarsDocument,
   stockBarsDocument,
 } from '@/test/tosBarsFixture';
@@ -311,6 +313,130 @@ describe('the day in aggregate', () => {
     expect(latestCountedBar(bars)?.time_kst).toBe('15:45');
     expect(latestCountedBar([withheld])).toBeNull();
     expect(latestCountedBar([])).toBeNull();
+  });
+});
+
+describe('«오늘 왜 진입이 없었나» (noEntryReason)', () => {
+  it('names the narrowest condition on a day the conditions never stood', () => {
+    // The stock fixture: stall_ok and reversal_ok failed on every judged bar,
+    // and the only ACTION bars are the probe's — which are not entries.
+    const reason = noEntryReason(stock);
+    expect(reason).toEqual({
+      blockedBars: 0,
+      conditionCount: 5,
+      narrowest: {
+        name: '극단 이탈 뒤 멈춤',
+        termKey: 'stall_ok',
+        short: '극단 이탈 뒤 멈춤',
+        trueBars: 0,
+        bars: 3,
+      },
+    });
+  });
+
+  it('picks exactly the condition BlockingConditions ranks first', () => {
+    // The card and ④ must never name different bottlenecks: the narrowest is
+    // entryBlockers' own first row, on every fixture whose day had no entry.
+    for (const document of [futures, stock]) {
+      const expected = entryBlockers(document.summary)[0];
+      expect(noEntryReason(document)?.narrowest).toMatchObject({
+        name: expected.name,
+        termKey: expected.termKey,
+        trueBars: (expected.bars ?? 0) - (expected.failedBars ?? 0),
+        bars: expected.bars,
+      });
+    }
+    // ...and on the futures fixture that first row is 진입 시간대, as the
+    // BlockingConditions test above asserts.
+    expect(noEntryReason(futures)?.narrowest?.name).toBe('진입 시간대');
+  });
+
+  it('counts the bars whose conditions all held but a gate stopped', () => {
+    // 09:14 met everything and INDEPENDENT_APPROVAL never answered: one entry
+    // decision, zero entries, one blocked bar.
+    const reason = noEntryReason(futures);
+    expect(reason?.blockedBars).toBe(1);
+    // A boolean gate has no threshold to show — the name alone is the phrase.
+    expect(reason?.narrowest?.short).toBe('진입 시간대');
+  });
+
+  it('says nothing on a day that entered', () => {
+    // The RSI tenant's 09:21 entry stood ungated; the quiet-then-trade day has
+    // its 11:18. «진입 0» would be a lie on either.
+    expect(noEntryReason(rsiStockBarsDocument())).toBeNull();
+    expect(noEntryReason(quietThenTradeDocument())).toBeNull();
+  });
+
+  it('says nothing when there is nothing to explain with', () => {
+    expect(noEntryReason(null)).toBeNull();
+    // No entry rule in the summary and no gated entry among the bars.
+    const noRules = { ...stock, summary: { ...stock.summary, rules: [] } };
+    expect(noEntryReason(noRules)).toBeNull();
+    // A zero denominator is «아무 봉도 판단하지 못했다», not «조건이 좁았다».
+    const unjudged = {
+      ...stock,
+      summary: {
+        ...stock.summary,
+        rules: [
+          {
+            label: 'R1',
+            rule_id: 'R1-ENTRY-LONG',
+            compares: [
+              { index: 1, expression: 'entry_window EQ true', failed_bars: 0, bars: 0, failed_pct: null },
+            ],
+          },
+        ],
+      },
+    };
+    expect(noEntryReason(unjudged)).toBeNull();
+  });
+
+  it('keeps the blocked count when the summary is gone', () => {
+    // The bars still say one decided entry was stopped; only the condition
+    // tally is unsayable.
+    const reason = noEntryReason({ ...futures, summary: null });
+    expect(reason).toEqual({ blockedBars: 1, conditionCount: 0, narrowest: null });
+  });
+
+  it('resolves a numeric threshold from the document’s own bindings', () => {
+    const document = stockBarsDocument();
+    const entryRule = document.summary?.rules?.find((rule) => rule.rule_id === 'R1-ENTRY-LONG');
+    for (const compare of entryRule?.compares ?? []) {
+      // Make the z comparison the day's bottleneck: false on every judged bar.
+      compare.failed_bars = compare.expression?.startsWith('z_x1000') ? 3 : 0;
+      compare.failed_pct = compare.expression?.startsWith('z_x1000') ? 100 : 0;
+    }
+    const reason = noEntryReason(document);
+    expect(reason?.narrowest).toMatchObject({
+      name: 'VWAP 이탈 z',
+      termKey: 'z',
+      short: 'VWAP 이탈 z ≤ -1.8',
+      trueBars: 0,
+      bars: 3,
+    });
+    // Without the binding the number is unknowable — the name stays, no digit
+    // is invented.
+    document.bindings = { values: {} };
+    expect(noEntryReason(document)?.narrowest?.short).toBe('VWAP 이탈 z');
+  });
+
+  it('honours the document’s probe flags over the id marker', () => {
+    // A tenant whose probe is named without the PROBE marker: the document
+    // says probe, so its ACTION bars are not entries here either.
+    const document = stockBarsDocument();
+    document.bars = (document.bars ?? []).map((bar) =>
+      bar.decision_rule_id === 'R4-M2-PROBE-ENTRY-LONG'
+        ? { ...bar, decision_rule_id: 'R4-ORDER-PATH-CHECK' }
+        : bar,
+    );
+    document.explain = {
+      ...document.explain,
+      rules: [...(document.explain?.rules ?? []), { rule_id: 'R4-ORDER-PATH-CHECK', probe: true }],
+    };
+    // Two probe decisions, one gated — still no ENTRY, so still a reason.
+    const reason = noEntryReason(document);
+    expect(reason?.blockedBars).toBe(0);
+    expect(reason?.narrowest?.name).toBe('극단 이탈 뒤 멈춤');
   });
 });
 

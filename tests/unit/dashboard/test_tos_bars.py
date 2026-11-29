@@ -1134,3 +1134,121 @@ def test_the_explanation_blocks_never_carry_a_path(
     assert "/home/deploy/secret.yaml" not in body
     # The document's own pre-existing host paths stay dropped too.
     assert _VALID_DOCUMENT["data_dir"] not in body
+
+
+# --------------------------------------------------------------------------- #
+# The per-bar position and the declared stop/target — K2
+# --------------------------------------------------------------------------- #
+
+_POSITIONED_BARS: list[dict[str, Any]] = [
+    {
+        "raw_event_id": "000660:1m:20261125T091400+0900",
+        "time_kst": "09:14",
+        "evaluation": "engine_view",
+        "counted": True,
+        "position": {
+            "state": "held",
+            "side": "LONG",
+            "held_qty": 1,
+            "entry_price": 10000000,
+            "entry_price_basis": "ORDER",
+            "unrealized_bp": -42,
+            "bars_held": 7,
+        },
+    },
+    {
+        "raw_event_id": "000660:1m:20261125T091500+0900",
+        "time_kst": "09:15",
+        "evaluation": "engine_view",
+        "counted": True,
+        "position": {"state": "flat"},
+    },
+    {
+        "raw_event_id": "000660:1m:20261125T091600+0900",
+        "time_kst": "09:16",
+        "evaluation": "engine_view",
+        "counted": True,
+        "position": {"state": "absent", "reason": "QUANTITY_UNSETTLED"},
+    },
+]
+
+
+def _positioned(**overrides: Any) -> dict[str, Any]:
+    return {
+        **_VALID_DOCUMENT,
+        "instrument": "000660",
+        "price_scale": 100,
+        "bindings": {
+            "values": {"stop_loss_bp": -100, "take_profit_bp": 150},
+            "stop_loss_bp": -100,
+            "take_profit_bp": 150,
+        },
+        "bars": _POSITIONED_BARS,
+        **overrides,
+    }
+
+
+def test_each_bars_position_reaches_the_body(client: TestClient, bars_dir: Path) -> None:
+    """held · flat · absent 세 상태가 모두 선택 필드 하나로 실려 온다."""
+    _write(bars_dir, SESSION, _positioned())
+    document = _get(client)["document"]
+    held, flat, absent = (bar["position"] for bar in document["bars"])
+    assert held == {
+        "state": "held",
+        "side": "LONG",
+        "held_qty": 1,
+        "entry_price": 10000000,
+        "entry_price_basis": "ORDER",
+        "unrealized_bp": -42,
+        "bars_held": 7,
+        "reason": None,
+    }
+    assert flat["state"] == "flat"
+    assert absent["state"] == "absent"
+    assert absent["reason"] == "QUANTITY_UNSETTLED"
+    assert absent["entry_price"] is None
+
+
+def test_the_declared_stop_and_target_reach_the_body(
+    client: TestClient, bars_dir: Path
+) -> None:
+    """bindings 머리의 손절·목표와 문서의 price_scale 이 그대로 나간다."""
+    _write(bars_dir, SESSION, _positioned())
+    document = _get(client)["document"]
+    assert document["bindings"]["stop_loss_bp"] == -100
+    assert document["bindings"]["take_profit_bp"] == 150
+    # The binding values themselves are untouched beside the head keys.
+    assert document["bindings"]["values"] == {"stop_loss_bp": -100, "take_profit_bp": 150}
+    assert document["price_scale"] == 100
+
+
+def test_a_document_without_positions_still_reads(
+    client: TestClient, bars_dir: Path
+) -> None:
+    """포지션 기능이 꺼진 tenant 나 옛 납병내기의 문서 — 바는 그대로 온다."""
+    _write(bars_dir, SESSION, _VALID_DOCUMENT)
+    document = _get(client)["document"]
+    assert document["bars"]
+    assert all(bar["position"] is None for bar in document["bars"])
+    assert document["price_scale"] is None
+    assert document["bindings"]["stop_loss_bp"] is None
+
+
+def test_a_state_nobody_declared_degrades_instead_of_failing(
+    client: TestClient, bars_dir: Path
+) -> None:
+    """납병내기가 나중에 네 번째 state 를 더하더라도 문서 전체가 죽지 않는다.
+
+    ``state`` 를 Literal 로 좁히면 그날 페이지는 포지션 구역이 아니라 **바**를
+    잃는다 — ``BarsExplainField.params`` 를 ``Any`` 로 둔 것과 같은 이유다.
+    """
+    payload = _positioned()
+    payload["bars"] = [
+        {**_POSITIONED_BARS[0], "position": {"state": "liquidating", "side": "LONG"}}
+    ]
+    _write(bars_dir, SESSION, payload)
+    body = _get(client)
+    assert body["available"] is True
+    position = body["document"]["bars"][0]["position"]
+    assert position["state"] == "liquidating"
+    assert body["document"]["bars"]

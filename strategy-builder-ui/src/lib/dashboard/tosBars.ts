@@ -49,6 +49,30 @@ export interface TosBarsEvidence {
   value_view_refusal?: string | null;
 }
 
+/**
+ * One bar's proven position, as the exporter normalized it (K2).
+ *
+ * Optional per bar: a tenant whose `position_context` is off, and any document
+ * written before the exporter carried positions, has no such key — and the
+ * page draws no position section for it rather than claiming «보유 없음».
+ * `state` stays a plain string: a fourth state added exporter-side one day
+ * must degrade to «not rendered», never fail the whole document — the same
+ * reasoning as `TosBarsExplainField.params`.
+ */
+export interface TosBarPosition {
+  /** `held` / `flat` / `absent`; anything else is not interpreted. */
+  state?: string | null;
+  side?: string | null;
+  held_qty?: number | null;
+  /** Integer price in the document's `price_scale` units — divide before printing. */
+  entry_price?: number | null;
+  entry_price_basis?: string | null;
+  unrealized_bp?: number | null;
+  bars_held?: number | null;
+  /** Why there is no value, on `absent` — a `PositionContextReason` code. */
+  reason?: string | null;
+}
+
 export interface TosBarsBar {
   raw_event_id?: string | null;
   as_of_ms?: number | null;
@@ -67,6 +91,7 @@ export interface TosBarsBar {
   decision_kind?: string | null;
   rules?: TosBarsRule[] | null;
   evidence?: TosBarsEvidence | null;
+  position?: TosBarPosition | null;
 }
 
 export interface TosBarsSummaryCompare {
@@ -272,7 +297,24 @@ export interface TosBarsDocument {
    */
   decision_only?: boolean | null;
   strategy?: { sha256?: string | null } | null;
-  bindings?: { values?: Record<string, boolean | number | string> | null } | null;
+  bindings?: {
+    values?: Record<string, boolean | number | string> | null;
+    /**
+     * The declared stop-loss / take-profit in bp, when the tenant declares
+     * them. A declaring tenant ALSO carries them inside `values` (they are
+     * ordinary binding values there); the head keys let the page draw the
+     * stop→target bar without knowing the tenant's binding names.
+     */
+    stop_loss_bp?: number | null;
+    take_profit_bp?: number | null;
+  } | null;
+  /**
+   * The factor the document's integer prices are scaled by (a `close_x100`
+   * price divides by 100). Absent on documents written before the exporter
+   * carried it; the page then declines to print a position's entry price
+   * rather than print one possibly a hundred times too large.
+   */
+  price_scale?: number | null;
   window?: { from?: string | null; to?: string | null } | null;
   default?: { rule_id?: string | null; decision_kind?: string | null } | null;
   bars?: TosBarsBar[] | null;
@@ -484,6 +526,113 @@ export function excludedDecisionCount(
   block: TosBarsHypotheticalPnl | null | undefined,
 ): number {
   return (block?.skipped_decisions?.length ?? 0) + (block?.unpriced_decisions?.length ?? 0);
+}
+
+// ---------------------------------------------------------------------------
+// The per-bar position — what the tenant is holding RIGHT NOW, and its stops.
+// ---------------------------------------------------------------------------
+
+/** The three position states this reader interprets. */
+export type BarPositionState = 'held' | 'flat' | 'absent';
+
+/**
+ * The state discriminator, or null for a value this reader does not interpret.
+ *
+ * An unknown state is NOT an error and NOT «absent»: the exporter may add a
+ * fourth state one day, and rendering it as «포지션 값을 읽지 못함» would put
+ * a warning on a document that is merely newer than this bundle.
+ */
+export function barPositionState(
+  position: TosBarPosition | null | undefined,
+): BarPositionState | null {
+  const state = position?.state;
+  return state === 'held' || state === 'flat' || state === 'absent' ? state : null;
+}
+
+/**
+ * The newest bar that says anything about the position.
+ *
+ * Scans from the end rather than reading the last bar: a withheld or
+ * journal-substituted tail bar may carry no position key while the bar before
+ * it does, and «the latest word on the position» is the question the card
+ * answers. Null when NO bar carries the key — the feature is off for this
+ * tenant, or the document predates it — which the page renders as no section
+ * at all, never as «보유 없음».
+ */
+export function latestBarPosition(
+  document: TosBarsDocument | null | undefined,
+): { bar: TosBarsBar; position: TosBarPosition } | null {
+  const bars = document?.bars ?? [];
+  for (let index = bars.length - 1; index >= 0; index -= 1) {
+    const position = bars[index].position;
+    if (position != null) return { bar: bars[index], position };
+  }
+  return null;
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * The declared stop-loss / take-profit in bp, when the tenant declares them.
+ *
+ * Read from the bindings head first. A declaring tenant also carries both as
+ * ordinary binding values (`strategy_bindings.yaml`'s `stop_loss_bp` /
+ * `take_profit_bp`), so `values` is the fallback — the same numbers, not a
+ * second source of truth, and it keeps the bar drawable on a document whose
+ * exporter predates the head keys.
+ */
+export function declaredStopTake(
+  document: TosBarsDocument | null | undefined,
+): { stopLossBp: number | null; takeProfitBp: number | null } {
+  const bindings = document?.bindings;
+  return {
+    stopLossBp:
+      finiteNumber(bindings?.stop_loss_bp) ?? finiteNumber(bindings?.values?.stop_loss_bp),
+    takeProfitBp:
+      finiteNumber(bindings?.take_profit_bp) ?? finiteNumber(bindings?.values?.take_profit_bp),
+  };
+}
+
+/**
+ * Where the current unrealized bp sits on the stop→target bar, as a percent.
+ *
+ * 0 is exactly the stop, 100 exactly the target; a reading outside the range
+ * is clamped to the nearer end rather than drawn off the bar. Null when the
+ * range is degenerate (the stop is not below the target) or any input is
+ * missing — the caller draws no marker rather than one at a made-up place.
+ */
+export function positionMarkerPercent(
+  unrealizedBp: number | null | undefined,
+  stopLossBp: number | null | undefined,
+  takeProfitBp: number | null | undefined,
+): number | null {
+  const bp = finiteNumber(unrealizedBp);
+  const stop = finiteNumber(stopLossBp);
+  const target = finiteNumber(takeProfitBp);
+  if (bp == null || stop == null || target == null) return null;
+  const span = target - stop;
+  if (span <= 0) return null;
+  return Math.min(100, Math.max(0, ((bp - stop) / span) * 100));
+}
+
+/**
+ * The scale the document's integer prices divide by.
+ *
+ * The document head carries it since the position export; the hypothetical
+ * block's own `price_scale` is the same tenant's scale read from the same
+ * `publish:` entry, so it stands in on a futures document that predates the
+ * head field. Null when neither is present — the caller then says «알 수
+ * 없음» rather than printing an integer that may be a hundred times the price.
+ */
+export function positionPriceScale(
+  document: TosBarsDocument | null | undefined,
+): number | null {
+  const head = finiteNumber(document?.price_scale);
+  if (head != null && head > 0) return head;
+  const block = finiteNumber(document?.hypothetical_pnl?.price_scale);
+  return block != null && block > 0 ? block : null;
 }
 
 // ---------------------------------------------------------------------------

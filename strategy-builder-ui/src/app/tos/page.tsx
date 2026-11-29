@@ -14,16 +14,19 @@ import {
 } from '@/lib/dashboard/tos';
 import { LATEST_SESSION } from '@/lib/dashboard/tosBars';
 import BarsPanel from './BarsPanel';
+import DaysJournal from './DaysJournal';
 import EventLog from './EventLog';
 import SessionPicker from './SessionPicker';
 import StatusStrip from './StatusStrip';
 import SymbolsPanel from './SymbolsPanel';
 import SystemInternals from './SystemInternals';
 import TenantCards from './TenantCards';
+import UnclosedStrip from './UnclosedStrip';
 import {
   PROJECTION_KEY,
   isLiveSession,
   useBarsDocument,
+  useDaysDocument,
   useSessionsList,
   useStatusDocument,
   useSymbolsDocument,
@@ -44,9 +47,10 @@ const labels: Record<ProjectionState, string> = {
 /**
  * The /tos operator page.
  *
- * It answers four questions, top to bottom, and each section says which one it
+ * It answers six questions, top to bottom, and each section says which one it
  * answers in plain Korean: «지금 괜찮은가» → «tenant 별로 어디까지 왔나» →
- * «왜 진입했나 / 안 했나» → «무엇을 사고팔았나» → «무슨 일이 있었나». What used
+ * «며칠 동안 무엇이 오갔나» → «왜 진입했나 / 안 했나» → «무엇을 사고팔았나» →
+ * «무슨 일이 있었나». What used
  * to be the whole page — the paper cell's own projection cards — is last and
  * collapsed, because it describes the machinery rather than the trading, and
  * because it describes ONE resident paper cell rather than the tenant sessions
@@ -98,6 +102,7 @@ export default function TosPage() {
   const sessions = useSessionsList();
   const status = useStatusDocument();
   const symbols = useSymbolsDocument();
+  const days = useDaysDocument();
   // A session still running gets its document re-read on the intraday cadence
   // (plan §P3); a finished one is read once. Deciding here keeps the panel
   // presentational and keeps the cost to the one session on screen.
@@ -123,9 +128,9 @@ export default function TosPage() {
     session === LATEST_SESSION ? (bars.response?.session ?? session) : session;
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 text-slate-900 dark:text-slate-100">
+    <div className="mx-auto w-full min-w-0 max-w-7xl space-y-6 px-3 py-6 text-slate-900 sm:px-4 dark:text-slate-100">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <p className="text-sm text-slate-500">TOS · 읽기 전용</p>
           <h1 className="mt-1 text-2xl font-bold">TOS 운영 상태</h1>
           <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
@@ -136,7 +141,7 @@ export default function TosPage() {
           type="button"
           onClick={() => void query.refetch()}
           disabled={query.isFetching}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50 dark:border-slate-700"
+          className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50 dark:border-slate-700"
         >
           <RefreshCcw aria-hidden="true" className={`h-4 w-4 ${query.isFetching ? 'animate-spin' : ''}`} />
           새로고침
@@ -168,8 +173,19 @@ export default function TosPage() {
         stateLabel={labels[state]}
       />
 
+      {/* The «안 닫힌 것» band: nothing at all while every position and order
+          closed — it exists only for a holding no session is closing, an
+          unresolved order, or a read that could not say either way. Each item
+          links to its SymbolsPanel row. */}
+      <UnclosedStrip read={symbols} />
+
       <TenantCards sessions={sessions} symbols={symbols} selected={active} onSelect={setSession} />
       <SessionPicker sessions={sessions} value={session} onChange={setSession} />
+
+      {/* The multi-day journal is not one session's view, so it stands outside
+          the shared bars read below — between the tenant cards and the
+          per-session sections it summarises. */}
+      <DaysJournal read={days} />
 
       {/* Three views of ONE session: the evidence a decision rests on, what was
           traded, and what stopped. They share the page's bars read, so a
