@@ -16,6 +16,11 @@
 세션이 적은 잎 경로만 믿으면 그 전 날들이 «거래 0 · 손익 0 · 깨끗» 으로 읽힌다. 세대
 마다 자기 기록이 말하는 날을 모아 그 날의 수를 그 세대에서 읽고, FIFO 와 보유는 세대를
 넘지 않는다(새 잎은 빈 장부로 시작한다). 셀 수 없는 날은 0 이 아니라 **모름**이다.
+
+판정(``clean``)은 **구간과 무관**하다 — 같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은
+값이어야 한다. 라이브 세대의 미해결 주문은 그 날과 그 **뒤의 모든 날**을 더럽히고(아직
+체결될 수 있다), 보관된 세대의 미해결은 이력이라 자기 날만 더럽힌다
+(:func:`_unresolved_taints`).
 """
 
 from __future__ import annotations
@@ -57,6 +62,8 @@ __all__ = [
     "DAYS_SUBDIR",
     "DEFAULT_WINDOW_DAYS",
     "DOCUMENT_NAME",
+    "GENERATION_ARCHIVED",
+    "GENERATION_LIVE",
     "LIVE_GENERATION",
     "PNL_BASIS_NOTE",
     "ROLE_CANARY",
@@ -109,6 +116,12 @@ BOOT_RUNNING = "running"
 
 #: 라이브 자리에 있는 잎의 세대 이름. 보관된 세대는 디렉터리 이름의 꼬리표를 쓴다.
 LIVE_GENERATION = "live"
+
+#: 계약의 ``generation_state`` — 그 미해결·체결이 **지금 도는 잎**의 것인가, 보관된 잎의
+#: 것인가. 판정은 이 둘을 가른다: 라이브의 미해결 주문은 아직 체결될 수 있고, 보관된
+#: 잎의 것은 이력이다(:func:`_unresolved_taints`).
+GENERATION_LIVE = "live"
+GENERATION_ARCHIVED = "archived"
 
 #: 보관 디렉터리 이름 — 이전 세대의 잎이 옮겨지는 자리(``perf`` 와 같은 규약).
 ARCHIVE_DIRNAME = perf.ARCHIVE_DIRNAME
@@ -235,6 +248,17 @@ class _Generation:
     days: frozenset[str]
     #: 결정 리더까지 읽었나 — 구간에 닿지 않는 세대는 체결 쪽만 읽는다.
     decisions_read: bool = True
+    #: 보관 디렉터리 아래 있나. 보관은 **이력**이다 — 런타임은 그 잎을 더 추적하지 않는다.
+    archived: bool = False
+    #: 이 세대의 첫 봉 시각(ms). 한 날에 걸친 세대들의 순서가 이것으로 정해진다.
+    started_ms: int | None = None
+    #: 그 잎 디렉터리의 mtime — 첫 봉을 읽지 못한 세대의 차선 순서(보관으로 옮겨진 때).
+    moved_ms: float = 0.0
+
+    @property
+    def state(self) -> str:
+        """계약의 ``generation_state``."""
+        return GENERATION_ARCHIVED if self.archived else GENERATION_LIVE
 
     @property
     def first_day(self) -> str | None:
@@ -607,6 +631,23 @@ def _stray_entries(
     return unattributed, unmatched
 
 
+def _stray_cells(
+    entry: dict[str, Any], gen: _Generation, rendered_dates: Sequence[str]
+) -> dict[str, Any]:
+    """집계 밖 체결 하나에 세대와 판정 영향을 붙인다 — 이미 관측된 체결은 그 날만 뺀다."""
+    return {
+        **entry,
+        "leaf_generation": gen.tag,
+        "generation_state": gen.state,
+        "taints": _taints_entry(
+            archived=gen.archived,
+            day_key=entry["date"],
+            day_keys=rendered_dates,
+            forward=False,
+        ),
+    }
+
+
 def _iso(day_key: Any) -> str | None:
     """``YYYYMMDD`` → ``YYYY-MM-DD``. 날이 아니면 ``None`` — 지어내지 않는다."""
     if not isinstance(day_key, str) or len(day_key) != 8 or not day_key.isdigit():
@@ -614,10 +655,15 @@ def _iso(day_key: Any) -> str | None:
     return f"{day_key[:4]}-{day_key[4:6]}-{day_key[6:]}"
 
 
-def _generation_tag(path: Path, bases: Sequence[str]) -> str:
-    """그 잎 디렉터리의 세대 이름 — 보관이면 꼬리표, 라이브 자리면 :data:`LIVE_GENERATION`."""
+def _generation_tag(path: Path, bases: Sequence[str], live_name: str | None) -> str:
+    """그 잎 디렉터리의 세대 이름 — 보관이면 꼬리표, 지금 쓰는 잎이면 :data:`LIVE_GENERATION`.
+
+    보관이 아닌 잎이 둘 이상일 수 있다 — 선물 트리는 월물마다 잎이 하나이고 롤 뒤에도
+    지난 월물의 잎이 그 자리에 남는다.
+    """
     if path.parent.name != ARCHIVE_DIRNAME:
-        return LIVE_GENERATION if path.name in bases else path.name
+        # SAFETY: 월물이 구른 선물 트리의 잎 둘을 다 `live` 로 적으면 두 세대가 같은 이름으로 서서 어느 쪽 수인지 가릴 수 없다
+        return LIVE_GENERATION if path.name == live_name else path.name
     for base in sorted(bases, key=len, reverse=True):
         if path.name.startswith(f"{base}."):
             return path.name[len(base) + 1 :]
@@ -668,7 +714,7 @@ def _candidate_leaves(
             and not _is_this_leaf(child.name, bases)
         ):
             continue
-        tag = _generation_tag(child, bases)
+        tag = _generation_tag(child, bases, live_name)
         if not (child / si.EVIDENCE_FILE_NAME).is_file():
             notes.append(
                 Note(
@@ -682,20 +728,35 @@ def _candidate_leaves(
     return found, notes
 
 
-def _snapshot_days(path: Path) -> frozenset[str] | None:
-    """그 잎이 가진 봉의 날 — 시세 저장소만 읽는 **싼** 질의. 읽지 못하면 ``None``."""
+def _snapshot_facts(path: Path) -> tuple[frozenset[str] | None, int | None]:
+    """그 잎이 가진 봉의 날과 **첫 봉의 시각(ms)** — 시세 저장소만 읽는 싼 질의.
+
+    시각은 한 날에 걸친 세대들의 순서다(꼬리표 이름은 순서가 아니다). 읽지 못하면
+    ``(None, None)`` 이고 그때 순서는 디렉터리 mtime 으로 내려간다.
+    """
     try:
         snapshots = si.read_snapshots(path)
     except Exception:  # noqa: BLE001 — 사유는 결정 리더가 다시 말한다
-        return None
+        return None, None
     days = {si.session_day_of(snapshot.raw_event_id) for snapshot in snapshots}
-    return frozenset(day for day in days if day is not None)
+    started = min((snapshot.as_of_ms for snapshot in snapshots), default=None)
+    return frozenset(day for day in days if day is not None), started
+
+
+def _moved_ms(path: Path) -> float:
+    """그 잎 디렉터리의 mtime — 보관으로 옮겨진 때. 읽지 못하면 ``0.0``."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _read_generation(
     tag: str, path: Path, *, order: int, window: frozenset[str]
 ) -> _Generation:
     """한 세대 — 체결 리더는 늘, 결정 리더는 구간에 닿는 세대만."""
+    archived = path.parent.name == ARCHIVE_DIRNAME
+    moved = _moved_ms(path)
     report = perf.read_leaf(path, leaf_order=order)
     if report.error is not None:
         blank = _Leaf(path=path, report=report, facts=status_board.LeafFacts())
@@ -710,10 +771,12 @@ def _read_generation(
             unmatched=[],
             sends_by_day={},
             days=frozenset(),
+            archived=archived,
+            moved_ms=moved,
         )
     document = perf.build_report([report])
     rows = _day_rows(document["symbols"])
-    cheap = _snapshot_days(path)
+    cheap, started = _snapshot_facts(path)
     days = set(rows) | {fill.trading_date for fill in report.fills}
     if cheap is not None:
         days |= cheap
@@ -752,6 +815,9 @@ def _read_generation(
         sends_by_day=dict(sends),
         days=frozenset(days),
         decisions_read=full,
+        archived=archived,
+        started_ms=started,
+        moved_ms=moved,
     )
 
 
@@ -793,15 +859,25 @@ def _generations(
                 )
             )
         generations.append(gen)
-    generations.sort(
-        key=lambda gen: (
-            gen.first_day or "99999999",
-            gen.last_day or "99999999",
-            1 if gen.tag == LIVE_GENERATION else 0,
-            gen.tag,
-        )
-    )
+    generations.sort(key=_generation_order)
     return generations, notes, unreadable
+
+
+def _generation_order(gen: _Generation) -> tuple[Any, ...]:
+    """세대의 순서 — 날, 그리고 한 날에 걸친 것은 **첫 봉의 시각**이 가른다.
+
+    꼬리표 이름은 순서가 아니다(사람이 붙인 말이다) — 이름으로 세우면 장중 재창세에서
+    «이전 세대 X 는 여기서 끝난다» 가 엉뚱한 세대를 가리킨다. 첫 봉을 읽지 못한 세대는
+    디렉터리 mtime(보관으로 옮겨진 때)으로, 그것도 같으면 꼬리표로 내려간다.
+    """
+    return (
+        gen.first_day or "99999999",
+        gen.last_day or "99999999",
+        gen.started_ms is None,
+        gen.started_ms or 0,
+        gen.moved_ms,
+        gen.tag,
+    )
 
 
 def _carry(gen: _Generation, day_key: str) -> int:
@@ -848,17 +924,105 @@ def _merged_row(
 
 
 def _boundary_notes(generations: Sequence[_Generation]) -> dict[str, dict[str, Any]]:
-    """세대가 바뀐 날 → 그 사실과 이전 세대가 남긴 미청산. 새 잎은 빈 장부로 시작한다."""
+    """세대가 끝난 날 → 그 사실과 이전 세대가 남긴 미청산. 새 잎은 빈 장부로 시작한다.
+
+    한 세대의 끝은 **그 세대가 끝난 뒤에 처음 시작한 세대**의 첫 날이다. 한 날에 둘 이상이
+    끝났으면(장중에 잎을 여러 번 새로 연 날) 그 날에서 **더한다** — 날마다 덮어쓰면 미청산을
+    남긴 세대가 겹친 세대에 가려진다(A 가 미청산으로 끝나고 B 가 다음 날 하루만 돌고 같은
+    날 또 새 잎이 열리면, (A,B) 가 (B,새 잎) 에 덮여 A 의 미청산이 사라졌다).
+    """
+    # SAFETY: 한 날의 경계를 덮어쓰면 미청산을 남긴 세대가 겹친 세대에 가려져 그 날이 «깨끗» 으로 세어진다
     out: dict[str, dict[str, Any]] = {}
-    for older, newer in zip(generations, generations[1:], strict=False):
-        if newer.first_day is None:
+    for index, older in enumerate(generations):
+        if older.last_day is None:
             continue
-        note = f"새 잎 `{newer.tag}` — 이전 세대 `{older.tag}` 는 여기서 끝난다"
+        # SAFETY: 그 세대가 끝나기 전에 시작한 세대를 후임으로 보면 아직 그 세대가 돌던 날에 미청산을 적는다
+        newer = next(
+            (
+                gen
+                for gen in generations[index + 1 :]
+                if gen.first_day is not None and gen.first_day >= older.last_day
+            ),
+            None,
+        )
+        if newer is None or newer.first_day is None:
+            continue
+        day_key = newer.first_day
         left = older.end_open_quantity
+        note = f"새 잎 `{newer.tag}` — 이전 세대 `{older.tag}` 는 여기서 끝난다"
         if left:
             note += f" · 그 세대는 미청산 {left}주로 끝났다(새 잎은 그것을 모른다)"
-        out[newer.first_day] = {"note": note, "left": left, "older": older.tag}
+        bucket = out.setdefault(day_key, {"note": "", "left": 0, "olders": []})
+        bucket["note"] = f"{bucket['note']} · {note}" if bucket["note"] else note
+        bucket["left"] += left
+        bucket["olders"].append((older.tag, left))
     return out
+
+
+@dataclass(frozen=True)
+class _Taints:
+    """미해결 주문이 더럽히는 날 — **구간과 무관하게** 정해진다.
+
+    같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은 판정이어야 한다. 그래서 판정의
+    입력은 구간이 아니라 세대와 날이다: 라이브 세대의 미해결은 그 날**부터**,
+    보관된 세대의 미해결은 그 날**만**이다.
+    """
+
+    every_day: bool
+    live_from: str | None
+    archived_days: frozenset[str]
+
+    def hits(self, day_key: str) -> bool:
+        """그 날이 미해결 주문 때문에 깨끗한 날이 아닌가."""
+        if self.every_day:
+            return True
+        if self.live_from is not None and self.live_from <= day_key:
+            return True
+        return day_key in self.archived_days
+
+
+def _unresolved_taints(generations: Sequence[_Generation]) -> _Taints:
+    """세대별 미해결 주문 → :class:`_Taints`.
+
+    라이브 세대의 미해결 주문은 브로커에 아직 살아 있을 수 있어 **뒷날에도** 체결될 수
+    있다 — 그 날과 그 뒤의 모든 날을 «깨끗한 날» 에서 뺀다(잎이 그 주문을 해결로 적으면
+    그때부터 빠진다). 날을 정할 수 없으면 모든 날이다. 보관된 세대의 미해결은 이력이다.
+    """
+    # SAFETY: 보관된 세대의 미해결을 라이브처럼 뒷날까지 더럽히면 그 tenant 의 깨끗한 날이 영구히 0 에 묶인다 — 잎은 모의 계좌가 빈 것을 확인한 뒤에만 보관되고(런북 §7.2-f-1) 런타임은 보관 잎을 더 추적하지 않으므로 그 주문은 증거에서 결코 «해결됨» 이 될 수 없다
+    every_day = False
+    live_from: str | None = None
+    archived: set[str] = set()
+    for gen in generations:
+        if gen.archived:
+            archived |= set(gen.unresolved)
+            continue
+        for day_key in gen.unresolved:
+            live_from = day_key if live_from is None else min(live_from, day_key)
+        if gen.undated:
+            every_day = True
+    return _Taints(
+        every_day=every_day, live_from=live_from, archived_days=frozenset(archived)
+    )
+
+
+def _taints_entry(
+    *,
+    archived: bool,
+    day_key: str | None,
+    day_keys: Sequence[str],
+    forward: bool,
+) -> bool:
+    """이 한 건이 구간의 어느 날을 «깨끗한 날» 에서 빼나 — 계약의 ``taints``.
+
+    ``forward`` 는 «아직 체결될 수 있다»(라이브 세대의 미해결 주문)다 — 그 날과 뒤의
+    모든 날을 뺀다. 이미 관측된 체결은 그 날만 뺀다. 보관된 세대의 것은 자기 날만이고,
+    날을 정할 수 없는 보관 세대의 것은 아무 날도 빼지 않는다(이력이다).
+    """
+    if day_key is None:
+        return not archived and bool(day_keys)
+    if forward and not archived:
+        return any(day_key <= rendered for rendered in day_keys)
+    return day_key in day_keys
 
 
 def _rule_by_bar(bars_dir: Path | None, session_name: str | None) -> dict[str, str]:
@@ -969,13 +1133,16 @@ def _outside_days(
     generations: Sequence[_Generation],
     *,
     rendered: frozenset[str],
-    start_key: str | None,
-    end_key: str | None,
+    day_keys: Sequence[str],
 ) -> list[dict[str, Any]]:
-    """날짜 행에 설 수 없는 미해결 주문 — 날을 모르는 것과 구간 이전부터 열린 것.
+    """날짜 행에 설 수 없는 미해결 주문 — 날을 모르는 것과 구간 밖의 날에 열린 것.
 
-    행이 없는 날의 미해결을 조용히 버리면 «구간 전부 미해결 0» 이 된다.
+    행이 없는 날의 미해결을 조용히 버리면 «구간 전부 미해결 0» 이 된다. 이 목록에
+    있다는 것이 곧 «이 구간의 판정을 바꾼다» 는 뜻은 아니다 — 그것은 ``taints`` 가
+    말한다(보관된 세대의 것과 구간 뒤의 날에 열린 것은 바꾸지 않는다).
     """
+    start_key = day_keys[0] if day_keys else None
+    end_key = day_keys[-1] if day_keys else None
     out: list[dict[str, Any]] = []
     for gen in generations:
         for day_key, entries in sorted(gen.unresolved.items()):
@@ -993,6 +1160,13 @@ def _outside_days(
                     "date": _iso(day_key),
                     "why": why,
                     "leaf_generation": gen.tag,
+                    "generation_state": gen.state,
+                    "taints": _taints_entry(
+                        archived=gen.archived,
+                        day_key=day_key,
+                        day_keys=day_keys,
+                        forward=True,
+                    ),
                 }
                 for entry in entries
             )
@@ -1002,6 +1176,13 @@ def _outside_days(
                 "date": None,
                 "why": OUTSIDE_UNDATED,
                 "leaf_generation": gen.tag,
+                "generation_state": gen.state,
+                "taints": _taints_entry(
+                    archived=gen.archived,
+                    day_key=None,
+                    day_keys=day_keys,
+                    forward=True,
+                ),
             }
             for entry in gen.undated
         )
@@ -1056,38 +1237,37 @@ def tenant_block(
         live_name=symbol,
         window=rendered,
     )
-    outside = _outside_days(
-        generations,
-        rendered=rendered,
-        start_key=day_keys[0] if day_keys else None,
-        end_key=day_keys[-1] if day_keys else None,
-    )
+    outside = _outside_days(generations, rendered=rendered, day_keys=day_keys)
+    rendered_dates = [day.isoformat() for day in days]
     unattributed = [
-        {**entry, "leaf_generation": gen.tag}
+        _stray_cells(entry, gen, rendered_dates)
         for gen in generations
         for entry in gen.unattributed
     ]
     unmatched = [
-        {**entry, "leaf_generation": gen.tag}
+        _stray_cells(entry, gen, rendered_dates)
         for gen in generations
         for entry in gen.unmatched
     ]
     stray_days = {
         entry["date"] for entry in unattributed + unmatched if entry["date"] is not None
     }
-    # SAFETY: 집계 밖 체결이나 날을 정할 수 없는 미해결이 있는 tenant 의 날을 «깨끗» 으로 세면 세지 못한 체결이 성과 0·무사고로 읽힌다
-    warn = (
-        unreadable is not None
-        or bool(outside)
-        or any(entry["date"] is None for entry in unattributed + unmatched)
+    # SAFETY: 라이브 세대에서 날을 정할 수 없는 집계 밖 체결을 어느 날에도 묻지 않으면 세지 못한 체결이 그 구간의 성과 0·무사고로 읽힌다
+    stray_everywhere = any(
+        entry["date"] is None and entry["generation_state"] == GENERATION_LIVE
+        for entry in unattributed + unmatched
     )
+    # SAFETY: 판정을 구간에 의존하게 하면 같은 날이 --from/--to 에 따라 깨끗/더럽으로 뒤집혀 «깨끗한 날 누적» 이 볼 때마다 달라진다
+    taints = _unresolved_taints(generations)
     boundary = _boundary_notes(generations)
     for day_key, found in sorted(boundary.items()):
-        if found["left"]:
+        for older_tag, left in found["olders"]:
+            if not left:
+                continue
             errors.append(
                 Note(
-                    f"{tenant.tree_id} {_iso(day_key)}: 이전 세대 {found['older']} 가"
-                    f" 미청산 {found['left']}주로 끝났다 — 새 잎의 보유는 그것을 모른다"
+                    f"{tenant.tree_id} {_iso(day_key)}: 이전 세대 {older_tag} 가"
+                    f" 미청산 {left}주로 끝났다 — 새 잎의 보유는 그것을 모른다"
                 )
             )
     entry_side, exit_side = (
@@ -1164,11 +1344,13 @@ def tenant_block(
                     None
                     if boot == BOOT_RUNNING
                     else (
-                        not warn
+                        unreadable is None
                         and not unknown
                         and boot == BOOT_OK
                         and holding == 0
                         and not day_unresolved
+                        and not taints.hits(day_key)
+                        and not stray_everywhere
                         and day.isoformat() not in stray_days
                         and not boundary.get(day_key, {}).get("left")
                     )
@@ -1443,6 +1625,30 @@ def clean_days(document: dict[str, Any]) -> tuple[int, int, int]:
     return clean, len(by_date) - pending, pending
 
 
+#: 판정을 바꾸지 않는 집계 밖 항목에 붙는 말. 목록에 **있다**는 것과 날을 뺀다는 것은
+#: 다르다 — 보관된 세대의 미해결은 이력이고(그 잎은 모의 계좌가 빈 것을 확인한 뒤에만
+#: 보관된다), 구간 뒤의 날에 열린 주문은 그 전 날을 더럽히지 않는다.
+HISTORY_NOTE = "이력 · 이 구간의 «깨끗한 날» 수에 영향이 없다"
+
+
+def _mark(entry: dict[str, Any]) -> str:
+    return "⚠ " if entry["taints"] else ""
+
+
+def _history_tail(entry: dict[str, Any]) -> str:
+    return "" if entry["taints"] else f" · {HISTORY_NOTE}"
+
+
+def _outside_line(entry: dict[str, Any]) -> str:
+    """구간 밖 미해결 한 줄 — 어느 세대의 것인지(이력인지)까지 적는다."""
+    tail = " · 이력" if entry["generation_state"] == GENERATION_ARCHIVED else ""
+    return (
+        f"    {entry['date'] or '날짜 모름'} {entry['side']} {entry['qty']}주"
+        f" @지정가 {_money(entry['limit_price'])} — {entry['why']}"
+        f" · 세대 {entry['leaf_generation']}{tail} · {entry['reason']}"
+    )
+
+
 def _tenant_warn_lines(tenant: dict[str, Any]) -> list[str]:
     """그 tenant 의 날짜 행 **밖**에 있는 것 — 세대, 구간 밖 미해결, 집계 밖 체결."""
     lines: list[str] = []
@@ -1454,26 +1660,28 @@ def _tenant_warn_lines(tenant: dict[str, Any]) -> list[str]:
             for gen in generations
         )
         lines.append(f"  잎 세대 {len(generations)}개: {body}")
-    if tenant["unresolved_outside_days"]:
+    tainting = [e for e in tenant["unresolved_outside_days"] if e["taints"]]
+    history = [e for e in tenant["unresolved_outside_days"] if not e["taints"]]
+    if tainting:
         lines.append("  ⚠ 날짜를 정할 수 없는 / 구간 이전부터 열린 미해결:")
-        for entry in tenant["unresolved_outside_days"]:
-            lines.append(
-                f"    {entry['date'] or '날짜 모름'} {entry['side']} {entry['qty']}주"
-                f" @지정가 {_money(entry['limit_price'])} — {entry['why']}"
-                f" · 세대 {entry['leaf_generation']} · {entry['reason']}"
-            )
+        lines.extend(_outside_line(entry) for entry in tainting)
         lines.append(
-            "    이 tenant 의 날은 미해결이 풀릴 때까지 «깨끗한 날» 에 넣지 않는다"
+            "    이 미해결이 열린 날과 그 뒤의 날은 «깨끗한 날» 에 넣지 않는다"
         )
+    if history:
+        lines.append(f"  구간 밖 미해결 {len(history)}건 — {HISTORY_NOTE}:")
+        lines.extend(_outside_line(entry) for entry in history)
     for entry in tenant["unattributed_fills"]:
         lines.append(
-            f"  ⚠ 집계 못 한 체결 {entry['qty']}주 — {entry['date'] or '날짜 모름'}"
-            f" · 세대 {entry['leaf_generation']} · {entry['reason']}"
+            f"  {_mark(entry)}집계 못 한 체결 {entry['qty']}주 —"
+            f" {entry['date'] or '날짜 모름'} · 세대 {entry['leaf_generation']}"
+            f"{_history_tail(entry)} · {entry['reason']}"
         )
     for entry in tenant["unmatched_sell_fills"]:
         lines.append(
-            f"  ⚠ 짝 없는 매도 {entry['qty']}주 — {entry['date'] or '날짜 모름'}"
-            f" · 세대 {entry['leaf_generation']} · {entry['reason']}"
+            f"  {_mark(entry)}짝 없는 매도 {entry['qty']}주 —"
+            f" {entry['date'] or '날짜 모름'} · 세대 {entry['leaf_generation']}"
+            f"{_history_tail(entry)} · {entry['reason']}"
         )
     pending = [day for day in tenant["days"] if day["clean"] is None]
     if pending:
@@ -1482,12 +1690,18 @@ def _tenant_warn_lines(tenant: dict[str, Any]) -> list[str]:
 
 
 def _tenant_warned(tenant: dict[str, Any]) -> bool:
-    """그 tenant 의 «깨끗한 날» 수를 그대로 믿을 수 없나."""
-    return bool(
-        tenant["error"]
-        or tenant["unresolved_outside_days"]
-        or tenant["unattributed_fills"]
-        or tenant["unmatched_sell_fills"]
+    """그 tenant 의 «깨끗한 날» 수 옆에 경고를 붙이나 — 판정을 **바꾸는** 것이 있을 때만.
+
+    목록에 있다는 것만으로는 붙이지 않는다(이력이 영원히 경고로 남는다).
+    """
+    return bool(tenant["error"]) or any(
+        entry["taints"]
+        for key in (
+            "unresolved_outside_days",
+            "unattributed_fills",
+            "unmatched_sell_fills",
+        )
+        for entry in tenant[key]
     )
 
 

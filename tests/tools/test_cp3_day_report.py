@@ -12,6 +12,7 @@ inbox)와 세션 로그, 그리고 지어낸 트리 선언이다. 종목 코드 
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import shutil
 import sqlite3
@@ -89,6 +90,16 @@ class Bar:
 
 def _raw_event_id(instrument: str, day: str, minute: str) -> str:
     return f"{instrument}:1m:{day}T{minute}00+0900"
+
+
+def _as_of_ms(raw_event_id: str) -> int:
+    """그 봉 id 가 말하는 시각(ms) — 합성 잎의 snapshot ``as_of_ms``.
+
+    실제 잎과 같이 **봉의 시각**이어야 한다. 봉 번호로 매기면 한 날에 걸친 두 세대의
+    첫 봉 시각이 같아져 세대 순서를 가릴 수 없다.
+    """
+    stamp = raw_event_id.split(":1m:", 1)[1]
+    return int(dt.datetime.strptime(stamp, "%Y%m%dT%H%M%S%z").timestamp() * 1000)
 
 
 def _rows(
@@ -228,10 +239,10 @@ def write_leaf(
     conn = sqlite3.connect(leaf / si.MARKETFEED_FILE_NAME)
     conn.executescript(MARKETFEED_SQL)
     conn.execute(f"PRAGMA user_version = {si.PINNED_MARKETFEED_SCHEMA_VERSION}")
-    for index, (snapshot_id, raw_event_id) in enumerate(bar_ids, start=1):
+    for snapshot_id, raw_event_id in bar_ids:
         conn.execute(
             "INSERT INTO snapshots VALUES (?, ?, ?, ?)",
-            (snapshot_id, instrument, 1_700_000_000_000 + index, "{}"),
+            (snapshot_id, instrument, _as_of_ms(raw_event_id), "{}"),
         )
         conn.execute(
             "INSERT INTO preimages VALUES (?, ?, ?)",
@@ -1446,6 +1457,11 @@ def test_unresolved_orders_with_no_day_row_are_listed_at_the_window_level(
     ]
     assert outside[0]["side"] == "BUY"
     assert outside[1]["side"] == "SELL"
+    # 둘 다 라이브 세대의 것이고 판정을 바꾼다 — 날을 모르는 쪽은 모든 날을 뺀다.
+    assert [(entry["generation_state"], entry["taints"]) for entry in outside] == [
+        (dr.GENERATION_LIVE, True),
+        (dr.GENERATION_LIVE, True),
+    ]
     # 보수적으로: 풀리지 않은 미해결이 있는 tenant 의 날은 깨끗한 날에 넣지 않는다.
     assert tenant["totals"]["days_clean"] == 0
     assert all(day["clean"] is False for day in tenant["days"])
@@ -1572,3 +1588,333 @@ def test_a_new_leaf_without_a_bar_yet_is_a_note_not_a_failure(
     # 체결 쪽은 그대로 — 카나리아의 왕복과 손익이 사라지지 않는다.
     document, _ = _build(world)
     assert _tenant(document, CANARY_TREE)["totals"]["round_trips"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# 판정은 구간과 무관하다 — 라이브 세대의 미해결은 앞으로, 보관된 세대의 것은 이력
+# --------------------------------------------------------------------------- #
+
+
+def round_trip(
+    day: str,
+    prefix: str,
+    *,
+    open_at: str = "0900",
+    close_at: str = "1000",
+    exit_krw: int = TARGET_KRW,
+) -> list[Bar]:
+    """그 날 열고 그 날 닫는 왕복 하나 — attempt 는 ``prefix`` 로 가른다."""
+    return [
+        Bar(
+            day,
+            open_at,
+            PROPOSAL_OUTCOME,
+            send=(f"{prefix}-in", "BUY", ENTRY_KRW),
+            ack=f"{prefix}-a",
+            fill_krw=ENTRY_KRW,
+        ),
+        Bar(
+            day,
+            close_at,
+            PROPOSAL_OUTCOME,
+            send=(f"{prefix}-out", "SELL", exit_krw),
+            ack=f"{prefix}-b",
+            fill_krw=exit_krw,
+        ),
+    ]
+
+
+def unresolved_send(day: str, minute: str, prefix: str, side: str = "SELL") -> Bar:
+    """접수는 됐고 체결은 없는 주문 — ``perf`` 가 «미해결» 로 적는다(거래일은 ACK 가 말한다)."""
+    return Bar(
+        day,
+        minute,
+        PROPOSAL_OUTCOME,
+        send=(f"{prefix}-open", side, TARGET_KRW),
+        ack=f"{prefix}-c",
+    )
+
+
+def write_generations(
+    world: World, *, archived: dict[str, list[Bar]], live: list[Bar] | None = None
+) -> None:
+    """보관 세대 여럿과 라이브 잎 하나를 그 tenant 의 data 자리에 만든다."""
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    for tag, bars in archived.items():
+        write_leaf(
+            parent / "archive" / f"{STRATEGY_SYMBOL}.{tag}", STRATEGY_SYMBOL, bars
+        )
+    if live is not None:
+        write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, live)
+
+
+#: 보관된 잎에 미해결 하나(12-03) · 라이브 잎에 미해결 하나(12-09). 005930 카나리아의 모양이다.
+HISTORY_WORLD: dict[str, Any] = {
+    "archived": {
+        "gen-old": [
+            *round_trip("20261203", "o1"),
+            unresolved_send("20261203", "1100", "o2"),
+        ]
+    },
+    "live": [
+        *round_trip("20261204", "l1"),
+        *round_trip("20261207", "l2"),
+        unresolved_send("20261209", "0900", "l3", side="BUY"),
+    ],
+}
+
+
+def test_an_unresolved_order_in_an_archived_generation_is_history(world: World) -> None:
+    """보관된 잎의 미해결은 그 날만 더럽힌다 — 그 tenant 의 뒷날을 영구히 묶지 않는다.
+
+    잎은 모의 계좌가 빈 것을 확인한 뒤에만 보관되고(런북 §7.2-f-1) 런타임은 보관 잎을
+    더 추적하지 않으므로, 그 주문은 증거에서 결코 «해결됨» 이 될 수 없다. 라이브처럼
+    다루면 그 tenant 의 깨끗한 날이 영구히 0 이다.
+    """
+    write_generations(world, **HISTORY_WORLD)
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert len(_day(tenant, "2026-12-03")["unresolved"]) == 1
+    assert _day(tenant, "2026-12-03")["clean"] is False
+    assert _day(tenant, "2026-12-04")["clean"] is True
+    assert _day(tenant, "2026-12-07")["clean"] is True
+    # 라이브 세대의 미해결(12-09)은 그 날부터 앞으로 더럽힌다 — 그 날뿐이다(구간의 끝).
+    assert _day(tenant, "2026-12-09")["clean"] is False
+    assert tenant["totals"]["days_clean"] == 2
+
+
+def test_a_live_unresolved_order_taints_the_days_after_it(world: World) -> None:
+    """라이브 세대의 미해결은 뒷날에도 체결될 수 있다 — 그 뒤의 날을 깨끗한 날에서 뺀다."""
+    write_generations(
+        world,
+        archived={},
+        live=[
+            *round_trip("20261203", "k1"),
+            unresolved_send("20261204", "0900", "k2"),
+            *round_trip("20261207", "k3"),
+            *round_trip("20261209", "k4"),
+        ],
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert [day["clean"] for day in tenant["days"]] == [
+        True,
+        False,
+        False,
+        False,
+        False,
+    ]
+    assert tenant["totals"]["days_clean"] == 1
+
+
+WINDOWS = (
+    (dt.date(2026, 12, 3), dt.date(2026, 12, 9)),
+    # 보관된 세대의 미해결(12-03)이 `--from` 보다 앞인 구간.
+    (dt.date(2026, 12, 4), dt.date(2026, 12, 9)),
+    # 라이브 세대의 미해결(12-09)이 `--to` 보다 뒤인 구간.
+    (dt.date(2026, 12, 3), dt.date(2026, 12, 7)),
+    (dt.date(2026, 12, 4), dt.date(2026, 12, 7)),
+)
+
+#: 구간이 달라도 같아야 하는 칸들.
+WINDOW_INVARIANT = ("clean", "pnl_krw", "holding_at_close", "round_trips", "unresolved")
+
+
+def test_a_days_cells_do_not_depend_on_the_window(world: World) -> None:
+    """같은 날은 어떤 `--from`/`--to` 로 봐도 같다 — 구간이 판정의 입력이면 누적 수가 흔들린다."""
+    write_generations(world, **HISTORY_WORLD)
+    documents = {
+        window: _document(world, start=window[0], end=window[1]) for window in WINDOWS
+    }
+
+    for one, two in itertools.combinations(WINDOWS, 2):
+        for tree in (STRATEGY_TREE, CANARY_TREE, FUTURES_TREE):
+            left = {day["date"]: day for day in _tenant(documents[one], tree)["days"]}
+            right = {day["date"]: day for day in _tenant(documents[two], tree)["days"]}
+            shared = sorted(set(left) & set(right))
+            assert shared, (tree, one, two)
+            for date in shared:
+                assert [left[date][cell] for cell in WINDOW_INVARIANT] == [
+                    right[date][cell] for cell in WINDOW_INVARIANT
+                ], (tree, date, one, two)
+
+
+def test_an_order_dated_after_the_window_does_not_taint_the_days_before_it(
+    world: World,
+) -> None:
+    """구간 뒤의 날에 열린 미해결은 그 전 날들을 더럽히지 않는다 — 목록에는 그대로 선다."""
+    document, notes = _build(world, end=dt.date(2026, 12, 7))
+    tenant = _tenant(document, STRATEGY_TREE)
+    outside = tenant["unresolved_outside_days"]
+
+    assert [(entry["why"], entry["taints"]) for entry in outside] == [
+        (dr.OUTSIDE_AFTER, False)
+    ]
+    assert [day["clean"] for day in tenant["days"]] == [True, True, True]
+    assert tenant["totals"]["days_clean"] == 3
+    assert dr.HISTORY_NOTE in dr.render_text(document, notes=notes)
+
+
+def test_the_outside_list_says_whose_generation_and_whether_it_counts(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """구간 밖 미해결의 각 건에 세대 상태와 판정 영향이 붙는다 — 이력은 수를 바꾸지 않는다."""
+    write_generations(
+        world,
+        # 구간(12-03~)보다 앞의 날에 열렸고, 그 잎은 보관됐다 — 이력이다.
+        archived={"gen-old": [unresolved_send("20261202", "0900", "h1")]},
+        live=STRATEGY_BARS,
+    )
+
+    text, code = _run(world, monkeypatch)
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert code == 0
+    assert [
+        (entry["generation_state"], entry["taints"], entry["why"])
+        for entry in tenant["unresolved_outside_days"]
+    ] == [(dr.GENERATION_ARCHIVED, False, dr.OUTSIDE_BEFORE)]
+    # 이력은 그 tenant 의 깨끗한 날 수를 바꾸지 않고, 합계에 경고도 붙이지 않는다.
+    assert tenant["totals"]["days_clean"] == 3
+    assert dr.HISTORY_NOTE in text
+    assert "⚠ 깨끗" not in text
+
+
+def test_a_generation_left_open_is_not_hidden_by_an_overlapping_one(
+    world: World,
+) -> None:
+    """A 가 미청산으로 끝나고 B 가 다음 날 하루만 돌고 같은 날 또 새 잎이 열린 모양.
+
+    경계를 날로 덮어쓰면 (A,B) 가 (B,live) 에 가려져 A 의 미청산이 사라지고 그 날이
+    «깨끗» 으로 읽혔다(2차 리뷰 MEDIUM-1).
+    """
+    write_generations(
+        world,
+        archived={
+            # A — 12-03 에 매수만 체결되고 끝난다(미청산 1).
+            "gen-a": [
+                Bar(
+                    "20261203",
+                    "0900",
+                    PROPOSAL_OUTCOME,
+                    send=("a1-in", "BUY", ENTRY_KRW),
+                    ack="a1-a",
+                    fill_krw=ENTRY_KRW,
+                )
+            ],
+            # B — 12-04 오전만 돌고 비어서 끝난다.
+            "gen-b": round_trip("20261204", "b1", open_at="1000", close_at="1100"),
+        },
+        # 같은 날 오후에 또 새 잎.
+        live=round_trip("20261204", "c1", open_at="1300", close_at="1400"),
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    day = _day(tenant, "2026-12-04")
+
+    assert [gen["tag"] for gen in tenant["generations"]] == [
+        "gen-a",
+        "gen-b",
+        dr.LIVE_GENERATION,
+    ]
+    assert "gen-a" in day["leaf_generation_note"]
+    assert "미청산 1주로 끝났다" in day["leaf_generation_note"]
+    # 그 미청산은 한 번만 센다 — 세대를 쌍마다 더하면 1 주가 2 주가 된다.
+    assert day["leaf_generation_note"].count("미청산") == 1
+    assert day["clean"] is False
+
+
+def test_an_intraday_chain_leaves_its_open_quantity_on_its_own_day(
+    world: World,
+) -> None:
+    """장중에 잎을 새로 연 날의 미청산은 **그 날**에 선다 — 며칠 뒤의 새 잎 경계가 아니다.
+
+    한 세대의 후임은 «그 세대가 끝난 뒤에 처음 시작한 세대» 다. 끝난 날보다 앞서 시작한
+    세대를 건너뛰면 그 날 남긴 미청산이 다음 거래일의 경계에 적혀 엉뚱한 날이 깨끗한
+    날에서 빠진다(호스트 000660 · 005380 의 11-20 세대 사슬에서 관측).
+    """
+    write_generations(
+        world,
+        archived={
+            # 오전 — 매수만 체결되고 끝난다(미청산 1).
+            "morning": [
+                Bar(
+                    "20261203",
+                    "0900",
+                    PROPOSAL_OUTCOME,
+                    send=("i1-in", "BUY", ENTRY_KRW),
+                    ack="i1-a",
+                    fill_krw=ENTRY_KRW,
+                )
+            ],
+            # 같은 날 오후에 또 새 잎 — 왕복 하나로 비어서 끝난다.
+            "afternoon": round_trip("20261203", "i2", open_at="1300", close_at="1400"),
+        },
+        live=round_trip("20261207", "i3"),
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    same_day, later = _day(tenant, "2026-12-03"), _day(tenant, "2026-12-07")
+
+    assert "미청산 1주로 끝났다" in same_day["leaf_generation_note"]
+    assert same_day["clean"] is False
+    assert "미청산" not in (later["leaf_generation_note"] or "")
+    assert later["clean"] is True
+
+
+def test_same_day_generations_are_ordered_by_their_first_bar_not_by_tag(
+    world: World,
+) -> None:
+    """꼬리표 이름은 순서가 아니다 — 한 날에 걸친 세대는 첫 봉 시각으로 세운다."""
+    write_generations(
+        world,
+        archived={
+            "zz-morning": round_trip("20261203", "m1", open_at="0900", close_at="1000"),
+            "aa-afternoon": round_trip(
+                "20261203", "m2", open_at="1300", close_at="1400"
+            ),
+        },
+        live=round_trip("20261204", "m3"),
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert [gen["tag"] for gen in tenant["generations"]] == [
+        "zz-morning",
+        "aa-afternoon",
+        dr.LIVE_GENERATION,
+    ]
+    assert (
+        "한 날에 세대 2개: `zz-morning` · `aa-afternoon`"
+        in _day(tenant, "2026-12-03")["leaf_generation_note"]
+    )
+
+
+def test_a_second_month_leaf_of_a_futures_tree_is_not_also_called_live(
+    world: World,
+) -> None:
+    """선물 트리는 월물마다 잎이 하나다 — 롤 뒤의 두 잎을 다 `live` 로 적지 않는다."""
+    spec = TreeSpec(
+        tree_id=FUTURES_TREE,
+        market="futures",
+        symbol="A00002",
+        environment="SYNTHETIC",
+    )
+    rolled = write_leaf(
+        world.cfg.state_dir / f"{FUTURES_TREE}-data" / "A00002",
+        "A00002",
+        [Bar("20261204", "0900", PROPOSAL_OUTCOME, halt="STAGE_DENIED")],
+    )
+    write_session(
+        world.cfg.state_dir / sb.load_config().tenant_sessions_subdir,
+        label="long",
+        day="20261204",
+        spec=spec,
+        leaf=rolled,
+        outcome="ended",
+    )
+    tags = [
+        gen["tag"] for gen in _tenant(_document(world), FUTURES_TREE)["generations"]
+    ]
+
+    assert len(tags) == 2
+    assert tags.count(dr.LIVE_GENERATION) == 1
+    assert "A00002" in tags or "A00001" in tags
