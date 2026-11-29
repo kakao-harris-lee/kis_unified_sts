@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CP-3 주식 MOCK tenant 장중 재시작 — 정지 → 평탄 확인(GET) → 잎 보관 → origin/main 새 워크트리로 시작.
+# CP-3 주식 MOCK tenant 장중 재시작 — 정지 → 평탄 확인(GET) → 잎 보관 → 그날 리비전 새 워크트리로 시작.
 #
 # 런북 docs/runbooks/tos-paper-boot.md §7.2-f «장중 모의 tenant 재시작» 의 정본.
 # 시험: tests/tools/test_cp3_ops_restart.py (스크래치 · 가짜 값 · 브로커 호출 0).
@@ -11,7 +11,8 @@
 # <태그> 는 보관되는 잎 이름에만 들어간다(기본 restart) — 왜 치웠는지가 디렉터리 이름에 남는다.
 #
 # 무엇을 하는가 (하나라도 어긋나면 멈추고, 그때까지 치운 것은 없다):
-#   1. 지문·종목·주 체크아웃 확인. 모의 계좌 지문이 없으면 rc 2 — 여기까지 아무것도 건드리지 않는다.
+#   1. 지문·종목·주 체크아웃 확인, fetch, **그날 리비전 판정**(운영 구간 고정 — 런북 §7.2-e-1).
+#      모의 계좌 지문이 없거나 고정이 틀렸으면 rc 2/1 — 여기까지 아무것도 건드리지 않는다.
 #   2. 오늘 이 tenant 의 살아 있는 run 전부 TERM. pid 는 /proc 로 신원을 확인하고 보낸다(pid 재사용):
 #      cmdline 이 러너가 아니면 건너뛰고, 러너인데 TOS_STOCK_SESSION_ROOT 가 이 자리가 아니면 rc 2
 #      로 거부한다. 기다리는 상한은 러너의 정지 상수 합에서 **읽는다**(아래 STOP_WAIT_S).
@@ -20,7 +21,7 @@
 #      증거 사슬의 것도 아니게 된다. 보유는 mock_flatten.py 로, 미체결 주문은 모의투자 HTS 에서
 #      취소한 뒤(런타임에 취소가 없다 · #948) 이 스크립트를 다시 돌린다.
 #   4. 잎을 `<data>/archive/<종목>.<태그>-<날짜>-<시각>` 으로 **옮긴다**(지우지 않는다).
-#   5. origin/main 새 detached 워크트리 · 다음 run 번호 · 그날 정지 시각(달력에서 읽는다).
+#   5. 1 에서 정한 리비전의 새 detached 워크트리 · 다음 run 번호 · 그날 정지 시각(달력에서 읽는다).
 #   6. **러너를 띄우기 전에** 상시 승인 파일을 approvals-archive/ 로 옮긴다. 런타임은 부팅 시점에
 #      그 경로에 있던 것을 결속하므로(bind_at_boot), 나중에 쓰면 `digest_changed_since_bound` 로
 #      거부되고 그 세션은 송신 0 이다.
@@ -38,9 +39,10 @@
 #   CP3_DAILY_STOP_AFTER_CLOSE_MIN   종료 + 분 (기본 10 — 러너와 같은 값)
 #   CP3_DAILY_APPROVAL_WAIT_TRIES    `render ok` 대기 횟수 (기본 120)
 #   CP3_DAILY_APPROVAL_WAIT_SLEEP_S  그 간격 초 (기본 10)
+#   CP3_DAILY_SESSION_REF            운영 구간 고정 파일 (기본 $HOME/.config/kis-probes/tos-session-ref) — 래퍼가 읽는다
 #   TOS_ENV_MOCK                     .env.mock 자리 (기본 $CP3_DAILY_MAIN/.env.mock)
 #
-# 코드(python 헬퍼 · 종목 집합)는 **이 스크립트가 있는 트리**에서 돌고, 세션은 origin/main 새
+# 코드(python 헬퍼 · 종목 집합)는 **이 스크립트가 있는 트리**에서 돌고, 세션은 그날 리비전의 새
 # 워크트리에서 돈다. 일부러 다르다: 고친 판을 손으로 돌리면서도 세션은 머지된 판만 띄운다.
 # 비밀값은 찍지 않는다 — 계좌 지문은 비가역 12자이고 키·토큰·계좌번호는 어디에도 나오지 않는다.
 set -euo pipefail
@@ -123,7 +125,7 @@ LC=stock$SUF
 [ -d "$ST/cp3-sessions" ] || die 2 "$ST/cp3-sessions 가 없다 (CP3_DAILY_STATE=$ST)"
 
 # 정지 상한도 **세션 러너가 정본이다** — 120 을 여기에 또 적지 않는다. 읽는 것은 **이 스크립트가
-# 있는 트리**의 러너다(돌고 있는 세션은 그날 origin/main 워크트리에서 떴으므로 다른 판일 수 있다).
+# 있는 트리**의 러너다(돌고 있는 세션은 그날 리비전의 워크트리에서 떴으므로 다른 판일 수 있다).
 # 상한은 계약이 아니라 기다림의 바닥이고, 두 판이 갈라졌다면 그 사실 자체가 손볼 거리다.
 # run_tenant_session.sh 의
 # 정지 경로는 차례로 run(SIGKILL_AFTER_S) → producer(PRODUCER_SIGKILL_AFTER_S) →
@@ -143,6 +145,16 @@ fi
 STOP_WAIT_S=$((RUN_KILL_S + PRODUCER_KILL_S + BAND_KILL_S + WAITER_KILL_S))
 STOP_POLL_S=2
 STOP_TRIES=$(((STOP_WAIT_S + STOP_POLL_S - 1) / STOP_POLL_S + 1))
+
+# 세션이 뜨는 리비전은 **래퍼에게 묻는다** (`--session-ref`): origin/main, 또는 운영 구간 고정
+# 파일이 있으면 그 sha (런북 §7.2-e-1). fetch 를 먼저 하는 것은 그 sha 가 이 저장소의 객체인지
+# · origin/main 의 조상인지를 래퍼가 지금 확인할 수 있어야 하기 때문이고, 둘 다 **아직 아무것도
+# 멈추거나 치우지 않은 자리**에서 끝낸다 — 고정이 틀렸다는 이유로 세션이 멈춘 채 남지 않는다.
+# SAFETY: 고정 파일을 여기서 따로 해석하지 않는다 — 두 해석이 갈라지면 cron 세션과 손 재시작이 서로 다른 판으로 돌고, 그 잎의 증거 사슬은 어느 리비전의 것도 아니게 된다
+git -C "$MAIN" fetch -q origin || die 1 "git fetch 실패 ($MAIN)"
+SESSION_REF=$(CP3_DAILY_MAIN=$MAIN bash "$RUNNER" --session-ref) ||
+  die 1 "그날 리비전을 정하지 못했다 — $SESSION_REF"
+log "그날 리비전 $SESSION_REF"
 
 TODAY=$(TZ=Asia/Seoul date +%F)
 D=${TODAY//-/}
@@ -217,16 +229,15 @@ else
   log "잎 $DATA_PARENT/$SYM 이 없다 — 다음 run 이 genesis 다"
 fi
 
-# ── 5. run 번호 · origin/main 새 워크트리 · 그날 정지 시각 ────────────────
+# ── 5. run 번호 · 그날 리비전 새 워크트리 · 그날 정지 시각 ────────────────
 N=1
 while [ -e "$ST/cp3-sessions/$LC-r$N-$D" ]; do N=$((N + 1)); done
 SESSION=$ST/cp3-sessions/$LC-r$N-$D
 WT=$ST/measure/wt-cp3-$LC-r$N-$D
 [ -e "$WT" ] && die 1 "$WT 이 이미 있다 — 거부"
-git -C "$MAIN" fetch -q origin || die 1 "git fetch 실패 ($MAIN)"
 mkdir -p "$ST/measure"
-git -C "$MAIN" worktree add -q --detach "$WT" origin/main || die 1 "worktree add 실패: $WT"
-log "워크트리 $WT @ $(git -C "$WT" rev-parse --short=12 HEAD) (detached origin/main)"
+git -C "$MAIN" worktree add -q --detach "$WT" "$SESSION_REF" || die 1 "worktree add 실패: $WT"
+log "워크트리 $WT @ $(git -C "$WT" rev-parse --short=12 HEAD) (detached $SESSION_REF)"
 
 # 정지 시각은 **그 트리의 달력**에서 읽는다 — 개장 지연일(#924)에 15:40 을 박아 두면 그날
 # 세션이 장중에 멎는다. 러너와 같은 읽기(tools/tos_cp3/session_day.py) · 같은 손잡이.
