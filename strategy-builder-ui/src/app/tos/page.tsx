@@ -185,7 +185,7 @@ export default function TosPage() {
       {/* The multi-day journal is not one session's view, so it stands outside
           the shared bars read below — between the tenant cards and the
           per-session sections it summarises. */}
-      <DaysJournal read={days} />
+      <DaysJournal read={days} sessions={sessions} onSelect={setSession} />
 
       {/* Three views of ONE session: the evidence a decision rests on, what was
           traded, and what stopped. They share the page's bars read, so a
