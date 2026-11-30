@@ -917,6 +917,24 @@ def test_the_revision_is_pinned_when_the_host_file_names_what_ran(
     }
 
 
+def test_a_pinned_sha_carrying_a_ten_digit_run_survives_the_redactor(
+    world: World,
+) -> None:
+    """#1217: ``REVISION`` 이 ``a``*40 이라 이 버그가 여기서 보이지 않았다.
+
+    실제 커밋 sha 안의 10자리 숫자열은 계좌 패턴에 걸려 ``a<계좌>bcdef…`` 로 나갔다.
+    """
+    sha = "a1234567890bcdef0123456789abcdef01234567"
+    world.pin.write_text(sha + "\n", encoding="utf-8")
+    assert _document(world)["revision"]["sha"] == sha
+
+
+def test_an_account_shaped_pin_value_is_still_masked(world: World) -> None:
+    """고정 파일 한 줄은 아무도 검증하지 않는다 — sha 모양이 아니면 그대로 가린다."""
+    world.pin.write_text("5020591501\n", encoding="utf-8")
+    assert _document(world)["revision"]["sha"] == "<계좌>"
+
+
 def test_without_the_pin_file_the_window_is_not_pinned(world: World) -> None:
     """고정 파일이 없으면 세션이 쓴 리비전을 보이되 «고정 안 됨» 이다."""
     world.pin.unlink()

@@ -921,6 +921,45 @@ def test_an_account_shaped_value_in_a_free_text_field_is_redacted(
     assert "접수 불명" in rendered
 
 
+def test_a_pinned_sha_with_a_ten_digit_run_reaches_the_body_whole(
+    client: TestClient, document: Path
+) -> None:
+    """#1217: 16진 sha 안의 10자리 숫자열이 계좌로 읽혀 ``a<계좌>bcdef…`` 가 됐다.
+
+    그 구간에서 머리 줄의 고정 리비전 표기가 깨지고, 문서는 멀쩡한데
+    ``redacted=true`` 경고가 떠 운영자가 그 신호를 읽지 않게 된다.
+    """
+    sha = "a1234567890bcdef0123456789abcdef01234567"
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["revision"] = {"sha": sha, "pinned": True, "unreadable_sessions": 0}
+    _write(document, payload)
+
+    body = _get(client)
+    assert body["document"]["revision"]["sha"] == sha
+    assert body["redacted"] is False
+
+
+def test_an_account_shaped_revision_sha_is_still_masked(
+    client: TestClient, document: Path
+) -> None:
+    """면제는 키 이름이 아니라 **값이 sha 모양일 때**다.
+
+    ``revision.sha`` 는 고정 리비전 파일과 러너 로그에서 그대로 읽은 값이다. 키만
+    보고 면제하면 그 자리에 든 것이 공개 표면으로 나간다.
+    """
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["revision"] = {
+        "sha": "5020591501",
+        "pinned": True,
+        "unreadable_sessions": 0,
+    }
+    _write(document, payload)
+
+    body = _get(client)
+    assert body["document"]["revision"]["sha"] == "<계좌>"
+    assert body["redacted"] is True
+
+
 def test_every_emitted_reason_prefix_is_in_the_shared_fixture() -> None:
     """The UI matcher asserts the same file, so an unlisted prefix fails there too."""
     listed = {
