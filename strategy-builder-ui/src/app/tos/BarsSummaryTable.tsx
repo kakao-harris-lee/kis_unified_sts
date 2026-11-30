@@ -3,6 +3,7 @@
 import type { TosBarsSummary } from '@/lib/dashboard/tosBars';
 import { glossaryLabel, haltPairLabel } from '@/lib/dashboard/tosGlossary';
 import Term from './Term';
+import { RESPONSIVE_CELL_CLASS } from './responsive';
 
 interface BarsSummaryTableProps {
   summary: TosBarsSummary;
@@ -58,70 +59,76 @@ export default function BarsSummaryTable({ summary }: BarsSummaryTableProps) {
         {count(summary.substituted_bars)}봉
       </p>
       <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-        <div className="flex justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap justify-between gap-2">
           <dt className="text-slate-500 dark:text-slate-400">엔진 값 ≠ journal</dt>
-          <dd className="text-right">
+          <dd className="min-w-0 break-words text-right">
             {count(summary.view_diff_bars)}봉 · {tally(summary.view_diff_fields)}
           </dd>
         </div>
-        <div className="flex justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap justify-between gap-2">
           <dt className="text-slate-500 dark:text-slate-400">결정 ≠ 엔진 결과</dt>
-          <dd className="text-right">
+          <dd className="min-w-0 break-words text-right">
             {count(summary.disagreement_bars)}봉 · 비교 불가 {count(summary.not_comparable_bars)}봉
           </dd>
         </div>
-        <div className="flex justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap justify-between gap-2">
           <dt className="text-slate-500 dark:text-slate-400">결정</dt>
-          <dd className="text-right">{namedTally(summary.decisions)}</dd>
+          <dd className="min-w-0 break-words text-right">{namedTally(summary.decisions)}</dd>
         </div>
-        <div className="flex justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap justify-between gap-2">
           <dt className="text-slate-500 dark:text-slate-400">증거 결과</dt>
-          <dd className="text-right">{namedTally(summary.evidence_outcomes)}</dd>
+          <dd className="min-w-0 break-words text-right">{namedTally(summary.evidence_outcomes)}</dd>
         </div>
-        <div className="flex justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap justify-between gap-2">
           <dt className="text-slate-500 dark:text-slate-400">증거 정지</dt>
-          <dd className="text-right">{namedTally(summary.evidence_halts)}</dd>
+          <dd className="min-w-0 break-words text-right">{namedTally(summary.evidence_halts)}</dd>
         </div>
-        <div className="flex justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap justify-between gap-2">
           <dt className="text-slate-500 dark:text-slate-400">조인 실패</dt>
-          <dd className="text-right">{tally(summary.unjoined)}</dd>
+          <dd className="min-w-0 break-words text-right">{tally(summary.unjoined)}</dd>
         </div>
       </dl>
-      <div className="min-w-0 overflow-x-auto">
-        <table className="w-full min-w-[32rem] text-left text-sm">
+      <div className="min-w-0 lg:overflow-x-auto">
+        <table role="table" className="block w-full min-w-0 text-left text-sm lg:table">
           <caption className="sr-only">규칙별·비교식별 거짓 비율</caption>
-          <thead className="text-xs uppercase text-slate-500 dark:text-slate-400">
-            <tr>
-              <th scope="col" className="py-2 pr-3">규칙 / 비교식</th>
-              <th scope="col" className="py-2 pr-3 text-right">발화 / 거짓</th>
-              <th scope="col" className="py-2 pr-3 text-right">분모</th>
-              <th scope="col" className="py-2 text-right">비율</th>
+          <thead role="rowgroup" className="hidden text-xs uppercase text-slate-500 lg:table-header-group dark:text-slate-400">
+            <tr role="row">
+              <th role="columnheader" scope="col" className="py-2 pr-3">규칙 / 비교식</th>
+              <th role="columnheader" scope="col" className="py-2 pr-3 text-right">발화 / 거짓</th>
+              <th role="columnheader" scope="col" className="py-2 pr-3 text-right">분모</th>
+              <th role="columnheader" scope="col" className="py-2 text-right">비율</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup" className="block space-y-3 lg:table-row-group lg:space-y-0">
             {(summary.rules ?? []).map((rule, ruleIndex) => [
               <tr
+                role="row"
                 key={`rule-${ruleIndex}`}
-                className="border-t border-slate-200 font-medium dark:border-slate-800"
+                className="block rounded-lg border border-slate-200 px-3 py-1 font-medium lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:px-0 lg:py-0 dark:border-slate-800"
               >
-                <th scope="row" className="py-2 pr-3 text-left font-medium">
-                  <Term name={rule.rule_id} /> · {rule.rule_id ?? '알 수 없음'}
+                <th role="rowheader" scope="row" data-label="규칙" className={`${RESPONSIVE_CELL_CLASS} font-medium lg:py-2 lg:text-left`}>
+                  <div className="min-w-0">
+                    <Term name={rule.rule_id} /> · {rule.rule_id ?? '알 수 없음'}
+                  </div>
                 </th>
-                <td className="py-2 pr-3 text-right">{count(rule.fired_bars)} 발화</td>
-                <td className="py-2 pr-3 text-right">{count(rule.bars)}</td>
-                <td className="py-2 text-right">{pct(rule.fired_pct)}</td>
+                <td role="cell" data-label="발화" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-right`}>{count(rule.fired_bars)} 발화</td>
+                <td role="cell" data-label="분모" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-right`}>{count(rule.bars)}</td>
+                <td role="cell" data-label="비율" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:pr-0 lg:text-right`}>{pct(rule.fired_pct)}</td>
               </tr>,
               ...(rule.compares ?? []).map((compare, compareIndex) => (
                 <tr
+                  role="row"
                   key={`rule-${ruleIndex}-compare-${compareIndex}`}
-                  className="border-t border-slate-100 dark:border-slate-800/60"
+                  className="block rounded-lg border border-slate-100 px-3 py-1 lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:px-0 lg:py-0 dark:border-slate-800/60"
                 >
-                  <td className="py-1.5 pr-3 pl-4 text-slate-600 dark:text-slate-300">
-                    {compare.index ?? compareIndex + 1} {compare.expression ?? '알 수 없음'}
+                  <td role="cell" data-label="비교식" className={`${RESPONSIVE_CELL_CLASS} text-slate-600 lg:py-1.5 lg:pl-4 lg:text-left dark:text-slate-300`}>
+                    <span className="min-w-0">
+                      {compare.index ?? compareIndex + 1} {compare.expression ?? '알 수 없음'}
+                    </span>
                   </td>
-                  <td className="py-1.5 pr-3 text-right">{count(compare.failed_bars)} 거짓</td>
-                  <td className="py-1.5 pr-3 text-right">{count(compare.bars)}</td>
-                  <td className="py-1.5 text-right">{pct(compare.failed_pct)}</td>
+                  <td role="cell" data-label="거짓" className={`${RESPONSIVE_CELL_CLASS} lg:py-1.5 lg:text-right`}>{count(compare.failed_bars)} 거짓</td>
+                  <td role="cell" data-label="분모" className={`${RESPONSIVE_CELL_CLASS} lg:py-1.5 lg:text-right`}>{count(compare.bars)}</td>
+                  <td role="cell" data-label="비율" className={`${RESPONSIVE_CELL_CLASS} lg:py-1.5 lg:pr-0 lg:text-right`}>{pct(compare.failed_pct)}</td>
                 </tr>
               )),
             ])}

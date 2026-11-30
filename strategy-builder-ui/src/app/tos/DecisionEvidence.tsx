@@ -20,6 +20,7 @@ import {
 import { glossaryLabel, standingReason } from '@/lib/dashboard/tosGlossary';
 import { AttentionMark, Badge, GateMark, PassMark } from './marks';
 import Term from './Term';
+import { RESPONSIVE_CELL_CLASS } from './responsive';
 
 interface DecisionEvidenceProps {
   bar: TosBarsBar | null;
@@ -60,8 +61,9 @@ function Formula({ name, rows }: { name: string; rows: ConditionRow[] }) {
 
 function ChecklistRow({ row, definition }: { row: ConditionRow; definition: string | null }) {
   return (
-    <tr className="border-t border-slate-200 align-top dark:border-slate-800">
-      <th scope="row" className="py-2 pr-3 text-left font-normal">
+    <tr role="row" className="block rounded-lg border border-slate-200 px-3 py-1 align-top lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:px-0 lg:py-0 dark:border-slate-800">
+      <th role="rowheader" scope="row" data-label="조건" className={`${RESPONSIVE_CELL_CLASS} font-normal lg:py-2 lg:text-left`}>
+        <div className="min-w-0">
         <Term name={row.termKey}>{row.name}</Term>
         <span className="block text-xs text-slate-500 dark:text-slate-400">{row.expression}</span>
         {/* What the tenant's own field catalog computes, when the export
@@ -72,13 +74,14 @@ function ChecklistRow({ row, definition }: { row: ConditionRow; definition: stri
             <Term name="field_definition">정의</Term> {definition}
           </span>
         )}
+        </div>
       </th>
-      <td className="py-2 pr-3 tabular-nums">{row.actual}</td>
-      <td className="py-2 pr-3 tabular-nums">{row.threshold ?? '예'}</td>
-      <td className="py-2 pr-3">
+      <td role="cell" data-label="이 봉의 값" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:py-2 lg:text-right`}>{row.actual}</td>
+      <td role="cell" data-label="기준" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:py-2 lg:text-right`}>{row.threshold ?? '예'}</td>
+      <td role="cell" data-label="판정" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-left`}>
         <PassMark passed={row.passed} />
       </td>
-      <td className="py-2 text-xs text-slate-600 dark:text-slate-300">
+      <td role="cell" data-label="충족까지" className={`${RESPONSIVE_CELL_CLASS} text-xs text-slate-600 lg:py-2 lg:pr-0 lg:text-left dark:text-slate-300`}>
         {row.distance
           ? `${row.distance.amount} ${row.distance.direction === 'down' ? '더 내려가야' : '더 올라가야'} 충족`
           : row.passed === false
@@ -211,19 +214,19 @@ export default function DecisionEvidence({ bar, summary, document }: DecisionEvi
           {entryMeaning && entryMeaning.text !== meaning?.text && (
             <p className="text-xs text-slate-600 dark:text-slate-300">{entryMeaning.text}</p>
           )}
-          <div className="min-w-0 overflow-x-auto">
-            <table className="w-full min-w-[34rem] text-left text-sm">
+          <div className="min-w-0 lg:overflow-x-auto">
+            <table role="table" className="block w-full min-w-0 text-left text-sm lg:table">
               <caption className="sr-only">고른 봉의 진입 조건별 실제 값과 기준</caption>
-              <thead className="text-xs uppercase text-slate-500 dark:text-slate-400">
-                <tr>
-                  <th scope="col" className="py-2 pr-3">조건</th>
-                  <th scope="col" className="py-2 pr-3">이 봉의 값</th>
-                  <th scope="col" className="py-2 pr-3">기준</th>
-                  <th scope="col" className="py-2 pr-3">판정</th>
-                  <th scope="col" className="py-2">충족까지</th>
+              <thead role="rowgroup" className="hidden text-xs uppercase text-slate-500 lg:table-header-group dark:text-slate-400">
+                <tr role="row">
+                  <th role="columnheader" scope="col" className="py-2 pr-3">조건</th>
+                  <th role="columnheader" scope="col" className="py-2 pr-3">이 봉의 값</th>
+                  <th role="columnheader" scope="col" className="py-2 pr-3">기준</th>
+                  <th role="columnheader" scope="col" className="py-2 pr-3">판정</th>
+                  <th role="columnheader" scope="col" className="py-2">충족까지</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup" className="block space-y-3 lg:table-row-group lg:space-y-0">
                 {entryRows.map((row) => (
                   <ChecklistRow
                     key={row.index}
