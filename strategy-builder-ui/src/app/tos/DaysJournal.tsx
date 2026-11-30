@@ -23,12 +23,16 @@ import {
   type TosDaysDocument,
   type TosDaysTenant,
 } from '@/lib/dashboard/tosDays';
-import { sessionDayLabel } from '@/lib/dashboard/tosBars';
+import {
+  LEGACY_STOCK_INSTRUMENT,
+  sessionDayLabel,
+  type TosSessionEntry,
+} from '@/lib/dashboard/tosBars';
 import { PNL_CLASSES, PNL_WORDS, UNKNOWN, pnlFigure } from '@/lib/dashboard/tosMoney';
 import { AsOf, AttentionMark, Badge, ageLabel } from './marks';
 import { RESPONSIVE_CELL_CLASS } from './responsive';
 import Term from './Term';
-import type { DaysRead } from './queries';
+import type { DaysRead, SessionsRead } from './queries';
 
 const labels: Record<DaysState, string> = {
   loading: '거래 일지를 불러오는 중',
@@ -138,7 +142,55 @@ function UnresolvedCell({ day }: { day: TosDaysDay }) {
   );
 }
 
-function DayRow({ day, signalOnly }: { day: TosDaysDay; signalOnly: boolean }) {
+interface DaySessionTarget {
+  session: string;
+  count: number;
+  position: number;
+}
+
+function sameTenantSession(tenant: TosDaysTenant, entry: TosSessionEntry): boolean {
+  if (tenant.role === 'strategy' && entry.kind === 'stock' && tenant.symbol) {
+    return (entry.instrument ?? LEGACY_STOCK_INSTRUMENT) === tenant.symbol;
+  }
+  if (tenant.role === 'signal_only' && entry.kind === 'futures') {
+    const direction = tenant.tenant?.endsWith('-long')
+      ? 'LONG'
+      : tenant.tenant?.endsWith('-short')
+        ? 'SHORT'
+        : null;
+    return direction != null && entry.direction === direction;
+  }
+  return false;
+}
+
+function daySessionTarget(
+  tenant: TosDaysTenant,
+  day: TosDaysDay,
+  sessions: SessionsRead | undefined,
+): DaySessionTarget | null {
+  if (!day.date || !sessions || sessions.failed) return null;
+  const matches = sessions.sessions.filter(
+    (entry) => entry.date === day.date && sameTenantSession(tenant, entry),
+  );
+  if (matches.length === 1) return { session: matches[0].session, count: 1, position: 1 };
+  if (matches.length < 2 || matches.some((entry) => entry.run == null)) return null;
+  const ordered = [...matches].sort((left, right) => (left.run ?? 0) - (right.run ?? 0));
+  if (ordered[ordered.length - 1].run === ordered[ordered.length - 2].run) return null;
+  const selected = ordered[ordered.length - 1];
+  return { session: selected.session, count: matches.length, position: matches.length };
+}
+
+function DayRow({
+  day,
+  signalOnly,
+  target,
+  onSelect,
+}: {
+  day: TosDaysDay;
+  signalOnly: boolean;
+  target: DaySessionTarget | null;
+  onSelect?: (session: string) => void;
+}) {
   const warning = isWarningDay(day);
   const running = isRunningDay(day);
   const breakdown = exitBreakdown(day);
@@ -153,6 +205,22 @@ function DayRow({ day, signalOnly }: { day: TosDaysDay; signalOnly: boolean }) {
       >
         <th role="rowheader" scope="row" className="block py-2 pr-3 text-left font-medium lg:table-cell">
           {sessionDayLabel(day.date ?? null)}
+          {target && onSelect && (
+            <span className="block lg:ml-2 lg:inline">
+              <a
+                href="#tos-bars-evidence"
+                onClick={() => onSelect(target.session)}
+                className="inline-flex min-h-11 items-center rounded-sm text-xs font-normal text-slate-600 underline decoration-dotted underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-slate-500 sm:min-h-0 dark:text-slate-300"
+              >
+                이 날의 봉 근거 보기
+              </a>
+              {target.count > 1 && (
+                <span className="ml-1 text-xs font-normal text-slate-500 dark:text-slate-400">
+                  {target.count}개 중 {target.position}번째
+                </span>
+              )}
+            </span>
+          )}
         </th>
         <td role="cell" data-label="부팅" className={RESPONSIVE_CELL_CLASS}>
           <BootCell day={day} />
@@ -281,7 +349,15 @@ function TenantAlerts({ tenant }: { tenant: TosDaysTenant }) {
 }
 
 /** One tenant's day table, with its own totals as the footer row. */
-function DayTable({ tenant }: { tenant: TosDaysTenant }) {
+function DayTable({
+  tenant,
+  sessions,
+  onSelect,
+}: {
+  tenant: TosDaysTenant;
+  sessions?: SessionsRead;
+  onSelect?: (session: string) => void;
+}) {
   const signalOnly = tenant.role === 'signal_only';
   const totals = tenant.totals;
   return (
@@ -307,7 +383,13 @@ function DayTable({ tenant }: { tenant: TosDaysTenant }) {
         </thead>
         <tbody role="rowgroup" className="block space-y-3 lg:table-row-group lg:space-y-0">
           {(tenant.days ?? []).map((day, index) => (
-            <DayRow key={`${index}-${day.date ?? 'unknown'}`} day={day} signalOnly={signalOnly} />
+            <DayRow
+              key={`${index}-${day.date ?? 'unknown'}`}
+              day={day}
+              signalOnly={signalOnly}
+              target={daySessionTarget(tenant, day, sessions)}
+              onSelect={onSelect}
+            />
           ))}
           {totals && (
             <tr role="row" className="block rounded-lg border-2 border-slate-300 px-3 py-1 font-medium lg:table-row lg:rounded-none lg:border-0 lg:border-t-2 lg:px-0 lg:py-0 dark:border-slate-600">
@@ -448,7 +530,15 @@ function tenantName(tenant: TosDaysTenant): string {
  * nowhere; and the totals are per transport, strategy tenants only — the
  * canary and the signal-only tenants sit folded below, outside every sum.
  */
-export default function DaysJournal({ read }: { read: DaysRead }) {
+export default function DaysJournal({
+  read,
+  sessions,
+  onSelect,
+}: {
+  read: DaysRead;
+  sessions?: SessionsRead;
+  onSelect?: (session: string) => void;
+}) {
   const { state, document, response, authError } = read;
   const warning = state !== 'ready' && state !== 'loading';
   const strategy = strategyTenants(document);
@@ -538,7 +628,7 @@ export default function DaysJournal({ read }: { read: DaysRead }) {
                 </h3>
               </div>
               <TenantAlerts tenant={tenant} />
-              <DayTable tenant={tenant} />
+              <DayTable tenant={tenant} sessions={sessions} onSelect={onSelect} />
             </div>
           ))}
 
@@ -569,7 +659,7 @@ export default function DaysJournal({ read }: { read: DaysRead }) {
               </summary>
               <div className="mt-3 space-y-2">
                 <TenantAlerts tenant={tenant} />
-                <DayTable tenant={tenant} />
+                <DayTable tenant={tenant} sessions={sessions} onSelect={onSelect} />
               </div>
             </details>
           ))}

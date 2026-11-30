@@ -202,6 +202,36 @@ describe('TOS 운영 페이지', () => {
     await waitFor(() => expect(tosBarsApi.getBars).toHaveBeenCalledWith('stock-r1-20261125'));
   });
 
+  it('moves from a journal day to that tenant and day’s bars evidence', async () => {
+    mount({});
+    await screen.findByText('최근 상태 도착');
+    vi.mocked(tosBarsApi.listSessions).mockResolvedValue({
+      available: true,
+      reason: null,
+      truncated: false,
+      sessions: [
+        entry({
+          session: 'stock-000660-r2-20261203',
+          date: '2026-12-03',
+          kind: 'stock',
+          instrument: '000660',
+          run: 2,
+        }),
+      ],
+    });
+    await act(() => client.refetchQueries({ queryKey: ['tos-sessions'] }));
+    const link = await screen.findByRole('link', { name: '이 날의 봉 근거 보기' });
+    expect(document.getElementById(link.getAttribute('href')?.slice(1) ?? '')).toHaveAttribute(
+      'aria-label',
+      '판단 근거',
+    );
+    await userEvent.click(link);
+    await waitFor(() =>
+      expect(tosBarsApi.getBars).toHaveBeenCalledWith('stock-000660-r2-20261203'),
+    );
+    expect(window.location.hash).toBe('#tos-bars-evidence');
+  });
+
   it('puts the board’s own verdict at the top, from /api/tos/status', async () => {
     mount({});
     await screen.findByText('최근 상태 도착');
