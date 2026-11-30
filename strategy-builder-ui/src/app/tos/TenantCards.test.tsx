@@ -56,6 +56,7 @@ function symbols(document: TosSymbolsDocument | null = symbolsDocument()): Symbo
     document,
     response: { available: true, reason: null, age_seconds: 30, document },
     authError: false,
+    dataUpdatedAt: Date.now(),
   };
 }
 
@@ -404,6 +405,31 @@ describe('지금 포지션', () => {
     expect(section).toHaveTextContent('진입 100,000원 (주문가 기준)');
     expect(section).toHaveTextContent('지금 -42bp');
     expect(section).toHaveTextContent('7봉째');
+    expect(section).toHaveTextContent('09:38 봉 기준');
+    expect(section).not.toHaveTextContent('포지션 값이 없습니다');
+  });
+
+  it('marks an older held value with its bar time and the count of later valueless bars', async () => {
+    servePositionDocument((document) => {
+      document.bars = [
+        {
+          ...document.bars![2],
+          time_kst: '10:00',
+          position: { ...HELD_POSITION, unrealized_bp: 35 },
+        },
+        { ...document.bars![2], time_kst: '10:01' },
+        { ...document.bars![2], time_kst: '15:30' },
+      ];
+      delete document.bars[1].position;
+      delete document.bars[2].position;
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(section).toHaveTextContent('10:00 봉 기준');
+    expect(section).toHaveTextContent('+35bp');
+    const warning = within(section).getByText('이후 2봉은 포지션 값이 없습니다');
+    expect(warning).toHaveClass('text-amber-700');
   });
 
   it('names the execution-price basis when the entry price is an execution', async () => {

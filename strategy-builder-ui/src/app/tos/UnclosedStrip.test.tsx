@@ -86,7 +86,11 @@ function documentOf(symbols: TosSymbolRow[], date = TODAY): TosSymbolsDocument {
  */
 function readOf(
   document: TosSymbolsDocument | null,
-  { ageSeconds = 30, state }: { ageSeconds?: number | null; state?: SymbolsState } = {},
+  {
+    ageSeconds = 30,
+    state,
+    dataUpdatedAt = Date.now(),
+  }: { ageSeconds?: number | null; state?: SymbolsState; dataUpdatedAt?: number } = {},
 ): SymbolsRead {
   return {
     state: state ?? (document ? 'ready' : 'missing'),
@@ -98,6 +102,7 @@ function readOf(
       document,
     },
     authError: false,
+    dataUpdatedAt,
   };
 }
 
@@ -337,6 +342,48 @@ describe('UnclosedStrip', () => {
     );
     expect(screen.getByText('안 닫힌 것 1건')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '005930 매수 1주 비체결 종료' })).toBeInTheDocument();
+  });
+
+  it('ages the retained document while refreshes keep failing', () => {
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([unresolvedRow('005930')], '2026-11-24'), {
+          ageSeconds: 1500,
+          state: 'error',
+          dataUpdatedAt: Date.now() - 2 * 60 * 60 * 1000,
+        })}
+      />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '최신 조회 실패 — 아래는 2시간 25분 전 문서',
+    );
+    expect(screen.queryByText(/아래는 25분 전 문서/)).not.toBeInTheDocument();
+  });
+
+  it('says the last clean document had nothing open instead of leaving a blank list', () => {
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([settledFlat('005930')]), {
+          ageSeconds: 25 * 60,
+          state: 'error',
+        })}
+      />,
+    );
+    expect(
+      screen.getByText('마지막 문서(25분 전)에는 안 닫힌 것이 없었습니다'),
+    ).toBeInTheDocument();
+  });
+
+  it('words a document less than a minute old as 1분 이내', () => {
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([unresolvedRow('005930')]), {
+          ageSeconds: 10,
+          state: 'error',
+        })}
+      />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('아래는 1분 이내 문서');
   });
 
   it('says the basis time is unknown when a stale document carries no age', () => {

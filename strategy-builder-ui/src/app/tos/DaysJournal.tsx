@@ -149,7 +149,7 @@ interface DaySessionTarget {
 }
 
 function sameTenantSession(tenant: TosDaysTenant, entry: TosSessionEntry): boolean {
-  if (tenant.role === 'strategy' && entry.kind === 'stock' && tenant.symbol) {
+  if ((tenant.role === 'strategy' || tenant.role === 'canary') && entry.kind === 'stock' && tenant.symbol) {
     return (entry.instrument ?? LEGACY_STOCK_INSTRUMENT) === tenant.symbol;
   }
   if (tenant.role === 'signal_only' && entry.kind === 'futures') {
@@ -209,7 +209,12 @@ function DayRow({
             <span className="block lg:ml-2 lg:inline">
               <a
                 href="#tos-bars-evidence"
-                onClick={() => onSelect(target.session)}
+                onClick={() => {
+                  onSelect(target.session);
+                  window.setTimeout(() => {
+                    document.getElementById('tos-bars-evidence')?.focus({ preventScroll: true });
+                  }, 0);
+                }}
                 className="inline-flex min-h-11 items-center rounded-sm text-xs font-normal text-slate-600 underline decoration-dotted underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-slate-500 sm:min-h-0 dark:text-slate-300"
               >
                 이 날의 봉 근거 보기

@@ -49,6 +49,19 @@ describe('K7 — 좁은 폭의 행 카드', () => {
     expect(within(table).getByText('이익')).toBeInTheDocument();
   });
 
+  it('prints a dash instead of a blank distance for a condition already met', () => {
+    const document = futuresBarsDocument();
+    render(
+      <DecisionEvidence
+        bar={document.bars![4]}
+        summary={document.summary}
+        document={document}
+      />,
+    );
+    const row = screen.getByText('hi_vol EQ true').closest('tr') as HTMLElement;
+    expect(row.querySelector('[data-label="충족까지"]')).toHaveTextContent('—');
+  });
+
   it('folds the selected bar’s decision evidence without losing table roles', () => {
     const document = futuresBarsDocument();
     render(
