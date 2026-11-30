@@ -42,10 +42,20 @@ def test_a_careless_rule_would_break_these_and_must_not(case: dict[str, str]) ->
     assert r.redact_text(case["input"]) == case["input"]
 
 
+@pytest.mark.parametrize("case", _CASES["keyed"], ids=lambda c: c["why"])
+def test_the_key_decides_these_and_both_sides_must_decide_alike(
+    case: dict[str, str],
+) -> None:
+    """키가 정하는 사례 — 면제는 키 이름만이 아니라 **값의 모양**까지 본다(#1217)."""
+    out = r.redact_document({case["key"]: case["input"]})
+    assert out[case["key"]] == case["expected"]
+
+
 def test_the_fixture_is_not_empty() -> None:
-    """빈 표 위에서 위 두 루프가 공허하게 통과하지 않게."""
+    """빈 표 위에서 위 세 루프가 공허하게 통과하지 않게."""
     assert len(_CASES["redacted"]) >= 33
     assert len(_CASES["kept"]) >= 16
+    assert len(_CASES["keyed"]) >= 10
 
 
 def test_configured_account_values_are_removed_even_when_the_pattern_misses() -> None:

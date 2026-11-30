@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from services.dashboard.routes import tos_status
+from services.dashboard.routes import _redact, tos_status
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_status.py"
@@ -349,6 +349,18 @@ def test_the_reader_agrees_with_the_exporter_on_every_shared_case(
         body = _get(client)
         assert body["document"]["issues"][0]["text"] == case["input"], case["why"]
         assert body["redacted"] is False, case["why"]
+
+
+def test_the_reader_agrees_on_the_cases_the_key_decides() -> None:
+    """키가 정하는 사례는 라우트가 아니라 redactor 에 직접 건다.
+
+    ``sha`` 는 상태판 문서에 없는 키다(일지 문서의 ``revision.sha`` 다). 두 쪽이
+    갈라지면 한쪽은 고정 리비전을 깨고 다른 쪽은 안 깨므로, 표는 함께 본다.
+    """
+    for case in _redaction_cases()["keyed"]:
+        out, changed = _redact.redact_payload({case["key"]: case["input"]})
+        assert out[case["key"]] == case["expected"], case["why"]
+        assert changed is (case["input"] != case["expected"]), case["why"]
 
 
 def test_a_redacted_document_is_logged_so_the_exporter_bug_is_visible(

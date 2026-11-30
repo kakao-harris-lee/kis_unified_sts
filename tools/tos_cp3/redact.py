@@ -34,6 +34,7 @@ __all__ = [
     "ACCOUNT_PLACEHOLDER",
     "IDENTIFIER_KEYS",
     "PATH_PLACEHOLDER",
+    "SHA_KEYS",
     "account_values_from_env",
     "redact_document",
     "redact_mapping",
@@ -154,6 +155,30 @@ ACCOUNT_ENV_SUBSTRING = "ACCOUNT"
 #: 적용된다. 빠지는 것은 「10자리니까 계좌일 것」 이라는 추측뿐이다.
 IDENTIFIER_KEYS = frozenset({"broker_execution_id"})
 
+#: 커밋 sha 를 싣는 키. :data:`IDENTIFIER_KEYS` 와 달리 **값이 sha 모양일 때만**
+#: 계좌 패턴에서 뺀다.
+#:
+#: 이 키 하나뿐이다 — ``day_report`` 의 ``revision.sha``(웹 쪽
+#: ``DaysRevision.sha``). ``session_inputs`` · ``produce_fields`` · bars 문서의
+#: ``sha256`` 은 어느 redactor 도 거치지 않으므로 넣지 않는다.
+SHA_KEYS = frozenset({"sha"})
+
+#: 커밋 sha 통째 — 16진 7~40자. #1217: ``a1234567890bcdef…`` 안의 10자리 숫자열이
+#: :data:`_BARE_ACCOUNT` 에 걸려 고정 리비전 표기가 깨지고 ``redacted=true`` 경고가
+#: 거짓으로 떴다.
+#:
+#: SAFETY: 키 이름만으로 면제하지 않고 값이 sha 모양일 때만 면제한다 — `revision.sha` 는 고정 리비전 파일의 한 줄과 러너 로그의 `source_revision` 에서 그대로 읽은 값이라 무엇이든 들어올 수 있고, 키만 보고 면제하면 그 자리에 든 계좌가 공개 표면으로 나간다
+#:
+#: SAFETY: ``a``~``f`` 를 하나 요구한다 — 순수 10~12자리 숫자는 16진으로도 유효하면서 계좌 모양 그대로다. 실제 sha 가 그 모양일 확률((10/16)^10 미만, 40자 전체면 사실상 0)보다 계좌가 새는 쪽이 비싸므로, 숫자뿐인 값은 가린다
+_COMMIT_SHA = re.compile(r"(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}", re.IGNORECASE)
+
+
+def _masks_account_pattern(key: str | None, value: str) -> bool:
+    """그 키의 그 값에 「계좌처럼 보이는 수」 규칙을 걸지."""
+    if key in IDENTIFIER_KEYS:
+        return False
+    return not (key in SHA_KEYS and _COMMIT_SHA.fullmatch(value))
+
 
 def account_values_from_env(
     environ: Mapping[str, str] | None = None,
@@ -212,7 +237,7 @@ def redact_text(
         extra_paths: 지울 경로 문자열(상태 루트 등). 절대 경로 규칙이 이미 잡지만,
             규칙이 바뀌어도 상태 루트만은 반드시 지워지게 따로 받는다.
         mask_account_pattern: ``False`` 면 「계좌처럼 보이는 수」 규칙을 끈다
-            (:data:`IDENTIFIER_KEYS` 의 값에만 쓴다).
+            (:func:`_masks_account_pattern` 이 정하는 키·값에만 쓴다).
     """
     out = text
     # 긴 것부터 — 짧은 접두가 긴 값을 반쪽만 지우는 일이 없게.
@@ -249,7 +274,7 @@ def redact_document(
             value,
             account_values=values,
             extra_paths=paths,
-            mask_account_pattern=_key not in IDENTIFIER_KEYS,
+            mask_account_pattern=_masks_account_pattern(_key, value),
         )
     if isinstance(value, Mapping):
         return {

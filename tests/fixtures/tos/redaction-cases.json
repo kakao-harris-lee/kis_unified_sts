@@ -1,5 +1,5 @@
 {
-  "comment": "Redaction cases both sides must agree on. The exporter side is tools/tos_cp3/redact.py (tests/tools/test_cp3_redact.py); the reader side is services/dashboard/routes/_redact.py (tests/unit/dashboard/test_tos_status.py). They cannot share code — services/ may not import tools/, the dashboard image does not carry tools/ at all — so each states the rule itself and both assert this file. The `redacted` cases are the shapes that have actually appeared or can appear: runner `die` messages interpolating $TENANT_CUSTODY_ROOT/$TENANT_LOG/$DATA_LEAF, `f\"{type(exc).__name__}: {exc}\"` from a leaf or calendar open, and account numbers. The `kept` cases are the ones a careless rule breaks: Korean text containing a slash, ratios, session names and trading dates whose digit runs are shorter than an account's. Placeholders: PATH = «<경로>», ACCOUNT = «<계좌>».",
+  "comment": "Redaction cases both sides must agree on. The exporter side is tools/tos_cp3/redact.py (tests/tools/test_cp3_redact.py); the reader side is services/dashboard/routes/_redact.py (tests/unit/dashboard/test_tos_status.py). They cannot share code — services/ may not import tools/, the dashboard image does not carry tools/ at all — so each states the rule itself and both assert this file. The `redacted` cases are the shapes that have actually appeared or can appear: runner `die` messages interpolating $TENANT_CUSTODY_ROOT/$TENANT_LOG/$DATA_LEAF, `f\"{type(exc).__name__}: {exc}\"` from a leaf or calendar open, and account numbers. The `kept` cases are the ones a careless rule breaks: Korean text containing a slash, ratios, session names and trading dates whose digit runs are shorter than an account's. `redacted` and `kept` are free text with no key; the `keyed` cases are the ones whose KEY decides, and they carry the key plus the exact expected value. Placeholders: PATH = «<경로>», ACCOUNT = «<계좌>».",
   "path_placeholder": "<경로>",
   "account_placeholder": "<계좌>",
   "redacted": [
@@ -233,6 +233,68 @@
     {
       "why": "the bars route carries a session id and stays whole",
       "input": "see /api/tos/sessions/long-20261125/bars"
+    }
+  ],
+  "keyed": [
+    {
+      "why": "#1217: a commit sha with a ten-digit run inside it survives whole — a mangled one breaks the journal head row's pinned revision and raises redacted=true falsely",
+      "key": "sha",
+      "input": "a1234567890bcdef0123456789abcdef01234567",
+      "expected": "a1234567890bcdef0123456789abcdef01234567"
+    },
+    {
+      "why": "an abbreviated sha whose digit run is the whole middle",
+      "key": "sha",
+      "input": "a1234567890b",
+      "expected": "a1234567890b"
+    },
+    {
+      "why": "uppercase hex is still a sha shape",
+      "key": "sha",
+      "input": "A1234567890BCDEF",
+      "expected": "A1234567890BCDEF"
+    },
+    {
+      "why": "a digits-only value is valid hex AND the account shape — the key does not exempt it, because the sha that would be lost is far less likely than the account that would leak",
+      "key": "sha",
+      "input": "1234567890",
+      "expected": "<계좌>"
+    },
+    {
+      "why": "the key exempts a sha, not a sentence that happens to arrive under it",
+      "key": "sha",
+      "input": "계좌 1234567890",
+      "expected": "계좌 <계좌>"
+    },
+    {
+      "why": "a hyphenated account is not a sha shape",
+      "key": "sha",
+      "input": "12345678-01",
+      "expected": "<계좌>"
+    },
+    {
+      "why": "the path rule was never exempt on any key",
+      "key": "sha",
+      "input": "/home/deploy/.local/state/tos/x",
+      "expected": "<경로>"
+    },
+    {
+      "why": "64 hex characters is past git's 40 and no redacted document carries a sha256 under this key — it stays masked rather than widening the exemption on guesswork",
+      "key": "sha",
+      "input": "a1234567890bcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "expected": "a<계좌>bcdef<계좌>abcdef<계좌>abcdef<계좌>abcdef"
+    },
+    {
+      "why": "a broker order number is ten digits and exempt unconditionally — masking it leaves the operator unable to find that order at the broker",
+      "key": "broker_execution_id",
+      "input": "0000027053",
+      "expected": "0000027053"
+    },
+    {
+      "why": "the same sha under an unlisted key keeps the account guess — the exemption is key-scoped and free text did not get weaker",
+      "key": "text",
+      "input": "a1234567890bcdef0123456789abcdef01234567",
+      "expected": "a<계좌>bcdef<계좌>abcdef01234567"
     }
   ]
 }

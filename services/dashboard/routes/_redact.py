@@ -133,6 +133,31 @@ _LABELLED_ACCOUNT = re.compile(
 #: SAFETY: broker_execution_id is a broker order number (odno), not an account — it is ten digits, and masking it would leave the operator unable to find that order at the broker
 _IDENTIFIER_KEYS = frozenset({"broker_execution_id"})
 
+#: Keys that carry a commit sha. Unlike :data:`_IDENTIFIER_KEYS` the exemption is
+#: conditional: it applies only when the value *is* a sha.
+#:
+#: One key — ``revision.sha`` (``tos_days.DaysRevision.sha``), written by
+#: ``tools/tos_cp3/day_report.py``. The ``sha256`` keys elsewhere (session
+#: inputs, the produced field set, the bars document) pass through neither
+#: redactor, so they are not listed.
+_SHA_KEYS = frozenset({"sha"})
+
+#: A whole commit sha — 7 to 40 hex characters. #1217: the ten-digit run inside
+#: ``a1234567890bcdef…`` matched :data:`_BARE_ACCOUNT`, which broke the journal
+#: head row's pinned revision and raised ``redacted=true`` falsely.
+#:
+#: SAFETY: the exemption is on the value's shape, not the key's name — `revision.sha` is read verbatim from a pin file line and from the runner log's `source_revision`, so anything can arrive in it, and exempting on the key alone would ship an account number sitting there to a public surface
+#:
+#: SAFETY: one of `a`-`f` is required — a run of 10-12 digits is valid hex AND exactly the account shape, and a real sha being digits-only (under (10/16)^10, effectively zero over 40 characters) is cheaper to lose than an account number is to leak, so a digits-only value is masked
+_COMMIT_SHA = re.compile(r"(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}", re.IGNORECASE)
+
+
+def _masks_account_pattern(key: str | None, value: str) -> bool:
+    """Whether the account-*shape* rule applies to this key's value."""
+    if key in _IDENTIFIER_KEYS:
+        return False
+    return not (key in _SHA_KEYS and _COMMIT_SHA.fullmatch(value))
+
 
 def _replace_path_token(match: re.Match[str]) -> str:
     """One token, masked — except a URL, a route and a digits-only run.
@@ -182,7 +207,9 @@ def redact_payload(value: Any, _key: str | None = None) -> tuple[Any, bool]:
     added to the exporter tomorrow — can bypass this by not being on a list.
     """
     if isinstance(value, str):
-        out = _redact_text(value, mask_account_pattern=_key not in _IDENTIFIER_KEYS)
+        out = _redact_text(
+            value, mask_account_pattern=_masks_account_pattern(_key, value)
+        )
         return out, out != value
     if isinstance(value, Mapping):
         changed = False
