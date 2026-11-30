@@ -10,6 +10,7 @@ import { glossaryLabel } from '@/lib/dashboard/tosGlossary';
 import { PNL_CLASSES, PNL_WORDS, countLabel, pnlFigure, pointsLabel } from '@/lib/dashboard/tosMoney';
 import { AttentionMark, Badge } from './marks';
 import Term from './Term';
+import { RESPONSIVE_CELL_CLASS } from './responsive';
 
 /**
  * What a session with no countable trade should say.
@@ -144,45 +145,50 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
               : '진입 없음 — 이 세션은 진입 판단을 내지 않았습니다.'}
         </p>
       ) : (
-        <div className="min-w-0 overflow-x-auto">
-          <table className="w-full min-w-[44rem] text-left text-sm">
+        <div className="min-w-0 lg:overflow-x-auto">
+          <table role="table" className="block w-full min-w-0 text-left text-sm lg:table">
             <caption className="sr-only">
               판단 봉 종가로 가정한 진입 · 청산과 그 손익
             </caption>
-            <thead className="text-xs uppercase text-slate-500 dark:text-slate-400">
-              <tr>
-                <th scope="col" className="py-2 pr-3">진입</th>
-                <th scope="col" className="py-2 pr-3">청산</th>
-                <th scope="col" className="py-2 pr-3">포인트</th>
-                <th scope="col" className="py-2 pr-3">가상 손익</th>
-                <th scope="col" className="py-2">비고</th>
+            <thead role="rowgroup" className="hidden text-xs uppercase text-slate-500 lg:table-header-group dark:text-slate-400">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="py-2 pr-3">진입</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3">청산</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3">포인트</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3">가상 손익</th>
+                <th role="columnheader" scope="col" className="py-2">비고</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup" className="block space-y-3 lg:table-row-group lg:space-y-0">
               {trades.map((trade, index) => (
                 <tr
+                  role="row"
                   key={`${trade.entry_time_kst ?? index}`}
-                  className="border-t border-slate-200 align-top dark:border-slate-800"
+                  className="block rounded-lg border border-slate-200 px-3 py-1 align-top lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:px-0 lg:py-0 dark:border-slate-800"
                 >
-                  <td className="py-2 pr-3">
-                    <div className="tabular-nums font-medium">{trade.entry_time_kst ?? '시각 알 수 없음'}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {points(trade.entry_price_points)} · <Term name={trade.entry_rule_id} />
+                  <td role="cell" data-label="진입" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-left`}>
+                    <div className="min-w-0">
+                      <div className="tabular-nums font-medium">{trade.entry_time_kst ?? '시각 알 수 없음'}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        {points(trade.entry_price_points)} · <Term name={trade.entry_rule_id} />
+                      </div>
                     </div>
                   </td>
-                  <td className="py-2 pr-3">
-                    <div className="tabular-nums font-medium">{trade.exit_time_kst ?? '시각 알 수 없음'}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {points(trade.exit_price_points)} ·{' '}
-                      {/* A forced close has no exit rule: the session ended. */}
-                      {trade.exit_rule_id ? <Term name={trade.exit_rule_id} /> : '규칙 없음'}
+                  <td role="cell" data-label="청산" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-left`}>
+                    <div className="min-w-0">
+                      <div className="tabular-nums font-medium">{trade.exit_time_kst ?? '시각 알 수 없음'}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        {points(trade.exit_price_points)} ·{' '}
+                        {/* A forced close has no exit rule: the session ended. */}
+                        {trade.exit_rule_id ? <Term name={trade.exit_rule_id} /> : '규칙 없음'}
+                      </div>
                     </div>
                   </td>
-                  <td className="py-2 pr-3 tabular-nums">{pointsLabel(trade.points)}</td>
-                  <td className="py-2 pr-3">
+                  <td role="cell" data-label="포인트" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:py-2 lg:text-right`}>{pointsLabel(trade.points)}</td>
+                  <td role="cell" data-label="가상 손익" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-right`}>
                     <Money krw={trade.hypothetical_pnl_krw} />
                   </td>
-                  <td className="py-2 text-xs">
+                  <td role="cell" data-label="비고" className={`${RESPONSIVE_CELL_CLASS} text-xs lg:py-2 lg:pr-0 lg:text-left`}>
                     {trade.forced_close === true ? (
                       <Badge tone="warn" title={trade.forced_close_reason ?? undefined}>
                         강제 청산
