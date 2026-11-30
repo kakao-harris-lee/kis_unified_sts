@@ -16,6 +16,7 @@ import itertools
 import json
 import shutil
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -936,46 +937,64 @@ def test_a_session_on_another_revision_breaks_the_pin(
     assert document["revision"]["pinned"] is False
 
 
+#: 합계 줄만 보는 합성 구간 — 지어낸 다섯 거래일.
+TOTAL_DAYS = ("2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09")
+
+
+def _totals_tenant(
+    name: str,
+    marks: Sequence[bool | None],
+    *,
+    role: str = dr.ROLE_STRATEGY,
+    transport: str = "KIS_MOCK",
+    round_trips: int = 0,
+    wins: int = 0,
+    pnl_krw: int | None = 0,
+) -> dict[str, Any]:
+    """합계 줄만 보는 합성 tenant — ``marks`` 는 ``TOTAL_DAYS`` 날마다의 ``clean``."""
+    days = [{"date": date, "clean": clean} for date, clean in zip(TOTAL_DAYS, marks)]
+    return {
+        "tenant": name,
+        "role": role,
+        "transport": transport,
+        "days": days,
+        "totals": {
+            "round_trips": round_trips,
+            "wins": wins,
+            "pnl_krw": pnl_krw,
+            "days_clean": sum(1 for day in days if day["clean"] is True),
+            "days_total": len(days),
+        },
+    }
+
+
 def test_the_strategy_total_leaves_out_canary_and_signal_only() -> None:
     """전략 합계는 전략 tenant 만, 그리고 전송별로 따로 더한다."""
     document = {
         "tenants": [
-            {
-                "tenant": "a",
-                "role": dr.ROLE_STRATEGY,
-                "transport": "KIS_MOCK",
-                "totals": {
-                    "round_trips": 2,
-                    "wins": 1,
-                    "pnl_krw": 500,
-                    "days_clean": 2,
-                    "days_total": 5,
-                },
-            },
-            {
-                "tenant": "b",
-                "role": dr.ROLE_STRATEGY,
-                "transport": "SYNTHETIC",
-                "totals": {
-                    "round_trips": 1,
-                    "wins": 1,
-                    "pnl_krw": 700,
-                    "days_clean": 1,
-                    "days_total": 5,
-                },
-            },
-            {
-                "tenant": "c",
-                "role": dr.ROLE_CANARY,
-                "transport": "KIS_MOCK",
-                "totals": {
-                    "round_trips": 9,
-                    "wins": 9,
-                    "pnl_krw": 9000,
-                    "days_clean": 5,
-                    "days_total": 5,
-                },
-            },
+            _totals_tenant(
+                "a",
+                [True, True, False, False, False],
+                round_trips=2,
+                wins=1,
+                pnl_krw=500,
+            ),
+            _totals_tenant(
+                "b",
+                [True, False, False, False, False],
+                transport="SYNTHETIC",
+                round_trips=1,
+                wins=1,
+                pnl_krw=700,
+            ),
+            _totals_tenant(
+                "c",
+                [True] * 5,
+                role=dr.ROLE_CANARY,
+                round_trips=9,
+                wins=9,
+                pnl_krw=9000,
+            ),
         ]
     }
     lines = dr._strategy_total_lines(document)
@@ -983,6 +1002,61 @@ def test_the_strategy_total_leaves_out_canary_and_signal_only() -> None:
     assert "KIS_MOCK" in lines[0] and "500" in lines[0]
     assert "SYNTHETIC" in lines[1] and "700" in lines[1]
     assert "9,000" not in "\n".join(lines)
+
+
+def test_the_transport_total_counts_clean_days_by_date_not_by_tenant() -> None:
+    """한 전송의 합계는 날짜로 센다 — tenant 2개 × 5일은 «8 / 10» 이 아니라 «3 / 5» 다."""
+    document = {
+        "tenants": [
+            _totals_tenant("a", [True] * 5),
+            _totals_tenant("b", [True, True, True, False, False]),
+        ]
+    }
+    lines = dr._strategy_total_lines(document)
+    assert "깨끗한 날 3 / 5" in lines[0]
+    assert "8 / 10" not in "\n".join(lines)
+    assert "진행 중" not in lines[0]
+
+
+def test_the_transport_total_leaves_a_running_day_out_of_the_denominator() -> None:
+    """아직 끝나지 않은 날은 분모에서 빠지고 그만큼 표기가 붙는다."""
+    document = {
+        "tenants": [
+            _totals_tenant("a", [True, True, True, False, None]),
+            _totals_tenant("b", [True, True, True, True, True]),
+        ]
+    }
+    lines = dr._strategy_total_lines(document)
+    assert "깨끗한 날 3 / 4 (진행 중 1일 제외)" in lines[0]
+
+
+def test_two_transports_do_not_mix_their_clean_days() -> None:
+    """전송이 둘이면 서로의 날이 섞이지 않는다 — 줄마다 그 전송의 tenant 만 센다."""
+    document = {
+        "tenants": [
+            _totals_tenant("a", [True] * 5),
+            _totals_tenant("b", [True, True, True, False, False]),
+            _totals_tenant(
+                "c", [True, False, False, False, False], transport="SYNTHETIC"
+            ),
+        ]
+    }
+    lines = dr._strategy_total_lines(document)
+    assert "KIS_MOCK" in lines[0] and "깨끗한 날 3 / 5" in lines[0]
+    assert "SYNTHETIC" in lines[1] and "깨끗한 날 1 / 5" in lines[1]
+
+
+def test_the_transport_total_line_agrees_with_the_header(world: World) -> None:
+    """실제 문서에서도 머리 줄과 전송 합계 줄의 «깨끗한 날» 이 같은 수를 적는다."""
+    document, notes = _build(world)
+    text = dr.render_text(document, notes=notes)
+    clean, total, _ = dr.clean_days(document)
+    header = next(line for line in text.splitlines() if line.startswith("구간: "))
+    totals = [line for line in text.splitlines() if line.startswith("전략 합계 ")]
+    assert f"깨끗한 날 {clean} / {total}" in header
+    assert totals
+    for line in totals:
+        assert f"깨끗한 날 {clean} / {total}" in line
 
 
 # --------------------------------------------------------------------------- #
