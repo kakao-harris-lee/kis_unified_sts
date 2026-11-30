@@ -312,9 +312,7 @@ function DayTable({ tenant }: { tenant: TosDaysTenant }) {
           {totals && (
             <tr role="row" className="block rounded-lg border-2 border-slate-300 px-3 py-1 font-medium lg:table-row lg:rounded-none lg:border-0 lg:border-t-2 lg:px-0 lg:py-0 dark:border-slate-600">
               <th role="rowheader" scope="row" className="block py-2 pr-3 text-left lg:table-cell">합계</th>
-              <td role="cell" data-label="깨끗한 날" className={`${RESPONSIVE_CELL_CLASS} text-xs font-normal text-slate-500 dark:text-slate-400`}>
-                깨끗한 날 {totals.days_clean ?? UNKNOWN} / {totals.days_total ?? UNKNOWN}
-              </td>
+              <td role="cell" data-label="부팅" className={`${RESPONSIVE_CELL_CLASS} text-slate-500 dark:text-slate-400`}>—</td>
               <td role="cell" data-label="진입" className={`${RESPONSIVE_CELL_CLASS} text-slate-500 dark:text-slate-400`}>—</td>
               <td role="cell" data-label="청산" className={`${RESPONSIVE_CELL_CLASS} text-slate-500 dark:text-slate-400`}>—</td>
               <td role="cell" data-label="왕복(승)" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>
@@ -342,8 +340,14 @@ function DayTable({ tenant }: { tenant: TosDaysTenant }) {
                   <TenantMoney value={totals.pnl_krw} />
                 )}
               </td>
-              <td role="cell" data-label="보유" className={`${RESPONSIVE_CELL_CLASS} text-slate-500 dark:text-slate-400`}>—</td>
-              <td role="cell" className="hidden lg:table-cell" />
+              <td
+                role="cell"
+                data-label="깨끗한 날"
+                colSpan={2}
+                className={`${RESPONSIVE_CELL_CLASS} text-xs font-normal text-slate-500 lg:text-right dark:text-slate-400`}
+              >
+                {cleanDaysLabel(cleanDays([tenant]))}
+              </td>
             </tr>
           )}
         </tbody>

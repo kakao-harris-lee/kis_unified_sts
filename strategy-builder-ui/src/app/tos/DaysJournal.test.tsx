@@ -258,7 +258,7 @@ describe('DaysJournal — the K1 acceptance fixture', () => {
     const table = await tableFor(/코스피200 미니 LONG/);
     expect(
       within(notesUnder(table, '12-03')).getByText(
-        /결정 12 · 전송 0 — 주문에 이르지 못했습니다 · 독립 승인 — 단계에서 거절\(INDEPENDENT_APPROVAL\) · 13:02/,
+        /결정 12 · 전송 0 — 주문에 이르지 못했습니다 · 독립 승인\(INDEPENDENT_APPROVAL\) 단계에서 거절 · 13:02/,
       ),
     ).toBeInTheDocument();
   });
@@ -285,7 +285,10 @@ describe('DaysJournal — the K1 acceptance fixture', () => {
   it('keeps each tenant’s own totals as its table’s footer row', async () => {
     renderPanel();
     const footer = within(dayRow(await tableFor(/SK하이닉스/), '합계'));
-    expect(footer.getByText('깨끗한 날 3 / 5')).toBeInTheDocument();
+    const clean = footer.getByText('깨끗한 날 3 / 5');
+    expect(clean).toBeInTheDocument();
+    expect(clean.closest('td')).toHaveAttribute('data-label', '깨끗한 날');
+    expect(clean.closest('td')).toHaveAttribute('colspan', '2');
     expect(footer.getByText('-500원')).toBeInTheDocument();
     expect(footer.getByText('승 1')).toBeInTheDocument();
   });
@@ -303,6 +306,8 @@ describe('DaysJournal — the K1 acceptance fixture', () => {
     const row = within(dayRow(block, '12-03'));
     expect(row.getAllByText('해당 없음').length).toBeGreaterThanOrEqual(3); // 왕복 · 손익 · 보유
     expect(row.queryByText('알 수 없음')).not.toBeInTheDocument();
+    expect(within(dayRow(block, '합계')).getByText('깨끗한 날 5 / 5')).toBeInTheDocument();
+    expect(within(block).queryByText(/깨끗한 날 0 \/ 0/)).not.toBeInTheDocument();
   });
 
   it('files the canary’s archived unresolved orders as history, not as a warning', async () => {
@@ -367,15 +372,21 @@ describe('DaysJournal — a day that is not over', () => {
       response({
         document: oneTenantDocument(
           strategyTenant({
-            days: [cleanDay('2026-12-03'), runningDay('2026-12-04')],
-            totals: { round_trips: 0, wins: 0, pnl_krw: null, days_clean: 1, days_total: 2 },
+            days: [
+              cleanDay('2026-12-03'),
+              cleanDay('2026-12-04'),
+              cleanDay('2026-12-07'),
+              cleanDay('2026-12-08'),
+              runningDay('2026-12-09'),
+            ],
+            totals: { round_trips: 0, wins: 0, pnl_krw: null, days_clean: 4, days_total: 5 },
           }),
         ),
       }),
     );
     renderPanel();
     const table = await tableFor(/SK하이닉스/);
-    const row = dayRow(table, '12-04');
+    const row = dayRow(table, '12-09');
     expect(within(row).getByText('진행 중')).toBeInTheDocument();
     expect(within(row).queryByText('running')).not.toBeInTheDocument();
     // Not a warning row, and the holding is not flagged.
@@ -386,13 +397,14 @@ describe('DaysJournal — a day that is not over', () => {
     // A running day measured something, so its missing PnL is «알 수 없음» —
     // «—» would claim no session had run.
     expect(cells[4]).toHaveTextContent('알 수 없음');
-    const notes = within(notesUnder(table, '12-04'));
+    const notes = within(notesUnder(table, '12-09'));
     expect(notes.getByText(/진행 중 · 이 날은 아직 판정하지 않습니다/)).toBeInTheDocument();
     expect(notes.queryByText(/남아 있습니다/)).not.toBeInTheDocument();
-    // …and it is out of the denominator rather than counted as a failure.
-    expect(
-      within(await headerStrip()).getByText('깨끗한 날 1 / 1 (진행 중 1일 제외)'),
-    ).toBeInTheDocument();
+    // The header and this tenant's footer use the same denominator. The raw
+    // document totals still say 4 / 5, which counted the running day as a failure.
+    const label = '깨끗한 날 4 / 4 (진행 중 1일 제외)';
+    expect(within(await headerStrip()).getByText(label)).toBeInTheDocument();
+    expect(within(dayRow(table, '합계')).getByText(label)).toBeInTheDocument();
   });
 });
 

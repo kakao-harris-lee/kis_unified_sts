@@ -305,6 +305,40 @@ describe('UnclosedStrip', () => {
     expect(screen.getByText(/25분 전 기준/)).toBeInTheDocument();
   });
 
+  it.each([
+    { minutes: 90, label: '1시간 30분 전 기준' },
+    { minutes: 2880, label: '2일 전 기준' },
+  ])('words an old document as $label, not $minutes분 전', ({ minutes, label }) => {
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([unresolvedRow('005930')], '2026-11-23'), {
+          ageSeconds: minutes * 60,
+        })}
+      />,
+    );
+    expect(screen.getByText(`· ${label}`)).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(`${minutes}분 전`))).not.toBeInTheDocument();
+  });
+
+  it('keeps the old document visible and names the failed refresh above it', () => {
+    // React Query keeps the last good `data` when a refetch rejects. The read
+    // therefore carries state=error AND the old document together; hiding the
+    // band or trusting it without this line would both lose part of the truth.
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([unresolvedRow('005930')], '2026-11-24'), {
+          ageSeconds: 25 * 60,
+          state: 'error',
+        })}
+      />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '최신 조회 실패 — 아래는 25분 전 문서',
+    );
+    expect(screen.getByText('안 닫힌 것 1건')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '005930 매수 1주 비체결 종료' })).toBeInTheDocument();
+  });
+
   it('says the basis time is unknown when a stale document carries no age', () => {
     render(
       <UnclosedStrip

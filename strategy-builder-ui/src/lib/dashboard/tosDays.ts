@@ -1,5 +1,5 @@
 import { apiClient } from './client';
-import { glossaryLabel, haltPairLabel } from './tosGlossary';
+import { glossaryLabel } from './tosGlossary';
 import { sessionDayLabel } from './tosBars';
 
 // Wire contract: services/dashboard/routes/tos_days.py, the `tos-days/1`
@@ -499,7 +499,12 @@ export function decisionsNote(day: TosDaysDay): string | null {
   if (proposals === 0 || sends > 0) return null;
   const head = `결정 ${proposals.toLocaleString('ko-KR')} · 전송 ${sends.toLocaleString('ko-KR')}`;
   const where = halt?.step ?? halt?.reason ?? null;
-  const gate = where == null ? '' : ` · ${haltPairLabel(halt?.reason ?? null, halt?.step ?? null)}(${where})`;
+  const gate =
+    halt?.step != null
+      ? ` · ${glossaryLabel(halt.step)}(${halt.step}) ${glossaryLabel(halt.reason)}`
+      : where == null
+        ? ''
+        : ` · ${glossaryLabel(where)}(${where})`;
   const at = halt?.time_kst ? ` · ${halt.time_kst}` : '';
   return `${head} — 주문에 이르지 못했습니다${gate}${at}`;
 }
