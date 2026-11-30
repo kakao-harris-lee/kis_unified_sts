@@ -16,6 +16,7 @@ function symbols(document: TosSymbolsDocument | null = symbolsDocument()): Symbo
     document,
     response: { available: true, reason: null, age_seconds: 42, document },
     authError: false,
+    dataUpdatedAt: Date.now(),
   };
 }
 

@@ -501,7 +501,7 @@ export function decisionsNote(day: TosDaysDay): string | null {
   const where = halt?.step ?? halt?.reason ?? null;
   const gate =
     halt?.step != null
-      ? ` · ${glossaryLabel(halt.step)}(${halt.step}) ${glossaryLabel(halt.reason)}`
+      ? ` · ${glossaryLabel(halt.step)}(${halt.step}) ${halt.reason == null ? '단계에서 멈춤' : glossaryLabel(halt.reason)}`
       : where == null
         ? ''
         : ` · ${glossaryLabel(where)}(${where})`;

@@ -154,8 +154,8 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
               <tr role="row">
                 <th role="columnheader" scope="col" className="py-2 pr-3">진입</th>
                 <th role="columnheader" scope="col" className="py-2 pr-3">청산</th>
-                <th role="columnheader" scope="col" className="py-2 pr-3">포인트</th>
-                <th role="columnheader" scope="col" className="py-2 pr-3">가상 손익</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3 text-right">포인트</th>
+                <th role="columnheader" scope="col" className="py-2 pr-3 text-right">가상 손익</th>
                 <th role="columnheader" scope="col" className="py-2">비고</th>
               </tr>
             </thead>
@@ -166,7 +166,7 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
                   key={`${trade.entry_time_kst ?? index}`}
                   className="block rounded-lg border border-slate-200 px-3 py-1 align-top lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:px-0 lg:py-0 dark:border-slate-800"
                 >
-                  <td role="cell" data-label="진입" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-left`}>
+                  <td role="cell" data-label="진입" className={`${RESPONSIVE_CELL_CLASS} lg:py-2! lg:text-left`}>
                     <div className="min-w-0">
                       <div className="tabular-nums font-medium">{trade.entry_time_kst ?? '시각 알 수 없음'}</div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -174,7 +174,7 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
                       </div>
                     </div>
                   </td>
-                  <td role="cell" data-label="청산" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-left`}>
+                  <td role="cell" data-label="청산" className={`${RESPONSIVE_CELL_CLASS} lg:py-2! lg:text-left`}>
                     <div className="min-w-0">
                       <div className="tabular-nums font-medium">{trade.exit_time_kst ?? '시각 알 수 없음'}</div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -184,11 +184,11 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
                       </div>
                     </div>
                   </td>
-                  <td role="cell" data-label="포인트" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:py-2 lg:text-right`}>{pointsLabel(trade.points)}</td>
-                  <td role="cell" data-label="가상 손익" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-right`}>
+                  <td role="cell" data-label="포인트" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:py-2! lg:text-right`}>{pointsLabel(trade.points)}</td>
+                  <td role="cell" data-label="가상 손익" className={`${RESPONSIVE_CELL_CLASS} lg:py-2! lg:text-right`}>
                     <Money krw={trade.hypothetical_pnl_krw} />
                   </td>
-                  <td role="cell" data-label="비고" className={`${RESPONSIVE_CELL_CLASS} text-xs lg:py-2 lg:pr-0 lg:text-left`}>
+                  <td role="cell" data-label="비고" className={`${RESPONSIVE_CELL_CLASS} text-xs lg:py-2! lg:pr-0! lg:text-left`}>
                     {trade.forced_close === true ? (
                       <Badge tone="warn" title={trade.forced_close_reason ?? undefined}>
                         강제 청산

@@ -106,14 +106,14 @@ export default function BarsSummaryTable({ summary }: BarsSummaryTableProps) {
                 key={`rule-${ruleIndex}`}
                 className="block rounded-lg border border-slate-200 px-3 py-1 font-medium lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:px-0 lg:py-0 dark:border-slate-800"
               >
-                <th role="rowheader" scope="row" data-label="규칙" className={`${RESPONSIVE_CELL_CLASS} font-medium lg:py-2 lg:text-left`}>
+                <th role="rowheader" scope="row" data-label="규칙" className={`${RESPONSIVE_CELL_CLASS} font-medium lg:py-2! lg:text-left`}>
                   <div className="min-w-0">
                     <Term name={rule.rule_id} /> · {rule.rule_id ?? '알 수 없음'}
                   </div>
                 </th>
-                <td role="cell" data-label="발화" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-right`}>{count(rule.fired_bars)} 발화</td>
-                <td role="cell" data-label="분모" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:text-right`}>{count(rule.bars)}</td>
-                <td role="cell" data-label="비율" className={`${RESPONSIVE_CELL_CLASS} lg:py-2 lg:pr-0 lg:text-right`}>{pct(rule.fired_pct)}</td>
+                <td role="cell" data-label="발화" className={`${RESPONSIVE_CELL_CLASS} lg:py-2! lg:text-right`}>{count(rule.fired_bars)} 발화</td>
+                <td role="cell" data-label="분모" className={`${RESPONSIVE_CELL_CLASS} lg:py-2! lg:text-right`}>{count(rule.bars)}</td>
+                <td role="cell" data-label="비율" className={`${RESPONSIVE_CELL_CLASS} lg:py-2! lg:pr-0! lg:text-right`}>{pct(rule.fired_pct)}</td>
               </tr>,
               ...(rule.compares ?? []).map((compare, compareIndex) => (
                 <tr
@@ -121,14 +121,14 @@ export default function BarsSummaryTable({ summary }: BarsSummaryTableProps) {
                   key={`rule-${ruleIndex}-compare-${compareIndex}`}
                   className="block rounded-lg border border-slate-100 px-3 py-1 lg:table-row lg:rounded-none lg:border-0 lg:border-t lg:px-0 lg:py-0 dark:border-slate-800/60"
                 >
-                  <td role="cell" data-label="비교식" className={`${RESPONSIVE_CELL_CLASS} text-slate-600 lg:py-1.5 lg:pl-4 lg:text-left dark:text-slate-300`}>
+                  <td role="cell" data-label="비교식" className={`${RESPONSIVE_CELL_CLASS} text-slate-600 lg:py-1.5! lg:pl-4 lg:text-left dark:text-slate-300`}>
                     <span className="min-w-0">
                       {compare.index ?? compareIndex + 1} {compare.expression ?? '알 수 없음'}
                     </span>
                   </td>
-                  <td role="cell" data-label="거짓" className={`${RESPONSIVE_CELL_CLASS} lg:py-1.5 lg:text-right`}>{count(compare.failed_bars)} 거짓</td>
-                  <td role="cell" data-label="분모" className={`${RESPONSIVE_CELL_CLASS} lg:py-1.5 lg:text-right`}>{count(compare.bars)}</td>
-                  <td role="cell" data-label="비율" className={`${RESPONSIVE_CELL_CLASS} lg:py-1.5 lg:pr-0 lg:text-right`}>{pct(compare.failed_pct)}</td>
+                  <td role="cell" data-label="거짓" className={`${RESPONSIVE_CELL_CLASS} lg:py-1.5! lg:text-right`}>{count(compare.failed_bars)} 거짓</td>
+                  <td role="cell" data-label="분모" className={`${RESPONSIVE_CELL_CLASS} lg:py-1.5! lg:text-right`}>{count(compare.bars)}</td>
+                  <td role="cell" data-label="비율" className={`${RESPONSIVE_CELL_CLASS} lg:py-1.5! lg:pr-0! lg:text-right`}>{pct(compare.failed_pct)}</td>
                 </tr>
               )),
             ])}

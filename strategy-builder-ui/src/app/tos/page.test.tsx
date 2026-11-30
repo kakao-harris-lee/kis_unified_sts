@@ -230,6 +230,7 @@ describe('TOS 운영 페이지', () => {
       expect(tosBarsApi.getBars).toHaveBeenCalledWith('stock-000660-r2-20261203'),
     );
     expect(window.location.hash).toBe('#tos-bars-evidence');
+    await waitFor(() => expect(document.getElementById('tos-bars-evidence')).toHaveFocus());
   });
 
   it('puts the board’s own verdict at the top, from /api/tos/status', async () => {

@@ -76,6 +76,7 @@ export default function BarsPanel({ requested, read, refetchMs }: BarsPanelProps
   return (
     <section
       id="tos-bars-evidence"
+      tabIndex={-1}
       aria-label="판단 근거"
       className="min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
     >

@@ -138,6 +138,7 @@ export interface SymbolsRead {
   document: TosSymbolsDocument | null;
   response: TosSymbolsResponse | undefined;
   authError: boolean;
+  dataUpdatedAt: number;
 }
 
 /** Today's per-symbol operator rows. */
@@ -154,6 +155,7 @@ export function useSymbolsDocument(): SymbolsRead {
     document: response?.available && isAcceptedSymbolsDocument(response.document) ? response.document : null,
     response,
     authError: authFailed(query.error),
+    dataUpdatedAt: query.dataUpdatedAt,
   };
 }
 

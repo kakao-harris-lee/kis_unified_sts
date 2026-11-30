@@ -1,7 +1,8 @@
 "use client";
 
-import { Fragment } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { AlertTriangle, CircleHelp } from 'lucide-react';
+import config from '@/config/tos-control-plane.json';
 import {
   isTodaysDocument,
   unclosedItems,
@@ -68,15 +69,21 @@ const BAND_CLASS =
  * A band drawn from a stale document still shows — an old «unclosed» is still
  * unclosed — but it says which moment it describes: the document's date is
  * judged against the viewer's KST today (the panel's own staleness rule), and
- * a stale band carries the response's age through the shared `ageLabel`. That
- * same judgement is why a stale `RUNNING` row counts as «세션 확인 필요» rather
+ * a stale band carries the response's age plus the elapsed time since that
+ * response arrived, through the shared `ageLabel`. That same judgement is why a
+ * stale `RUNNING` row counts as «세션 확인 필요» rather
  * than being trusted to still be running (see `unclosedItems`).
  *
  * Read-only, like everything on this page: the links move the viewport and
  * nothing else.
  */
 export default function UnclosedStrip({ read }: { read: SymbolsRead }) {
-  const { state, document, response } = read;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), config.clockTickMs);
+    return () => window.clearInterval(timer);
+  }, []);
+  const { state, document, response, dataUpdatedAt } = read;
   if (!document) {
     // Nothing has come back yet: an «확인 불가» line on first paint would flash
     // a warning on every page load.
@@ -100,10 +107,16 @@ export default function UnclosedStrip({ read }: { read: SymbolsRead }) {
   if (items.length === 0 && state !== 'error') return null;
   // The symbols panel's own staleness judgement: the document's date against
   // the viewer's KST today. `null` (the document names no date) is not today.
-  const ageSeconds = response?.age_seconds ?? null;
+  const exportedAgeSeconds = response?.age_seconds ?? null;
+  const ageSeconds =
+    exportedAgeSeconds != null
+      ? exportedAgeSeconds + Math.max(0, (now - dataUpdatedAt) / 1000)
+      : null;
   const ageText =
     ageSeconds != null
-      ? ageLabel(Math.max(ageSeconds, 60)).split(' ').slice(0, -1).join(' ')
+      ? ageSeconds < 60
+        ? '1분 이내'
+        : ageLabel(ageSeconds).split(' ').slice(0, -1).join(' ')
       : null;
   const stale = isTodaysDocument(document) !== true;
   const staleText = stale
@@ -119,24 +132,28 @@ export default function UnclosedStrip({ read }: { read: SymbolsRead }) {
           최신 조회 실패 — 아래는 {ageText != null ? `${ageText} 문서` : '기준 시각을 알 수 없는 문서'}
         </p>
       )}
-      {items.length > 0 && (
+      {items.length > 0 ? (
         <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
-        <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0" />
-        <span className="font-semibold">안 닫힌 것 {items.length}건</span>
-        {staleText && <span>· {staleText}</span>}
-        <span aria-hidden="true">—</span>
-        {items.map((item, index) => (
-          <Fragment key={`${index}-${item.kind}-${item.rowId}`}>
-            {index > 0 && <span aria-hidden="true">·</span>}
-            <a
-              href={`#${item.rowId}`}
-              className="inline-flex min-h-11 items-center break-words rounded-sm font-medium underline decoration-dotted underline-offset-2 outline-none hover:decoration-solid focus-visible:ring-2 focus-visible:ring-amber-600 sm:min-h-0 dark:focus-visible:ring-amber-300"
-            >
-              {item.symbol} {itemText(item)}
-            </a>
-          </Fragment>
-        ))}
-      </p>
+          <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0" />
+          <span className="font-semibold">안 닫힌 것 {items.length}건</span>
+          {staleText && <span>· {staleText}</span>}
+          <span aria-hidden="true">—</span>
+          {items.map((item, index) => (
+            <Fragment key={`${index}-${item.kind}-${item.rowId}`}>
+              {index > 0 && <span aria-hidden="true">·</span>}
+              <a
+                href={`#${item.rowId}`}
+                className="inline-flex min-h-11 items-center break-words rounded-sm font-medium underline decoration-dotted underline-offset-2 outline-none hover:decoration-solid focus-visible:ring-2 focus-visible:ring-amber-600 sm:min-h-0 dark:focus-visible:ring-amber-300"
+              >
+                {item.symbol} {itemText(item)}
+              </a>
+            </Fragment>
+          ))}
+        </p>
+      ) : (
+        <p className="text-sm">
+          마지막 문서({ageText ?? '기준 시각 알 수 없음'})에는 안 닫힌 것이 없었습니다
+        </p>
       )}
     </div>
   );

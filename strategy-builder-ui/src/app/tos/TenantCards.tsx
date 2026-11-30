@@ -274,13 +274,26 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
   if (!found) return null;
   const state = barPositionState(found.position);
   if (state === null) return null;
+  const bars = document?.bars ?? [];
+  const foundIndex = bars.findIndex((bar) => bar === found.bar);
+  const missingAfter = foundIndex < 0 ? 0 : bars.length - foundIndex - 1;
+  const basisTime = found.bar.time_kst ?? '시각 알 수 없음';
+  const trailingWarning = missingAfter > 0 && (
+    <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">
+      이후 {missingAfter}봉은 포지션 값이 없습니다
+    </p>
+  );
 
   if (state === 'flat') {
     return (
-      <p className="mt-3 text-sm">
-        <span className="text-slate-500 dark:text-slate-400">지금 포지션 </span>
-        보유 없음
-      </p>
+      <div className="mt-3">
+        <p className="text-sm">
+          <span className="text-slate-500 dark:text-slate-400">지금 포지션 </span>
+          <span className="text-slate-500 dark:text-slate-400">{basisTime} 봉 기준 · </span>
+          보유 없음
+        </p>
+        {trailingWarning}
+      </div>
     );
   }
 
@@ -289,9 +302,10 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
       <div className="mt-3">
         <AttentionMark>포지션 값을 읽지 못함</AttentionMark>
         <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-          {positionAbsentSentence(found.position.reason)} 이 동안 손절 · 목표 규칙은 발화하지
-          않습니다.
+          {basisTime} 봉 기준 · {positionAbsentSentence(found.position.reason)} 이 동안 손절 ·
+          목표 규칙은 발화하지 않습니다.
         </p>
+        {trailingWarning}
       </div>
     );
   }
@@ -309,6 +323,7 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
     <div className="mt-3">
       <p className="text-sm">
         <span className="text-slate-500 dark:text-slate-400">지금 포지션 </span>
+        <span className="text-slate-500 dark:text-slate-400">{basisTime} 봉 기준 · </span>
         <span className="font-medium">
           {position.side ?? '방향 알 수 없음'}{' '}
           {position.held_qty == null ? '수량 알 수 없음' : `${position.held_qty}${unit}`}
@@ -331,6 +346,7 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
         <span className="text-slate-500 dark:text-slate-400"> · </span>
         {position.bars_held == null ? '보유 봉 수 알 수 없음' : `${position.bars_held}봉째`}
       </p>
+      {trailingWarning}
       {stopLossBp == null ? (
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
           이 전략은 손절을 선언하지 않았습니다

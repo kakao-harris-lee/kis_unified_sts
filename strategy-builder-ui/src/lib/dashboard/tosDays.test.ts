@@ -381,6 +381,20 @@ describe('decisionsNote', () => {
     ).toBe('결정 12 · 전송 0 — 주문에 이르지 못했습니다 · 독립 승인(INDEPENDENT_APPROVAL) 단계에서 거절 · 13:02');
   });
 
+  it('calls a halt without a reason a stop at that stage, not 알 수 없음', () => {
+    expect(
+      decisionsNote({
+        decisions: {
+          proposals: 12,
+          sends: 0,
+          halt: { step: 'INDEPENDENT_APPROVAL', reason: null, time_kst: '13:02' },
+        },
+      }),
+    ).toBe(
+      '결정 12 · 전송 0 — 주문에 이르지 못했습니다 · 독립 승인(INDEPENDENT_APPROVAL) 단계에서 멈춤 · 13:02',
+    );
+  });
+
   it('says nothing on a day that did send, or that decided nothing', () => {
     expect(decisionsNote({ decisions: { proposals: 2, sends: 2, halt: null } })).toBeNull();
     expect(decisionsNote({ decisions: { proposals: 0, sends: 0, halt: null } })).toBeNull();
