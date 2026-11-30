@@ -1,4 +1,4 @@
-# Kimi 병행 작업 지시문 2차 — K6–K9
+# Kimi 병행 작업 지시문 2차 — K6–K10
 
 작성 2026-11-30 · [1차 지시문 K1–K5](2026-11-29-kimi-ux-briefs.md)(#1216 으로 머지)의 후속.
 [한 바퀴 계획](2026-11-29-tos-full-loop-trial-plan.md) §6 의 받는 방식 그대로다: 작업마다 브랜치 하나 · PR 하나,
@@ -155,6 +155,75 @@ C. 넓은 화면 모양 (브라우저에서 먼저 확인하고, 사실이 아�
 
 합격 기준: A 의 네 건은 위 입력을 그대로 넣은 테스트. B 는 건마다 단언 하나. C 는 1280px · 360px 실측값을
 PR 본문에. 공통 확인 명령 통과. 손대는 범위는 strategy-builder-ui/ 뿐이다 — 라우트 · tools/ 는 고치지 않는다.
+```
+
+## K10 — 측정 메모: 선물 두 트리는 왜 주문에 이르지 않는가 (한 바퀴 계획 A6)
+
+2026-11-30 저녁 추가(운영자 지시). 화면 작업이 아니라 **읽기 전용 측정 한 장**이다. 그래서 위 「공통 지시」
+대신 아래 블록이 전부다. K9(#1231)는 머지됐다.
+
+```text
+저장소: kis_unified_sts (GitHub 공개 저장소). 코드 · 설정 · 테스트는 한 줄도 고치지 않는다.
+산출물은 문서 하나다: docs/plans/2026-12-01-tos-futures-no-send-memo.md (120줄 이내) + docs/plans/INDEX.md 한 줄.
+
+배경: 선물 tenant 둘(cp3-setup-d-long · cp3-setup-d-short)은 매일 세션이 돌고 결정도 내지만 진입 → 청산이
+한 번도 닫힌 적이 없다. 한 바퀴 계획(docs/plans/2026-11-29-tos-full-loop-trial-plan.md) §4 의 A6 가 그 이유를
+한 장으로 적으라고 한다 — 구간 2(12-10~)에 선물을 넣을지 정하는 입력이다. 켜는 작업의 체크리스트는 이슈
+#1212 에 이미 있다. 이 메모는 «무엇이 실제로 막고 있는가» 를 숫자로 대고 #1212 의 항목과 잇는다.
+
+알아 둘 것: 두 tenant 의 전송 방식은 SYNTHETIC 이다. KIS 로 주문이 나가지 않으므로 모의투자 HTS 에 선물
+거래가 없는 것은 설계다. 묻는 것은 «합성 체결조차 왜 한 건도 없는가» 다.
+
+답할 질문 (tenant 별 · 날짜별로):
+ 1. 그날 봉 수, 진입 규칙(R1-ENTRY-LONG / R1-ENTRY-SHORT)이 발화한 봉 수, 청산 규칙이 발화한 봉 수.
+ 2. 발화한 제안이 어느 단계에서 어떤 사유로 멎었는가 — (halt_step, halt_reason) 조합별 건수.
+    halt_detail 은 조합마다 대표 문장 하나만(원문 그대로, 150자 이내).
+ 3. 진입 규칙이 발화하지 않은 봉에서 어느 비교식이 가장 많이 막았는가 — 비교식별 거짓 비율 상위 셋.
+    (`sts tos inspect <세션>` 끝의 요약이 이것을 낸다.)
+ 4. 원인 분류: 각 막힘을 다음 중 하나로 놓고 #1212 의 어느 항목이 그것을 푸는지 적는다.
+    (가) 진입 조건이 참인 봉이 없다  (나) 거래소 허용 판정이 UNKNOWN/INADMISSIBLE — 밴드 · venue 설정
+    (다) 독립 승인이 없다 — 합성 주문 클래스의 상시 승인(#1211)이 꺼져 있다
+    (라) 보유가 없어 청산 명령을 만들 수 없다(진입이 없었던 결과)  (마) 그 밖 — 사유 코드를 그대로 적는다.
+ 5. 한 문단 결론: «#1212 의 항목이 전부 들어가면 전송에 이르는가, 그래도 남는 막힘이 있는가». 예를 들어
+    LONG 의 진입 규칙이 구간 내내 0번 발화했다면 승인 · 밴드를 다 켜도 거래는 없다 — 그 경우 그렇게 적는다.
+    결정(구간 2 에 넣는다/안 넣는다)은 적지 않는다. 운영자가 정한다.
+
+읽어도 되는 것 (전부 읽기 전용):
+ - 내보낸 봉 문서: ~/.local/state/tos/paper-projection/bars/long-<날짜>.json · short-<날짜>.json
+   (2026-11-25 · 26 · 27 · 30 과 그 뒤에 생긴 것). 봉마다 decision_kind · decision_rule_id · rules[] ·
+   evidence.halt_step / halt_reason / halt_detail 이 있다. 가장 싼 출처다 — 여기서 시작한다.
+ - `sts tos inspect <세션> --json` (세션 이름은 long-YYYYMMDD · short-YYYYMMDD). 질문 3 의 비교식별 비율.
+   `sts tos day --json` 의 decisions(제안 수 · 전송 수 · 마지막 정지)로 1 · 2 를 대조한다.
+ - 설정: config/tos_runtime/cp3-setup-d-long/ · cp3-setup-d-short/ (strategies/ · strategy_bindings.yaml ·
+   venue_constraint_policy.yaml · authority.yaml · marketfeed.yaml). 원인 분류의 근거로 인용한다.
+ - 이슈 #1212 · #1211, 런북 docs/runbooks/tos-paper-boot.md 의 상시 승인 절.
+
+하지 않는 것:
+ - `.env*` · custody 디렉터리 · 토큰 캐시 · 계좌 관련 파일을 열지 않는다. KIS 를 호출하지 않는다.
+ - ~/.local/state/tos 아래에 아무것도 쓰지 않는다. `export-*` · `ingest-bars --write` · `--export` 를 돌리지 않는다.
+ - 세션 · cron · crontab · ~/.config/kis-probes 를 건드리지 않는다.
+ - **주 체크아웃(/home/deploy/project/kis_unified_sts)에서 브랜치를 바꾸지 않는다.** 장중 내보내기 cron 과
+   운영 배포가 그 작업 트리를 쓴다. `git worktree add ../wt-kimi-a6 -b docs/tos-futures-no-send-memo origin/main`
+   으로 따로 연다. `sts` 는 주 체크아웃의 .venv/bin/sts 를 그대로 쓴다(읽기만 한다).
+ - 공개 저장소다. 메모에 **가격 · 지수 값 · 필드 값 · 계좌 · 호스트 경로**를 옮기지 않는다. 적는 것은 건수 ·
+   비율 · 단계와 사유 코드 · 규칙 id · 비교식 이름 · 시각(HH:MM)뿐이다. 내보낸 문서나 inspect 출력을
+   파일로 저장해 커밋하지 않는다.
+ - 무거운 테스트 · 빌드를 돌리지 않는다. 문서 PR 이라 필요 없다.
+
+문서 모양 (R7 — 가벼운 측정 기록):
+ - 머리: 무엇을 쟀나 한 문단, 잰 날짜 범위, 쓴 명령(그대로 다시 돌릴 수 있게).
+ - 표 1: tenant × 날짜 — 봉 수 · 진입 발화 · 청산 발화 · 전송 수.
+ - 표 2: tenant 별 (단계, 사유) 건수와 대표 문장, 원인 분류 (가)~(마), 대응하는 #1212 항목.
+ - 표 3: 진입을 막은 비교식 상위 셋(tenant 별, 구간 합계).
+ - 결론 한 문단(질문 5)과 «확인하지 못한 것» 목록.
+
+참고 — 2026-11-30 하루만 미리 본 값(그대로 옮기지 말고 다시 재서 확인한다):
+ LONG 364봉 중 진입 발화 0 · 청산 발화 9(전부 CANDIDATE_COMMAND_CONSTRUCTION 에서 정지).
+ SHORT 365봉 중 진입 발화 8(전부 VENUE_ADMISSIBILITY_DECISION 에서 정지 — 본 한 건은 UNKNOWN) · 청산 발화 9.
+
+PR: 브랜치 docs/tos-futures-no-send-memo, 제목 `docs(tos): 선물 두 트리가 주문에 이르지 않는 이유 — A6 측정 메모`.
+본문에 무엇을 · 왜 · 쓴 명령 · 등급 C(측정 기록 — 인용한 수를 출처와 대조했다는 확인) · «하지 않은 것».
+main 에 직접 푸시하지 않는다. 머지는 하지 않는다.
 ```
 
 ## 이번에 주지 않는 것
