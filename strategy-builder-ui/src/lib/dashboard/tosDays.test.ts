@@ -378,7 +378,7 @@ describe('decisionsNote', () => {
           halt: { reason: 'STAGE_DENIED', step: 'INDEPENDENT_APPROVAL', time_kst: '13:02' },
         },
       }),
-    ).toBe('결정 12 · 전송 0 — 주문에 이르지 못했습니다 · 독립 승인 — 단계에서 거절(INDEPENDENT_APPROVAL) · 13:02');
+    ).toBe('결정 12 · 전송 0 — 주문에 이르지 못했습니다 · 독립 승인(INDEPENDENT_APPROVAL) 단계에서 거절 · 13:02');
   });
 
   it('says nothing on a day that did send, or that decided nothing', () => {

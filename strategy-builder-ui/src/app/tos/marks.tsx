@@ -123,5 +123,6 @@ export function ageLabel(ageSeconds: number | null | undefined): string {
   if (seconds < 60) return `${seconds}초 전 내보냄`;
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}분 전 내보냄`;
+  if (minutes >= 24 * 60) return `${Math.floor(minutes / (24 * 60))}일 전 내보냄`;
   return `${Math.floor(minutes / 60)}시간 ${minutes % 60}분 전 내보냄`;
 }
