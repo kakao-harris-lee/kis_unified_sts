@@ -1,4 +1,4 @@
-# Kimi 병행 작업 지시문 2차 — K6–K8
+# Kimi 병행 작업 지시문 2차 — K6–K9
 
 작성 2026-11-30 · [1차 지시문 K1–K5](2026-11-29-kimi-ux-briefs.md)(#1216 으로 머지)의 후속.
 [한 바퀴 계획](2026-11-29-tos-full-loop-trial-plan.md) §6 의 받는 방식 그대로다: 작업마다 브랜치 하나 · PR 하나,
@@ -104,14 +104,70 @@ PR 본문에 «접지 않은 이유» 로 적는다.
 손대는 범위는 strategy-builder-ui/ 뿐이다.
 ```
 
+## K9 — K6–K8 리뷰 잔여와 포지션 카드의 봉 시각 (#1228 · #1222)
+
+2026-11-30 오후 추가. K6(#1224) · K7(#1227) · K8(#1229)은 머지돼 운영 `/tos` 에 배포됐다. 세 리뷰가 남긴
+화면 쪽 지적과 #1222 를 한 PR 로 받는다. 전부 `strategy-builder-ui/` 안이라 한 브랜치로 충분하다.
+
+```text
+작업: 아래 열한 건을 고친다. 원문은 이슈 #1228(본문 + 댓글 둘)과 #1222 다. A 가 먼저다.
+
+A. 운영자가 틀리게 읽을 수 있는 것 (각각 테스트 필수)
+ 1. UnclosedStrip.tsx «최신 조회 실패 — 아래는 n분 전 문서» 의 n 이 멈춰 있다. age_seconds 는 마지막으로
+    성공한 응답의 값이지 지금 기준이 아니다. 입력: 마지막 성공이 age_seconds 1500, 그 뒤 2시간 조회 실패
+    → 계속 «25분 전 문서»(실제 약 2시간 25분).
+    고칠 것: queries.ts 의 SymbolsRead 에 그 문서를 받은 시각(react-query 의 dataUpdatedAt)을 싣고, 표시할 때
+    «age_seconds + (지금 − 받은 시각)» 으로 계산한다. 테스트는 시계를 고정해(vi.useFakeTimers 또는 now 인자)
+    2시간 뒤 문구를 단언한다. 이 PR 에서는 UnclosedStrip 만 필수다.
+ 2. TenantCards.tsx «지금 포지션» 이 값이 나온 봉의 시각을 말하지 않는다(#1222). latestBarPosition 은
+    position 이 있는 가장 최근 봉을 고른다 — 그 뒤 봉들에 position 이 없으면(검사가 기록을 읽지 못한 봉)
+    카드가 한참 전 값을 지금 값처럼 보여 준다. 입력: 10:00 봉 held(+35bp), 10:01~15:30 봉은 position 키
+    없음 → 15:30 화면이 «LONG … +35bp» 를 시각 없이 보여 준다.
+    고칠 것: found.bar 의 시각을 «HH:MM 봉 기준» 으로 같이 찍는다. 그 봉이 문서의 마지막 봉이 아니면
+    경고색으로 «이후 n봉은 포지션 값이 없습니다» 를 붙인다. 테스트 둘: 마지막 봉이 값을 가진 경우(시각만),
+    뒤에 값 없는 봉이 이어진 경우(시각 + 경고).
+ 3. DaysJournal.tsx 의 sameTenantSession 이 role === 'strategy' 만 받아서 카나리아(005930, role "canary",
+    세션 id `stock-r1-<날짜>`)의 날짜에는 «이 날의 봉 근거 보기» 링크가 생기지 않는다. 모의 주문을 실제로
+    내는 tenant 다. 주식 분기를 strategy 또는 canary 로 넓힌다. 신호만(signal_only) tenant 인 선물
+    long · short 에서 지금 링크가 그려지는지 확인하고 PR 본문에 적는다 — 봉 근거가 있으므로 있어야 한다.
+ 4. 3 과 함께 혼동 입력 회귀 테스트(DaysSessionLinks.test.tsx): 같은 날 `stock-r1-…`(instrument null →
+    005930)과 `stock-000660-r1-…` 이 함께 있을 때 000660 tenant 는 000660 세션을, 005930 tenant 는 레거시
+    세션을 고른다 / long tenant 는 같은 날의 `short-…` 를 고르지 않는다. 지금 코드는 셋 다 맞게 동작한다 —
+    3 을 넓히면서 깨지지 않게 고정하는 것이다.
+
+B. 문구 · 빈 칸
+ 5. UnclosedStrip: 마지막 문서에 안 닫힌 것이 0건인데 조회가 실패하면 «아래는 …» 아래에 목록이 없다
+    → «마지막 문서(25분 전)에는 안 닫힌 것이 없었습니다».
+ 6. UnclosedStrip: 실패 상태에서 1분 미만 문서가 «1분 전 문서» 로 올려 적힌다 → «1분 이내».
+ 7. tosDays.ts decisionsNote: halt = {step: 'INDEPENDENT_APPROVAL', reason: null} → «… 독립 승인
+    (INDEPENDENT_APPROVAL) 알 수 없음». reason 이 없으면 «… 단계에서 멈춤» 으로.
+ 8. DecisionEvidence.tsx «충족까지»: passed === true 이고 distance 가 없으면 좁은 폭 카드에 라벨만 있고
+    값이 빈다 → '—'.
+
+C. 넓은 화면 모양 (브라우저에서 먼저 확인하고, 사실이 아니면 «확인했고 문제없음» 으로 적는다)
+ 9. DecisionEvidence.tsx(이 봉의 값 · 기준) · HypotheticalTrades.tsx(포인트 · 가상 손익)의 숫자 칸은
+    lg:text-right 인데 그 머리글은 왼쪽이다. 1280px 에서 실제로 어긋나 보이면 머리글에 text-right 를 붙인다.
+10. RESPONSIVE_CELL_CLASS 의 lg:py-3 lg:pr-3 와 셀에 덧붙인 lg:py-2 / lg:py-1.5 / lg:pr-0 가 충돌한다.
+    1280px 에서 K7 이전보다 행이 성겨졌는지 getComputedStyle 로 확인하고, 그렇다면 패딩을 상수 밖에서
+    정하게 고친다. 상수 자체를 바꾸면 SymbolsPanel · DaysJournal 도 같이 변하니 그 두 표도 실측한다.
+11. K8 의 링크를 누른 뒤 포커스가 봉 근거 구역으로 옮겨가지 않는다. 구역에 tabIndex={-1} 을 주고 이동 뒤
+    포커스를 옮긴다.
+
+합격 기준: A 의 네 건은 위 입력을 그대로 넣은 테스트. B 는 건마다 단언 하나. C 는 1280px · 360px 실측값을
+PR 본문에. 공통 확인 명령 통과. 손대는 범위는 strategy-builder-ui/ 뿐이다 — 라우트 · tools/ 는 고치지 않는다.
+```
+
 ## 이번에 주지 않는 것
 
 | 무엇 | 왜 |
 | --- | --- |
-| K2 내보내기(`export_bars.py`) | `tools/` 는 Kimi 범위 밖. 이쪽에서 진행 중 |
-| #1217 sha 가리기 | 가리기 규칙은 `tools/tos_cp3/redact.py` 와 대시보드 쪽이 한 fixture 를 공유한다 — 한쪽만 고치면 갈린다. 이쪽에서 한 PR 로 |
-| #1219 `sts tos day` 텍스트 합계 | `tools/` |
-| 성과표 화면(비용 · 슬리피지 · MDD) | 계획 §6 D3 의 문서 계약이 아직 없다. D3 가 계약을 내면 그때 K9 로 적는다 |
+| K2 내보내기(`export_bars.py`) | `tools/` 는 Kimi 범위 밖. 이쪽에서 끝냈다(#1221) |
+| #1217 sha 가리기 | 가리기 규칙은 `tools/tos_cp3/redact.py` 와 대시보드 쪽이 한 fixture 를 공유한다 — 한쪽만 고치면 갈린다. 이쪽에서 끝냈다(#1226) |
+| #1219 `sts tos day` 텍스트 합계 | `tools/`. 이쪽에서 끝냈다(#1225) |
+| #1228 의 CLI 항목(`sts tos day` 텍스트의 tenant 별 `깨끗 n/m` 행) | `tools/` |
+| 세션 목록에 `tree_id` 싣기(K8 의 선물 매칭이 tenant 이름 접미사에 기대는 것의 근원 수정) | 세션을 만드는 쪽과 라우트 계약이 함께 바뀐다. 이쪽에서 |
+| #1223 가격 배수 일치 검사 | tenant 렌더 · 입장 단계. 실제 사고가 없어 보류(R5) |
+| 성과표 화면(비용 · 슬리피지 · MDD) | 계획 §6 D3 의 문서 계약이 아직 없다. D3 가 계약을 내면 그때 적는다 |
 | D5 전략 후보 초안 | 1차 배정표에 «Kimi 또는 Codex» 로 이미 있다. 이 문서는 화면 작업만 다룬다 |
 
 ## 받은 뒤에 이쪽에서 하는 일
