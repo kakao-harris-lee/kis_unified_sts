@@ -60,6 +60,7 @@
 | Plan | Status |
 |---|---|
 | [2026-11-29-tos-full-loop-trial-plan.md](2026-11-29-tos-full-loop-trial-plan.md) | **현행 — 최우선.** 운영자가 며칠 연속 거래를 돌려 진입 → 청산 → 성과를 직접 확인한다. 운영 리비전 고정 · 준비 A1–A6(11-30~12-02) · 운영 구간 1(12-03~12-09, 5거래일) · 두 리뷰 항목의 배치 · 외부 위임 D1–D11 · 운영자 결정 6건. |
+| [2026-12-01-tos-futures-no-send-memo.md](2026-12-01-tos-futures-no-send-memo.md) | A6 측정 기록 — 선물 LONG·SHORT의 날짜별 봉·진입·청산·전송과 정지 사유, 진입 차단 비교식, #1212 대응 및 잔여 막힘. |
 | [2026-11-29-kimi-ux-briefs.md](2026-11-29-kimi-ux-briefs.md) | Kimi 에게 줄 `/tos` 화면 작업 지시문 K1–K5(거래 일지 · 포지션 표시 · 거래 없는 이유 · 안 닫힌 것 경고 · 휴대폰). `tos-days/1` 문서 계약 포함. |
 | [2026-11-30-kimi-followup-briefs.md](2026-11-30-kimi-followup-briefs.md) | Kimi 에게 줄 `/tos` 화면 작업 2차 K6–K10(#1218 후속 · 남은 표 세 개의 휴대폰 읽기 · 일지 날짜에서 봉 근거로 내려가기 · K6–K8 리뷰 잔여와 포지션 카드의 봉 시각 · K10 선물 무전송 측정 메모(A6))과 이번에 주지 않는 것. |
 | [2026-11-29-codex-task-briefs.md](2026-11-29-codex-task-briefs.md) | Codex 에게 줄 도구 · 정리 · 전략 초안 지시문 D1–D5 · D9–D11. |
