@@ -58,7 +58,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.tos_cp3 import (  # noqa: E402
+    bars_explain,
     costs,
+    execution_stats,
     export_bars,
     export_symbols,
     perf,
@@ -91,6 +93,8 @@ __all__ = [
     "GENERATION_LIVE",
     "LIVE_GENERATION",
     "PNL_BASIS_NOTE",
+    "PRECISION_BAR",
+    "PRECISION_SECOND",
     "RISK_BASIS_NOTE",
     "ROLE_CANARY",
     "ROLE_SIGNAL_ONLY",
@@ -100,6 +104,7 @@ __all__ = [
     "SLIPPAGE_NOT_APPLIED",
     "SOURCE_REAL",
     "SOURCE_SYNTHETIC",
+    "STOP_RULE_IDS_KEY",
     "TENANTS_FILE",
     "boot_result",
     "build_document",
@@ -110,6 +115,7 @@ __all__ = [
     "export_days",
     "load_assumptions",
     "load_stock_roles",
+    "load_stop_rule_ids",
     "main",
     "pin_revision",
     "read_end_check",
@@ -157,6 +163,17 @@ SLIPPAGE_NOT_APPLIED = (
 
 #: 위험 통계가 딛고 선 열. 세대를 넘겨 더하지 않는다(새 잎은 빈 장부다).
 RISK_BASIS_NOTE = "이 세대의 구간 내 날짜별 비용 후 손익"
+
+#: 어느 규칙 id 가 «손절» 인가를 **설정**이 말한다 — 규칙 이름을 파이썬에 적지
+#: 않는다(비협상 규칙 «Configuration-driven only»). 자리는 이미 규칙 id 분류를
+#: 담고 있는 ``config/tos_bars_explain.yaml`` 이고, 선언이 없으면 손절 발화를
+#: 가릴 수 없으므로 집행 판정은 ``null`` 이다(«발화 없음» 이 아니다).
+STOP_RULE_IDS_KEY = "stop_rule_ids"
+
+#: 시각의 정밀도(설계 §1.4 의 안 «가» — 도구만). 결정과 체결 관측은 **봉**(1분)이고
+#: 전송만 초다. 증거에 브로커 체결 시각이 없어 그 이상은 만들지 않는다.
+PRECISION_BAR = "bar_1m"
+PRECISION_SECOND = "second"
 
 
 ROLE_STRATEGY = "strategy"
@@ -323,6 +340,13 @@ class _Generation:
     round_trips: dict[str, list[_RoundTrip]] = field(default_factory=dict)
     #: 날짜별 최대 미해결 대기(ms). 하한이다 — 재시작하면 0 에서 다시 센다.
     waited_ms: dict[str, int] = field(default_factory=dict)
+    #: 날짜별 **모든** attempt, 봉인 seq 순(= 전송 시간순). ``perf --json`` 은
+    #: 운영자가 볼 것만 싣는다 — 전건은 ``read_leaf`` 의 ``attempts`` 다.
+    attempts_by_day: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: ``attempt_id`` → 그 주문의 전량 체결.
+    fills_by_attempt: dict[str, perf.Fill] = field(default_factory=dict)
+    #: 봉 id → 그 봉에서 나간 주문(여러 건이면 첫 전송).
+    sends_by_bar: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: 결정 리더까지 읽었나 — 구간에 닿지 않는 세대는 체결 쪽만 읽는다.
     decisions_read: bool = True
     #: 보관 디렉터리 아래 있나. 보관은 **이력**이다 — 런타임은 그 잎을 더 추적하지 않는다.
@@ -490,6 +514,48 @@ def load_assumptions(
         return costs.load_cost_assumptions(config_path, contract)
     except (OSError, ValueError, ArithmeticError, yaml.YAMLError):
         return costs.CostAssumptions(None, None, None, {})
+
+
+def load_stop_rule_ids(
+    path: Path = bars_explain.PROBE_CONFIG_PATH,
+) -> frozenset[str] | None:
+    """«이 규칙은 손절이다» 로 선언된 규칙 id 들. 선언이 **없으면** ``None``.
+
+    ``None`` 과 빈 집합은 다르다 — ``None`` 은 「어느 규칙이 손절인지 모른다」이고,
+    빈 집합은 「손절 규칙이 하나도 선언되지 않았다」다. 둘 다 발화를 가릴 수 없으므로
+    집행 판정은 ``null`` 이지만, 전자는 설정이 빠진 것이고 후자는 운영자의 선언이다.
+    """
+    # SAFETY: 규칙 id 를 파이썬에 적으면 tenant 가 규칙 이름을 바꾼 날 손절 집행이 조용히 «발화 없음» 이 된다 — 그것이 게이트가 기다리는 바로 그 값이다
+    import yaml
+
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    declared = raw.get(STOP_RULE_IDS_KEY) if isinstance(raw, dict) else None
+    if not isinstance(declared, list):
+        return None
+    return frozenset(str(item) for item in declared if isinstance(item, str) and item)
+
+
+def _price_field_of(tree_dir: Path) -> tuple[str | None, int | None]:
+    """그 트리가 가격으로 쓰는 **발행 필드 이름과 배수** — 내보내기와 같은 도출.
+
+    값은 ``construction.yaml::price_field_key`` 와 ``fields.yaml::publish`` 가
+    말한다(:func:`export_bars._price_field`). 읽지 못하면 ``(None, None)`` 이고,
+    그러면 결정가를 모르므로 가격 차이 칸이 ``null`` 이다.
+    """
+    import yaml
+
+    try:
+        fields_doc = yaml.safe_load(
+            (tree_dir / bars_explain.FIELDS_FILE_NAME).read_text(encoding="utf-8")
+        )
+        if not isinstance(fields_doc, dict):
+            return None, None
+        return export_bars._price_field(tree_dir, fields_doc)
+    except (OSError, yaml.YAMLError, bars_explain.ExplainRefusal):
+        return None, None
 
 
 def _rate(value: Decimal | None) -> str | None:
@@ -845,6 +911,37 @@ def _waited_by_day(leaf: _Leaf, index: _Index) -> dict[str, int]:
         if isinstance(day_key, str) and day_key:
             out[day_key] = max(out.get(day_key, waited), waited)
     return out
+
+
+def _attempts_by_day(
+    leaf: _Leaf, index: _Index
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
+    """``(날짜별 attempt(전송 시간순), 봉 id → 그 봉에서 나간 주문)``.
+
+    날은 그 주문의 거래일이고, 거래일이 없으면 그 주문을 낸 봉의 날이다
+    (:func:`_unresolved_by_day` 와 같은 귀속).
+    """
+    by_day: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    by_bar: dict[str, dict[str, Any]] = {}
+    for attempt in leaf.report.attempts:
+        seq = leaf.sealed_seq.get(str(attempt["attempt_id"]))
+        bar = index.bar_of_seq(seq)
+        if bar is not None and bar not in by_bar:
+            by_bar[bar] = attempt
+        day_key: str | None = attempt["trading_date"]
+        if not isinstance(day_key, str) or not day_key:
+            day_key = index.day_of_seq(seq)
+        if isinstance(day_key, str) and day_key:
+            by_day.setdefault(day_key, []).append(
+                (seq if seq is not None else -1, attempt)
+            )
+    return (
+        {
+            day_key: [attempt for _, attempt in sorted(rows, key=lambda row: row[0])]
+            for day_key, rows in by_day.items()
+        },
+        by_bar,
+    )
 
 
 def _sum_costs(
@@ -1212,6 +1309,7 @@ def _read_generation(
     days |= set(index.records_by_day)
     trips = _round_trips(report)
     waited = _waited_by_day(leaf, index)
+    attempts, sends_by_bar = _attempts_by_day(leaf, index)
     unresolved, undated = _unresolved_by_day(leaf, index, document["symbols"])
     days |= set(unresolved)
     unattributed, unmatched = _stray_entries(document["symbols"])
@@ -1233,6 +1331,9 @@ def _read_generation(
         days=frozenset(days),
         round_trips=trips,
         waited_ms=waited,
+        attempts_by_day=attempts,
+        fills_by_attempt={fill.attempt_id: fill for fill in report.fills},
+        sends_by_bar=sends_by_bar,
         decisions_read=full,
         archived=archived,
         started_ms=started,
@@ -1447,15 +1548,30 @@ def _taints_entry(
     return day_key in day_keys
 
 
-def _rule_by_bar(bars_dir: Path | None, session_name: str | None) -> dict[str, str]:
-    """내보낸 봉 문서의 봉 → 그 봉이 발화한 규칙 id.
+@dataclass(frozen=True)
+class _BarFacts:
+    """내보낸 봉 문서가 아는 것 — 봉마다 발화한 규칙 id 와 그 봉의 가격."""
+
+    rules: dict[str, str] = field(default_factory=dict)
+    prices: dict[str, Decimal] = field(default_factory=dict)
+
+
+def _bar_facts(
+    bars_dir: Path | None,
+    session_name: str | None,
+    *,
+    price_field: str | None = None,
+    price_scale: int | None = None,
+) -> _BarFacts:
+    """내보낸 봉 문서의 봉 → 발화한 규칙 id, 그리고 그 봉의 **결정가**.
 
     규칙 id 는 durable evidence 에 **없다**(``session_inputs.build_live_lineage``
-    의 ``rule_id``: always null) — 유일하게 그것을 아는 기록이 이 문서다. 없으면
-    빈 매핑이고, 그때 청산은 규칙별로 갈리지 않는다(지어내지 않는다).
+    의 ``rule_id``: always null) — 유일하게 그것을 아는 기록이 이 문서다. 봉의
+    가격도 증거에 없다(발행 필드 값은 봉 문서에만 있다). 없으면 빈 매핑이고,
+    그때 청산은 규칙별로 갈리지 않고 결정가는 ``null`` 이다(지어내지 않는다).
     """
     if bars_dir is None or not session_name:
-        return {}
+        return _BarFacts()
     try:
         raw = json.loads(
             (bars_dir / export_bars.BARS_SUBDIR / f"{session_name}.json").read_text(
@@ -1463,18 +1579,50 @@ def _rule_by_bar(bars_dir: Path | None, session_name: str | None) -> dict[str, s
             )
         )
     except (OSError, json.JSONDecodeError, UnicodeError):
-        return {}
+        return _BarFacts()
     bars = raw.get("bars") if isinstance(raw, dict) else None
     if not isinstance(bars, list):
-        return {}
-    out: dict[str, str] = {}
+        return _BarFacts()
+    rules: dict[str, str] = {}
+    prices: dict[str, Decimal] = {}
     for bar in bars:
         if not isinstance(bar, dict):
             continue
         event_id, rule_id = bar.get("raw_event_id"), bar.get("decision_rule_id")
-        if isinstance(event_id, str) and isinstance(rule_id, str) and rule_id:
-            out[event_id] = rule_id
-    return out
+        if not isinstance(event_id, str) or not event_id:
+            continue
+        if isinstance(rule_id, str) and rule_id:
+            rules[event_id] = rule_id
+        price = _bar_price(bar, price_field, price_scale)
+        if price is not None:
+            prices[event_id] = price
+    return _BarFacts(rules=rules, prices=prices)
+
+
+def _bar_price(
+    bar: Mapping[str, Any], price_field: str | None, price_scale: int | None
+) -> Decimal | None:
+    """한 봉의 결정가 — 발행 필드 값을 그 필드의 배수로 나눈 것."""
+    # SAFETY: 배수를 모를 때 1 로 떨어지면 가격이 100배가 되고 가격 차이도 100배가 된다 — 틀려 보이지 않고 아주 나쁜 집행처럼 보인다
+    if not price_field or not price_scale or price_scale <= 0:
+        return None
+    for key in ("fields", "env_values"):
+        values = bar.get(key)
+        if not isinstance(values, Mapping) or price_field not in values:
+            continue
+        raw = values[price_field]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+            continue
+        try:
+            return _positive(Decimal(str(raw)) / Decimal(price_scale))
+        except (InvalidOperation, ArithmeticError):
+            return None
+    return None
+
+
+def _positive(value: Decimal | None) -> Decimal | None:
+    """0 이하인 «가격» 은 가격이 아니다 — :func:`risk_stats.adverse_diff` 가 거부한다."""
+    return value if value is not None and value.is_finite() and value > 0 else None
 
 
 def _exits_by_rule(
@@ -1497,6 +1645,173 @@ def _exits_by_rule(
             if rule_id is not None:
                 counts[rule_id] += 1
     return dict(sorted(counts.items()))
+
+
+def _count(value: Any) -> int | None:
+    """수량 하나를 정수로. 수가 아니거나 정수가 아니거나 0 이하면 ``None`` 이다."""
+    parsed = value if isinstance(value, Decimal) else _amount(value)
+    if parsed is None or not parsed.is_finite() or parsed != parsed.to_integral_value():
+        return None
+    whole = int(parsed)
+    return whole if whole > 0 else None
+
+
+def _quantities(
+    attempt: Mapping[str, Any], fill: perf.Fill | None
+) -> tuple[int | None, int | None]:
+    """그 주문의 ``(주문 수량, 체결 수량)``. 모르는 수량은 ``None`` 이다."""
+    # SAFETY: 미해결 주문의 체결 수량을 0 으로 넘기면 「미체결」로 분류되어, 아직 채워질 수 있는 주문이 집행 실패로 적힌다
+    ordered = _count(attempt["quantity"])
+    if fill is not None:
+        return ordered, _count(fill.quantity)
+    # SAFETY: 부분 체결 행은 브로커 누계다 — 줄끼리 더하지 않고 마지막 누계를 그대로 읽는다
+    partial = _count(attempt["partial_filled_quantity"])
+    if partial is not None:
+        return ordered, partial
+    if attempt["status"] == perf.STATUS_NO_FILL:
+        return ordered, 0
+    return ordered, None
+
+
+def _fill_states(
+    generations: Sequence[_Generation], day_key: str
+) -> dict[str, int | None]:
+    """그날 전송의 체결 상태별 건수와, 같은 방향 재시도의 **추정** 건수.
+
+    재지정 사건은 증거에 없다 — 재시도는 «앞 전송이 비체결로 끝난 뒤 같은 방향의
+    새 전송» 으로 추정한 수이고, 키 이름이 그것을 말한다
+    (:func:`execution_stats.same_side_retry_count_estimated`).
+    """
+    pairs: list[tuple[int, int | None]] = []
+    sends: list[tuple[str, int | None]] = []
+    unreadable = 0
+    for gen in generations:
+        for attempt in gen.attempts_by_day.get(day_key, []):
+            ordered, filled = _quantities(
+                attempt, gen.fills_by_attempt.get(str(attempt["attempt_id"]))
+            )
+            side = attempt["side"]
+            if ordered is None or side not in (perf.BUY, perf.SELL):
+                # SAFETY: 수량이나 방향을 읽지 못한 전송을 조용히 버리면 그 날의 체결 상태 합이 전송 수보다 작은데 아무도 그 차이를 모른다
+                unreadable += 1
+                continue
+            pairs.append((ordered, filled))
+            sends.append((str(side), filled))
+    counts: dict[str, int | None] = dict(execution_stats.fill_state_counts(pairs))
+    counts["attempts_unreadable"] = unreadable
+    counts["same_side_retries_estimated"] = (
+        execution_stats.same_side_retry_count_estimated(sends)
+    )
+    return counts
+
+
+def _price_paths(
+    generations: Sequence[_Generation], day_key: str, prices: Mapping[str, Decimal]
+) -> list[dict[str, Any]]:
+    """그날 전송마다 결정가 → 전송가 → 체결가의 **불리한 쪽이 양수**인 차이.
+
+    결정가는 그 전송을 낸 봉의 가격 필드다(전송 seq → 봉 연결은 이미 있다). 봉을
+    못 찾거나 봉 문서가 없으면 ``null`` 이다.
+    """
+    out: list[dict[str, Any]] = []
+    for gen in generations:
+        for attempt in gen.attempts_by_day.get(day_key, []):
+            side = attempt["side"]
+            if side not in (perf.BUY, perf.SELL):
+                continue
+            bar = gen.index.bar_of_seq(
+                gen.leaf.sealed_seq.get(str(attempt["attempt_id"]))
+            )
+            fill = gen.fills_by_attempt.get(str(attempt["attempt_id"]))
+            # SAFETY: 체결가가 없을 때 지정가로 떨어뜨리면 전송가→체결가 차이가 늘 0 이 되어 「언제나 지정가에 체결됐다」로 읽힌다
+            fill_price = None if fill is None else _positive(fill.execution_price)
+            decision = None if bar is None else prices.get(bar)
+            sent = _positive(_amount(attempt["order_price_krw"]))
+            path = execution_stats.price_path(str(side), decision, sent, fill_price)
+            out.append(
+                {
+                    "side": side,
+                    "decision_bar_id": bar,
+                    "decision_bar_precision": PRECISION_BAR,
+                    "decision_price_krw": _cell(decision),
+                    "sent_price_krw": _cell(sent),
+                    "fill_price_krw": _cell(fill_price),
+                    **{key: _cell(value) for key, value in path.items()},
+                }
+            )
+    return out
+
+
+def _stop_execution(
+    generations: Sequence[_Generation],
+    day_key: str,
+    *,
+    facts: _BarFacts,
+    stop_rule_ids: frozenset[str] | None,
+) -> dict[str, Any]:
+    """손절 규칙이 발화한 봉마다 결정 봉 · 전송 시각 · 체결을 관측한 봉 · 게이트 판정."""
+    declared = stop_rule_ids is not None
+    firings: list[dict[str, Any]] = []
+    for gen in generations:
+        for record in gen.index.records_by_day.get(day_key, []):
+            bar = str(record["raw_event_id"])
+            rule_id = facts.rules.get(bar)
+            if rule_id is None or not stop_rule_ids or rule_id not in stop_rule_ids:
+                continue
+            firings.append(_stop_firing(gen, bar=bar, rule_id=rule_id))
+    return {
+        "rule_ids_declared": declared,
+        # SAFETY: 하루에 두 번 발화한 날의 판정을 하나로 접으면 게이트 문서에 없는 값을 만든다 — 그때는 null 이고 발화마다의 판정을 읽는다
+        "verdict": (
+            None
+            if not declared or len(firings) > 1
+            else (
+                firings[0]["verdict"]
+                if firings
+                else execution_stats.stop_execution(
+                    stop_fired=False,
+                    sent=False,
+                    ordered_qty=None,
+                    filled_qty=None,
+                    query_failed=False,
+                )
+            )
+        ),
+        "firings": firings,
+    }
+
+
+def _stop_firing(gen: _Generation, *, bar: str, rule_id: str) -> dict[str, Any]:
+    """손절 발화 하나 — 그 봉에서 나간 주문과 그 결과."""
+    attempt = gen.sends_by_bar.get(bar)
+    fill = (
+        None
+        if attempt is None
+        else gen.fills_by_attempt.get(str(attempt["attempt_id"]))
+    )
+    ordered, filled = (None, None) if attempt is None else _quantities(attempt, fill)
+    return {
+        "rule_id": rule_id,
+        "decision_bar_id": bar,
+        "decision_bar_precision": PRECISION_BAR,
+        "send_started_time": None if attempt is None else attempt["send_started_time"],
+        "send_started_time_precision": PRECISION_SECOND,
+        "fill_observed_bar_id": (
+            None if fill is None else gen.index.bar_of_seq(fill.seq)
+        ),
+        "fill_observed_bar_precision": PRECISION_BAR,
+        "verdict": execution_stats.stop_execution(
+            stop_fired=True,
+            # SAFETY: 런타임이 «브로커가 받지 않았다» 로 닫은 주문을 전송됐다고 적으면 판정이 UNFILLED(집행 실패)가 되어, 나가지도 않은 손절을 「나갔는데 안 채워졌다」로 읽는다
+            sent=attempt is not None and not perf._never_sent(attempt),
+            ordered_qty=ordered,
+            filled_qty=filled,
+            # 결과를 추적하지 못한 주문 — 체결·잔고 조회가 답을 주지 않았다.
+            query_failed=(
+                attempt is not None and attempt["ack_untrackable_reason"] is not None
+            ),
+        ),
+    }
 
 
 def _decisions(generations: Sequence[_Generation], day_key: str) -> dict[str, Any]:
@@ -1761,6 +2076,7 @@ def tenant_block(
     bars_dir: Path | None,
     today: _dt.date | None = None,
     execution_config: Path = EXECUTION_CONFIG,
+    stop_rules_config: Path = bars_explain.PROBE_CONFIG_PATH,
 ) -> tuple[dict[str, Any], list[Note]]:
     """한 tenant 의 날짜 행과 합계, 그리고 읽지 못한 것·셀 수 없는 것의 사유들."""
     role = _role_of(tenant, roles)
@@ -1813,7 +2129,9 @@ def tenant_block(
     entry_side, exit_side = (
         (perf.SELL, perf.BUY) if tenant.direction == "SHORT" else (perf.BUY, perf.SELL)
     )
-    rules_by_session: dict[str, dict[str, str]] = {}
+    bars_by_session: dict[str, _BarFacts] = {}
+    price_field, price_scale = _price_field_of(tree_dir)
+    stop_rule_ids = load_stop_rule_ids(stop_rules_config)
 
     day_blocks: list[dict[str, Any]] = []
     countable_by_day: dict[str, bool] = {}
@@ -1865,8 +2183,14 @@ def tenant_block(
             and not (boot == BOOT_RUNNING and row is None)
         )
         countable_by_day[day_key] = countable
-        if session is not None and session.name not in rules_by_session:
-            rules_by_session[session.name] = _rule_by_bar(bars_dir, session.name)
+        if session is not None and session.name not in bars_by_session:
+            bars_by_session[session.name] = _bar_facts(
+                bars_dir,
+                session.name,
+                price_field=price_field,
+                price_scale=price_scale,
+            )
+        bar_facts = _BarFacts() if session is None else bars_by_session[session.name]
         tags = [gen.tag for gen in mine]
         facts = [_day_facts(gen, day_key) for gen in mine]
         exit_eval = _merge_exit_eval([block for block, _ in facts])
@@ -1887,9 +2211,15 @@ def tenant_block(
                     mine,
                     day_key=day_key,
                     exit_side=exit_side,
-                    rule_by_bar=(
-                        {} if session is None else rules_by_session[session.name]
-                    ),
+                    rule_by_bar=bar_facts.rules,
+                ),
+                # 전송마다 결정가 → 전송가 → 체결가(불리한 쪽이 양수).
+                "price_paths": _price_paths(mine, day_key, bar_facts.prices),
+                # 그날 전송의 체결 상태 건수와 같은 방향 재시도의 **추정** 건수.
+                "fill_states": _fill_states(mine, day_key),
+                # 손절 집행 — 규칙 id 선언이 없으면 판정은 ``null`` 이다.
+                "stop_execution": _stop_execution(
+                    mine, day_key, facts=bar_facts, stop_rule_ids=stop_rule_ids
                 ),
                 "holding_at_close": holding,
                 "end_check": end_check,
@@ -2031,6 +2361,7 @@ def build_document(
     proc_root: Path = Path("/proc"),
     tree_glob: str = export_symbols.TENANT_TREE_GLOB_ALL,
     execution_config: Path = EXECUTION_CONFIG,
+    stop_rules_config: Path = bars_explain.PROBE_CONFIG_PATH,
 ) -> tuple[dict[str, Any], list[Note]]:
     """``tos-days/1`` 문서와, 읽지 못한 잎의 사유들."""
     span = [
@@ -2076,6 +2407,7 @@ def build_document(
             bars_dir=bars_dir,
             today=today,
             execution_config=execution_config,
+            stop_rules_config=stop_rules_config,
         )
         tenants.append(block)
         errors.extend(leaf_errors)
@@ -2190,18 +2522,60 @@ def _cost_assumption_lines(document: dict[str, Any]) -> list[str]:
     for entry in block["contracts"]:
         lines.append(f"비용 가정 {entry['contract']}:")
         for name, label in _RATE_LABELS:
-            missing = (
-                COST_UNSET
-                if name != "sell_tax_rate" or entry["sell_tax_applicable"]
-                else TAX_NOT_APPLICABLE
-            )
-            where = entry["sources"].get(name)
-            lines.append(
-                f"  {label} {entry[name] or missing}"
-                f"{f' — {where}' if where else ''}"
-            )
+            applicable = name != "sell_tax_rate" or entry["sell_tax_applicable"]
+            value = entry[name] or (COST_UNSET if applicable else TAX_NOT_APPLICABLE)
+            # 해당 없는 율에는 설정 경로를 붙이지 않는다 — 읽을 자리가 없다.
+            where = entry["sources"].get(name) if applicable else None
+            lines.append(f"  {label} {value}{f' — {where}' if where else ''}")
     for why in block["after_costs_excludes"]:
-        lines.append(f"  비용 후 손익이 빼지 않은 것: {why}")
+        lines.append(f"비용 후 손익이 빼지 않은 것: {why}")
+    return lines
+
+
+def _diff_phrase(label: str, krw: Any, bp: Any) -> str:
+    """가격 차이 한 구절 — 불리한 쪽이 양수다. 모르면 «모름» 이다."""
+    if krw is None:
+        return f"{label} 모름"
+    return f"{label} {krw:+,}({'모름' if bp is None else f'{bp:+,.1f}'}bp)"
+
+
+def _execution_lines(day: dict[str, Any]) -> list[str]:
+    """집행에 대해 **수로는 보이지 않는** 것 — 조용한 날에는 한 줄도 나지 않는다."""
+    lines: list[str] = []
+    for path in day["price_paths"]:
+        # 차이가 0 인 전송은 줄을 늘리지 않는다 — 지정가 그대로 체결된 날이다.
+        if not any(path[key] for key in ("decision_to_send_krw", "send_to_fill_krw")):
+            continue
+        lines.append(
+            f"가격 차이 {path['side']} ·"
+            f" {_diff_phrase('결정→전송', path['decision_to_send_krw'], path['decision_to_send_bp'])}"
+            f" · {_diff_phrase('전송→체결', path['send_to_fill_krw'], path['send_to_fill_bp'])}"
+        )
+    states = day["fill_states"]
+    noisy = ("partial", "unfilled", "unknown", "attempts_unreadable")
+    retries = states["same_side_retries_estimated"]
+    if any(states[key] for key in noisy) or retries:
+        body = " · ".join(
+            f"{label} {states[key]}"
+            for key, label in (
+                ("full", "전량"),
+                ("partial", "부분"),
+                ("unfilled", "미체결"),
+                ("unknown", "모름"),
+                ("attempts_unreadable", "읽지 못한 전송"),
+            )
+            if states[key]
+        )
+        tail = f" · 같은 방향 재시도(추정) {retries}" if retries else ""
+        lines.append(f"체결 상태 {body}{tail}")
+    for firing in day["stop_execution"]["firings"]:
+        lines.append(
+            f"손절 집행 {firing['verdict'] or '게이트 문서에 없는 경우'}"
+            f" — 결정 봉 {firing['decision_bar_id']}(1분)"
+            f" · 전송 {firing['send_started_time'] or '모름'}(초)"
+            f" · 체결 관측 봉 {firing['fill_observed_bar_id'] or '없음'}(1분)"
+            f" · 규칙 {firing['rule_id']}"
+        )
     return lines
 
 
@@ -2264,6 +2638,7 @@ def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list
     if day["risk_stage_proof"]:
         body = status_board._fmt_risk_proof(day["risk_stage_proof"])
         lines.append(f"    {date} {body}")
+    lines.extend(f"    {date} {body}" for body in _execution_lines(day))
     # 종료 점검은 **평탄하지 않거나 모름이거나 증거와 갈린** 날만 한 줄 난다. 평탄한
     # 저녁은 래퍼도 조용하다(알림 없음) — 여기서도 줄을 늘리지 않는다.
     end_check = day["end_check"]
@@ -2545,6 +2920,7 @@ def day_report(
     proc_root: Path = Path("/proc"),
     tree_glob: str = export_symbols.TENANT_TREE_GLOB_ALL,
     execution_config: Path = EXECUTION_CONFIG,
+    stop_rules_config: Path = bars_explain.PROBE_CONFIG_PATH,
 ) -> tuple[dict[str, Any], list[Note]]:
     """설정을 읽어 문서를 만든다 — ``run`` 과 ``export_days`` 가 같은 길을 쓴다."""
     cfg = status_board.load_config(config_path)
@@ -2571,6 +2947,7 @@ def day_report(
         proc_root=proc_root,
         tree_glob=tree_glob,
         execution_config=execution_config,
+        stop_rules_config=stop_rules_config,
     )
 
 
