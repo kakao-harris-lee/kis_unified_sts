@@ -62,7 +62,7 @@ M4 가 기다리지 않고 설계를 읽을 수 있게, 물결 1 이 내놓을 �
 | --- | --- | --- |
 | `send_started_time` | `"HHMMSS"` (KIS_MOCK 전송만) | `null` |
 | `send_latency_ms` | 정수 | `null` |
-| `partial_fills` | `[{quantity, avg_price, amount}]` — 관측 순서 | `[]` |
+| `partial_fills` | `[{quantity, avg_price, amount}]` — 관측 순서. **줄마다 그때까지의 브로커 누계**(누적 수량 · 러닝 평균 · 누적 금액)다. 줄끼리 더하지 않는다 | `[]` |
 | `unresolved_waited_ms` | 그 시도의 최대 대기(하한) | `null` |
 
 **M2 — `tools/tos_cp3/costs.py`.**
