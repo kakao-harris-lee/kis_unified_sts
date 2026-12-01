@@ -26,8 +26,9 @@ from ..position_sim import (
 )
 from ..strategy import load_strategy_content
 
-#: A KOSPI200 mini futures-shaped code. Synthetic: this file sends nothing and
-#: reads no market data — the digits are a shape, not an observed contract.
+#: A KOSPI200 futures-shaped (합성) code — the ``101`` prefix is the regular
+#: KOSPI200 futures form, not the mini one. This file sends nothing and reads no
+#: market data: the digits are a shape, not an observed contract.
 _INSTRUMENT = "101S6000"
 
 _ACCOUNT = "9999999999"
@@ -187,6 +188,7 @@ def _substituted(text: str, pattern: str, replacement: str) -> str:
 
 def _ocp_yaml() -> str:
     """The shipped futures OCP with its two deployment coordinates filled."""
+    # SAFETY: 이 사본은 sizing 만 대표한다 — 리플레이는 construction_rules.sizing_bound 만 읽으므로 두 트리가 같은 사본을 써도 무해하지만, 사본에 남는 `axes DIRECTION: LONG` 은 SHORT 트리에 맞지 않는다. 전송 · compose 경로로 옮기면 방향 축이 어긋난다.
     text = _SHIPPED_FUTURES_OCP.read_text(encoding="utf-8")
     for pattern, replacement in _OCP_COORDINATES:
         text = _substituted(text, pattern, replacement)
@@ -414,34 +416,67 @@ def test_the_two_trees_differ_only_in_their_three_direction_lines() -> None:
     ]
 
 
+def _figures(*, side: PositionSide, entry_price: int, price: int) -> tuple[int, int]:
+    """``(unrealized, unrealized_bp)`` straight from the kernel's own projection."""
+    held = project_position_context(
+        side=side,
+        held_qty=1,
+        entry_price=entry_price,
+        entry_price_basis=ENTRY_PRICE_BASIS,
+        entry_as_of=_BASE_AS_OF_MS,
+        price=price,
+        as_of=_BASE_AS_OF_MS + _BAR_INTERVAL_MS,
+        bar_interval_ms=_BAR_INTERVAL_MS,
+        source_ref=f"r2f4:{side.value.lower()}",
+        scheme=SCHEME,
+    )
+    assert held.unrealized is not None and held.unrealized_bp is not None
+    return held.unrealized, held.unrealized_bp
+
+
 def test_the_unrealized_figure_already_carries_the_holdings_own_sign() -> None:
-    """Code check (plan §2.2): a mirrored price yields the SAME bp on either side."""
-    long_held = project_position_context(
-        side=PositionSide.LONG,
-        held_qty=1,
-        entry_price=_PIVOT_PRICE,
-        entry_price_basis=ENTRY_PRICE_BASIS,
-        entry_as_of=_BASE_AS_OF_MS,
-        price=99_500,
-        as_of=_BASE_AS_OF_MS + _BAR_INTERVAL_MS,
-        bar_interval_ms=_BAR_INTERVAL_MS,
-        source_ref="r2f4:long",
-        scheme=SCHEME,
+    """Code check (plan §2.2): the bar columns' own -500 move reads -50 bp on both sides."""
+    long_figures = _figures(
+        side=PositionSide.LONG, entry_price=_PIVOT_PRICE, price=99_500
     )
-    short_held = project_position_context(
+    short_figures = _figures(
         side=PositionSide.SHORT,
-        held_qty=1,
         entry_price=_PIVOT_PRICE,
-        entry_price_basis=ENTRY_PRICE_BASIS,
-        entry_as_of=_BASE_AS_OF_MS,
         price=_mirrored((99_500,))[0],
-        as_of=_BASE_AS_OF_MS + _BAR_INTERVAL_MS,
-        bar_interval_ms=_BAR_INTERVAL_MS,
-        source_ref="r2f4:short",
-        scheme=SCHEME,
     )
-    assert (long_held.unrealized, long_held.unrealized_bp) == (-500, _STOP_LOSS_BP)
-    assert (short_held.unrealized, short_held.unrealized_bp) == (-500, _STOP_LOSS_BP)
+    assert long_figures == (-500, _STOP_LOSS_BP)
+    assert short_figures == (-500, _STOP_LOSS_BP)
+
+
+#: Entry prices the mirror identity is swept over: two tiny ones, where the bp
+#: quotient truncates hardest, and three around the bar columns' own pivot.
+_SWEEP_ENTRY_PRICES: tuple[int, ...] = (3, 7, 99_000, 100_000, 101_000)
+
+
+def _sweep_cases() -> tuple[tuple[int, int], ...]:
+    """Every ``(entry_price, delta)`` whose two mirrored prices are positive ints."""
+    cases: list[tuple[int, int]] = []
+    for entry_price in _SWEEP_ENTRY_PRICES:
+        for delta in (-entry_price + 1, -495, -1, 1, 495, entry_price - 1):
+            # SAFETY: a combination whose mirrored price would be <= 0 is DROPPED, not clamped — project_position_context refuses a non-positive price, and clamping would quietly sweep a different move than the one named here.
+            if entry_price - delta > 0 and entry_price + delta > 0:
+                cases.append((entry_price, delta))
+    return tuple(dict.fromkeys(cases))
+
+
+@pytest.mark.parametrize(("entry_price", "delta"), _sweep_cases(), ids=str)
+def test_the_two_sides_agree_on_every_swept_move_from_the_same_entry_price(
+    entry_price: int, delta: int
+) -> None:
+    """같은 진입가에서는 거울 가격의 (unrealized, unrealized_bp) 가 스윕 전체에서 같다."""
+    long_figures = _figures(
+        side=PositionSide.LONG, entry_price=entry_price, price=entry_price - delta
+    )
+    short_figures = _figures(
+        side=PositionSide.SHORT, entry_price=entry_price, price=entry_price + delta
+    )
+    assert long_figures == short_figures
+    assert long_figures[0] == -delta
 
 
 def test_the_authored_exit_direction_is_the_mirror_of_the_entry_direction(
