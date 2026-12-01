@@ -93,6 +93,13 @@ class Bar:
     reconciled: str | None = None
     #: 브로커 쪽에서 **관측된** 부분 체결 수량. 전량 체결은 관측되지 않았다.
     partial_qty: str | None = None
+    #: 늦게 보인 후보 행(``UNCERTAIN_SEND_LATE_CANDIDATE``) — 런타임은 이 attempt 의
+    #: «받지 않았다» 판정을 더 믿지 않고 수량을 그대로 미결로 둔다.
+    late_candidate: bool = False
+    #: 그 attempt 를 다시 연 ``RESULT_UNMATCHED`` 행의 처분. ``"DUPLICATE"`` 는 열지 않는다.
+    unmatched_disposition: str | None = None
+    #: 그 행이 베낀 결과의 종류. 적용된 결과와 네 칸이 같으면 **재전달**이라 열지 않는다.
+    unmatched_kind: str = "ACK"
 
 
 def _raw_event_id(instrument: str, day: str, minute: str) -> str:
@@ -196,6 +203,27 @@ def _rows(
                         base + 6,
                         "UNCERTAIN_SEND_RECONCILED",
                         {"attempt_id": attempt, "outcome": bar.reconciled},
+                    )
+                )
+            if bar.late_candidate:
+                entries.append(
+                    (
+                        base + 8,
+                        "UNCERTAIN_SEND_LATE_CANDIDATE",
+                        {"attempt_id": attempt, "trading_date": bar.day},
+                    )
+                )
+            if bar.unmatched_disposition is not None:
+                entries.append(
+                    (
+                        base + 9,
+                        "RESULT_UNMATCHED",
+                        {
+                            "attempt_id": attempt,
+                            "egress_result_kind": bar.unmatched_kind,
+                            "broker_execution_id": bar.ack,
+                            "result_disposition": bar.unmatched_disposition,
+                        },
                     )
                 )
             if bar.partial_qty is not None:
@@ -1759,13 +1787,21 @@ def unresolved_send(day: str, minute: str, prefix: str, side: str = "SELL") -> B
 
 
 def never_accepted_send(
-    day: str, minute: str, prefix: str, *, partial_qty: str | None = None
+    day: str,
+    minute: str,
+    prefix: str,
+    *,
+    partial_qty: str | None = None,
+    egress_kind: str = "UNKNOWN",
+    late_candidate: bool = False,
+    unmatched_disposition: str | None = None,
+    unmatched_kind: str = "ACK",
 ) -> Bar:
     """전송 결과가 불명이었다가 **브로커가 받지 않았다** 로 닫힌 주문.
 
     ``perf`` 는 이것을 «미해결» 이 아니라 «비체결 종료» 로 적는다 — 뒤에 채워지지
-    않는다. ``partial_qty`` 가 있으면 부분 체결이 관측된 것이고, 그때는 그 판정을
-    믿지 않는다.
+    않는다. 나머지 인자는 런타임이 그 판정을 **더 믿지 않는** 자리들이다: 관측된 부분
+    체결, 뒤늦은 접수(``egress_kind``), 늦은 후보 행, 다시 연 결과 행.
     """
     return Bar(
         day,
@@ -1773,9 +1809,12 @@ def never_accepted_send(
         PROPOSAL_OUTCOME,
         send=(f"{prefix}-never", "BUY", ENTRY_KRW),
         ack=f"{prefix}-u",
-        egress_kind="UNKNOWN",
+        egress_kind=egress_kind,
         reconciled="never_accepted",
         partial_qty=partial_qty,
+        late_candidate=late_candidate,
+        unmatched_disposition=unmatched_disposition,
+        unmatched_kind=unmatched_kind,
     )
 
 
@@ -1927,6 +1966,68 @@ def test_a_never_sent_order_with_a_partial_fill_still_taints_forward(
     assert "부분 체결" in entry["reason"]
     assert _day(tenant, "2026-12-03")["clean"] is False
     assert [_day(tenant, date)["clean"] for date in CLEAN_AFTER] == [False, False]
+
+
+#: 런타임이 «브로커가 받지 않았다» 판정을 **더 믿지 않는** 세 자리. 포지션 리더
+#: (`tos_runtime.riskstate.position`)가 보는 것과 같다: 뒤늦은 접수, 늦은 후보 행,
+#: 그리고 DUPLICATE 가 아닌 `RESULT_UNMATCHED` 행.
+RETRACTED = {
+    "뒤늦은 접수": {"egress_kind": "ACK"},
+    "늦은 후보 행": {"late_candidate": True},
+    "다시 연 결과 행": {"unmatched_disposition": "ORPHAN_NO_RESERVATION"},
+}
+
+
+@pytest.mark.parametrize("why", sorted(RETRACTED))
+def test_a_never_sent_verdict_the_runtime_retracted_still_taints_forward(
+    world: World, why: str
+) -> None:
+    """런타임이 수량을 다시 미결로 두는 주문은 일지에서도 뒷날을 더럽힌다.
+
+    포지션 리더는 이 셋 중 하나라도 있으면 «받지 않았다» 판정을 쓰지 않고 그 수량을
+    그대로 미결로 센다. 일지만 닫힌 것으로 읽으면 브로커에 살아 있을 수 있는 주문이
+    «없던 일» 이 된다.
+    """
+    write_generations(
+        world,
+        archived={},
+        live=_then_two_clean_days(
+            never_accepted_send("20261203", "0900", "r1", **RETRACTED[why])
+        ),
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert _day(tenant, "2026-12-03")["clean"] is False
+    assert [_day(tenant, date)["clean"] for date in CLEAN_AFTER] == [False, False]
+
+
+#: 이미 적용한 결과의 **재전달** — 런타임도 이 행으로는 attempt 를 열지 않는다.
+#: DUPLICATE 로 처분된 행이거나, 적용된 결과와 네 칸 서명이 같은 행이다.
+REDELIVERED = {
+    "DUPLICATE 처분": {"unmatched_disposition": "DUPLICATE"},
+    "같은 서명": {
+        "unmatched_disposition": "ORPHAN_NO_RESERVATION",
+        "unmatched_kind": "UNKNOWN",
+    },
+}
+
+
+@pytest.mark.parametrize("why", sorted(REDELIVERED))
+def test_a_redelivered_unmatched_row_does_not_retract_the_verdict(
+    world: World, why: str
+) -> None:
+    """재전달된 결과 행은 attempt 를 열지 않는다 — 그것까지 열면 다시 뒷날이 영영 묶인다."""
+    write_generations(
+        world,
+        archived={},
+        live=_then_two_clean_days(
+            never_accepted_send("20261203", "0900", "d1", **REDELIVERED[why])
+        ),
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert _day(tenant, "2026-12-03")["clean"] is False
+    assert [_day(tenant, date)["clean"] for date in CLEAN_AFTER] == [True, True]
 
 
 WINDOWS = (

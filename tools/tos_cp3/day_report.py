@@ -640,16 +640,22 @@ def _still_open(attempt: dict[str, Any]) -> bool:
     """그 주문이 **아직 체결될 수 있나** — 뒷날의 판정을 바꾸는 것은 이것뿐이다.
 
     런타임이 «브로커가 받지 않았다» 로 닫은 attempt(:func:`perf._never_sent`)는
-    미해결이 아니라 비체결 종료다 — 다시 채워지지 않는다. 다만 부분 체결이나
-    브로커 관측이 **있었다면** 그 판정을 믿지 않고 열린 것으로 둔다.
+    미해결이 아니라 비체결 종료다 — 다시 채워지지 않는다. 다만 런타임 자신이 그
+    판정을 더 믿지 않는 자리가 있고(포지션 리더의 ``_read_never_accepted``), 여기서도
+    같은 것을 본다: 늦은 후보 행과 다시 연 결과 행(``reopened``), 판정이 근거로 삼은
+    불확실 결과가 아닌 **뒤늦은 접수**, 그리고 관측된 부분 체결·브로커 보유.
     """
     if not perf._never_sent(attempt):
         return True
-    # SAFETY: 부분 체결·브로커 관측이 있는 attempt 를 «닫혔다» 로 보면 실제로 채워진 주문이 그 뒤 날들의 판정에서 빠진다
-    return (
+    # SAFETY: 런타임이 그 판정을 되돌리는 경우를 여기서 보지 않으면 브로커에 살아 있는 수량이 일지에서 «없던 일» 로 읽힌다
+    if (
         attempt["partial_filled_quantity"] is not None
         or attempt["engine_reservation_absent"] is not None
-    )
+        or attempt["reopened"]
+    ):
+        return True
+    kind = attempt["last_egress_result_kind"]
+    return kind is not None and kind not in perf.UNCERTAIN_RESULT_KINDS
 
 
 def _public(entry: dict[str, Any]) -> dict[str, Any]:
