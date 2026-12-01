@@ -13,8 +13,10 @@ from tos.rcl import CapacityState
 from tos_runtime.posttrade.fill_observer import FILL_OBSERVER_CONFIG_NAME
 from tos_runtime.posttrade.uncertain_send import (
     BOUND,
+    NEVER_ACCEPTED,
     UNCERTAIN_SEND_RECONCILED_KIND,
 )
+from tos_runtime.posttrade.unsent_release import NEVER_ACCEPTED_CAUSE
 
 from ..transport.kis_mock._fake_kis_server import FakeKisServer
 from . import _fixtures as fx
@@ -36,6 +38,7 @@ def _hold_the_empty_read_open(monkeypatch: pytest.MonkeyPatch) -> None:
     """미해결을 미해결로 유지한다 — 브로커 주문조회가 아직 그 주문을 싣지 않은 구간을 넓힌다."""
     original = faults._compress_waiting_bounds
 
+    # SAFETY: 출하값(uncertain_send_settle_ms 30000)에서 「주문조회 비어 있음 + 잔고는 보유」 는 빈 조회 2회(약 60초) 뒤 NEVER_ACCEPTED 로 닫혀 다른 상태가 된다(그 뒤는 같은 파일의 never-accepted 테스트가 잰다) — 무기한 미해결은 UNPROVABLE_TIME · AMBIGUOUS · UNKNOWN_SIDE_CODE · 조회 실패일 때뿐이다
     def compress_then_widen(config_dir: Path) -> None:
         original(config_dir)
         path = config_dir / FILL_OBSERVER_CONFIG_NAME
@@ -82,10 +85,15 @@ def _assert_no_new_holdings_snapshot(
     ), "a holdings snapshot was published while a send was outstanding"
 
 
-def _assert_exit_stopped_for_want_of_a_proof(
-    tenant: faults._Tenant, result: Any, *, posts_before: int
+def _assert_exit_stopped_at_the_risk_stage(
+    tenant: faults._Tenant,
+    result: Any,
+    *,
+    posts_before: int,
+    proof_status: str = _PROOF_UNAVAILABLE,
+    entry_bound_refusal: str | None = None,
 ) -> None:
-    """청산은 원장 검증 앞에서 멎는다 — 쓸 수 있는 보유 증명이 없으면 위험 단계가 UNKNOWN 이다."""
+    """청산은 원장 검증 앞에서 멎는다 — 위험 단계가 UNKNOWN 이고 사유는 옆 행에만 있다."""
     assert result.flow is not None, faults._diagnose(tenant)
     assert result.flow.handed_off is not True, faults._diagnose(tenant)
     assert result.flow.halt_step is CommitmentStep.AGGREGATE_RISK_DECISION, (
@@ -97,9 +105,10 @@ def _assert_exit_stopped_for_want_of_a_proof(
         result.flow.halt_reason,
         result.flow.detail,
     )
-    assert _close_effect(tenant)["proof_status"] == _PROOF_UNAVAILABLE, _close_effect(
-        tenant
-    )
+    effect = _close_effect(tenant)
+    assert effect["proof_status"] == proof_status, effect
+    if entry_bound_refusal is not None:
+        assert effect["entry_bound_refusal"] == entry_bound_refusal, effect
     assert tenant.order_posts() == posts_before, (
         "an exit that halted before the send boundary reached the broker\n"
         + faults._diagnose(tenant)
@@ -206,9 +215,7 @@ def test_an_exit_does_not_send_while_the_entry_send_is_unresolved(
         tenant.next_bar()
         blocked_exit = _exit_attempt(tenant, seq=2, held=quantity)
         _assert_no_new_holdings_snapshot(tenant, publishes)
-        _assert_exit_stopped_for_want_of_a_proof(
-            tenant, blocked_exit, posts_before=posts
-        )
+        _assert_exit_stopped_at_the_risk_stage(tenant, blocked_exit, posts_before=posts)
         _assert_still_unresolved(tenant)
 
         blocked_entry = _entry_attempt(tenant, seq=3)
@@ -260,9 +267,7 @@ def test_an_exit_does_not_send_while_an_earlier_exit_send_is_unresolved(
         tenant.next_bar()
         blocked_exit = _exit_attempt(tenant, seq=3, held=opened)
         _assert_no_new_holdings_snapshot(tenant, publishes)
-        _assert_exit_stopped_for_want_of_a_proof(
-            tenant, blocked_exit, posts_before=posts
-        )
+        _assert_exit_stopped_at_the_risk_stage(tenant, blocked_exit, posts_before=posts)
         _assert_still_unresolved(tenant)
 
         blocked_entry = _entry_attempt(tenant, seq=4)
@@ -284,6 +289,63 @@ def test_an_exit_does_not_send_while_an_earlier_exit_send_is_unresolved(
 
         tenant.next_bar()
         assert tenant.open_fills(seq=5) == opened
+        assert tenant.order_posts() == posts + 1
+    finally:
+        _close(tenant.runtime)
+
+
+def test_a_send_closed_as_never_accepted_leaves_the_exit_without_a_proof(
+    config_dir_with_risk_state: Path,
+    data_dir: Path,
+    custody_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    server: FakeKisServer,
+) -> None:
+    """지금의 동작을 고정한다 — 바꾸려면 등급 A: 출하 settle 창이 지나면 미해결은 «받지 않았다» 로 닫힌다."""
+    # SAFETY: 이 테스트만 settle 창을 넓히지 않는다 — 틀의 압축된 출하 창(100ms)이 2026-11-20 실측 형태의 뒷부분(체결됐는데 «받지 않았다» 로 닫힘)을 실제로 밟게 하는 입력이다
+    tenant = faults._boot_tenant(
+        config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch
+    )
+    try:
+        quantity, _odno = faults._open_that_times_out(tenant, seq=1)
+        posts = tenant.order_posts()
+        # 브로커는 그 주문을 체결해 들고 있지만, 주문조회는 그 주문을 끝까지 싣지 않는다.
+        tenant.broker_holds(quantity)
+
+        tenant.next_bar()
+        faults._reconciled(tenant, NEVER_ACCEPTED)
+        assert (
+            tenant.runtime.core.ledger.outstanding(fx.instrument_key()) is not None
+        ), "the release is the engine's own after-turn pass, not the observer's"
+
+        # 청산: 소비할 POSITION_CONSUMED 예약이 없으므로 보유 증명이 다시 발행되지 않는다.
+        tenant.next_bar()
+        publishes = len(tenant.published)
+        blocked_exit = _exit_attempt(tenant, seq=2, held=quantity)
+        _assert_no_new_holdings_snapshot(tenant, publishes)
+        _assert_exit_stopped_at_the_risk_stage(tenant, blocked_exit, posts_before=posts)
+
+        # 그 엔진 턴이 «받지 않았다» 로 닫힌 전송의 자본을 돌려준다.
+        faults._poll_until(
+            tenant,
+            lambda: _rows(tenant.runtime, _DISCARD_KIND) != [],
+            "the never-accepted send never gave its capacity back",
+        )
+        discards = _rows(tenant.runtime, _DISCARD_KIND)
+        assert [row["reason"] for row in discards] == [NEVER_ACCEPTED_CAUSE], discards
+        assert tenant.runtime.core.ledger.outstanding(fx.instrument_key()) is None
+        assert [
+            state
+            for state in faults._reservation_states(tenant).values()
+            if state is not CapacityState.RELEASED
+        ] == [], faults._diagnose(tenant)
+        assert tenant.order_posts() == posts, "the release sent an order"
+
+        # SAFETY: 진입은 더 이상 원장에서 막히지 않는다 — 브로커가 그 수량을 들고 있는 동안 새 위험이 나간다(이 틀의 사전 전송 잔고 GET 은 언제나 «평탄» 을 답하므로 이것은 원장 게이트만의 관측이다)
+        tenant.broker.order_ack(tenant.next_odno())
+        reopened = _entry_attempt(tenant, seq=3)
+        assert reopened.flow is not None, faults._diagnose(tenant)
+        assert reopened.flow.handed_off is True, faults._diagnose(tenant)
         assert tenant.order_posts() == posts + 1
     finally:
         _close(tenant.runtime)
