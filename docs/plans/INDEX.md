@@ -59,11 +59,14 @@
 
 | Plan | Status |
 |---|---|
-| [2026-11-29-tos-full-loop-trial-plan.md](2026-11-29-tos-full-loop-trial-plan.md) | **현행 — 최우선.** 운영자가 며칠 연속 거래를 돌려 진입 → 청산 → 성과를 직접 확인한다. 운영 리비전 고정 · 준비 A1–A6(11-30~12-02) · 운영 구간 1(12-03~12-09, 5거래일) · 두 리뷰 항목의 배치 · 외부 위임 D1–D11 · 운영자 결정 6건. |
+| [2026-11-30-tos-risk-first-realignment-plan.md](2026-11-30-tos-risk-first-realignment-plan.md) | **현행 — 구간 1 뒤의 순서.** 신규 전략·예측·자율주문을 동결하고 운영 구간 1 만 마친 뒤 측정 → 청산 안전 → 계좌 위험 → 독립 표본 연구(R0~R5). `ORDER_PATH` 와 `STRATEGY_ALPHA` 를 따로 판정한다. Codex 검토 반영(§8). |
+| [2026-12-01-tos-risk-first-gates.md](2026-12-01-tos-risk-first-gates.md) | 재정렬 계획의 게이트 판정 기준 — R1 시작 조건 · Gate 1 의 두 판정 · 손절 증거 · R2.3 필수 입력 · UX Gate · Gate 3·4 사전 고정. |
+| [2026-12-01-tos-r0-baseline.md](2026-12-01-tos-r0-baseline.md) | R0 측정 기록(12-01 저녁) — 고정 상태 · digest · golden · status · day · perf, A1–A6 착지, R1 `BLOCKED` 판정과 푸는 순서. |
+| [2026-11-29-tos-full-loop-trial-plan.md](2026-11-29-tos-full-loop-trial-plan.md) | **현행 — 구간 1 의 절차.** 운영자가 며칠 연속 거래를 돌려 진입 → 청산 → 성과를 직접 확인한다. 운영 리비전 고정 · 준비 A1–A6(11-30~12-02) · 운영 구간 1(12-03~12-09, 5거래일) · 두 리뷰 항목의 배치 · 외부 위임 D1–D11 · 운영자 결정 6건. |
 | [2026-12-01-tos-futures-no-send-memo.md](2026-12-01-tos-futures-no-send-memo.md) | A6 측정 기록 — 선물 LONG·SHORT의 날짜별 봉·진입·청산·전송과 정지 사유, 진입 차단 비교식, #1212 대응 및 잔여 막힘. |
 | [2026-11-29-kimi-ux-briefs.md](2026-11-29-kimi-ux-briefs.md) | Kimi 에게 줄 `/tos` 화면 작업 지시문 K1–K5(거래 일지 · 포지션 표시 · 거래 없는 이유 · 안 닫힌 것 경고 · 휴대폰). `tos-days/1` 문서 계약 포함. |
 | [2026-11-30-kimi-followup-briefs.md](2026-11-30-kimi-followup-briefs.md) | Kimi 에게 줄 `/tos` 화면 작업 2차 K6–K10(#1218 후속 · 남은 표 세 개의 휴대폰 읽기 · 일지 날짜에서 봉 근거로 내려가기 · K6–K8 리뷰 잔여와 포지션 카드의 봉 시각 · K10 선물 무전송 측정 메모(A6))과 이번에 주지 않는 것. |
-| [2026-11-29-codex-task-briefs.md](2026-11-29-codex-task-briefs.md) | Codex 에게 줄 도구 · 정리 · 전략 초안 지시문 D1–D5 · D9–D11. |
+| [2026-11-29-codex-task-briefs.md](2026-11-29-codex-task-briefs.md) | (배정 종료 2026-12-01 — 재정렬 계획 §2) Codex 에게 줄 도구 · 정리 · 전략 초안 지시문 D1–D5 · D9–D11. |
 | [2026-11-28-tos-crash-survival-plan.md](2026-11-28-tos-crash-survival-plan.md) | **리뷰 — 검증 반영(§11).** 변동성·급락장 생존 개선: F1~F7 · M0~M7 · 실전 주식 논의 게이트. 언제 하는지는 한 바퀴 계획 §5 가 정한다. |
 | [2026-11-28-tos-wiring-legacy-retirement-plan.md](2026-11-28-tos-wiring-legacy-retirement-plan.md) | **리뷰 — 검증 반영(§10).** 배선 정합성·레거시 퇴역: 죽은 안전 설정 · 모니터링 · 테스트 오탐 · 생산자 import · 미사용 코드/패키지 · W0~W6. 언제 하는지는 한 바퀴 계획 §5 가 정한다. |
 | [2026-07-20-tos-boundary-and-import-firewall-design.md](2026-07-20-tos-boundary-and-import-firewall-design.md) | **설계 문서 #1 — tos/ 경계 & import-firewall 계약 (v2, 비준 대상)** — IMPLEMENTATION-PLAN-002 §2 그린필드 경계의 프로젝트 측 확정 입력물. §1 관계 모델(격리 동거→콘텐츠 이주→역전; 운영↔tos 양방향 import 금지, dual-use는 커먼즈 승격), §2 경계 3분류, §3 import 정의(직접=default-deny/내부 금지=전이 포함) + 허용목록 v2 + 3층 강제(커스텀 AST 게이트·import-linter 전이 검출·required CI check) + §3.4 `shared/determinism` 추출 선행 작업, §4 SAFE-045 계층 방어(자격증명·라우트 부재 1차, 잔여 리스크 정직 기록), §5 독립 배포 단위+VER §2.3/§3/§9 정렬 run manifest 7항목, §6 개정 로그+repo 분리 트리거, §7 비준 체크리스트 8항목. v1은 독립 비평 리뷰 REJECT(CRITICAL 2 실증: backtest 허용 모듈의 `shared.execution`·MLflow 전이 import) → v2 전 findings 반영. **2026-07-20 운영자 비준(v2) — 효력 발생.** Phase 1(EV-L1 비전송) 코드/테스트 착수 승인. §6.3 선행 작업 2건 완료(2026-07-20): `shared/determinism` 신설(+`ContractSpec`→`shared/instruments`), 3층 게이트(`tools/tos_firewall_check.py`·`.importlinter`·CI `tos-firewall`)+최소 `tos/` 스켈레톤. **다음(설계 #2)도 2026-07-20 비준 완료.** |

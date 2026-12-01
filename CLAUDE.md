@@ -409,6 +409,7 @@ in git history (`git log -- CLAUDE.md`).
 | 2026-11-14 | 끝난 계획·증거는 `docs/` 가 아니라 git 이력에 둔다. |
 | 2026-11-20 | Agent/skill roster trimmed to what exists: 18 agents, 8 skills. The removed ones described deleted runtimes. |
 | 2026-11-29 | **운영 구간.** Tenant sessions run on a pinned revision for a 5-trading-day window; development continues on main and is promoted only at window boundaries (`docs/plans/2026-11-29-tos-full-loop-trial-plan.md`). External agents (Kimi · Codex) may be given bounded **implementation** tasks from that plan's §6 — never kernel/runtime, session scripts, shipped tenant trees or anything touching credentials; the Codex scope rule above governs the *review* lane and is unchanged. Their PRs get the same independent review (R1). |
+| 2026-12-01 | **위험 우선 재정렬.** After operating window 1 the order is measurement → exit safety → account risk → independent-sample research (`docs/plans/2026-11-30-tos-risk-first-realignment-plan.md`, gates in `docs/plans/2026-12-01-tos-risk-first-gates.md`). Frozen until its gates open: new strategies, trend filters, risk-based sizing, SYNTHETIC futures sending, LLM order tooling, kernel rewrites. Development is Claude Code's; Codex gets no further implementation tasks (the 2026-11-29 row's §6 assignments are closed) and stays a review lane under the scope rule above. A later gate is not started before the earlier one has its evidence. |
 
 ## Documentation Map
 
