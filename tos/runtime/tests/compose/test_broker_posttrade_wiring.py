@@ -126,6 +126,45 @@ def test_the_shipped_held_position_bounds_clear_the_boot_floors() -> None:
         )
 
 
+#: The app-key pacing every stock tenant actually boots with
+#: (``tools/tos_cp3/runners/setup_stock_mock_once.sh::min_send_interval_ms``).
+_APPROVED_MIN_SEND_INTERVAL_MS = 2_000
+
+
+def _shipped_stock_trees() -> tuple[str, ...]:
+    """Every shipped stock tenant tree — adding a symbol is one TENANTS.yaml line."""
+    found = tuple(
+        sorted(
+            path.name for path in _TREES.glob("cp3-setup-d-stock-*") if path.is_dir()
+        )
+    )
+    assert _STOCK.name in found, found
+    return found
+
+
+@pytest.mark.parametrize("tree", _shipped_stock_trees())
+def test_the_shipped_held_proof_outlives_a_whole_bar(tree: str) -> None:
+    """Every shipped stock tenant's CLOSE proof covers one bar plus the double read."""
+    path = _TREES / tree / "fill_observer.yaml"
+    config = load_fill_observer_config(path)
+    bar_interval_ms = yaml.safe_load(
+        (_TREES / tree / "marketfeed.yaml").read_text("utf-8")
+    )["time_evaluate_closed_interval_ms"]
+    floor_ms = bar_interval_ms + 3 * _APPROVED_MIN_SEND_INTERVAL_MS
+    assert config.held_position_max_age_ms is not None
+    assert config.held_position_max_age_ms >= floor_ms, (
+        f"{path}: held_position_max_age_ms {config.held_position_max_age_ms} does not "
+        f"cover one bar (marketfeed.yaml::time_evaluate_closed_interval_ms "
+        f"{bar_interval_ms}) plus the double read that republishes the proof "
+        f"(3 x min_send_interval_ms {_APPROVED_MIN_SEND_INTERVAL_MS} = "
+        f"{3 * _APPROVED_MIN_SEND_INTERVAL_MS}) = {floor_ms}. Below that floor a proof "
+        "published on the previous bar expires before its replacement is published, so "
+        "the first CLOSE attempt reads PROOF_UNAVAILABLE and the risk decision halts at "
+        "STAGE_UNKNOWN — the EOD exit R3-EXIT-EOD then loses the first of its four "
+        "15:15-15:18 bars (observed 2026-11-25 000660, 2026-11-27 and 2026-11-30 005930)"
+    )
+
+
 def test_the_committed_fill_observer_config_loads() -> None:
     config = load_fill_observer_config(_STOCK / "fill_observer.yaml")
     assert config.witness_fields["order_inquiry_tr_id"] == "VTTC0081R"

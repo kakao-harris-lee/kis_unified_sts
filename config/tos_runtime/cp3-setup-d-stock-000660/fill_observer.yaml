@@ -16,7 +16,8 @@ prior_day_poll_interval_ms: 600000
 release_snapshot_max_age_ms: 6000
 
 held_position_poll_interval_ms: 36000
-held_position_max_age_ms: 44000
+# SAFETY: 봉 간격(marketfeed.yaml::time_evaluate_closed_interval_ms 60000) + 3 × min_send_interval 보다 짧으면 청산 첫 시도가 PROOF_UNAVAILABLE → AGGREGATE_RISK_DECISION 이 STAGE_UNKNOWN 으로 멎고 15:15~15:18 네 봉뿐인 장 마감 청산 R3-EXIT-EOD 가 첫 봉을 잃는다; 올리면 그만큼 묵은 브로커 잔고로 청산 수량을 정하고 같은 값이 broker_flat_release 의 평탄 관측 수명도 늘린다 — 안전은 RCL 틱(승인 소비 외에는 증명 무효)과 지속 진입 잔량 상한에 기대므로 다주·다계좌 tenant 로 넓힐 땐 다시 볼 것(모의 1주 한정 완화 · 운영자 2026-12-01)
+held_position_max_age_ms: 90000
 
 ack_date_recovery_lookback_trading_days: 5
 
