@@ -32,6 +32,20 @@ export interface TosStatusTenantIssue {
   text?: string | null;
 }
 
+export interface TosStatusExitEvaluability {
+  bars?: number | null;
+  possible?: number | null;
+  impossible?: number | null;
+  impossible_by_reason?: Record<string, number> | null;
+  unrecorded?: number | null;
+}
+
+export interface TosStatusRiskStageProof {
+  bars?: number | null;
+  by_proof_status?: Record<string, number> | null;
+  without_close_effect?: number | null;
+}
+
 export interface TosStatusTenant {
   name?: string | null;
   label?: string | null;
@@ -52,6 +66,8 @@ export interface TosStatusTenant {
   producer_rc?: number | null;
   ticks?: number | null;
   issues?: TosStatusTenantIssue[] | null;
+  exit_evaluability?: TosStatusExitEvaluability | null;
+  risk_stage_proof?: TosStatusRiskStageProof | null;
 }
 
 export interface TosStatusStreak {
