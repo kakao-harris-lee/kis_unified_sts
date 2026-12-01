@@ -231,10 +231,15 @@ _ABSENT_NOTE_SEPARATOR = " · "
 def _position_rule_ids(row: BarRow) -> tuple[str, ...]:
     """The rules whose guard reads the position namespace, in the authored order."""
     prefix = f"{POSITION_NAMESPACE}."
+    # SAFETY: an operand matches only as a whole space-separated token — a bare substring test lists a rule whose own field key merely ENDS in the namespace (`net_position.x`) as «평가 불가», telling the operator a value field was never read when it was
     return tuple(
         view.rule_id
         for view in row.rules
-        if any(prefix in compare.expression for compare in view.compares)
+        if any(
+            token.startswith(prefix)
+            for compare in view.compares
+            for token in compare.expression.split(" ")
+        )
     )
 
 

@@ -10,7 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tos.dsl import PositionSide, flat_position_context, project_position_context
+from tos.dsl import (
+    POSITION_NAMESPACE,
+    PositionSide,
+    flat_position_context,
+    project_position_context,
+)
 from tos_runtime.engine.inbox import INBOX_SCHEMA_VERSION
 from tos_runtime.evidence.store import EVIDENCE_SCHEMA_VERSION
 from tos_runtime.marketfeed.store import MARKETFEED_FILE_NAME, MARKETFEED_SCHEMA_VERSION
@@ -18,7 +23,11 @@ from tos_runtime.operations.backup_set import EVIDENCE_FILE_NAME, INBOX_FILE_NAM
 
 from ..inspect_evidence import DECISION_TICK_KIND, POSITION_CONTEXT_ABSENT_KIND
 from ..inspect_report import (
+    EVALUATION_ENGINE_VIEW,
+    BarRow,
+    CompareView,
     InspectReport,
+    RuleView,
     position_absent_note,
     position_text,
     render_json,
@@ -42,6 +51,8 @@ _UNSETTLED = "QUANTITY_UNSETTLED"
 _PRESENT = "PRESENT"
 
 _STORE_READ_FAILED = "STORE_READ_FAILED"
+
+_PRICE_FIELD_UNUSABLE = "PRICE_FIELD_UNUSABLE"
 
 _BARS: tuple[tuple[bool, int, int], ...] = (
     (True, 11, 14),
@@ -498,12 +509,64 @@ def test_an_absence_no_evidence_row_names_is_not_given_an_invented_reason(
 def test_a_bar_after_a_same_day_restart_does_not_inherit_the_earlier_reason(
     tmp_path: Path,
 ) -> None:
-    """A restart records PRESENT, so the bar past that boundary names no earlier reason."""
+    """The new process records its own reason at its own bar, never the old one."""
+    # SAFETY: a restart writes no row — the next process's first absent reading always records its own reason
     report = _absent_report(
         tmp_path,
-        ((5, _UNSETTLED, _as_of(0)), (8, _PRESENT, _as_of(1))),
+        ((5, _UNSETTLED, _as_of(0)), (8, _PRICE_FIELD_UNUSABLE, _as_of(1))),
         "s3-same-day-restart",
     )
     assert position_absent_note(report.bars[0]) == _expected_note(_UNSETTLED)
-    assert position_absent_note(report.bars[1]) == _expected_note(_REASON_UNRECORDED)
+    assert position_absent_note(report.bars[1]) == _expected_note(_PRICE_FIELD_UNUSABLE)
     assert _UNSETTLED not in _bar_line(render_text(report), report.bars[1].time_kst)
+
+
+_LOOK_ALIKE_FIELD = f"net_{POSITION_NAMESPACE}.x"
+
+
+def _one_rule_row(expression: str) -> BarRow:
+    """One absent-position bar whose single rule compares ``expression``."""
+    compare = CompareView(
+        index=1,
+        expression=expression,
+        left_value="UNKNOWN",
+        right_value="true",
+        passed=False,
+    )
+    return BarRow(
+        raw_event_id=_raw_event_id(0),
+        as_of_ms=_as_of(0),
+        time_kst="~09:00",
+        time_source="as_of_ms",
+        fields={},
+        env_values={},
+        evaluation=EVALUATION_ENGINE_VIEW,
+        counted=True,
+        rules=(
+            RuleView(
+                position=1,
+                label="R1",
+                rule_id=tree.STOP_RULE_ID,
+                decision_kind="FLAT",
+                fired=False,
+                compares=(compare,),
+            ),
+        ),
+        decision_rule_id=tree.DEFAULT_RULE_ID,
+        decision_kind="NO_ACTION",
+        view_diff={},
+        engine_shape="no_action",
+        decision_disagrees=False,
+        evidence=None,
+        position=None,
+        position_absent_reason=_UNSETTLED,
+        position_source=POSITION_MODE_RECORDED,
+    )
+
+
+def test_a_look_alike_field_key_is_not_listed_as_unevaluable() -> None:
+    """A value field merely ENDING in the namespace was read — «평가 불가» would be false."""
+    assert position_absent_note(_one_rule_row(f"{_LOOK_ALIKE_FIELD} EQ true")) is None
+    assert position_absent_note(
+        _one_rule_row(f"{POSITION_NAMESPACE}.side NE FLAT")
+    ) == (f"관망 · 포지션 값 없음({_UNSETTLED}) · {tree.STOP_RULE_ID} {_NOT_EVALUABLE}")
