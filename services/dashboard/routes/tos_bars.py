@@ -528,8 +528,12 @@ class HypotheticalCostAssumptions(BaseModel):
 class BarsHypotheticalPnl(BaseModel):
     """What a decision-only tenant's decisions WOULD have earned, had they filled.
 
-    Gross figures and the optional after-cost figure use the exporter's fill
-    and cost assumptions. All amounts describe hypothetical trades.
+    Present only for the futures tenants, which decide but never order (operator
+    decision 2026-11-05). Every field name here carries ``hypothetical``, the
+    ``assumptions`` list travels with the numbers, and none of it is ever added
+    to a realized PnL. The gross figures assume a guaranteed fill, no fees and no
+    slippage; the after-costs figure subtracts only the costs ``cost_assumptions``
+    has a rate for, and ``after_costs_excludes`` names the ones it left out.
     """
 
     model_config = ConfigDict(extra="ignore")
