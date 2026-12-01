@@ -71,7 +71,8 @@ def _scenario(tree, scenario, tmp_path, capsys):
     ]
     assert rp.main(args) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["bars_source"] == f"csv synthetic-{scenario}.csv"
+    assert result["bars_source"] == f"csv {path.name}"
+    assert result["bars_source"] != "parquet (host market data)"
     assert result["bars_counted"] == len(closes)
     return result
 
@@ -84,9 +85,19 @@ def _stop_bp(tree: Path) -> int:
 
 def test_gap_closes_once_at_the_gap_bar_price(tree, tmp_path, capsys):
     result = _scenario(tree, "gap", tmp_path, capsys)
-    entry_minute, exit_rule = {
-        "000660": (22, "R5-EXIT-STOP-LOSS"),
-        "005380": (15, "R4-EXIT-STOP-LOSS"),
+    entry_minute, exit_rule, actions, live_gap = {
+        "000660": (
+            22,
+            "R5-EXIT-STOP-LOSS",
+            [(22, "R1-ENTRY-LONG")],
+            {"exit_first_visible_bar": 1, "reentry_next_bar": 0},
+        ),
+        "005380": (
+            15,
+            "R4-EXIT-STOP-LOSS",
+            [(15, "R1-ENTRY-LONG-RSI-WR"), (17, "R1-ENTRY-LONG-RSI-WR")],
+            {"exit_first_visible_bar": 1, "reentry_next_bar": 1},
+        ),
     }[result["symbol"]]
     bars = result["inspection"]["bars"]
     gap = bars[entry_minute + 1]
@@ -94,6 +105,12 @@ def test_gap_closes_once_at_the_gap_bar_price(tree, tmp_path, capsys):
     assert gap["position"]["side"] == "LONG"
     assert [bar for bar in bars if bar["decision_kind"] == "FLAT"] == [gap]
     assert bars[entry_minute + 2]["position"]["side"] == "FLAT"
+    assert [
+        (minute, bar["decision_rule_id"])
+        for minute, bar in enumerate(bars)
+        if bar["decision_kind"] == "ACTION"
+    ] == actions
+    assert result["position"]["live_gap"] == live_gap
 
     (trip,) = result["position"]["round_trips"]
     assert gap["decision_rule_id"] == trip["exit_rule_id"] == exit_rule
