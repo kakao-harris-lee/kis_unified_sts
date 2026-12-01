@@ -16,7 +16,8 @@ prior_day_poll_interval_ms: 600000
 release_snapshot_max_age_ms: 6000
 
 held_position_poll_interval_ms: 36000
-held_position_max_age_ms: 44000
+# SAFETY: 봉 간격(marketfeed.yaml::time_evaluate_closed_interval_ms 60000)보다 짧으면 청산 첫 시도가 PROOF_UNAVAILABLE → AGGREGATE_RISK_DECISION 이 STAGE_UNKNOWN 으로 멎고, 15:15~15:18 네 봉뿐인 장 마감 청산 R3-EXIT-EOD 가 첫 봉을 잃는다 — 모의 1주 tenant 한정 신선도 완화(운영자 2026-12-01)
+held_position_max_age_ms: 90000
 
 ack_date_recovery_lookback_trading_days: 5
 
