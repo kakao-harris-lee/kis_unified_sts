@@ -10,11 +10,11 @@ from tools.tos_cp3.risk_stats import adverse_diff
 
 def classify_fill(ordered_qty: int, filled_qty: int | None) -> str:
     """주문 수량과 체결 수량으로 체결 상태를 분류한다."""
-    if ordered_qty <= 0:
+    if type(ordered_qty) is bool or ordered_qty <= 0:
         raise ValueError("ordered_qty must be positive")
     if filled_qty is None:
         return "UNKNOWN"
-    if filled_qty < 0:
+    if type(filled_qty) is bool or filled_qty < 0:
         raise ValueError("filled_qty must be nonnegative")
     if filled_qty == 0:
         return "UNFILLED"
@@ -38,9 +38,11 @@ def same_side_retry_count_estimated(
 ) -> int:
     """같은 방향의 미체결 직후 전송 횟수로 재시도를 추정한다."""
     count = 0
-    for index, (side, _) in enumerate(sends):
+    for index, (side, filled_qty) in enumerate(sends):
         if side not in ("BUY", "SELL"):
             raise ValueError(f"unsupported side: {side!r}")
+        if type(filled_qty) is bool:
+            raise ValueError("filled_qty must not be bool")
         if index == 0:
             continue
         previous_side, previous_filled_qty = sends[index - 1]
@@ -58,15 +60,21 @@ def stop_execution(
     query_failed: bool,
 ) -> str | None:
     """손절 발화와 전송 및 체결 관측을 게이트 판정값으로 변환한다."""
+    if type(ordered_qty) is bool or (
+        ordered_qty is not None and ordered_qty <= 0
+    ):
+        raise ValueError("ordered_qty must be positive")
+    if type(filled_qty) is bool or (filled_qty is not None and filled_qty < 0):
+        raise ValueError("filled_qty must be nonnegative")
     if not stop_fired:
         return "UNOBSERVED"
     if query_failed:
         return "QUERY_FAILED"
-    if sent and ordered_qty is not None and filled_qty is not None:
-        if filled_qty >= ordered_qty:
-            return "OBSERVED"
+    if sent and filled_qty is not None:
         if filled_qty == 0:
             return "UNFILLED"
+        if ordered_qty is not None and filled_qty >= ordered_qty:
+            return "OBSERVED"
     # SAFETY: 게이트 문서에 없는 경우는 값을 만들지 않고 None 으로 둔다.
     return None
 

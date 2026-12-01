@@ -46,6 +46,17 @@ def test_classify_fill_rejects_negative_fill() -> None:
         classify_fill(3, -1)
 
 
+@pytest.mark.parametrize(
+    ("ordered_qty", "filled_qty"),
+    [(True, 1), (False, 1), (1, True), (1, False)],
+)
+def test_classify_fill_rejects_bool_quantities(
+    ordered_qty: int, filled_qty: int
+) -> None:
+    with pytest.raises(ValueError):
+        classify_fill(ordered_qty, filled_qty)
+
+
 def test_fill_state_counts_empty_has_all_keys_in_order() -> None:
     counts = fill_state_counts([])
 
@@ -85,6 +96,20 @@ def test_same_side_retry_count_estimated(
 def test_same_side_retry_count_estimated_rejects_unknown_side(side: str) -> None:
     with pytest.raises(ValueError):
         same_side_retry_count_estimated([("BUY", 0), (side, 0)])
+
+
+@pytest.mark.parametrize(
+    "sends",
+    [
+        [("BUY", True), ("BUY", 0)],
+        [("BUY", 0), ("BUY", False)],
+    ],
+)
+def test_same_side_retry_count_estimated_rejects_bool_fill(
+    sends: list[tuple[str, int | None]],
+) -> None:
+    with pytest.raises(ValueError):
+        same_side_retry_count_estimated(sends)
 
 
 def test_seeded_synthetic_fill_states_match_simple_reference() -> None:
@@ -160,6 +185,19 @@ def test_stop_execution_zero_fill_is_unfilled() -> None:
     )
 
 
+def test_stop_execution_zero_fill_without_order_is_unfilled() -> None:
+    assert (
+        stop_execution(
+            stop_fired=True,
+            sent=True,
+            ordered_qty=None,
+            filled_qty=0,
+            query_failed=False,
+        )
+        == "UNFILLED"
+    )
+
+
 def test_stop_execution_fired_without_send_is_not_invented() -> None:
     assert (
         stop_execution(
@@ -186,8 +224,42 @@ def test_stop_execution_partial_fill_is_not_invented() -> None:
     )
 
 
+@pytest.mark.parametrize("stop_fired", [False, True])
 @pytest.mark.parametrize(
-    ("ordered_qty", "filled_qty"), [(None, 0), (2, None), (None, None)]
+    ("ordered_qty", "filled_qty"), [(0, 0), (-1, 0), (2, -1)]
+)
+def test_stop_execution_rejects_invalid_quantities_before_stop_check(
+    stop_fired: bool, ordered_qty: int | None, filled_qty: int | None
+) -> None:
+    with pytest.raises(ValueError):
+        stop_execution(
+            stop_fired=stop_fired,
+            sent=True,
+            ordered_qty=ordered_qty,
+            filled_qty=filled_qty,
+            query_failed=False,
+        )
+
+
+@pytest.mark.parametrize(
+    ("ordered_qty", "filled_qty"),
+    [(True, 1), (False, 1), (1, True), (1, False)],
+)
+def test_stop_execution_rejects_bool_quantities(
+    ordered_qty: int | None, filled_qty: int | None
+) -> None:
+    with pytest.raises(ValueError):
+        stop_execution(
+            stop_fired=True,
+            sent=True,
+            ordered_qty=ordered_qty,
+            filled_qty=filled_qty,
+            query_failed=False,
+        )
+
+
+@pytest.mark.parametrize(
+    ("ordered_qty", "filled_qty"), [(2, None), (None, None), (None, 1)]
 )
 def test_stop_execution_unknown_quantity_is_not_invented(
     ordered_qty: int | None, filled_qty: int | None
