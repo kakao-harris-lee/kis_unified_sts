@@ -1783,3 +1783,331 @@ def test_a_present_row_clears_the_cell(state: Path, cfg: sb.BoardConfig):
     board = _board(cfg, D1023)
     assert _session(board, "long-20261023")["store"]["position_context"] is None
     assert not [i for i in _issues(board) if sb.POSITION_CONTEXT_ABSENT_KIND in i]
+
+
+RISKSTATE_SRC = (
+    Path(__file__).resolve().parents[2]
+    / "tos/runtime/src/tos_runtime/riskstate/service.py"
+)
+CLOSE_EFFECT_SRC = (
+    Path(__file__).resolve().parents[2]
+    / "tos/runtime/src/tos_runtime/riskstate/close_effect.py"
+)
+VOCABULARY_SRC = (
+    Path(__file__).resolve().parents[2] / "tos/src/tos/engine/vocabulary.py"
+)
+
+#: D1015 세션(long-20261015)의 결정 행 seq — 봉마다 하나다(픽스처가 들고 있는 값).
+#: 사유 행은 그 봉의 결정 행보다 **앞**, 보유 증명 행은 **뒤**에 놓인다.
+D1015_BAR_SEQS = (19, 46, 936, 1685, 49474)
+
+#: 같은 날 두 번째 부팅을 넣는 자리 — 첫 봉(19) 뒤, 둘째 봉(46) 앞.
+SECOND_BOOT_SEQ = 30
+
+
+def _append_boot(state: Path, leaf: str, seq: int) -> None:
+    """같은 잎에서 같은 날 두 번째로 뜬 프로세스의 부팅 행(장중 재시작)."""
+    _insert(state / LEAVES[leaf] / "evidence.sqlite3", [(seq, sb.BOOT_KIND, {})])
+
+
+def test_risk_state_kinds_and_keys_mirror_the_runtime_constants():
+    """이 모듈은 런타임을 import 하지 못한다(방화벽) — 글자가 어긋나면 값이 빈다."""
+    service = RISKSTATE_SRC.read_text(encoding="utf-8")
+    assert f'_OBSERVED_KIND = "{sb.RISK_STATE_OBSERVED_KIND}"' in service
+    assert f'"{sb.CLOSE_EFFECT_KEY}"' in service
+    close_effect = CLOSE_EFFECT_SRC.read_text(encoding="utf-8")
+    assert f'"{sb.PROOF_STATUS_KEY}": status' in close_effect
+    vocabulary = VOCABULARY_SRC.read_text(encoding="utf-8")
+    assert f'{sb.AGGREGATE_RISK_STEP} = "{sb.AGGREGATE_RISK_STEP}"' in vocabulary
+
+
+def test_the_scheduler_starts_each_process_at_present():
+    """부팅 경계의 PRESENT 초기화는 런타임 사실이다 — 바뀌면 이 집계가 거짓이 된다."""
+    source = SCHEDULER_SRC.read_text(encoding="utf-8")
+    assert (
+        "self._last_position_reason: tuple[PositionContextReason, str | None] = ("
+        in source
+    )
+    assert f"        PositionContextReason.{sb.POSITION_PRESENT_REASON},\n" in source
+    # …그리고 행은 **바뀔 때만** 쓰인다(그래서 재시작 뒤 PRESENT 면 행이 없다).
+    assert (
+        "if (reason, refusal) == self._last_position_reason:\n            return"
+        in source
+    )
+
+
+def test_a_day_with_no_reason_row_at_all_reports_null_not_zero(cfg: sb.BoardConfig):
+    """사유 행 0 줄은 «이름공간 끔» 과 «내내 PRESENT» 둘 다 — 가를 수 없으니 내지 않는다."""
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["exit_evaluability"] is None
+    assert st["risk_stage_proof"] is None
+    assert sb.EXIT_EVAL_LABEL not in sb.render_text(board)
+
+
+def test_a_bar_without_a_position_value_reads_as_not_evaluable(
+    state: Path, cfg: sb.BoardConfig
+):
+    """포지션 값 부재 봉은 사유 코드와 «평가 불가» 가 함께 나온다 — «관망» 이 아니다."""
+    _append_position_absent(state, "long-A05611", 10, "PRICE_FIELD_UNUSABLE")
+    _append_position_absent(state, "long-A05611", 30, sb.POSITION_PRESENT_REASON)
+    _append_position_absent(
+        state, "long-A05611", 900, "BOUND_REFUSED", refusal="WITNESS_UNAVAILABLE"
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["ticks"] == len(D1015_BAR_SEQS)
+    assert st["exit_evaluability"] == {
+        "bars": 5,
+        "possible": 1,
+        "impossible": 4,
+        "impossible_by_reason": {"BOUND_REFUSED": 3, "PRICE_FIELD_UNUSABLE": 1},
+        "unrecorded": 0,
+    }
+    assert (
+        f"    {sb.EXIT_EVAL_LABEL}(5봉): 가능 1 · 포지션 값 없음 4"
+        "(BOUND_REFUSED 3 · PRICE_FIELD_UNUSABLE 1) → 손절 · 목표 평가 불가"
+    ) in sb.render_text(board)
+
+
+def test_bars_before_a_boots_first_reason_row_are_present_not_unknown(
+    state: Path, cfg: sb.BoardConfig
+):
+    """부팅은 PRESENT 에서 시작한다 — 첫 사유 행 앞의 봉은 «모름» 이 아니라 평가된 봉이다."""
+    _append_position_absent(
+        state, "long-A05611", 900, "BOUND_REFUSED", refusal="WITNESS_UNAVAILABLE"
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["exit_evaluability"] == {
+        "bars": 5,
+        "possible": 2,
+        "impossible": 3,
+        "impossible_by_reason": {"BOUND_REFUSED": 3},
+        "unrecorded": 0,
+    }
+    assert (
+        f"    {sb.EXIT_EVAL_LABEL}(5봉): 가능 2 · 포지션 값 없음 3(BOUND_REFUSED 3)"
+        " → 손절 · 목표 평가 불가"
+    ) in sb.render_text(board)
+
+
+def test_a_second_boot_on_the_same_day_does_not_carry_the_earlier_absence(
+    state: Path, cfg: sb.BoardConfig
+):
+    """재현 1 — 재시작 뒤 포지션이 보이는 봉에는 행이 없다. 앞 부팅의 사유를 이어 쓰면 거짓이다."""
+    _append_position_absent(state, "long-A05611", 5, "STORE_READ_FAILED")
+    _append_boot(state, "long-A05611", SECOND_BOOT_SEQ)
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    # 그 날의 틱은 두 부팅에 걸친다 — 세션 구간은 둘째 부팅에서 끊기지만 날 구간은 아니다.
+    assert st["seq_range"] == [0, SECOND_BOOT_SEQ]
+    assert st["exit_evaluability"] == {
+        "bars": 5,
+        "possible": 4,
+        "impossible": 1,
+        "impossible_by_reason": {"STORE_READ_FAILED": 1},
+        "unrecorded": 0,
+    }
+
+
+def test_a_second_boots_absence_is_not_lost_behind_an_earlier_present(
+    state: Path, cfg: sb.BoardConfig
+):
+    """재현 2(위험한 쪽) — 둘째 부팅의 부재 행이 잘리면 평가 불가 봉이 «가능» 으로 나온다."""
+    _append_position_absent(state, "long-A05611", 5, "STORE_READ_FAILED")
+    _append_position_absent(state, "long-A05611", 15, sb.POSITION_PRESENT_REASON)
+    _append_boot(state, "long-A05611", SECOND_BOOT_SEQ)
+    _append_position_absent(
+        state, "long-A05611", 40, "BOUND_REFUSED", refusal="WITNESS_UNAVAILABLE"
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["exit_evaluability"] == {
+        "bars": 5,
+        "possible": 1,
+        "impossible": 4,
+        "impossible_by_reason": {"BOUND_REFUSED": 4},
+        "unrecorded": 0,
+    }
+    # 같은 가정이 남아 있는 자리: position_context 는 세션 구간만 보므로 둘째 부팅의
+    # 부재 행을 보지 못하고 «서 있는 사유 없음» 이라고 말한다(이 PR 범위 밖, 보고에 적음).
+    assert st["position_context"] is None
+
+
+def _risk_observed(proof_status: str | None) -> tuple[str, dict]:
+    """런타임 ``RiskStateService._record_observation`` 의 행 모양 그대로."""
+    payload: dict = {"attempt_id": "att-1", "absent_fields": []}
+    if proof_status is not None:
+        payload[sb.CLOSE_EFFECT_KEY] = {
+            "direction": "LONG",
+            sb.PROOF_STATUS_KEY: proof_status,
+            "held_quantity": None,
+            "entry_bound_refusal": None,
+        }
+    return sb.RISK_STATE_OBSERVED_KIND, payload
+
+
+def _aggregate_risk_halt() -> tuple[str, dict]:
+    """``engine.sequencer._halt`` 가 위험 단계에서 쓰는 행 모양 그대로."""
+    return "FLOW_HALTED", {
+        "kind": "FLOW_HALTED",
+        "step": sb.AGGREGATE_RISK_STEP,
+        "halt_reason": sb.STAGE_UNKNOWN_HALT_REASON,
+        "detail": "aggregate risk decision: UNKNOWN",
+    }
+
+
+def test_the_risk_stage_halt_carries_that_bars_held_proof_status(
+    state: Path, cfg: sb.BoardConfig
+):
+    """STAGE_UNKNOWN 옆에 보유 증명 상태를 싣는다 — 그것만으론 왜 멎었는지 모른다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [(499, _risk_observed("PROOF_UNAVAILABLE")), (500, _aggregate_risk_halt())],
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["flow_halts"] == {"STAGE_DENIED": 1, "STAGE_UNKNOWN": 3}
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {"PROOF_UNAVAILABLE": 1},
+        "without_close_effect": 0,
+    }
+    assert (
+        f"    위험 단계 {sb.STAGE_UNKNOWN_HALT_REASON} 1봉"
+        " · 보유 증명 PROOF_UNAVAILABLE 1"
+    ) in sb.render_text(board)
+
+
+def test_a_risk_stage_halt_on_an_entry_bar_is_not_a_missing_close_proof(
+    state: Path, cfg: sb.BoardConfig
+):
+    """``close_effect`` 는 CLOSE 일 때만 붙는다 — 진입 봉의 정지를 청산 결손으로 세지 않는다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [(498, _risk_observed(None)), (500, _aggregate_risk_halt())],
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {},
+        "without_close_effect": 1,
+    }
+    assert (
+        f"    위험 단계 {sb.STAGE_UNKNOWN_HALT_REASON} 1봉"
+        f" · 청산 아님({sb.CLOSE_EFFECT_KEY} 없음) 1"
+    ) in sb.render_text(board)
+    assert sb.NOT_IN_EVIDENCE not in sb.render_text(board)
+
+
+def test_a_risk_stage_halt_with_no_risk_row_at_all_says_not_in_evidence(
+    state: Path, cfg: sb.BoardConfig
+):
+    """창 안에 ``RISK_STATE_OBSERVED`` 행 자체가 없을 때만 «증거에 없음» 이다."""
+    _append_rows(state, "long-A05611", [(500, _aggregate_risk_halt())])
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {sb.NOT_IN_EVIDENCE: 1},
+        "without_close_effect": 0,
+    }
+    assert (
+        f"    위험 단계 {sb.STAGE_UNKNOWN_HALT_REASON} 1봉"
+        f" · 보유 증명 {sb.NOT_IN_EVIDENCE} 1"
+    ) in sb.render_text(board)
+
+
+def test_a_proof_row_of_the_next_bar_is_not_attributed_to_this_one(
+    state: Path, cfg: sb.BoardConfig
+):
+    """증명 행은 다음 봉의 결정 행 앞까지만 그 봉의 것이다 — 넘으면 남의 봉 값이다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [(500, _aggregate_risk_halt()), (1000, _risk_observed("PROOF_ACCEPTED"))],
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {sb.NOT_IN_EVIDENCE: 1},
+        "without_close_effect": 0,
+    }
+
+
+def test_every_halted_bar_lands_in_exactly_one_bucket(state: Path, cfg: sb.BoardConfig):
+    """범주의 합이 봉 수다 — 어긋나면 어떤 봉이 조용히 사라졌거나 두 번 세어졌다.
+
+    두 봉만 쓴다: 픽스처의 나머지 세 블록은 이미 앞선 ``FLOW_HALTED`` 를 들고 있고
+    ``session_inputs._flow_halt`` 는 블록의 **첫** 정지 행을 그 봉의 것으로 읽는다.
+    """
+    _append_rows(
+        state,
+        "long-A05611",
+        [
+            (25, _aggregate_risk_halt()),
+            (30, _risk_observed("PROOF_ACCEPTED")),
+            (498, _risk_observed(None)),
+            (500, _aggregate_risk_halt()),
+        ],
+    )
+    board = _board(cfg, D1015)
+    block = _session(board, "long-20261015")["store"]["risk_stage_proof"]
+    assert block["bars"] == 2
+    assert (
+        sum(block["by_proof_status"].values()) + block["without_close_effect"]
+        == block["bars"]
+    )
+    assert block["by_proof_status"] == {"PROOF_ACCEPTED": 1}
+    assert block["without_close_effect"] == 1
+    assert (
+        f"    위험 단계 {sb.STAGE_UNKNOWN_HALT_REASON} 2봉 · 보유 증명 PROOF_ACCEPTED 1"
+        f" · 청산 아님({sb.CLOSE_EFFECT_KEY} 없음) 1"
+    ) in sb.render_text(board)
+
+
+def test_a_second_boots_risk_row_is_not_cut_off(state: Path, cfg: sb.BoardConfig):
+    """같은 뿌리 — 둘째 부팅 뒤 정지의 증명 행이 잘리면 «증거에 없음» 이 거짓으로 나온다."""
+    _append_boot(state, "long-A05611", SECOND_BOOT_SEQ)
+    _append_rows(
+        state,
+        "long-A05611",
+        [(499, _risk_observed("PROOF_UNAVAILABLE")), (500, _aggregate_risk_halt())],
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["seq_range"] == [0, SECOND_BOOT_SEQ]
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {"PROOF_UNAVAILABLE": 1},
+        "without_close_effect": 0,
+    }
+
+
+def test_the_two_blocks_are_byte_identical_on_a_second_build(
+    state: Path, cfg: sb.BoardConfig
+):
+    """같은 잎을 두 번 읽은 JSON 이 바이트 동일하다(정렬 · 시각 의존 없음)."""
+    _append_position_absent(state, "long-A05611", 10, "PRICE_FIELD_UNUSABLE")
+    _append_rows(
+        state,
+        "long-A05611",
+        [(499, _risk_observed("PROOF_UNAVAILABLE")), (500, _aggregate_risk_halt())],
+    )
+    blocks = [
+        json.dumps(
+            {
+                key: _session(_board(cfg, D1015), "long-20261015")["store"][key]
+                for key in ("exit_evaluability", "risk_stage_proof")
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        for _ in range(2)
+    ]
+    assert blocks[0] == blocks[1]
