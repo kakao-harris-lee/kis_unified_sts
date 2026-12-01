@@ -17,9 +17,7 @@
 규칙 «Futures must preserve long/short symmetry» 가 여기에도 그대로 적용된다 —
 한쪽 부호를 빠뜨리면 SHORT tenant 의 성적이 정확히 뒤집혀 나온다.
 
-**순수 함수다.** 디스크도 시계도 브로커도 보지 않는다. 입력은 바 목록과 계약
-사실뿐이므로, 테스트가 손으로 쓴 봉 몇 개로 경계(미청산 강제 청산 · 포지션 중
-진입 무시 · 가격 없는 봉)를 통째로 고정할 수 있다.
+비용 후 가상 손익은 같은 봉과 계약의 비용 설정에서 계산한다.
 """
 
 from __future__ import annotations
@@ -27,7 +25,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
+
+from tools.tos_cp3.costs import CostAssumptions, load_cost_assumptions, round_trip_costs
 
 __all__ = [
     "ASSUMPTIONS",
@@ -45,6 +46,8 @@ __all__ = [
 #: 진입으로 보는 결정 종류. 커널의 어휘이고 이 모듈은 커널을 import 하지 못하므로
 #: (방화벽 TOS-FW-R) 여기 다시 적는다 — 바 문서의 ``decision_kind`` 가 쓰는 값이다.
 ENTRY_KIND = "ACTION"
+
+_EXECUTION_CONFIG = Path(__file__).resolve().parents[2] / "config" / "execution.yaml"
 
 #: 청산으로 보는 결정 종류. Setup D 의 R2(VWAP 복귀) · R3(EOD) 가 둘 다 ``FLAT``
 #: 이므로 규칙 id 목록 대신 종류로 짝짓는다 — 규칙을 하나 더 붙인 날 목록을
@@ -187,6 +190,7 @@ def _simulated_pairs(
     *,
     direction: str,
     contract: Contract,
+    costs: CostAssumptions,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """``(trades, still-open entry)`` from the SIMULATION's own fills (plan P4 §4 S3)."""
     trades: list[dict[str, Any]] = []
@@ -206,6 +210,7 @@ def _simulated_pairs(
                 exit_price,
                 direction,
                 contract,
+                costs,
             )
         )
     raw_open = fills.get("open_entry")
@@ -245,6 +250,7 @@ def build_hypothetical_pnl(
     probe_rule_ids: frozenset[str] = frozenset(),
     session_ended: bool = True,
     fills: Mapping[str, Any] | None = None,
+    config_path: Path = _EXECUTION_CONFIG,
 ) -> dict[str, Any]:
     """진입 판단 봉과 다음 청산 판단 봉을 짝지어 «체결됐다면» 손익을 센다.
 
@@ -293,10 +299,18 @@ def build_hypothetical_pnl(
     open_entry: dict[str, Any] | None = None
     last_priced: tuple[Mapping[str, Any], Decimal] | None = None
 
+    costs = CostAssumptions(None, None, None, {})
+    if contract.name is not None:
+        try:
+            costs = load_cost_assumptions(config_path, contract.name)
+        except ValueError:
+            # SAFETY: 등록 전 계약도 기존 비용 전 손익을 유지하고 비용 후 값만 미설정으로 낸다.
+            pass
+
     if fills is not None:
         # SAFETY: 시뮬레이션이 낸 체결만 센다 — 같은 봉들을 여기서 다시 짝지으면 체결 모델이 둘이 되고, 리플레이가 보여 준 손절 봉과 합계의 거래가 서로 다른 것을 말한다
         trades, open_entry = _simulated_pairs(
-            fills, direction=direction, contract=contract
+            fills, direction=direction, contract=contract, costs=costs
         )
         return _document(
             trades,
@@ -308,6 +322,7 @@ def build_hypothetical_pnl(
             contract=contract,
             instrument=instrument,
             session_ended=session_ended,
+            costs=costs,
         )
 
     for bar in bars:
@@ -337,7 +352,7 @@ def build_hypothetical_pnl(
             # 이미 열려 있으면 버린다 — ONE_POSITION_AT_A_TIME.
             continue
         if open_entry is not None:
-            trades.append(_trade(open_entry, bar, price, direction, contract))
+            trades.append(_trade(open_entry, bar, price, direction, contract, costs))
             open_entry = None
 
     return _document(
@@ -350,6 +365,7 @@ def build_hypothetical_pnl(
         contract=contract,
         instrument=instrument,
         session_ended=session_ended,
+        costs=costs,
     )
 
 
@@ -364,6 +380,7 @@ def _document(
     contract: Contract,
     instrument: str | None,
     session_ended: bool,
+    costs: CostAssumptions,
 ) -> dict[str, Any]:
     """미청산 포지션 처리와 합계 — 결정 짝짓기와 시뮬레이션 체결이 공유하는 꼬리."""
     open_position: dict[str, Any] | None = None
@@ -371,13 +388,17 @@ def _document(
         bar, price = last_priced
         if session_ended:
             trades.append(
-                _trade(open_entry, bar, price, direction, contract, forced=True)
+                _trade(open_entry, bar, price, direction, contract, costs, forced=True)
             )
         else:
             open_position = _open_position(open_entry, bar, price, direction, contract)
 
     total_points = sum((Decimal(t["points"]) for t in trades), Decimal(0))
     total_krw = sum((Decimal(t["hypothetical_pnl_krw"]) for t in trades), Decimal(0))
+    net_values = [t["hypothetical_pnl_after_costs_krw"] for t in trades]
+    net_total = None
+    if net_values and None not in net_values:
+        net_total = _num(sum((Decimal(value) for value in net_values), Decimal(0)))
     return {
         "hypothetical": True,
         "direction": direction,
@@ -387,6 +408,16 @@ def _document(
         "price_field": contract.price_field,
         "price_scale": contract.price_scale,
         "assumptions": list(ASSUMPTIONS),
+        "cost_assumptions": {
+            "commission_rate": None
+            if costs.commission_rate is None
+            else _num(costs.commission_rate),
+            "sell_tax_rate": None
+            if costs.sell_tax_rate is None
+            else _num(costs.sell_tax_rate),
+            "slippage": None if costs.slippage is None else _num(costs.slippage),
+            "sources": costs.sources,
+        },
         # 세션이 끝났는지 — 화면이 «확정» 과 «평가» 를 가르는 근거다.
         "session_ended": session_ended,
         "trades": trades,
@@ -409,6 +440,7 @@ def _document(
         # 결정은 있었는데 종가를 읽지 못한 봉. 비어 있는 것이 정상이고, 비어 있지
         # 않으면 위의 수는 그 봉들을 **빼고** 센 것이다.
         "unpriced_decisions": unpriced,
+        "hypothetical_pnl_after_costs_krw": net_total,
     }
 
 
@@ -450,6 +482,7 @@ def _trade(
     exit_price: Decimal,
     direction: str,
     contract: Contract,
+    costs: CostAssumptions,
     *,
     forced: bool = False,
 ) -> dict[str, Any]:
@@ -463,6 +496,19 @@ def _trade(
     entry_bar = entry["bar"]
     entry_price: Decimal = entry["price"]
     points = _points(entry_price, exit_price, direction)
+    multiplier = Decimal(contract.multiplier_krw_per_point)
+    quantity = _held_qty(entry.get("held_qty"))
+    units = multiplier * quantity
+    buy_price, sell_price = (
+        (entry_price, exit_price) if direction == LONG else (exit_price, entry_price)
+    )
+    buy_amount, sell_amount = buy_price * units, sell_price * units
+    gross = points * multiplier * quantity
+    cost = round_trip_costs(buy_amount, sell_amount, costs)["total"]
+    net = None if cost is None else gross - cost
+    if net is not None and costs.slippage is not None:
+        # SAFETY: 슬리피지는 편도 거래대금 비율로 매수와 매도 양쪽에 한 번씩 적용한다.
+        net -= (buy_amount + sell_amount) * costs.slippage
     return {
         "entry_time_kst": entry_bar.get("time_kst"),
         "entry_rule_id": entry_bar.get("decision_rule_id"),
@@ -472,11 +518,8 @@ def _trade(
         "exit_price_points": _num(exit_price),
         "points": _num(points),
         # SAFETY: 보유 수량을 곱한다 — 10주 왕복을 1주 손익으로 적으면 화면의 가상 손익이 실제 규모의 1/10 로 보이고, 다음 단계가 그 수에서 손절·목표 임계를 고른다
-        "hypothetical_pnl_krw": _num(
-            points
-            * Decimal(contract.multiplier_krw_per_point)
-            * Decimal(_held_qty(entry.get("held_qty")))
-        ),
+        "hypothetical_pnl_krw": _num(gross),
         "forced_close": forced,
         "forced_close_reason": FORCED_CLOSE_REASON if forced else None,
+        "hypothetical_pnl_after_costs_krw": None if net is None else _num(net),
     }

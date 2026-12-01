@@ -338,3 +338,8 @@ phase4_execution:
   final_stream_maxlen: 10000           # stream:signal.final XADD MAXLEN ~
   xread_block_ms: 2000                 # XREADGROUP block (idle wait)
   xread_batch_size: 10                 # XREADGROUP COUNT
+
+# SAFETY: 값이 null 이면 비용 후 손익은 0 이 아니라 «미설정» 으로 나온다. 값은 운영자가 정한다.
+cost_assumptions:
+  stock_sell_tax_rate: null
+  hypothetical_slippage: null

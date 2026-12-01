@@ -471,3 +471,61 @@ def test_a_session_that_closed_its_position_is_unaffected_by_the_flag() -> None:
     assert running["trades"] == ended["trades"]
     assert running["totals"] == ended["totals"]
     assert running["open_position"] is None
+
+
+@pytest.mark.parametrize(("direction", "net"), [(hp.LONG, "6.24"), (hp.SHORT, "-9.76")])
+def test_simulated_costs_use_both_fill_notionals_and_held_quantity(
+    tmp_path, direction, net
+) -> None:
+    import json
+    from decimal import Decimal
+
+    path = tmp_path / "execution.yaml"
+    path.write_text(
+        "futures_contract_spec:\n  sample:\n    commission_rate: 0.02\n"
+        "cost_assumptions:\n  stock_sell_tax_rate: 0.5\n  hypothetical_slippage: 0.02\n",
+        encoding="utf-8",
+    )
+    contract = hp.Contract("sample", 2, "close_x100", 1)
+    trip = {"entry_price": 9, "exit_price": 13, "held_qty": 1}
+    fills = {"round_trips": [trip, {**trip, "held_qty": 2}]}
+    args = {
+        "direction": direction,
+        "contract": contract,
+        "config_path": path,
+        "fills": fills,
+    }
+    doc = hp.build_hypothetical_pnl([], **args)
+    assert doc["trades"][0]["hypothetical_pnl_after_costs_krw"] == net
+
+    assert Decimal(doc["trades"][1]["hypothetical_pnl_after_costs_krw"]) == 2 * Decimal(
+        net
+    )
+    assert Decimal(doc["hypothetical_pnl_after_costs_krw"]) == 3 * Decimal(net)
+    assert doc["cost_assumptions"]["sources"]["sell_tax_rate"] == "해당 없음"
+    assert doc["cost_assumptions"]["slippage"] == "0.02"
+    assert (
+        json.dumps(doc).encode()
+        == json.dumps(hp.build_hypothetical_pnl([], **args)).encode()
+    )
+
+
+@pytest.mark.parametrize(("rate", "net"), [("null", None), ("0.1", "0.5")])
+def test_forced_close_with_missing_slippage_or_commission(tmp_path, rate, net) -> None:
+    path = tmp_path / "execution.yaml"
+    path.write_text(
+        f"futures_contract_spec:\n  sample:\n    commission_rate: {rate}\n",
+        encoding="utf-8",
+    )
+    bars = [bar("09:01", 2, kind="ACTION"), bar("09:02", 3)]
+    doc = hp.build_hypothetical_pnl(
+        bars,
+        direction=hp.LONG,
+        contract=hp.Contract("sample", 1, "close_x100", 1),
+        config_path=path,
+    )
+    assert doc["cost_assumptions"]["slippage"] is None
+    assert doc["trades"][0]["forced_close"]
+    assert doc["trades"][0]["hypothetical_pnl_after_costs_krw"] == net
+    assert doc["hypothetical_pnl_after_costs_krw"] == net
+    assert doc["totals"]["hypothetical_pnl_krw"] == "1"
