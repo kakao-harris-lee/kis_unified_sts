@@ -173,6 +173,10 @@ tos-days/1 에 키를 더한다(버전은 그대로 — pnl_krw 의 뜻과 pnl_b
    키 이름이나 옆 키에 적는다.
 7) 미해결: 그날 최대 unresolved_waited_ms(하한).
 8) 일지의 봉 줄에도 M5 와 같은 «청산 평가 불가(<사유>)» 를 싣는다.
+   M5 가 만든 status_board.exit_evaluability · day_seq_span 을 쓴다. day_report._Index 의 «이 seq 의 사유»
+   조회는 부팅 경계에서 초기화하지 않아 같은 날 재시작 뒤의 봉에 앞 부팅의 사유를 물려준다(#1241 의 3) —
+   한 벌로 합치고 부팅마다 PRESENT 로 되돌린다. 하루에 부팅 둘인 회귀 테스트를 양방향으로 더한다.
+   위험 단계에서 멎은 봉의 보유 증명 상태(risk_stage_proof)도 같은 방식으로 싣는다.
    M1 · M3 를 쓸 때: partial_fills 의 줄은 누계다 — 더하지 않고 마지막 줄과 최종 체결의 차이로 읽는다.
    risk_stats 의 두 함수에는 Decimal 만 넘긴다(int · float 를 넘기면 타입이 섞이거나 예외가 난다).
    perf --json 은 운영자가 볼 시도만 싣는다 — 전건은 perf.read_leaf(...).attempts 로 읽는다.
