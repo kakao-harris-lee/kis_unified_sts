@@ -152,6 +152,15 @@ def _tenant_row(session: Any) -> dict[str, Any]:
         "run_rc": session.get("run_rc"),
         "producer_rc": session.get("producer_rc"),
         "ticks": store.get("ticks") if isinstance(store, dict) else None,
+        # 상태판이 이미 낸 두 판정을 **고르기만** 한다 — 여기서 다시 세지 않는다.
+        # 포지션 이름공간을 끈 트리(와 위험 단계 정지가 없는 날)는 ``null`` 이고,
+        # 그것이 «0 건» 과 같은 칸이 되지 않게 숫자로 채우지 않는다.
+        "exit_evaluability": (
+            store.get("exit_evaluability") if isinstance(store, dict) else None
+        ),
+        "risk_stage_proof": (
+            store.get("risk_stage_proof") if isinstance(store, dict) else None
+        ),
         "issues": list(session.get("issues") or []),
     }
 
