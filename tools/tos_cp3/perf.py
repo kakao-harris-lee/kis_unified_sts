@@ -59,6 +59,12 @@ __all__ = [
 
 SEND_SEALED_KIND = "SEND_SEALED"
 FILL_OBSERVED_KIND = "FILL_OBSERVED"
+#: KIS_MOCK 전송 어댑터만 적는 행 — SYNTHETIC 잎에는 아예 없다
+#: (``tos/runtime/src/tos_runtime/transport/kis_mock/adapter.py`` ``_finish``).
+TRANSPORT_SEND_KIND = "TRANSPORT_SEND"
+#: 체결 관측이 늦은 attempt 한 건당 한 줄
+#: (``tos/runtime/src/tos_runtime/posttrade/fill_observer.py`` ``_check_overdue``).
+FILL_OBSERVER_OVERDUE_KIND = "FILL_OBSERVER_OVERDUE"
 ACK_UNTRACKABLE_KIND = "FILL_OBSERVER_ACK_UNTRACKABLE"
 ENGINE_RESERVATION_ABSENT_KIND = "FILL_OBSERVER_ENGINE_RESERVATION_ABSENT"
 CANCEL_UNSUPPORTED_KIND = "FILL_OBSERVER_CANCEL_UNSUPPORTED"
@@ -236,6 +242,11 @@ def _decimal(value: Any) -> Decimal | None:
         return None
 
 
+def _whole(value: Any) -> int | None:
+    """런타임이 정수로 적는 밀리초 — 정수가 아닌 것은 지어내지 않고 ``None``."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _positive(value: Decimal | None) -> Decimal | None:
     """0 이나 음수인 «가격» 은 가격이 아니다 — 브로커가 아직 못 찍은 것으로 본다."""
     return value if value is not None and value.is_finite() and value > 0 else None
@@ -312,6 +323,8 @@ def read_leaf(path: Path, *, leaf_order: int = 0) -> LeafReport:
             (
                 SEND_SEALED_KIND,
                 FILL_OBSERVED_KIND,
+                TRANSPORT_SEND_KIND,
+                FILL_OBSERVER_OVERDUE_KIND,
                 ACK_UNTRACKABLE_KIND,
                 ENGINE_RESERVATION_ABSENT_KIND,
                 CANCEL_UNSUPPORTED_KIND,
@@ -353,6 +366,10 @@ def _fold_leaf(
     untrackable: dict[str, str] = {}
     fills: dict[str, Fill] = {}
     partial: dict[str, Decimal] = {}
+    partial_rows: dict[str, list[dict[str, str | None]]] = {}
+    send_started: dict[str, str] = {}
+    send_latency: dict[str, int] = {}
+    overdue_waited: dict[str, int] = {}
     absent: dict[str, dict[str, Any]] = {}
     cancel_held: dict[str, str] = {}
     broker_id: dict[str, str] = {}
@@ -388,6 +405,20 @@ def _fold_leaf(
                 instrument=_dig(seal, "instrument_key", "instrument"),
                 account=_dig(seal, "instrument_key", "account"),
             )
+        elif kind == TRANSPORT_SEND_KIND:
+            _remember(send_started, record, "send_started_time")
+            attempt = record.get("attempt_id")
+            latency = _whole(record.get("latency_ms"))
+            if isinstance(attempt, str) and latency is not None:
+                send_latency[attempt] = latency
+        elif kind == FILL_OBSERVER_OVERDUE_KIND:
+            attempt = record.get("attempt_id")
+            waited = _whole(record.get("waited_ms"))
+            if isinstance(attempt, str) and waited is not None:
+                previous = overdue_waited.get(attempt)
+                overdue_waited[attempt] = (
+                    waited if previous is None else max(previous, waited)
+                )
         elif kind == EGRESS_RESULT_CONSUMED_KIND:
             attempt = record.get("attempt_id")
             result_kind = record.get("egress_result_kind")
@@ -446,6 +477,9 @@ def _fold_leaf(
                 quantity = _decimal(record.get("filled_quantity"))
                 if isinstance(attempt, str) and quantity is not None and quantity > 0:
                     partial[attempt] = quantity
+                    partial_rows.setdefault(attempt, []).append(
+                        _partial_fill_document(quantity, record)
+                    )
                 continue
             if record.get("kind") != FULL_FILL:
                 continue
@@ -537,8 +571,32 @@ def _fold_leaf(
                 "discarded_unsent_reason": discarded_unsent.get(attempt),
                 "reopened": attempt in reopened,
                 "leaf": str(report.path),
+                "send_started_time": send_started.get(attempt),
+                "send_latency_ms": send_latency.get(attempt),
+                "partial_fills": partial_rows.get(attempt, []),
+                # SAFETY: 프로세스-로컬 시계로 센 하한이다 — 재시작하면 0 에서 다시 세므로, 실제 미해결 시간으로 읽으면 더 오래 열려 있던 주문을 짧게 본다
+                "unresolved_waited_ms": overdue_waited.get(attempt),
             }
         )
+
+
+def _partial_fill_document(
+    quantity: Decimal, record: dict[str, Any]
+) -> dict[str, str | None]:
+    """관측된 부분 체결 한 행 — 수량만 남기지 않고 가격·금액까지.
+
+    가격은 :data:`FILL_OBSERVED_KIND` 의 ``avg_execution_price``(브로커 평균
+    체결가, 원 단위 정수 — ``price_scale`` 로 나누지 않는다), 금액은
+    ``executed_amount``(``tot_ccld_amt``)다.
+    """
+    # SAFETY: 세 값은 그 행까지의 브로커 누계(tot_ccld_qty · avg_prvs · tot_ccld_amt)다 — 줄끼리 더하면 같은 체결을 두 번 센다
+    price = _positive(_decimal(record.get("avg_execution_price")))
+    amount = _decimal(record.get("executed_amount"))
+    return {
+        "quantity": _num(quantity),
+        "avg_price": None if price is None else _num(price),
+        "amount": None if amount is None else _num(amount),
+    }
 
 
 def _resolved_as_never_sent(outcome: str | None, discard_reason: str | None) -> bool:
