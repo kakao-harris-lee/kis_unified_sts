@@ -66,12 +66,22 @@ EGRESS_RESULT_CONSUMED_KIND = "EGRESS_RESULT_CONSUMED"
 VENUE_POLICY_BOUND_KIND = "VENUE_POLICY_BOUND"
 UNCERTAIN_SEND_RECONCILED_KIND = "UNCERTAIN_SEND_RECONCILED"
 RESERVATION_DISCARDED_UNSENT_KIND = "RESERVATION_DISCARDED_UNSENT"
+UNCERTAIN_SEND_LATE_CANDIDATE_KIND = "UNCERTAIN_SEND_LATE_CANDIDATE"
+RESULT_UNMATCHED_KIND = "RESULT_UNMATCHED"
 
 RECONCILED_BOUND = "bound"
 RECONCILED_NEVER_ACCEPTED = "never_accepted"
 
+#: 이미 적용한 결과의 재전달로 처분된 ``RESULT_UNMATCHED`` — attempt 를 다시 열지 않는다.
+DUPLICATE_DISPOSITION = "DUPLICATE"
+
+#: 「주문을 가리키지 못한 응답」 — 런타임의 재조회 판정이 판단 근거로 삼은 그 결과들.
+#: 뒤에 이것이 아닌 결과가 오면 그 판정은 더 이상 지금의 사실이 아니다.
+UNCERTAIN_RESULT_KINDS = frozenset({"TIMEOUT", "UNKNOWN"})
+
 FULL_FILL = "FULL_FILL"
 PARTIAL_FILL = "PARTIAL_FILL"
+FILL_RESULT_KINDS = frozenset({FULL_FILL, PARTIAL_FILL})
 NON_FILL_TERMINAL_KINDS = frozenset({"CANCEL_ACK", "EXPIRED", "REJECT"})
 
 BUY, SELL = "BUY", "SELL"
@@ -309,6 +319,8 @@ def read_leaf(path: Path, *, leaf_order: int = 0) -> LeafReport:
                 VENUE_POLICY_BOUND_KIND,
                 UNCERTAIN_SEND_RECONCILED_KIND,
                 RESERVATION_DISCARDED_UNSENT_KIND,
+                UNCERTAIN_SEND_LATE_CANDIDATE_KIND,
+                RESULT_UNMATCHED_KIND,
             ),
         )
     except Exception as exc:  # noqa: BLE001 — sqlite3.Error 등. 사유를 보여 준다
@@ -347,6 +359,11 @@ def _fold_leaf(
     acked_date: dict[str, str] = {}
     reconciled: dict[str, str] = {}
     discarded_unsent: dict[str, str] = {}
+    reopened: set[str] = set()
+    consumed_seq: dict[str, int] = {}
+    consumed_filled: dict[str, Decimal | None] = {}
+    applied: dict[str, set[tuple[Any, ...]]] = {}
+    unmatched_rows: list[tuple[int, dict[str, Any]]] = []
 
     for seq, kind, record in rows:
         if kind == SEND_SEALED_KIND:
@@ -376,8 +393,20 @@ def _fold_leaf(
             result_kind = record.get("egress_result_kind")
             if isinstance(attempt, str) and isinstance(result_kind, str):
                 last_result_kind[attempt] = result_kind
+            if isinstance(attempt, str):
+                consumed_seq[attempt] = seq
+                consumed_filled[attempt] = _decimal(record.get("filled_quantity"))
+                signature = _applied_signature(record)
+                if signature is not None:
+                    applied.setdefault(attempt, set()).add(signature)
             _remember(broker_id, record, "broker_execution_id")
             _remember(acked_date, record, "trading_date")
+        elif kind == RESULT_UNMATCHED_KIND:
+            unmatched_rows.append((seq, record))
+        elif kind == UNCERTAIN_SEND_LATE_CANDIDATE_KIND:
+            attempt = record.get("attempt_id")
+            if isinstance(attempt, str):
+                reopened.add(attempt)
         elif kind == ACK_UNTRACKABLE_KIND:
             attempt = record.get("attempt_id")
             if isinstance(attempt, str):
@@ -459,6 +488,12 @@ def _fold_leaf(
     report.fills = sorted(fills.values(), key=lambda f: f.seq)
     report.symbol = _sole(order.instrument for order in orders.values())
     report.account = _sole(order.account for order in orders.values())
+    reopened |= _reopened_by_unmatched(
+        unmatched_rows,
+        consumed_seq=consumed_seq,
+        filled=consumed_filled,
+        applied=applied,
+    )
     for attempt, order in sorted(orders.items(), key=lambda kv: kv[1].seq):
         never_sent = _resolved_as_never_sent(
             reconciled.get(attempt), discarded_unsent.get(attempt)
@@ -500,6 +535,7 @@ def _fold_leaf(
                 "cancel_unsupported_reason": cancel_held.get(attempt),
                 "uncertain_send_outcome": reconciled.get(attempt),
                 "discarded_unsent_reason": discarded_unsent.get(attempt),
+                "reopened": attempt in reopened,
                 "leaf": str(report.path),
             }
         )
@@ -516,6 +552,65 @@ def _never_sent(attempt: dict[str, Any]) -> bool:
     return _resolved_as_never_sent(
         attempt["uncertain_send_outcome"], attempt["discarded_unsent_reason"]
     )
+
+
+def _applied_signature(record: dict[str, Any]) -> tuple[Any, ...] | None:
+    """적용된 결과 한 건의 네 칸 서명 — 되풀이된 거부 행을 알아보는 열쇠(런타임과 같은 규칙)."""
+    kind = record.get("egress_result_kind")
+    odno = record.get("broker_execution_id")
+    if kind not in FILL_RESULT_KINDS:
+        return (kind, None, None, odno)
+    filled = _decimal(record.get("filled_quantity"))
+    remaining = _decimal(record.get("remaining_quantity"))
+    if filled is None or remaining is None:
+        return None
+    return (kind, filled, remaining, odno)
+
+
+def _unmatched_signature(record: dict[str, Any]) -> tuple[Any, ...] | None:
+    """거부된 결과 행의 같은 네 칸 — 네 칸이 성립하지 않으면 «같은 결과» 로 보지 않는다."""
+    kind = record.get("egress_result_kind")
+    filled = _decimal(record.get("filled_quantity"))
+    remaining = _decimal(record.get("remaining_quantity"))
+    if kind in FILL_RESULT_KINDS:
+        if filled is None or remaining is None:
+            return None
+    elif filled is not None or remaining is not None:
+        return None
+    return (kind, filled, remaining, record.get("broker_execution_id"))
+
+
+def _reopened_by_unmatched(
+    rows: list[tuple[int, dict[str, Any]]],
+    *,
+    consumed_seq: dict[str, int],
+    filled: dict[str, Decimal | None],
+    applied: dict[str, set[tuple[Any, ...]]],
+) -> set[str]:
+    """``RESULT_UNMATCHED`` 가 **다시 연** attempt — 런타임 포지션 리더와 같은 규칙.
+
+    DUPLICATE 로 처분된 행은 보지 않는다. 이미 적용된 결과를 되풀이한 행(체결 수량이
+    덮이고, 적용된 결과보다 앞의 행이거나 같은 네 칸 서명)도 아니다. 그 밖의 행은
+    그 attempt 를 다시 연다 — 적용된 결과가 아예 없는 attempt 의 행도 그렇다.
+    """
+    out: set[str] = set()
+    for seq, record in rows:
+        if record.get("result_disposition") == DUPLICATE_DISPOSITION:
+            continue
+        attempt = record.get("attempt_id")
+        if not isinstance(attempt, str):
+            continue
+        if attempt not in consumed_seq:
+            out.add(attempt)
+            continue
+        covered = (_decimal(record.get("filled_quantity")) or Decimal(0)) <= (
+            filled.get(attempt) or Decimal(0)
+        )
+        signature = _unmatched_signature(record)
+        replayed = signature is not None and signature in applied.get(attempt, set())
+        if not (covered and (seq < consumed_seq[attempt] or replayed)):
+            out.add(attempt)
+    return out
 
 
 def _remember(store: dict[str, str], record: dict[str, Any], field_name: str) -> None:

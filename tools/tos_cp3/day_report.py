@@ -19,8 +19,8 @@
 
 판정(``clean``)은 **구간과 무관**하다 — 같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은
 값이어야 한다. 라이브 세대의 미해결 주문은 그 날과 그 **뒤의 모든 날**을 더럽히고(아직
-체결될 수 있다), 보관된 세대의 미해결은 이력이라 자기 날만 더럽힌다
-(:func:`_unresolved_taints`).
+체결될 수 있다), 보관된 세대의 미해결과 런타임이 비체결로 닫은 주문은 자기 날만
+더럽힌다(:func:`_unresolved_taints` · :func:`_still_open`).
 
 그 저녁의 **종료 점검**(세션 디렉터리의 ``session_end_check.json`` · cron 래퍼가 쓰고
 런북 §7.2-f-2 가 설명한다)도 날짜 행에 실린다(:func:`read_end_check`). 기록이 없으면
@@ -139,6 +139,10 @@ GENERATION_ARCHIVED = "archived"
 
 #: 보관 디렉터리 이름 — 이전 세대의 잎이 옮겨지는 자리(``perf`` 와 같은 규약).
 ARCHIVE_DIRNAME = perf.ARCHIVE_DIRNAME
+
+#: 집계 밖 attempt 에 붙는 **내부** 표식(:func:`_still_open`). 계약에 없는 키이므로
+#: :func:`_public` 이 문서로 나가기 전에 벗긴다.
+STILL_OPEN_KEY = "_still_open"
 
 #: 구간 밖 미해결 주문이 왜 날짜 행에 없는지. 「없다」 가 아니라 이 사유로 적는다.
 OUTSIDE_BEFORE = "구간 이전부터 열려 있다"
@@ -623,12 +627,40 @@ def _unresolved_by_day(
                     f"{perf._attempt_cause(attempt)} · "
                     f"{perf._attempt_observation(attempt)}"
                 ),
+                STILL_OPEN_KEY: _still_open(attempt),
             }
             if isinstance(day_key, str) and day_key:
                 out.setdefault(day_key, []).append(entry)
             else:
                 undated.append(entry)
     return out, undated
+
+
+def _still_open(attempt: dict[str, Any]) -> bool:
+    """그 주문이 **아직 체결될 수 있나** — 뒷날의 판정을 바꾸는 것은 이것뿐이다.
+
+    런타임이 «브로커가 받지 않았다» 로 닫은 attempt(:func:`perf._never_sent`)는
+    미해결이 아니라 비체결 종료다 — 다시 채워지지 않는다. 다만 런타임 자신이 그
+    판정을 더 믿지 않는 자리가 있고(포지션 리더의 ``_read_never_accepted``), 여기서도
+    같은 것을 본다: 늦은 후보 행과 다시 연 결과 행(``reopened``), 판정이 근거로 삼은
+    불확실 결과가 아닌 **뒤늦은 접수**, 그리고 관측된 부분 체결·브로커 보유.
+    """
+    if not perf._never_sent(attempt):
+        return True
+    # SAFETY: 런타임이 그 판정을 되돌리는 경우를 여기서 보지 않으면 브로커에 살아 있는 수량이 일지에서 «없던 일» 로 읽힌다
+    if (
+        attempt["partial_filled_quantity"] is not None
+        or attempt["engine_reservation_absent"] is not None
+        or attempt["reopened"]
+    ):
+        return True
+    kind = attempt["last_egress_result_kind"]
+    return kind is not None and kind not in perf.UNCERTAIN_RESULT_KINDS
+
+
+def _public(entry: dict[str, Any]) -> dict[str, Any]:
+    """내부 표식을 벗긴 사본 — ``tos-days/1`` 에 없는 키는 문서에 넣지 않는다."""
+    return {key: value for key, value in entry.items() if key != STILL_OPEN_KEY}
 
 
 def _stray_entries(
@@ -995,13 +1027,13 @@ class _Taints:
     """미해결 주문이 더럽히는 날 — **구간과 무관하게** 정해진다.
 
     같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은 판정이어야 한다. 그래서 판정의
-    입력은 구간이 아니라 세대와 날이다: 라이브 세대의 미해결은 그 날**부터**,
-    보관된 세대의 미해결은 그 날**만**이다.
+    입력은 구간이 아니라 세대와 날이다: 아직 체결될 수 있는 라이브 세대의 미해결은
+    그 날**부터**, 보관된 세대의 것과 비체결로 닫힌 것은 그 날**만**이다.
     """
 
     every_day: bool
     live_from: str | None
-    archived_days: frozenset[str]
+    own_days: frozenset[str]
 
     def hits(self, day_key: str) -> bool:
         """그 날이 미해결 주문 때문에 깨끗한 날이 아닌가."""
@@ -1009,7 +1041,7 @@ class _Taints:
             return True
         if self.live_from is not None and self.live_from <= day_key:
             return True
-        return day_key in self.archived_days
+        return day_key in self.own_days
 
 
 def _unresolved_taints(generations: Sequence[_Generation]) -> _Taints:
@@ -1017,23 +1049,26 @@ def _unresolved_taints(generations: Sequence[_Generation]) -> _Taints:
 
     라이브 세대의 미해결 주문은 브로커에 아직 살아 있을 수 있어 **뒷날에도** 체결될 수
     있다 — 그 날과 그 뒤의 모든 날을 «깨끗한 날» 에서 뺀다(잎이 그 주문을 해결로 적으면
-    그때부터 빠진다). 날을 정할 수 없으면 모든 날이다. 보관된 세대의 미해결은 이력이다.
+    그때부터 빠진다). 날을 정할 수 없으면 모든 날이다. 보관된 세대의 미해결과, 런타임이
+    비체결로 닫은 것(:func:`_still_open` 이 거짓)은 자기 날만 뺀다.
     """
     # SAFETY: 보관된 세대의 미해결을 라이브처럼 뒷날까지 더럽히면 그 tenant 의 깨끗한 날이 영구히 0 에 묶인다 — 잎은 모의 계좌가 빈 것을 확인한 뒤에만 보관되고(런북 §7.2-f-1) 런타임은 보관 잎을 더 추적하지 않으므로 그 주문은 증거에서 결코 «해결됨» 이 될 수 없다
     every_day = False
     live_from: str | None = None
-    archived: set[str] = set()
+    own: set[str] = set()
     for gen in generations:
         if gen.archived:
-            archived |= set(gen.unresolved)
+            own |= set(gen.unresolved)
             continue
-        for day_key in gen.unresolved:
+        for day_key, entries in gen.unresolved.items():
+            # SAFETY: 런타임이 «브로커가 받지 않았다» 로 닫은 주문을 라이브 미해결처럼 다루면 그 날 뒤의 모든 날이 영영 깨끗한 날에서 빠진다 — 그 주문은 다시 채워지지 않는다
+            if not any(entry[STILL_OPEN_KEY] for entry in entries):
+                own.add(day_key)
+                continue
             live_from = day_key if live_from is None else min(live_from, day_key)
-        if gen.undated:
+        if any(entry[STILL_OPEN_KEY] for entry in gen.undated):
             every_day = True
-    return _Taints(
-        every_day=every_day, live_from=live_from, archived_days=frozenset(archived)
-    )
+    return _Taints(every_day=every_day, live_from=live_from, own_days=frozenset(own))
 
 
 def _taints_entry(
@@ -1187,7 +1222,7 @@ def _outside_days(
                 why = OUTSIDE_NO_ROW
             out.extend(
                 {
-                    **entry,
+                    **_public(entry),
                     "date": _iso(day_key),
                     "why": why,
                     "leaf_generation": gen.tag,
@@ -1196,19 +1231,21 @@ def _outside_days(
                         archived=gen.archived,
                         day_key=day_key,
                         day_keys=day_keys,
-                        forward=True,
+                        forward=entry[STILL_OPEN_KEY],
                     ),
                 }
                 for entry in entries
             )
+        # SAFETY: 비체결로 닫힌 주문을 «날을 모른다» 는 이유로 모든 날에 묻으면 그 tenant 의 깨끗한 날이 영구히 0 이 된다 — 그 주문은 어느 날에도 채워지지 않는다
         out.extend(
             {
-                **entry,
+                **_public(entry),
                 "date": None,
                 "why": OUTSIDE_UNDATED,
                 "leaf_generation": gen.tag,
                 "generation_state": gen.state,
-                "taints": _taints_entry(
+                "taints": entry[STILL_OPEN_KEY]
+                and _taints_entry(
                     archived=gen.archived,
                     day_key=None,
                     day_keys=day_keys,
@@ -1483,7 +1520,7 @@ def tenant_block(
                 ),
                 "holding_at_close": holding,
                 "end_check": end_check,
-                "unresolved": day_unresolved,
+                "unresolved": [_public(entry) for entry in day_unresolved],
                 "position_absent": [
                     {"reason": reason, "bars": bars}
                     for reason, bars in sorted(absent.items())
