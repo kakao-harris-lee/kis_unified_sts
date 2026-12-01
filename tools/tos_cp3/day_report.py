@@ -27,6 +27,14 @@
 (이 점검 전의 날 · 브로커가 없는 선물 tenant) 판정은 그대로이고, ``not_flat`` 과
 「모름」은 그 날을 깨끗한 날에서 뺀다. 증거의 마감 보유와 브로커 조회가 갈린 날은
 어느 쪽이 맞는지 모른다는 것이 발견이므로, 역시 깨끗한 날이 아니다.
+
+R2.1(설계 ``docs/plans/2026-12-01-tos-r2-measurement-and-failure-design.md`` §1)이
+같은 표에 더한 것: **출처**(``source`` — 전송이 말한다), **비용**(율은
+``config/execution.yaml``, 계산은 :mod:`tools.tos_cp3.costs`), **위험**(세대마다
+``risk`` — :mod:`tools.tos_cp3.risk_stats`), **미해결 대기의 하한**, 그리고 봉마다의
+**청산 평가 가능 여부**와 위험 단계 보유 증명(:func:`status_board.exit_evaluability` ·
+:func:`status_board.risk_stage_proof`). 율이 설정에 없으면 그 칸은 0 이 아니라
+``null`` 이고, 그 사실은 문서 머리의 ``cost_assumptions`` 가 적는다.
 """
 
 from __future__ import annotations
@@ -38,8 +46,8 @@ import json
 import os
 import sys
 import unicodedata
-from collections import Counter
-from collections.abc import Sequence
+from collections import Counter, deque
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -50,10 +58,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.tos_cp3 import (  # noqa: E402
+    costs,
     export_bars,
     export_symbols,
     perf,
     redact,
+    risk_stats,
     status_board,  # noqa: E402
 )
 from tools.tos_cp3 import session_day as sd  # noqa: E402
@@ -64,6 +74,7 @@ __all__ = [
     "BOOT_OK",
     "BOOT_REFUSED",
     "BOOT_RUNNING",
+    "COST_UNSET",
     "DAYS_SCHEMA",
     "DAYS_SUBDIR",
     "DEFAULT_WINDOW_DAYS",
@@ -75,28 +86,36 @@ __all__ = [
     "END_CHECK_SCHEMA",
     "END_CHECK_UNKNOWN",
     "END_CHECK_UNREADABLE",
+    "EXECUTION_CONFIG",
     "GENERATION_ARCHIVED",
     "GENERATION_LIVE",
     "LIVE_GENERATION",
     "PNL_BASIS_NOTE",
+    "RISK_BASIS_NOTE",
     "ROLE_CANARY",
     "ROLE_SIGNAL_ONLY",
     "ROLE_STRATEGY",
     "SESSION_REF_DEFAULT",
     "SESSION_REF_ENV",
+    "SLIPPAGE_NOT_APPLIED",
+    "SOURCE_REAL",
+    "SOURCE_SYNTHETIC",
     "TENANTS_FILE",
     "boot_result",
     "build_document",
     "clean_days",
+    "cost_contract",
     "day_report",
     "document_path",
     "export_days",
+    "load_assumptions",
     "load_stock_roles",
     "main",
     "pin_revision",
     "read_end_check",
     "render_text",
     "run",
+    "source_of",
     "tenant_block",
     "transport_of",
 ]
@@ -111,6 +130,34 @@ DOCUMENT_NAME = "window.json"
 
 #: 손익에 늘 붙는 말. 증거에 수수료·세금·슬리피지가 없다(``perf`` 의 집계 규칙).
 PNL_BASIS_NOTE = "수수료·세금·슬리피지 전"
+
+#: 계약의 ``source`` — 그 수가 **실제 브로커(모의 계좌)의 체결**에서 온 것인가,
+#: 합성 전송에서 온 것인가. 출처가 다른 수는 한 합계에 넣지 않는다(설계 §1.2).
+SOURCE_REAL = "real"
+SOURCE_SYNTHETIC = "synthetic"
+
+#: 전송 이름 → 출처. 모르는 전송은 ``None`` 이다 — 「실제」로 둘러대지 않는다.
+SOURCE_BY_TRANSPORT: dict[str, str] = {
+    "KIS_MOCK": SOURCE_REAL,
+    "SYNTHETIC": SOURCE_SYNTHETIC,
+}
+
+#: 비용 가정을 읽는 설정 파일. 값은 코드가 아니라 이 파일이 말한다.
+EXECUTION_CONFIG = REPO_ROOT / "config" / "execution.yaml"
+
+#: 설정에 값이 없는 율. 그 칸은 0 이 아니라 이 말이다.
+COST_UNSET = "미설정"
+
+#: 비용 후 손익이 **빼지 않은** 비용. 관측된 체결에는 슬리피지 가정을 더하지
+#: 않는다(설계 §1.2) — 결정가와 체결가의 차이가 이미 관측값이다.
+SLIPPAGE_NOT_APPLIED = (
+    "슬리피지 가정 — 관측된 체결에는 적용하지 않는다"
+    "(결정가·전송가·체결가의 차이가 이미 관측값이다)"
+)
+
+#: 위험 통계가 딛고 선 열. 세대를 넘겨 더하지 않는다(새 잎은 빈 장부다).
+RISK_BASIS_NOTE = "이 세대의 구간 내 날짜별 비용 후 손익"
+
 
 ROLE_STRATEGY = "strategy"
 ROLE_CANARY = "canary"
@@ -237,8 +284,6 @@ class _Index:
     seqs: list[int]
     bars: list[str]
     bar_days: list[str | None]
-    absence_seqs: list[int]
-    absence_reasons: list[str]
 
     def _at_or_before(self, seq: int | None) -> int:
         if seq is None or not self.seqs:
@@ -254,13 +299,6 @@ class _Index:
         """그 evidence seq 직전에 평가된 봉의 세션 날짜(``YYYYMMDD``)."""
         found = self._at_or_before(seq)
         return None if found < 0 else self.bar_days[found]
-
-    def absence_at(self, seq: int) -> str | None:
-        """그 seq 에 **서 있던** 포지션 값 부재 사유 — 사유는 변할 때만 기록된다."""
-        if not self.absence_seqs:
-            return None
-        found = bisect.bisect_right(self.absence_seqs, seq) - 1
-        return None if found < 0 else self.absence_reasons[found]
 
 
 @dataclass(frozen=True)
@@ -281,6 +319,10 @@ class _Generation:
     unmatched: list[dict[str, Any]]
     sends_by_day: dict[str, int]
     days: frozenset[str]
+    #: 날짜별 닫힌 왕복의 매수·매도 금액 — 비용은 왕복마다 걸린다(:func:`_round_trips`).
+    round_trips: dict[str, list[_RoundTrip]] = field(default_factory=dict)
+    #: 날짜별 최대 미해결 대기(ms). 하한이다 — 재시작하면 0 에서 다시 센다.
+    waited_ms: dict[str, int] = field(default_factory=dict)
     #: 결정 리더까지 읽었나 — 구간에 닿지 않는 세대는 체결 쪽만 읽는다.
     decisions_read: bool = True
     #: 보관 디렉터리 아래 있나. 보관은 **이력**이다 — 런타임은 그 잎을 더 추적하지 않는다.
@@ -396,6 +438,88 @@ def transport_of(tree_dir: Path) -> str | None:
             return None
         return TRANSPORT_BY_ENVIRONMENT.get(environment, environment)
     return None
+
+
+def source_of(transport: str | None) -> str | None:
+    """그 전송이 말하는 출처 — ``real``(모의 계좌의 실제 체결) · ``synthetic``.
+
+    모르는 전송은 ``None`` 이다. 「실제」로 둘러대면 합성 수가 실체결 합계에 섞인다.
+    """
+    return None if transport is None else SOURCE_BY_TRANSPORT.get(transport)
+
+
+def cost_contract(
+    symbol: str | None, *, market: str, config_path: Path = EXECUTION_CONFIG
+) -> str | None:
+    """그 종목의 계약 규격 이름 — 생산자와 **같은 방법**(``symbol_prefix`` 접두 일치).
+
+    읽지 못하거나 등록되지 않은 종목이면 ``None`` 이고, 그러면 비용 칸은 모두
+    «미설정» 이다(:func:`load_assumptions`).
+    """
+    if not symbol:
+        return None
+    import yaml
+
+    from shared.instruments.contract_spec import (
+        ContractSpecRegistry,
+        resolve_contract_spec,
+    )
+
+    block = (
+        "stock_contract_spec"
+        if market == export_symbols.KIND_STOCK
+        else "futures_contract_spec"
+    )
+    try:
+        registry = ContractSpecRegistry.from_yaml(str(config_path), block=block)
+        return resolve_contract_spec(symbol, registry).name
+    except (OSError, ValueError, TypeError, yaml.YAMLError):
+        return None
+
+
+def load_assumptions(
+    contract: str | None, config_path: Path = EXECUTION_CONFIG
+) -> costs.CostAssumptions:
+    """그 계약의 비용 가정. 읽지 못하면 율이 전부 ``None`` 이다."""
+    # SAFETY: 읽지 못한 비용률을 0 으로 채우면 비용 후 손익이 비용 전과 같은 수가 되어 운영자가 「비용을 뺀 수」로 읽는다
+    import yaml
+
+    if contract is None:
+        return costs.CostAssumptions(None, None, None, {})
+    try:
+        return costs.load_cost_assumptions(config_path, contract)
+    except (OSError, ValueError, ArithmeticError, yaml.YAMLError):
+        return costs.CostAssumptions(None, None, None, {})
+
+
+def _rate(value: Decimal | None) -> str | None:
+    """율 하나를 문자열로 — 지수 표기 없이. ``None`` 은 «미설정» 이다."""
+    return None if value is None else format(value, "f")
+
+
+def _cost_block(contract: str | None, a: costs.CostAssumptions) -> dict[str, Any]:
+    """문서 머리의 비용 가정 한 덩이 — 쓰인 율, 그 설정 경로, 그리고 미설정 목록."""
+    rates = {
+        "commission_rate": a.commission_rate,
+        "sell_tax_rate": a.sell_tax_rate,
+        "slippage": a.slippage,
+    }
+    unset = [name for name, value in sorted(rates.items()) if value is None]
+    if not a.sell_tax_applicable:
+        # 선물 계약의 거래세는 **해당 없음**이다 — 「값을 정하지 않았다」가 아니다.
+        unset = [name for name in unset if name != "sell_tax_rate"]
+    return {
+        "contract": contract,
+        **{name: _rate(value) for name, value in rates.items()},
+        "sell_tax_applicable": a.sell_tax_applicable,
+        "sources": dict(sorted(a.sources.items())),
+        "unset": unset,
+    }
+
+
+def _cell(value: Decimal | int | None) -> int | float | None:
+    """금액 하나를 JSON 수로. ``None`` 은 «모름»·«미설정» 이고 **0 이 아니다**."""
+    return None if value is None else _num(format(Decimal(value), "f"))
 
 
 def pin_revision(env: dict[str, str] | None = None) -> tuple[str | None, Path]:
@@ -524,36 +648,90 @@ def _index_leaf(leaf: _Leaf) -> _Index:
         bar_days.append(day)
         if day is not None:
             by_day.setdefault(day, []).append(record)
-    absence = sorted(
-        (seq, str(record["reason"]))
-        for seq, kind, record in leaf.facts.extra_rows
-        if kind == status_board.POSITION_CONTEXT_ABSENT_KIND
-        and isinstance(record.get("reason"), str)
-    )
-    return _Index(
-        records_by_day=by_day,
-        seqs=seqs,
-        bars=bars,
-        bar_days=bar_days,
-        absence_seqs=[seq for seq, _ in absence],
-        absence_reasons=[reason for _, reason in absence],
-    )
+    return _Index(records_by_day=by_day, seqs=seqs, bars=bars, bar_days=bar_days)
 
 
-def _absent_bars(gen: _Generation, day_key: str) -> Counter[str]:
-    """그날 **포지션 값이 없는 채로** 결정이 돈 봉 수, 사유별.
+def _day_facts(
+    gen: _Generation, day_key: str
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """그날 그 세대의 «청산 평가 가능 여부» 와 위험 단계 보유 증명 — 상태판과 같은 도출.
 
-    사유는 변할 때만 기록되므로(상태판 :func:`status_board.position_context_absence`
-    의 SAFETY 줄) 행을 세지 않고, 봉마다 그때 서 있던 사유를 찾아 센다.
+    사유 행은 **변할 때만** 기록되고 런타임은 부팅마다 ``PRESENT`` 에서 다시
+    시작하므로, 앞 부팅의 사유를 뒤 부팅의 봉에 물려주면 평가된 봉이 「손절 꺼짐」
+    으로 읽힌다. 이 도구가 따로 세지 않고 M5 의
+    :func:`status_board.exit_evaluability` 하나에 묻는 이유가 그것이다 — 그 함수가
+    부팅 경계에서 ``PRESENT`` 로 되돌린다.
     """
-    counts: Counter[str] = Counter()
-    if not gen.index.absence_seqs:
-        return counts
-    for record in gen.index.records_by_day.get(day_key, []):
-        reason = gen.index.absence_at(int(record["evidence_seq"]))
-        if reason is not None and reason != status_board.POSITION_PRESENT_REASON:
-            counts[reason] += 1
-    return counts
+    # SAFETY: 부팅 행을 넘기지 않거나 구간을 날의 모든 부팅으로 잡지 않으면 같은 날 재시작 뒤의 봉이 앞 부팅의 사유를 물려받아, 포지션을 실은 봉이 「청산 평가 불가」로 적힌다(#1241 의 3)
+    records = gen.index.records_by_day.get(day_key, [])
+    span = status_board.day_seq_span(gen.leaf.facts, records)
+    if not records or span is None:
+        return None, None
+    low, high = span
+    in_day = [
+        row
+        for row in gen.leaf.facts.extra_rows
+        if low <= row[0] and (high is None or row[0] < high)
+    ]
+    return (
+        status_board.exit_evaluability(
+            records,
+            (
+                (seq, payload)
+                for seq, kind, payload in in_day
+                if kind == status_board.POSITION_CONTEXT_ABSENT_KIND
+            ),
+            boot_seqs=[
+                boot
+                for boot in gen.leaf.facts.boot_seqs
+                if low <= boot and (high is None or boot < high)
+            ],
+        ),
+        status_board.risk_stage_proof(
+            records,
+            (
+                (seq, payload)
+                for seq, kind, payload in in_day
+                if kind == status_board.RISK_STATE_OBSERVED_KIND
+            ),
+        ),
+    )
+
+
+def _merge_exit_eval(
+    blocks: Sequence[dict[str, Any] | None],
+) -> dict[str, Any] | None:
+    """한 날의 세대들의 «청산 평가» 를 하나로. 어느 세대에도 사유 행이 없으면 ``None``."""
+    found = [block for block in blocks if block is not None]
+    if not found:
+        return None
+    reasons: Counter[str] = Counter()
+    for block in found:
+        reasons.update(block["impossible_by_reason"])
+    return {
+        "bars": sum(block["bars"] for block in found),
+        "possible": sum(block["possible"] for block in found),
+        "impossible": sum(block["impossible"] for block in found),
+        "impossible_by_reason": dict(sorted(reasons.items())),
+        "unrecorded": sum(block["unrecorded"] for block in found),
+    }
+
+
+def _merge_risk_proof(
+    blocks: Sequence[dict[str, Any] | None],
+) -> dict[str, Any] | None:
+    """한 날의 세대들의 보유 증명 상태를 하나로. 멎은 봉이 없으면 ``None``."""
+    found = [block for block in blocks if block is not None]
+    if not found:
+        return None
+    statuses: Counter[str] = Counter()
+    for block in found:
+        statuses.update(block["by_proof_status"])
+    return {
+        "bars": sum(block["bars"] for block in found),
+        "by_proof_status": dict(sorted(statuses.items())),
+        "without_close_effect": sum(block["without_close_effect"] for block in found),
+    }
 
 
 def _merge_day(into: dict[str, Any], row: dict[str, Any]) -> None:
@@ -600,6 +778,180 @@ def _day_rows(symbols: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 continue
             _merge_day(current, row)
     return rows
+
+
+@dataclass(frozen=True)
+class _RoundTrip:
+    """닫힌 왕복 하나 — 매수·매도 **체결 금액**과 비용 전 손익."""
+
+    buy_amount: Decimal
+    sell_amount: Decimal
+    pnl: Decimal
+
+
+def _round_trips(report: perf.LeafReport) -> dict[str, list[_RoundTrip]]:
+    """그 잎의 체결을 ``perf`` 와 **같은 순서·같은 FIFO** 로 짝지어 날짜별 왕복.
+
+    비용은 왕복마다 「매수 금액 + 매도 금액」 에 걸리는데 ``perf`` 의 날짜 줄은 그
+    금액을 싣지 않는다(짝지은 수량·가격은 :func:`perf._fifo` 안에만 있다). 그래서
+    같은 입력을 같은 순서로 다시 짝짓는다 — 순서가 어긋나면 그 금액으로 뺀 비용이
+    화면의 비용 전 손익과 **다른 왕복**의 것이 된다. :func:`_after_costs` 가 왕복
+    수를 ``perf`` 의 것과 맞춰 보는 이유도 그것이다.
+
+    가격을 모르는 체결은 왕복으로 세지 않는다 — ``perf`` 가 그 날을 「손익 모름」
+    으로 적고(:attr:`perf._DayRow.pnl_known`), 그 날의 비용 칸도 ``None`` 이다.
+    """
+    lots: deque[list[Any]] = deque()
+    out: dict[str, list[_RoundTrip]] = {}
+    for fill in sorted(
+        report.fills, key=lambda f: (f.trading_date, f.leaf_order, f.seq)
+    ):
+        if fill.side == perf.BUY:
+            lots.append([fill.quantity, fill.price])
+            continue
+        remaining = fill.quantity
+        while remaining > 0 and lots:
+            lot = lots[0]
+            take = min(remaining, lot[0])
+            lot[0] -= take
+            remaining -= take
+            if fill.price is not None and lot[1] is not None:
+                out.setdefault(fill.trading_date, []).append(
+                    _RoundTrip(
+                        buy_amount=lot[1] * take,
+                        sell_amount=fill.price * take,
+                        pnl=(fill.price - lot[1]) * take,
+                    )
+                )
+            if lot[0] == 0:
+                lots.popleft()
+    return out
+
+
+def _waited_by_day(leaf: _Leaf, index: _Index) -> dict[str, int]:
+    """날짜별 최대 ``unresolved_waited_ms`` — 그 잎의 **모든** attempt 에서.
+
+    ``perf`` 의 종목 문서는 운영자가 볼 attempt 만 싣는다
+    (:func:`perf._needs_an_operators_eye`) — 전건은 ``read_leaf`` 의 ``attempts`` 다.
+    """
+    out: dict[str, int] = {}
+    for attempt in leaf.report.attempts:
+        waited = attempt["unresolved_waited_ms"]
+        if not isinstance(waited, int):
+            continue
+        day_key: str | None = attempt["trading_date"]
+        if not isinstance(day_key, str) or not day_key:
+            day_key = index.day_of_seq(leaf.sealed_seq.get(str(attempt["attempt_id"])))
+        if isinstance(day_key, str) and day_key:
+            out[day_key] = max(out.get(day_key, waited), waited)
+    return out
+
+
+def _sum_costs(
+    cells: Sequence[Mapping[str, Decimal | None]],
+) -> dict[str, Decimal | None]:
+    """왕복마다의 비용을 더한다. 한 칸이라도 모르면 그 칸은 ``None`` 이다."""
+    # SAFETY: 모르는 비용을 0 으로 더하면 비용 후 손익이 「비용을 뺀 수」로 읽힌다 — 율이 미설정인 구간의 성과가 실제보다 좋게 보인다
+    out: dict[str, Decimal | None] = {}
+    for key in ("commission", "tax", "total"):
+        values = [cell[key] for cell in cells]
+        out[key] = (
+            None
+            if any(value is None for value in values)
+            else sum((value for value in values if value is not None), Decimal(0))
+        )
+    return out
+
+
+def _after_costs(
+    gen: _Generation, day_key: str, assumptions: costs.CostAssumptions
+) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
+    """그 세대가 그날 닫은 왕복의 ``(수수료, 세금, 비용 후 손익)``.
+
+    왕복이 없는 날은 ``(0, 0, 0)`` 이다 — 「뺄 비용이 없다」 와 「비용률을 모른다」
+    를 한 칸으로 그리면 둘 다 거짓이 된다(``hypothetical_pnl`` 의 같은 이유).
+    """
+    row = gen.rows.get(day_key)
+    gross = Decimal(0) if row is None else _amount(row["pnl_krw"])
+    # SAFETY: 손익을 모르는 날의 비용 후 손익은 셀 수 없다 — 비용 전 손익이 None 인 칸 옆에 수를 적으면 그 수가 그 날의 결과로 읽힌다
+    if gross is None:
+        return None, None, None
+    trips = gen.round_trips.get(day_key, [])
+    # SAFETY: perf 가 센 왕복 수와 이 짝짓기의 수가 다르면 두 쪽이 같은 왕복을 말하는 것이 아니다 — 그 금액으로 뺀 비용 후 손익은 옆 칸의 비용 전 손익과 짝이 맞지 않는다
+    if row is not None and len(trips) != int(row["closed_round_trips"]):
+        return None, None, None
+    cells = _sum_costs(
+        [
+            costs.round_trip_costs(trip.buy_amount, trip.sell_amount, assumptions)
+            for trip in trips
+        ]
+    )
+    total = cells["total"]
+    return cells["commission"], cells["tax"], (None if total is None else gross - total)
+
+
+def _amount(value: Any) -> Decimal | None:
+    """``perf`` 가 문자열로 적은 금액 하나 — 수가 아니면 **모름**이다."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return Decimal(value)
+    except InvalidOperation:
+        return None
+
+
+def _cost_cells(
+    generations: Sequence[_Generation],
+    day_key: str,
+    assumptions: costs.CostAssumptions,
+    *,
+    countable: bool,
+) -> dict[str, Any]:
+    """그날의 수수료 · 세금 · 비용 후 손익 — 세대가 둘이면 셋 다 알 때만 더한다."""
+    if not countable:
+        return {"commission_krw": None, "tax_krw": None, "pnl_after_costs_krw": None}
+    triples = [_after_costs(gen, day_key, assumptions) for gen in generations]
+    merged: list[Decimal | None] = []
+    for index in range(3):
+        values = [triple[index] for triple in triples]
+        merged.append(
+            None
+            if any(value is None for value in values)
+            else sum((value for value in values if value is not None), Decimal(0))
+        )
+    return {
+        "commission_krw": _cell(merged[0]),
+        "tax_krw": _cell(merged[1]),
+        "pnl_after_costs_krw": _cell(merged[2]),
+    }
+
+
+def _generation_risk(
+    gen: _Generation,
+    *,
+    day_keys: Sequence[str],
+    countable: Mapping[str, bool],
+    assumptions: costs.CostAssumptions,
+) -> dict[str, Any]:
+    """그 세대의 날짜별 비용 후 손익으로 낙폭 통계 — 세대를 넘겨 더하지 않는다.
+
+    손익을 모르는 날이 하나라도 끼면 셋 다 ``None`` 이다(:func:`risk_stats.drawdown_stats`).
+    """
+    # SAFETY: risk_stats 에는 Decimal 과 None 만 넘긴다 — int·float 를 섞으면 누적에서 타입이 섞이거나 예외가 난다
+    days = [key for key in day_keys if key in gen.days]
+    series: list[Decimal | None] = [
+        _after_costs(gen, key, assumptions)[2] if countable.get(key, False) else None
+        for key in days
+    ]
+    stats = risk_stats.drawdown_stats(series)
+    streak = stats["max_loss_streak"]
+    return {
+        "days_counted": len(days),
+        "mdd_krw": _cell(stats["mdd"]),
+        "worst_day_krw": _cell(stats["worst_day"]),
+        "max_loss_streak_days": None if streak is None else int(streak),
+        "basis_note": RISK_BASIS_NOTE,
+    }
 
 
 def _unresolved_by_day(
@@ -858,6 +1210,8 @@ def _read_generation(
     leaf = _Leaf(path=path, report=report, facts=facts, sealed_seq=_sealed_seq(facts))
     index = _index_leaf(leaf)
     days |= set(index.records_by_day)
+    trips = _round_trips(report)
+    waited = _waited_by_day(leaf, index)
     unresolved, undated = _unresolved_by_day(leaf, index, document["symbols"])
     days |= set(unresolved)
     unattributed, unmatched = _stray_entries(document["symbols"])
@@ -877,6 +1231,8 @@ def _read_generation(
         unmatched=unmatched,
         sends_by_day=dict(sends),
         days=frozenset(days),
+        round_trips=trips,
+        waited_ms=waited,
         decisions_read=full,
         archived=archived,
         started_ms=started,
@@ -1179,6 +1535,16 @@ def _pnl_cells(row: dict[str, Any] | None, *, countable: bool) -> dict[str, Any]
     }
 
 
+def _total_cell(
+    day_blocks: Sequence[dict[str, Any]], key: str, *, countable: bool
+) -> int | float | None:
+    """구간 합계 한 칸 — 날 하나라도 모르면 ``None``(``pnl_krw`` 와 같은 규칙)."""
+    values = [day[key] for day in day_blocks]
+    if not countable or any(value is None for value in values):
+        return None
+    return _cell(sum((Decimal(str(value)) for value in values), Decimal(0)))
+
+
 def _resolve_symbol(
     tenant: export_symbols.Tenant,
     sessions: dict[str, status_board.TenantSession],
@@ -1394,6 +1760,7 @@ def tenant_block(
     scfg: status_board.StreakConfig,
     bars_dir: Path | None,
     today: _dt.date | None = None,
+    execution_config: Path = EXECUTION_CONFIG,
 ) -> tuple[dict[str, Any], list[Note]]:
     """한 tenant 의 날짜 행과 합계, 그리고 읽지 못한 것·셀 수 없는 것의 사유들."""
     role = _role_of(tenant, roles)
@@ -1401,6 +1768,8 @@ def tenant_block(
     day_keys = [day.strftime("%Y%m%d") for day in days]
     rendered = frozenset(day_keys)
     symbol = _resolve_symbol(tenant, sessions, day_keys)
+    contract = cost_contract(symbol, market=tenant.market, config_path=execution_config)
+    assumptions = load_assumptions(contract, execution_config)
     generations, errors, unreadable = _generations(
         tenant=tenant,
         sessions=sessions,
@@ -1447,6 +1816,7 @@ def tenant_block(
     rules_by_session: dict[str, dict[str, str]] = {}
 
     day_blocks: list[dict[str, Any]] = []
+    countable_by_day: dict[str, bool] = {}
     for day, day_key in zip(days, day_keys, strict=True):
         session = sessions.get(day_key)
         boot, boot_reason = boot_result(session, scfg, today=today)
@@ -1494,12 +1864,14 @@ def tenant_block(
             and boot != BOOT_NOT_RUN
             and not (boot == BOOT_RUNNING and row is None)
         )
+        countable_by_day[day_key] = countable
         if session is not None and session.name not in rules_by_session:
             rules_by_session[session.name] = _rule_by_bar(bars_dir, session.name)
         tags = [gen.tag for gen in mine]
-        absent: Counter[str] = Counter()
-        for gen in mine:
-            absent += _absent_bars(gen, day_key)
+        facts = [_day_facts(gen, day_key) for gen in mine]
+        exit_eval = _merge_exit_eval([block for block, _ in facts])
+        risk_proof = _merge_risk_proof([block for _, block in facts])
+        waited = [gen.waited_ms[day_key] for gen in mine if day_key in gen.waited_ms]
         day_blocks.append(
             {
                 "date": day.isoformat(),
@@ -1510,6 +1882,7 @@ def tenant_block(
                 "round_trips": 0 if row is None else row["closed_round_trips"],
                 "wins": 0 if row is None else row["wins"],
                 **_pnl_cells(row, countable=countable),
+                **_cost_cells(mine, day_key, assumptions, countable=countable),
                 "exits_by_rule": _exits_by_rule(
                     mine,
                     day_key=day_key,
@@ -1521,10 +1894,21 @@ def tenant_block(
                 "holding_at_close": holding,
                 "end_check": end_check,
                 "unresolved": [_public(entry) for entry in day_unresolved],
+                # 하한이다 — 키 이름에 적는다. 그 날 어느 attempt 도 대기 행을
+                # 남기지 않았으면 ``None`` 이고, 0 은 「0ms 기다렸다」 다.
+                "unresolved_waited_ms_max_lower_bound": (
+                    max(waited) if waited else None
+                ),
                 "position_absent": [
                     {"reason": reason, "bars": bars}
-                    for reason, bars in sorted(absent.items())
+                    for reason, bars in (
+                        exit_eval["impossible_by_reason"] if exit_eval else {}
+                    ).items()
                 ],
+                # M5 와 같은 두 블록 — 봉마다 청산을 평가할 수 있었나, 위험 단계에서
+                # 멎은 봉의 보유 증명은 무엇이었나. 사유 행이 없는 날은 ``None`` 이다.
+                "exit_evaluability": exit_eval,
+                "risk_stage_proof": risk_proof,
                 "decisions": _decisions(mine, day_key),
                 "leaf_generation": tags[0] if len(tags) == 1 else None,
                 "leaf_generation_note": _generation_note(
@@ -1556,13 +1940,20 @@ def tenant_block(
         )
 
     known = [day["pnl_krw"] for day in day_blocks if day["pnl_krw"] is not None]
+    transport = transport_of(tree_dir)
     return (
         {
             "tenant": tenant.tree_id,
             "symbol": symbol,
             "label": _label_of(tenant, roles),
             "role": role,
-            "transport": transport_of(tree_dir),
+            "transport": transport,
+            # 그 수가 실체결인가 합성인가. 전송이 말한다(코드가 정하지 않는다).
+            "source": source_of(transport),
+            # 이 tenant 의 비용률이 어느 계약 규격에서 왔나 — 율 자체는 문서
+            # 머리의 ``cost_assumptions`` 에 있다. 모르면 ``None`` 이고 그때
+            # 비용 칸은 전부 «미설정» 이다.
+            "cost_contract": contract,
             "error": unreadable,
             "generations": [
                 {
@@ -1573,6 +1964,14 @@ def tenant_block(
                     "fills": len(gen.leaf.report.fills),
                     "open_quantity_end": gen.end_open_quantity,
                     "decisions_read": gen.decisions_read,
+                    # 세대마다 따로 — 새 잎은 빈 장부로 시작하므로 낙폭을 세대
+                    # 경계로 이어 세면 없던 손실이 생긴다.
+                    "risk": _generation_risk(
+                        gen,
+                        day_keys=day_keys,
+                        countable=countable_by_day,
+                        assumptions=assumptions,
+                    ),
                 }
                 for gen in generations
             ],
@@ -1588,6 +1987,10 @@ def tenant_block(
                     if can_trade and len(known) == len(day_blocks)
                     else None
                 ),
+                **{
+                    key: _total_cell(day_blocks, key, countable=can_trade)
+                    for key in ("commission_krw", "tax_krw", "pnl_after_costs_krw")
+                },
                 "days_clean": sum(1 for day in day_blocks if day["clean"] is True),
                 "days_total": len(day_blocks),
             },
@@ -1627,6 +2030,7 @@ def build_document(
     env: dict[str, str] | None = None,
     proc_root: Path = Path("/proc"),
     tree_glob: str = export_symbols.TENANT_TREE_GLOB_ALL,
+    execution_config: Path = EXECUTION_CONFIG,
 ) -> tuple[dict[str, Any], list[Note]]:
     """``tos-days/1`` 문서와, 읽지 못한 잎의 사유들."""
     span = [
@@ -1671,6 +2075,7 @@ def build_document(
             scfg=cfg.clean_streak,
             bars_dir=bars_dir,
             today=today,
+            execution_config=execution_config,
         )
         tenants.append(block)
         errors.extend(leaf_errors)
@@ -1694,6 +2099,21 @@ def build_document(
             "unreadable_sessions": unreadable_sessions,
         },
         "pnl_basis_note": PNL_BASIS_NOTE,
+        # 쓰인 율과 그 설정 경로, 그리고 «미설정» — 비용 후 칸이 null 인 이유가
+        # 「계산하지 않았다」가 아니라 「율이 설정에 없다」임을 여기서 읽는다.
+        "cost_assumptions": {
+            "contracts": [
+                _cost_block(contract, load_assumptions(contract, execution_config))
+                for contract in sorted(
+                    {
+                        block["cost_contract"]
+                        for block in tenants
+                        if block["cost_contract"] is not None
+                    }
+                )
+            ],
+            "after_costs_excludes": [SLIPPAGE_NOT_APPLIED],
+        },
         "tenants": tenants,
     }
     # 마지막에 문서를 통째로 걸어 경로·계좌를 지운다 — 집계 밖 사유와 부팅 거부 사유는
@@ -1715,8 +2135,19 @@ _HEADERS: tuple[tuple[str, int], ...] = (
     ("왕복", 5),
     ("승", 4),
     ("손익", 13),
+    ("비용후", 13),
     ("보유", 5),
     ("미해결", 7),
+)
+
+#: 거래세가 그 계약에 없을 때의 말 — «미설정» 과 다르다(설정할 값이 없다).
+TAX_NOT_APPLICABLE = "해당 없음"
+
+#: 비용 가정 줄의 율 이름 → 표시 이름.
+_RATE_LABELS: tuple[tuple[str, str], ...] = (
+    ("commission_rate", "수수료(편도)"),
+    ("sell_tax_rate", "거래세"),
+    ("slippage", "슬리피지"),
 )
 
 
@@ -1746,6 +2177,32 @@ ROLE_LABELS = {
 
 #: 표의 부팅 칸. 계약의 값은 그대로 두고, 아직 끝나지 않은 날만 말로 적는다.
 BOOT_LABELS = {BOOT_RUNNING: "진행 중"}
+
+
+def _cost_assumption_lines(document: dict[str, Any]) -> list[str]:
+    """문서 머리의 비용 가정 — 쓰인 율마다 값(없으면 «미설정»)과 그 설정 경로."""
+    block = document["cost_assumptions"]
+    lines: list[str] = []
+    if not block["contracts"]:
+        lines.append(
+            f"비용 가정: 계약 규격을 고르지 못했다 — 비용 칸은 전부 {COST_UNSET} 이다"
+        )
+    for entry in block["contracts"]:
+        lines.append(f"비용 가정 {entry['contract']}:")
+        for name, label in _RATE_LABELS:
+            missing = (
+                COST_UNSET
+                if name != "sell_tax_rate" or entry["sell_tax_applicable"]
+                else TAX_NOT_APPLICABLE
+            )
+            where = entry["sources"].get(name)
+            lines.append(
+                f"  {label} {entry[name] or missing}"
+                f"{f' — {where}' if where else ''}"
+            )
+    for why in block["after_costs_excludes"]:
+        lines.append(f"  비용 후 손익이 빼지 않은 것: {why}")
+    return lines
 
 
 def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list[str]:
@@ -1783,16 +2240,30 @@ def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list
             f"    {date} 결정(제안) {decisions['proposals']} · 전송 0{why}"
             f" · 전송 {transport or '모름'} · 역할 {ROLE_LABELS.get(role, role)}"
         )
+    # 왕복이 있었던 날만 — 거래가 없는 날의 «수수료 0» 은 줄만 늘린다. 율이
+    # 미설정이면 세 칸이 «—» 로 나고, 그 이유는 머리의 비용 가정 블록에 있다.
+    if day["round_trips"]:
+        lines.append(
+            f"    {date} 수수료 {_money(day['commission_krw'])}"
+            f" · 거래세 {_money(day['tax_krw'])}"
+            f" · 비용 후 {_money(day['pnl_after_costs_krw'])}"
+        )
     for item in day["unresolved"]:
         lines.append(
             f"    {date} 미해결 {item['side']} {item['qty']}주 "
             f"@지정가 {_money(item['limit_price'])} — {item['reason']}"
         )
-    for absent in day["position_absent"]:
-        lines.append(
-            f"    {date} 포지션 값 없음 {absent['reason']} {absent['bars']}봉 — "
-            "그 동안 포지션을 읽는 규칙은 전부 거짓이다"
-        )
+    waited = day["unresolved_waited_ms_max_lower_bound"]
+    if waited is not None:
+        lines.append(f"    {date} 미해결 최대 대기 {waited}ms 이상(하한)")
+    # 포지션 값이 없는 봉은 손절·목표가 전부 거짓이 된다 — M5 의 상태판과 **같은**
+    # 문장으로 적는다(문구가 둘이면 두 화면이 서로 다른 말을 한다).
+    if day["exit_evaluability"]:
+        body = status_board._fmt_exit_eval(day["exit_evaluability"])
+        lines.append(f"    {date} {body}")
+    if day["risk_stage_proof"]:
+        body = status_board._fmt_risk_proof(day["risk_stage_proof"])
+        lines.append(f"    {date} {body}")
     # 종료 점검은 **평탄하지 않거나 모름이거나 증거와 갈린** 날만 한 줄 난다. 평탄한
     # 저녁은 래퍼도 조용하다(알림 없음) — 여기서도 줄을 늘리지 않는다.
     end_check = day["end_check"]
@@ -1939,7 +2410,8 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
         + (f" · 리비전을 읽지 못한 세션 {unreadable}" if unreadable else ""),
         f"구간: {window['from']} ~ {window['to']}"
         f" · {_clean_days_label(clean_days(document))} (전략 tenant 의 날)",
-        f"손익: {document['pnl_basis_note']} · 서로 다른 전송의 손익은 더하지 않는다",
+        f"손익: {document['pnl_basis_note']} · 서로 다른 출처의 손익은 더하지 않는다",
+        *_cost_assumption_lines(document),
         "",
     ]
     for tenant in document["tenants"]:
@@ -1949,6 +2421,7 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
             f" · {tenant['symbol'] or '종목 모름'}"
             f"{' ' + tenant['label'] if tenant['label'] else ''}"
             f" · {tenant['transport'] or '전송 모름'}"
+            f"({tenant['source'] or '출처 모름'})"
         )
         if tenant["error"]:
             lines.append(f"  ⚠ {tenant['error']}")
@@ -1967,6 +2440,7 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
                         str(day["wins"]),
                         _money(day["pnl_krw"])
                         + ("*" if day["pnl_has_limit_price_fallback"] else ""),
+                        _money(day["pnl_after_costs_krw"]),
                         str(day["holding_at_close"]),
                         str(len(day["unresolved"])),
                     ]
@@ -1988,6 +2462,7 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
                     str(totals["round_trips"]),
                     str(totals["wins"]),
                     _money(totals["pnl_krw"]),
+                    _money(totals["pnl_after_costs_krw"]),
                     "0" if last is None else str(last["holding_at_close"]),
                     str(sum(len(day["unresolved"]) for day in tenant["days"])),
                 ]
@@ -2036,7 +2511,8 @@ def _strategy_total_lines(document: dict[str, Any]) -> list[str]:
         # SAFETY: tenant 의 `days_clean` 을 더하지 않고 그 전송의 tenant 들을 날짜로 다시 센다 — 더하면 전략 tenant 2개 × 5거래일이 «8 / 10» 이 되어 머리 줄·화면의 «3 / 5» 와 갈린다
         counts = clean_days(document, tenants=bucket["tenants"])
         lines.append(
-            f"전략 합계 ({transport}): 왕복 {bucket['round_trips']} · 승 "
+            f"전략 합계 ({transport} · {source_of(transport) or '출처 모름'}):"
+            f" 왕복 {bucket['round_trips']} · 승 "
             f"{bucket['wins']} · 손익 {pnl} · {_clean_days_label(counts)}"
         )
     lines.append("  (카나리아 · 신호만 tenant 는 이 합계에서 뺀다)")
@@ -2068,6 +2544,7 @@ def day_report(
     roles_path: Path = TENANTS_FILE,
     proc_root: Path = Path("/proc"),
     tree_glob: str = export_symbols.TENANT_TREE_GLOB_ALL,
+    execution_config: Path = EXECUTION_CONFIG,
 ) -> tuple[dict[str, Any], list[Note]]:
     """설정을 읽어 문서를 만든다 — ``run`` 과 ``export_days`` 가 같은 길을 쓴다."""
     cfg = status_board.load_config(config_path)
@@ -2093,6 +2570,7 @@ def day_report(
         roles_path=roles_path,
         proc_root=proc_root,
         tree_glob=tree_glob,
+        execution_config=execution_config,
     )
 
 
