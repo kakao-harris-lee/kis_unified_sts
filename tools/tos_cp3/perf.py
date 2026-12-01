@@ -247,6 +247,11 @@ def _whole(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _finite(value: Decimal | None) -> Decimal | None:
+    """``NaN`` · ``sNaN`` · ``Infinity`` 는 금액이 아니다 — ``_num`` 에 닿기 전에 떨군다."""
+    return value if value is not None and value.is_finite() else None
+
+
 def _positive(value: Decimal | None) -> Decimal | None:
     """0 이나 음수인 «가격» 은 가격이 아니다 — 브로커가 아직 못 찍은 것으로 본다."""
     return value if value is not None and value.is_finite() and value > 0 else None
@@ -367,8 +372,7 @@ def _fold_leaf(
     fills: dict[str, Fill] = {}
     partial: dict[str, Decimal] = {}
     partial_rows: dict[str, list[dict[str, str | None]]] = {}
-    send_started: dict[str, str] = {}
-    send_latency: dict[str, int] = {}
+    send_stamp: dict[str, tuple[str | None, int | None]] = {}
     overdue_waited: dict[str, int] = {}
     absent: dict[str, dict[str, Any]] = {}
     cancel_held: dict[str, str] = {}
@@ -406,11 +410,9 @@ def _fold_leaf(
                 account=_dig(seal, "instrument_key", "account"),
             )
         elif kind == TRANSPORT_SEND_KIND:
-            _remember(send_started, record, "send_started_time")
             attempt = record.get("attempt_id")
-            latency = _whole(record.get("latency_ms"))
-            if isinstance(attempt, str) and latency is not None:
-                send_latency[attempt] = latency
+            if isinstance(attempt, str):
+                send_stamp[attempt] = _send_stamp(record)
         elif kind == FILL_OBSERVER_OVERDUE_KIND:
             attempt = record.get("attempt_id")
             waited = _whole(record.get("waited_ms"))
@@ -541,6 +543,7 @@ def _fold_leaf(
                 else STATUS_UNRESOLVED
             )
         partial_quantity = partial.get(attempt)
+        started_time, latency_ms = send_stamp.get(attempt, (None, None))
         report.attempts.append(
             {
                 "attempt_id": attempt,
@@ -571,13 +574,29 @@ def _fold_leaf(
                 "discarded_unsent_reason": discarded_unsent.get(attempt),
                 "reopened": attempt in reopened,
                 "leaf": str(report.path),
-                "send_started_time": send_started.get(attempt),
-                "send_latency_ms": send_latency.get(attempt),
+                "send_started_time": started_time,
+                "send_latency_ms": latency_ms,
                 "partial_fills": partial_rows.get(attempt, []),
                 # SAFETY: 프로세스-로컬 시계로 센 하한이다 — 재시작하면 0 에서 다시 세므로, 실제 미해결 시간으로 읽으면 더 오래 열려 있던 주문을 짧게 본다
                 "unresolved_waited_ms": overdue_waited.get(attempt),
             }
         )
+
+
+def _send_stamp(record: dict[str, Any]) -> tuple[str | None, int | None]:
+    """한 ``TRANSPORT_SEND`` 행의 (전송 시각, 지연).
+
+    두 값은 **같은 행에서 한 쌍으로** 나온다 — 한 attempt 에 행이 둘 이상이면 시각을
+    앞 행에서, 지연을 뒤 행에서 가져오는 섞인 쌍이 생긴다.
+    """
+    # SAFETY: 페이서가 거절한 행(sent=False)은 아무것도 보내지 않았는데 latency_ms 가 0 에 가깝다 — 실으면 나가지 않은 전송이 «0ms 에 끝난 전송» 으로 읽힌다
+    if record.get("sent") is False:
+        return None, None
+    started = record.get("send_started_time")
+    return (
+        started if isinstance(started, str) and started else None,
+        _whole(record.get("latency_ms")),
+    )
 
 
 def _partial_fill_document(
@@ -591,7 +610,7 @@ def _partial_fill_document(
     """
     # SAFETY: 세 값은 그 행까지의 브로커 누계(tot_ccld_qty · avg_prvs · tot_ccld_amt)다 — 줄끼리 더하면 같은 체결을 두 번 센다
     price = _positive(_decimal(record.get("avg_execution_price")))
-    amount = _decimal(record.get("executed_amount"))
+    amount = _finite(_decimal(record.get("executed_amount")))
     return {
         "quantity": _num(quantity),
         "avg_price": None if price is None else _num(price),

@@ -82,19 +82,27 @@ def _transport_send(
     started_time: str | None = "091530",
     latency_ms: Any = 212,
     kind: str = "ACK",
+    status: int | None = 200,
+    sent: bool | None = None,
 ) -> dict[str, Any]:
     """하나의 ``TRANSPORT_SEND`` — KIS_MOCK 전송 어댑터만 적는 행
     (``tos/runtime/src/tos_runtime/transport/kis_mock/adapter.py`` ``_finish``).
+
+    ``sent`` 키는 ``_finish`` 가 적지 않는다 — 페이서가 거절한 행에만
+    ``_pacing_refused`` 의 extra 로 ``False`` 가 실린다. 그래서 기본은 «키 없음» 이다.
     """
-    return {
+    row = {
         "attempt_id": attempt,
         "seal_digest": f"seal-{attempt}",
         "kind": kind,
-        "status": 200,
+        "status": status,
         "latency_ms": latency_ms,
         "trading_date": "20261117",
         "send_started_time": started_time,
     }
+    if sent is not None:
+        row["sent"] = sent
+    return row
 
 
 def _partial(
@@ -980,6 +988,96 @@ def test_an_unstamped_send_leaves_both_values_null(tmp_path: Path) -> None:
 
     assert buy["send_started_time"] is None
     assert buy["send_latency_ms"] is None
+
+
+def test_the_send_time_and_latency_come_from_the_same_row(tmp_path: Path) -> None:
+    """한 attempt 에 전송 행이 둘이면 두 값은 **마지막 한 행**에서 함께 온다.
+
+    시각을 앞 행(``090000``)에서, 지연을 뒤 행(800ms)에서 가져오면 있지도 않은
+    «090000 에 시작해 800ms 걸린 전송» 이 생긴다.
+    """
+    rows = _round_trip_rows()
+    rows.insert(
+        2,
+        (
+            "TRANSPORT_SEND",
+            _transport_send("attempt-buy", started_time="090000", latency_ms=5),
+        ),
+    )
+    rows.insert(
+        3,
+        (
+            "TRANSPORT_SEND",
+            _transport_send("attempt-buy", started_time=None, latency_ms=800),
+        ),
+    )
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    buy, _sell = perf.read_leaf(leaf).attempts
+
+    assert (buy["send_started_time"], buy["send_latency_ms"]) == (None, 800)
+
+
+def test_a_pacer_refusal_carries_no_send_time_or_latency(tmp_path: Path) -> None:
+    """나가지 않은 전송(``sent`` 가 False)은 «0ms 에 끝난 전송» 으로 보이지 않는다.
+
+    ``_pacing_refused`` 는 ``t0`` 를 바로 직전에 찍으므로 그 행의 ``latency_ms`` 는
+    0 에 가깝다. 아무것도 보내지 않았으니 시각도 지연도 없다.
+    """
+    rows = _round_trip_rows()
+    rows.insert(
+        2,
+        (
+            "TRANSPORT_SEND",
+            {
+                **_transport_send(
+                    "attempt-buy",
+                    latency_ms=0,
+                    kind="REJECT",
+                    status=None,
+                    sent=False,
+                ),
+                "reason": "throttled",
+                "throttle_source": "app_key_pacer",
+            },
+        ),
+    )
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    buy, _sell = perf.read_leaf(leaf).attempts
+
+    assert buy["send_started_time"] is None
+    assert buy["send_latency_ms"] is None
+
+
+def test_a_nonfinite_partial_fill_price_or_amount_is_null(tmp_path: Path) -> None:
+    """``sNaN`` · ``Infinity`` 는 금액·가격이 아니다 — 보고서를 죽이지 않고 null 로 낸다."""
+    rows = [
+        _policy(),
+        ("SEND_SEALED", _seal("attempt-partial", "BUY", 1_000, quantity=2)),
+        ("EGRESS_RESULT_CONSUMED", _ack("attempt-partial", "0000000004", "20261117")),
+        (
+            "FILL_OBSERVED",
+            {
+                **_partial(
+                    "attempt-partial",
+                    "0000000004",
+                    "20261117",
+                    filled=1,
+                    remaining=1,
+                ),
+                "avg_execution_price": "Infinity",
+                "executed_amount": "sNaN",
+            },
+        ),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    (attempt,) = perf.read_leaf(leaf).attempts
+
+    assert attempt["partial_fills"] == [
+        {"quantity": "1", "avg_price": None, "amount": None}
+    ]
 
 
 def test_a_synthetic_leaf_has_no_send_start_time(tmp_path: Path) -> None:
