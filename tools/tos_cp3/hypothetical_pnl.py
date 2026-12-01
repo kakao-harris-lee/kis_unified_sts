@@ -70,6 +70,10 @@ OPEN_MARK_BASIS = "OPEN_MARKED_TO_LAST_BAR"
 #: 미청산으로 끝난 포지션을 마지막 봉 종가로 닫을 때 붙는 표시.
 FORCED_CLOSE_REASON = "LAST_BAR_FORCED_CLOSE"
 
+#: 비용 후 값이 **빼지 못한** 비용의 이름. 설정에 슬리피지가 없으면 그 수는
+#: 수수료(·세금)만 뺀 값이라, 그 사실이 수와 같은 문서에 실려야 한다.
+EXCLUDE_SLIPPAGE_UNSET = "SLIPPAGE_UNSET"
+
 #: 결정이 적혀 있는데도 거래로 세지 **않은** 사유들.
 #:
 #: ``NOT_ENGINE_COUNTED`` — 그 봉의 ``decision_kind`` 는 엔진이 내린 것이 아니라
@@ -303,8 +307,8 @@ def build_hypothetical_pnl(
     if contract.name is not None:
         try:
             costs = load_cost_assumptions(config_path, contract.name)
-        except ValueError:
-            # SAFETY: 등록 전 계약도 기존 비용 전 손익을 유지하고 비용 후 값만 미설정으로 낸다.
+        except (ValueError, OSError, ArithmeticError):
+            # SAFETY: 등록 전 계약·읽을 수 없는 파일·숫자가 아닌 비용률 모두 기존 비용 전 손익을 유지하고 비용 후 값만 미설정으로 낸다 — 여기서 예외가 올라가면 바 문서 내보내기 전체가 멈춘다
             pass
 
     if fills is not None:
@@ -397,7 +401,8 @@ def _document(
     total_krw = sum((Decimal(t["hypothetical_pnl_krw"]) for t in trades), Decimal(0))
     net_values = [t["hypothetical_pnl_after_costs_krw"] for t in trades]
     net_total = None
-    if net_values and None not in net_values:
+    # SAFETY: 비용 후 합계의 None 은 «비용률을 모른다» 만 뜻한다 — 거래 없는 날까지 None 으로 내면 화면이 «뺄 비용이 없다» 와 «비용을 못 읽었다» 를 구분하지 못한다
+    if None not in net_values:
         net_total = _num(sum((Decimal(value) for value in net_values), Decimal(0)))
     return {
         "hypothetical": True,
@@ -418,6 +423,10 @@ def _document(
             "slippage": None if costs.slippage is None else _num(costs.slippage),
             "sources": costs.sources,
         },
+        # 비용 후 값이 빼지 **못한** 비용 — 비어 있으면 가정의 비용을 모두 뺀 수다.
+        "after_costs_excludes": []
+        if costs.slippage is not None
+        else [EXCLUDE_SLIPPAGE_UNSET],
         # 세션이 끝났는지 — 화면이 «확정» 과 «평가» 를 가르는 근거다.
         "session_ended": session_ended,
         "trades": trades,

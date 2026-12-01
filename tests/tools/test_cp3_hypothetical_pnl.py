@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -528,4 +529,120 @@ def test_forced_close_with_missing_slippage_or_commission(tmp_path, rate, net) -
     assert doc["trades"][0]["forced_close"]
     assert doc["trades"][0]["hypothetical_pnl_after_costs_krw"] == net
     assert doc["hypothetical_pnl_after_costs_krw"] == net
+    assert doc["totals"]["hypothetical_pnl_krw"] == "1"
+
+
+def _one_unit(name: str) -> hp.Contract:
+    """배수 1 · 스케일 1 의 계약 — 비용만 보는 테스트가 쓰는 작은 수."""
+    return hp.Contract(name, 1, "close_x100", 1)
+
+
+def _costs_config(path: Path, body: str) -> Path:
+    """비용 설정 한 장. 실 ``config/execution.yaml`` 을 건드리지 않는다."""
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_a_session_with_no_trade_has_no_cost_left_to_subtract(tmp_path) -> None:
+    """뺄 비용이 없는 날의 비용 후 합계는 «모른다» 가 아니라 0 이다.
+
+    None 을 내면 화면이 «비용률 미설정» 과 구분하지 못한다 — 수수료는 설정에
+    있고, 단지 거래가 없었을 뿐이다.
+    """
+    path = _costs_config(
+        tmp_path / "execution.yaml",
+        "futures_contract_spec:\n  sample:\n    commission_rate: 0.01\n",
+    )
+    doc = hp.build_hypothetical_pnl(
+        [bar("09:01", 2), bar("09:02", 3)],
+        direction=hp.LONG,
+        contract=_one_unit("sample"),
+        config_path=path,
+    )
+    assert doc["trades"] == []
+    assert doc["cost_assumptions"]["commission_rate"] == "0.01"
+    assert doc["totals"]["hypothetical_pnl_krw"] is None
+    assert doc["hypothetical_pnl_after_costs_krw"] == "0"
+
+
+@pytest.mark.parametrize(
+    ("extra", "excludes"),
+    [
+        ("", [hp.EXCLUDE_SLIPPAGE_UNSET]),
+        ("cost_assumptions:\n  hypothetical_slippage: 0.01\n", []),
+    ],
+    ids=["slippage-unset", "slippage-set"],
+)
+def test_the_document_says_which_cost_the_after_costs_number_left_out(
+    tmp_path, extra: str, excludes: list[str]
+) -> None:
+    """슬리피지가 없으면 그 수는 수수료만 뺀 값이다 — 수 옆에 그 사실이 있어야 한다."""
+    path = _costs_config(
+        tmp_path / "execution.yaml",
+        "futures_contract_spec:\n  sample:\n    commission_rate: 0.01\n" + extra,
+    )
+    doc = hp.build_hypothetical_pnl(
+        [bar("09:01", 2, kind="ACTION", rule_id="R1"), bar("09:02", 3)],
+        direction=hp.LONG,
+        contract=_one_unit("sample"),
+        config_path=path,
+    )
+    assert doc["after_costs_excludes"] == excludes
+    assert doc["totals"]["hypothetical_pnl_krw"] == "1"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [None, "futures_contract_spec:\n  sample:\n    commission_rate: 수수료\n"],
+    ids=["missing-file", "non-numeric-rate"],
+)
+def test_an_unreadable_cost_config_does_not_stop_the_export(
+    tmp_path, body: str | None
+) -> None:
+    """비용 설정을 못 읽어도 비용 전 수는 그대로 서 있어야 한다.
+
+    없는 파일은 ``OSError``, 숫자가 아닌 비용률은 ``decimal.InvalidOperation``
+    을 던진다. 둘 중 하나라도 올라가면 ``export_bars`` 가 통째로 멈춘다.
+    """
+    path = tmp_path / "execution.yaml"
+    if body is not None:
+        _costs_config(path, body)
+    doc = hp.build_hypothetical_pnl(
+        [bar("09:01", 2, kind="ACTION", rule_id="R1"), bar("09:02", 3)],
+        direction=hp.LONG,
+        contract=_one_unit("sample"),
+        config_path=path,
+    )
+    assert doc["cost_assumptions"]["commission_rate"] is None
+    (trade,) = doc["trades"]
+    assert trade["hypothetical_pnl_krw"] == "1"
+    assert trade["hypothetical_pnl_after_costs_krw"] is None
+    assert doc["hypothetical_pnl_after_costs_krw"] is None
+
+
+def test_a_stock_trade_with_no_tax_rate_reports_no_after_costs_number(
+    tmp_path,
+) -> None:
+    """증권거래세를 모르면 비용 후 값은 0 이 아니라 «모른다» 다.
+
+    0 을 적으면 비용을 전부 뺀 수처럼 읽히는데, 실제로는 매도 세금이 통째로
+    빠져 있어 그 수는 언제나 좋은 쪽으로 틀린다.
+    """
+    path = _costs_config(
+        tmp_path / "execution.yaml",
+        "stock_contract_spec:\n  sample:\n    commission_rate: 0.01\n",
+    )
+    doc = hp.build_hypothetical_pnl(
+        [bar("09:01", 2, kind="ACTION", rule_id="R1"), bar("09:02", 3)],
+        direction=hp.LONG,
+        contract=_one_unit("sample"),
+        config_path=path,
+    )
+    assert doc["cost_assumptions"]["commission_rate"] == "0.01"
+    assert doc["cost_assumptions"]["sell_tax_rate"] is None
+    (trade,) = doc["trades"]
+    assert trade["points"] == "1"
+    assert trade["hypothetical_pnl_krw"] == "1"
+    assert trade["hypothetical_pnl_after_costs_krw"] is None
+    assert doc["hypothetical_pnl_after_costs_krw"] is None
     assert doc["totals"]["hypothetical_pnl_krw"] == "1"
