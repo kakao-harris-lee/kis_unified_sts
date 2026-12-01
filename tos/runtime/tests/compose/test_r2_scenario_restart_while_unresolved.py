@@ -71,6 +71,7 @@ def test_a_reboot_over_an_unresolved_send_resends_nothing_and_stays_blocked(
     server: FakeKisServer,
 ) -> None:
     """지금의 동작을 고정한다 — 바꾸려면 등급 A: 미해결을 들고 다시 부팅해도 재전송은 없고 청산도 풀리지 않는다."""
+    # SAFETY: 이 관측은 settle 창을 넓힌 조건의 것이다 — 출하값에서는 「주문조회 비어 있음 + 잔고는 보유」 가 빈 조회 2회 뒤 NEVER_ACCEPTED 로 닫혀 다른 상태가 되고(같은 파일의 두 번째 테스트가 그 결말을 잰다), 무기한 미해결은 조회 실패 · AMBIGUOUS 같은 경우뿐이다
     _hold_the_empty_read_open(monkeypatch)
     tenant = faults._boot_tenant(
         config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch

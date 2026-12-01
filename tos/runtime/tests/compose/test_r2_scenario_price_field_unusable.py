@@ -1,6 +1,6 @@
 """가격 필드를 쓸 수 없는 봉 — R2.2 시나리오 1 의 동작을 관측한 대로 고정한다.
 
-이 파일은 포지션 값을 읽는 전략(출하 트리의 모양)으로 부팅한 tenant 를 만든다 —
+이 파일은 출하 트리에서 포지션 가드 규칙만 옮긴 축소 전략으로 부팅한 tenant 를 만든다 —
 시나리오 2(저장소 읽기 실패)가 같은 틀을 import 해서 쓴다.
 """
 
@@ -24,7 +24,10 @@ from tos.rcl import CapacityState
 from tos_runtime.compose._marketfeed_wiring import MARKETFEED_CONFIG_NAME
 from tos_runtime.compose._riskstate_wiring import build_position_context_reader
 from tos_runtime.marketfeed.ports import AbsentPositionContext, PositionContextReason
-from tos_runtime.rcl.projection import SqliteReservationProjectionReader
+from tos_runtime.rcl.projection import (
+    ReservationProjectionReader,
+    SqliteReservationProjectionReader,
+)
 from tos_runtime.riskstate.close_bound import (
     DurableEntryCloseBoundReader,
     EntryCloseBound,
@@ -56,7 +59,7 @@ _UNUSABLE_CLOSE = str(_STOP_LOSS_CLOSE)
 
 _DECISION_KIND = "DECISION_OUTCOME_EMITTED"
 
-_HOLD_RATIONALE = "close is inside the band — hold, no proposal"
+_HOLD_RATIONALE = "neither the entry guard nor the stop fired — hold, no proposal"
 
 
 def enable_position_context(config_dir: Path) -> None:
@@ -79,7 +82,11 @@ def enable_position_context(config_dir: Path) -> None:
 
 
 def _position_guarded_mapping() -> dict[str, object]:
-    """출하 트리의 모양: ``side EQ FLAT`` 진입 가드 하나와 ``side EQ LONG`` 손절 하나."""
+    """출하 트리에서 **포지션 가드 규칙만 옮긴 축소 모양** — 진입 ``side EQ FLAT``, 손절 ``side EQ LONG``.
+
+    출하 트리(``config/tos_runtime/cp3-setup-d-stock-000660/strategies/``)의 R1 · R5 · R6 만
+    닮았고, 그 트리의 나머지 규칙은 여기 없다.
+    """
     return {
         "dsl_version": "dsl-compose-position",
         "config_binding_version": "cfg-bind-compose-position",
@@ -92,17 +99,20 @@ def _position_guarded_mapping() -> dict[str, object]:
                             "op": "EQ",
                             "right": {"const": PositionSide.FLAT.value},
                         },
+                        # SAFETY: 진입의 두 번째 비교는 price_field_key("close")가 아닌 두 필드다 — close 를 읽으면 「가격 필드를 쓸 수 없는 봉」 에서 그 비교 자신이 거짓이 되어, 진입이 멈춘 원인이 포지션 가드인지 가격 비교인지 테스트가 가리지 못한다
                         {
-                            "left": {"ref": ["capsule", fx.VALUE_NAMESPACE, "close"]},
+                            "left": {
+                                "ref": ["capsule", fx.VALUE_NAMESPACE, "lower_band"]
+                            },
                             "op": "LT",
                             "right": {
-                                "ref": ["capsule", fx.VALUE_NAMESPACE, "lower_band"]
+                                "ref": ["capsule", fx.VALUE_NAMESPACE, "upper_band"]
                             },
                         },
                     ],
                     "decision": {
                         "kind": "ACTION",
-                        "rationale": "R1-ENTRY: proven flat and the lower band pierced",
+                        "rationale": "R1-ENTRY: proven flat and the band is ordered",
                         "target": {
                             "kind": "ACTION",
                             "account": fx.ACCOUNT,
@@ -130,6 +140,7 @@ def _position_guarded_mapping() -> dict[str, object]:
                             "right": {"const": _STOP_LOSS_BP},
                         },
                     ],
+                    # SAFETY: 이 스위트가 고정하는 것은 포지션을 읽는 청산(손절 · 목표)이 평가되지 않는다는 것뿐이다 — 출하 트리의 R2-EXIT-VWAP-REVERTED · R3-EXIT-EOD 는 포지션 참조가 없어 포지션 값이 없는 봉에서도 그대로 평가된다. 그 둘은 `kind: FLAT`(보유 증명으로 수량을 정함)이고 여기 손절은 `kind: ACTION`(RISK 수량)이라 전송 경로의 수량 유래도 다르다
                     "decision": {
                         "kind": "ACTION",
                         "rationale": "R5-EXIT-STOP-LOSS: the proven long reached its stop",
@@ -164,13 +175,19 @@ def use_position_guarded_strategy(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def durable_close_bound_reader(
     tenant: faults._Tenant,
+    *,
+    projection: ReservationProjectionReader | None = None,
 ) -> Callable[[], EntryCloseBound]:
     """그 tenant 의 RCL 로그와 증거에서 진입 청산 한도를 읽는 실제 리더."""
     construction = fx.construction_config()
     return DurableEntryCloseBoundReader(
         rcl_log=tenant.runtime.rcl_log,
         evidence_store=tenant.runtime.evidence_store,
-        projection=SqliteReservationProjectionReader(tenant.runtime.rcl_log),
+        projection=(
+            SqliteReservationProjectionReader(tenant.runtime.rcl_log)
+            if projection is None
+            else projection
+        ),
         account=construction.account,
         instrument=construction.instrument,
     ).read
@@ -179,24 +196,26 @@ def durable_close_bound_reader(
 def position_reader(
     tenant: faults._Tenant,
     *,
-    close_bound_reader: Callable[[], EntryCloseBound] | None = None,
+    projection: ReservationProjectionReader | None = None,
 ) -> EvidencePositionContextReader:
     """그 tenant 의 실제 내구 저장소 위에 선 포지션 투영기 — 라이브의 marketfeed 가 쓰는 그것."""
     construction = fx.construction_config()
     price_field_key = construction.price_field_key
     assert price_field_key is not None
+    resolved: ReservationProjectionReader = (
+        SqliteReservationProjectionReader(tenant.runtime.rcl_log)
+        if projection is None
+        else projection
+    )
     return build_position_context_reader(
         config_dir=tenant.config_dir,
         scheme=fx.SCHEME,
         construction=construction,
         evidence_store=tenant.runtime.evidence_store,
         inbox=tenant.runtime.inbox,
-        projection=SqliteReservationProjectionReader(tenant.runtime.rcl_log),
-        close_bound_reader=(
-            durable_close_bound_reader(tenant)
-            if close_bound_reader is None
-            else close_bound_reader
-        ),
+        projection=resolved,
+        # SAFETY: 한도 리더도 같은 투영 객체를 쓴다 — 투영 읽기가 실패하는 봉을 만들 때 두 자리가 서로 다른 객체를 보면 그 봉의 사유가 운영의 그것과 달라진다
+        close_bound_reader=durable_close_bound_reader(tenant, projection=resolved),
         price_field_key=price_field_key,
         bar_interval_ms=_BAR_INTERVAL_MS,
     )
@@ -258,11 +277,14 @@ def decision_kinds(tenant: faults._Tenant) -> list[str]:
 def assert_the_namespace_was_absent(
     readings: list[PositionContext | AbsentPositionContext],
     reason: PositionContextReason,
+    *,
+    bound_refusal: str | None = None,
 ) -> AbsentPositionContext:
-    """그 봉의 포지션 값이 없었고, 사유가 ``reason`` 이었음을 단언한다."""
+    """그 봉의 포지션 값이 없었고, 사유(그리고 한도 거부 사유)가 그대로였음을 단언한다."""
     absent = readings[-1]
     assert isinstance(absent, AbsentPositionContext), absent
     assert absent.reason is reason, absent
+    assert absent.bound_refusal == bound_refusal, absent
     return absent
 
 
@@ -373,7 +395,7 @@ def test_an_unusable_price_field_refuses_new_risk_on_a_bar_that_would_enter(
     monkeypatch: pytest.MonkeyPatch,
     server: FakeKisServer,
 ) -> None:
-    """같은 봉의 다른 면: 진입 조건이 참인 가격이어도 포지션 값이 없으면 신규 위험이 제안되지 않는다."""
+    """같은 봉의 다른 면: 진입의 가격 아닌 비교가 전부 참이어도 포지션 값이 없으면 제안되지 않는다."""
     tenant, readings = boot_position_tenant(
         config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch
     )
@@ -382,8 +404,9 @@ def test_an_unusable_price_field_refuses_new_risk_on_a_bar_that_would_enter(
         posts = tenant.order_posts()
         assert posts == 0, "nothing may have been sent before the first bar"
 
+        # SAFETY: 진입 규칙의 비가격 비교(lower_band LT upper_band)는 이 봉에서도 참이다 — 그래서 제안이 없는 유일한 원인이 `side EQ "FLAT"` 가드이고, 그 가드를 지우면 이 테스트가 깨진다(2026-12-02 확인)
         decisions = len(decision_kinds(tenant))
-        unusable = drive_one_bar(tenant, seq=1, close=str(fx.CROSSING_CLOSE))
+        unusable = drive_one_bar(tenant, seq=1, close=_UNUSABLE_CLOSE)
         assert_the_namespace_was_absent(
             readings, PositionContextReason.PRICE_FIELD_UNUSABLE
         )
