@@ -1,8 +1,9 @@
 """``tools/tos_cp3/bars_explain.py`` — 규칙 문장과 필드 정의를 바 문서에 싣는다.
 
 두 가지를 본다. 하나는 **저장소의 진짜 tenant 콘텐츠**로 — 규칙 id 도출이 커널의
-것과 같은지, 프로브 표가 실제 tenant 의 프로브 규칙을 빠짐없이 담는지. 다른 하나는
-손으로 쓴 작은 전략·필드 문서로 — 사슬 추적과 거부 경계.
+것과 같은지, 프로브 표와 손절 표가 실제 tenant 의 규칙을 빠짐없이 담는지(두 표가
+같은 파일 ``config/tos_bars_explain.yaml`` 에 있고, 손절 쪽은 `sts tos day` 가
+읽는다). 다른 하나는 손으로 쓴 작은 전략·필드 문서로 — 사슬 추적과 거부 경계.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import pytest
 import yaml
 
 from tools.tos_cp3 import bars_explain as be
+from tools.tos_cp3 import day_report
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TENANT_ROOT = REPO_ROOT / "config" / "tos_runtime"
@@ -70,11 +72,80 @@ def test_every_probe_rule_in_the_repo_is_declared_in_the_map() -> None:
 def test_the_map_declares_nothing_that_no_tenant_has() -> None:
     """죽은 등록은 다음 읽는 사람을 속인다 — 표는 지금 있는 규칙만 담는다."""
     declared = be.load_probe_rule_ids()
+    everything = _all_rule_ids()
+    assert declared <= everything, sorted(declared - everything)
+
+
+# --------------------------------------------------------------------------- #
+# 손절 규칙 표 — `sts tos day` 의 STOP_EXECUTION 이 이것으로 발화를 가린다
+# --------------------------------------------------------------------------- #
+
+#: 손절 규칙이 비교하는 바인딩. 「손절인가」를 id 의 글자(``STOP``)가 아니라
+#: **구조**로 가린다 — 규칙 이름은 tenant 가 정하고 바뀔 수 있지만, 손절은 그 트리의
+#: ``strategy_bindings.yaml`` 이 선언한 이 값과 비교해야 손절이다(목표 청산은
+#: ``take_profit_bp`` 를 본다).
+STOP_BINDING = "stop_loss_bp"
+TARGET_BINDING = "take_profit_bp"
+
+
+def _all_rule_ids() -> set[str]:
     everything: set[str] = set()
     for path in TENANT_STRATEGIES:
         strategy = yaml.safe_load(path.read_text(encoding="utf-8"))
         everything |= set(_rule_ids(strategy))
+    return everything
+
+
+def _compares_against(compare: Any, binding: str) -> bool:
+    right = compare.get("right") if isinstance(compare, dict) else None
+    ref = right.get("ref") if isinstance(right, dict) else None
+    return isinstance(ref, list) and [str(part) for part in ref] == ["config", binding]
+
+
+def _rules_bound_to(binding: str) -> set[str]:
+    """출하 트리에서 그 바인딩과 비교하는 규칙의 id 전부."""
+    found: set[str] = set()
+    for path in TENANT_STRATEGIES:
+        strategy = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for rule in (strategy.get("policy") or {}).get("rules") or []:
+            rule_id = be.rule_id_of((rule.get("decision") or {}).get("rationale"))
+            if rule_id and any(
+                _compares_against(compare, binding)
+                for compare in rule.get("all_of") or []
+            ):
+                found.add(rule_id)
+    return found
+
+
+def test_every_stop_rule_in_the_repo_is_declared_in_the_map() -> None:
+    """손절을 넣고 표에 적지 않으면 그 날의 ``STOP_EXECUTION`` 이 영원히 ``null`` 이다.
+
+    게이트 문서 §3 의 판정이 그 표를 딛는다 — 빠진 손절은 「발화 없음」이 아니라
+    「가릴 수 없다」로 나오고 게이트는 열리지 않는다. 런타임 가드가 아니라 저장소
+    사실의 대조다(CLAUDE.md R5).
+    """
+    found = _rules_bound_to(STOP_BINDING)
+    assert found, "출하 트리에 손절 규칙이 하나도 없다 — 이 검사는 공허하다"
+    declared = day_report.load_stop_rule_ids()
+    assert (
+        declared is not None
+    ), f"config/tos_bars_explain.yaml 에 {day_report.STOP_RULE_IDS_KEY} 가 없다"
+    assert found <= declared, sorted(found - declared)
+
+
+def test_the_stop_map_declares_nothing_that_no_tenant_has() -> None:
+    """죽은 등록은 다음 읽는 사람을 속인다 — 표는 지금 있는 규칙만 담는다."""
+    declared = day_report.load_stop_rule_ids() or frozenset()
+    everything = _all_rule_ids()
     assert declared <= everything, sorted(declared - everything)
+
+
+def test_the_stop_map_does_not_catch_the_target_rule() -> None:
+    """구조로 가리므로 목표 청산은 손절이 아니다 — 둘은 다른 바인딩을 본다."""
+    targets = _rules_bound_to(TARGET_BINDING)
+    assert targets, "출하 트리에 목표 청산이 하나도 없다 — 이 검사는 공허하다"
+    declared = day_report.load_stop_rule_ids() or frozenset()
+    assert not (declared & targets), sorted(declared & targets)
 
 
 # --------------------------------------------------------------------------- #

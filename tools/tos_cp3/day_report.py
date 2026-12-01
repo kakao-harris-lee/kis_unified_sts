@@ -76,6 +76,7 @@ __all__ = [
     "BOOT_OK",
     "BOOT_REFUSED",
     "BOOT_RUNNING",
+    "COST_CONTRACT_UNRESOLVED",
     "COST_UNSET",
     "DAYS_SCHEMA",
     "DAYS_SUBDIR",
@@ -105,6 +106,7 @@ __all__ = [
     "SOURCE_REAL",
     "SOURCE_SYNTHETIC",
     "STOP_RULE_IDS_KEY",
+    "STOP_UNFILLED",
     "TENANTS_FILE",
     "boot_result",
     "build_document",
@@ -154,6 +156,11 @@ EXECUTION_CONFIG = REPO_ROOT / "config" / "execution.yaml"
 #: 설정에 값이 없는 율. 그 칸은 0 이 아니라 이 말이다.
 COST_UNSET = "미설정"
 
+#: 그 tenant 의 계약 규격을 고르지 못했을 때의 말. 다른 tenant 가 율을 읽었더라도
+#: 이 tenant 의 비용 칸은 전부 «미설정» 이고, 그 이유는 머리의 비용 가정 블록이
+#: 아니라 **이 tenant** 에 있다.
+COST_CONTRACT_UNRESOLVED = f"비용 가정 없음 — 이 tenant 의 계약 규격을 고르지 못했다(비용 칸은 전부 {COST_UNSET})"
+
 #: 비용 후 손익이 **빼지 않은** 비용. 관측된 체결에는 슬리피지 가정을 더하지
 #: 않는다(설계 §1.2) — 결정가와 체결가의 차이가 이미 관측값이다.
 SLIPPAGE_NOT_APPLIED = (
@@ -174,6 +181,11 @@ STOP_RULE_IDS_KEY = "stop_rule_ids"
 #: 전송만 초다. 증거에 브로커 체결 시각이 없어 그 이상은 만들지 않는다.
 PRECISION_BAR = "bar_1m"
 PRECISION_SECOND = "second"
+
+#: 게이트 문서(``docs/plans/2026-12-01-tos-risk-first-gates.md`` §3)의 값 하나.
+#: 하루의 판정을 접을 때 «앞의 발화가 전부 미체결» 인지를 이것으로 본다 — 그 문서의
+#: UNFILLED 는 «재지정 · 다음 봉 포함해 그날 닫히지 않음» 이다.
+STOP_UNFILLED = "UNFILLED"
 
 
 ROLE_STRATEGY = "strategy"
@@ -1550,8 +1562,17 @@ def _taints_entry(
 
 @dataclass(frozen=True)
 class _BarFacts:
-    """내보낸 봉 문서가 아는 것 — 봉마다 발화한 규칙 id 와 그 봉의 가격."""
+    """내보낸 봉 문서가 아는 것 — 봉마다 발화한 규칙 id 와 그 봉의 가격.
 
+    ``read`` 와 ``bars`` 가 따로 있는 이유: 규칙 id 가 **없다**는 것은 「그 봉은
+    손절이 아니었다」 와 「그 봉이 이 문서에 없다」 둘 다이고, 뒤쪽을 앞쪽으로 읽으면
+    손절이 실제로 닫은 날이 «발화 없음»(``UNOBSERVED``)으로 보고된다.
+    """
+
+    #: 문서를 **읽었나**. 거짓이면 ``bars`` 는 비어 있고 그 날에 대해 아무것도 모른다.
+    read: bool = False
+    #: 그 문서가 담은 봉 id 전부 — 규칙이 발화하지 않은 봉도 담는다.
+    bars: frozenset[str] = frozenset()
     rules: dict[str, str] = field(default_factory=dict)
     prices: dict[str, Decimal] = field(default_factory=dict)
 
@@ -1585,18 +1606,20 @@ def _bar_facts(
         return _BarFacts()
     rules: dict[str, str] = {}
     prices: dict[str, Decimal] = {}
+    covered: set[str] = set()
     for bar in bars:
         if not isinstance(bar, dict):
             continue
         event_id, rule_id = bar.get("raw_event_id"), bar.get("decision_rule_id")
         if not isinstance(event_id, str) or not event_id:
             continue
+        covered.add(event_id)
         if isinstance(rule_id, str) and rule_id:
             rules[event_id] = rule_id
         price = _bar_price(bar, price_field, price_scale)
         if price is not None:
             prices[event_id] = price
-    return _BarFacts(rules=rules, prices=prices)
+    return _BarFacts(read=True, bars=frozenset(covered), rules=rules, prices=prices)
 
 
 def _bar_price(
@@ -1669,8 +1692,20 @@ def _quantities(
     if partial is not None:
         return ordered, partial
     if attempt["status"] == perf.STATUS_NO_FILL:
-        return ordered, 0
+        # SAFETY: 런타임이 «받지 않았다» 를 되돌린 주문의 체결 수량은 0 이 아니라 모름이다 — 브로커에 남은 수량을 0 으로 적으면 미체결로 분류되고 재시도 추정까지 그 수를 딛는다
+        retracted = perf._never_sent(dict(attempt)) and _still_open(dict(attempt))
+        return ordered, (None if retracted else 0)
     return ordered, None
+
+
+def _never_received(attempt: Mapping[str, Any]) -> bool:
+    """브로커가 그 주문을 **받지 않았다** — 미체결 전송이 아니다.
+
+    런타임 자신이 그 판정을 되돌리는 자리가 있고(:func:`_still_open`), 되돌린
+    주문은 브로커에 살아 있을 수 있으므로 여기서도 전송으로 센다.
+    """
+    # SAFETY: 되돌려진 판정까지 「받지 않았다」로 세면 브로커에 남은 수량이 집행 통계에서 빠져, 그 날의 체결 상태 합이 실제 전송보다 작아진다
+    return perf._never_sent(dict(attempt)) and not _still_open(dict(attempt))
 
 
 def _fill_states(
@@ -1681,12 +1716,21 @@ def _fill_states(
     재지정 사건은 증거에 없다 — 재시도는 «앞 전송이 비체결로 끝난 뒤 같은 방향의
     새 전송» 으로 추정한 수이고, 키 이름이 그것을 말한다
     (:func:`execution_stats.same_side_retry_count_estimated`).
+
+    브로커가 받지 않은 주문은 넷 중 어디에도 들어가지 않는다 — 그것은 «미체결 전송»
+    이 아니라 나가지 않은 주문이고, ``never_sent`` 로 따로 센다.
     """
     pairs: list[tuple[int, int | None]] = []
-    sends: list[tuple[str, int | None]] = []
+    retries = 0
     unreadable = 0
+    never_sent = 0
     for gen in generations:
+        # SAFETY: 재시도는 세대 안에서만 이어 센다 — 한 세대의 마지막 전송과 다음 세대의 첫 전송을 붙여 세면 새 잎의 첫 주문이 이전 장부의 재시도로 적힌다
+        sends: list[tuple[str, int | None]] = []
         for attempt in gen.attempts_by_day.get(day_key, []):
+            if _never_received(attempt):
+                never_sent += 1
+                continue
             ordered, filled = _quantities(
                 attempt, gen.fills_by_attempt.get(str(attempt["attempt_id"]))
             )
@@ -1697,11 +1741,11 @@ def _fill_states(
                 continue
             pairs.append((ordered, filled))
             sends.append((str(side), filled))
+        retries += execution_stats.same_side_retry_count_estimated(sends)
     counts: dict[str, int | None] = dict(execution_stats.fill_state_counts(pairs))
+    counts["never_sent"] = never_sent
     counts["attempts_unreadable"] = unreadable
-    counts["same_side_retries_estimated"] = (
-        execution_stats.same_side_retry_count_estimated(sends)
-    )
+    counts["same_side_retries_estimated"] = retries
     return counts
 
 
@@ -1711,13 +1755,14 @@ def _price_paths(
     """그날 전송마다 결정가 → 전송가 → 체결가의 **불리한 쪽이 양수**인 차이.
 
     결정가는 그 전송을 낸 봉의 가격 필드다(전송 seq → 봉 연결은 이미 있다). 봉을
-    못 찾거나 봉 문서가 없으면 ``null`` 이다.
+    못 찾거나 봉 문서가 없으면 ``null`` 이다. 브로커가 받지 않은 주문은 줄이 나지
+    않는다 — 집행된 가격이 없으므로 가격 차이도 없다.
     """
     out: list[dict[str, Any]] = []
     for gen in generations:
         for attempt in gen.attempts_by_day.get(day_key, []):
             side = attempt["side"]
-            if side not in (perf.BUY, perf.SELL):
+            if side not in (perf.BUY, perf.SELL) or _never_received(attempt):
                 continue
             bar = gen.index.bar_of_seq(
                 gen.leaf.sealed_seq.get(str(attempt["attempt_id"]))
@@ -1749,36 +1794,58 @@ def _stop_execution(
     facts: _BarFacts,
     stop_rule_ids: frozenset[str] | None,
 ) -> dict[str, Any]:
-    """손절 규칙이 발화한 봉마다 결정 봉 · 전송 시각 · 체결을 관측한 봉 · 게이트 판정."""
-    declared = stop_rule_ids is not None
+    """손절 규칙이 발화한 봉마다 결정 봉 · 전송 시각 · 체결을 관측한 봉 · 게이트 판정.
+
+    어느 규칙이 손절인지는 **설정**이 말하고(:func:`load_stop_rule_ids`), 어느 봉이
+    그 규칙을 발화했는지는 내보낸 봉 문서만 안다. 둘 중 하나라도 없으면 판정은
+    ``null`` 이다 — 「발화하지 않았다」가 아니라 「가릴 수 없다」다.
+    """
+    # SAFETY: 선언이 빈 목록인 것과 없는 것을 「발화 없음」으로 읽지 않는다 — 어느 규칙이 손절인지 모르는 날이 UNOBSERVED 로 보고되면 게이트가 열리지 않는 사실이 열린 것처럼 보인다
+    declared = bool(stop_rule_ids)
     firings: list[dict[str, Any]] = []
+    covered = True
     for gen in generations:
         for record in gen.index.records_by_day.get(day_key, []):
             bar = str(record["raw_event_id"])
+            if bar not in facts.bars:
+                # SAFETY: 봉 문서가 그 날의 결정 봉을 다 담지 않으면 어느 봉이 손절이었는지 알 수 없다 — 규칙 id 가 비었다고 「발화 없음」으로 적으면 손절이 실제로 닫은 날이 UNOBSERVED 로 보고된다
+                covered = False
+                continue
             rule_id = facts.rules.get(bar)
-            if rule_id is None or not stop_rule_ids or rule_id not in stop_rule_ids:
+            if not declared or rule_id is None or rule_id not in (stop_rule_ids or ()):
                 continue
             firings.append(_stop_firing(gen, bar=bar, rule_id=rule_id))
     return {
         "rule_ids_declared": declared,
-        # SAFETY: 하루에 두 번 발화한 날의 판정을 하나로 접으면 게이트 문서에 없는 값을 만든다 — 그때는 null 이고 발화마다의 판정을 읽는다
-        "verdict": (
-            None
-            if not declared or len(firings) > 1
-            else (
-                firings[0]["verdict"]
-                if firings
-                else execution_stats.stop_execution(
-                    stop_fired=False,
-                    sent=False,
-                    ordered_qty=None,
-                    filled_qty=None,
-                    query_failed=False,
-                )
-            )
-        ),
+        # 그 날의 결정 봉이 **전부** 봉 문서에 있나. 없으면 판정은 ``null`` 이다.
+        "decision_bars_covered": covered,
+        "verdict": _stop_verdict(firings, declared=declared, covered=covered),
         "firings": firings,
     }
+
+
+def _stop_verdict(
+    firings: Sequence[dict[str, Any]], *, declared: bool, covered: bool
+) -> str | None:
+    """그 날 그 tenant 의 ``STOP_EXECUTION`` — 접을 수 없으면 ``null`` 이다."""
+    if not declared or not covered:
+        return None
+    if not firings:
+        return execution_stats.stop_execution(
+            stop_fired=False,
+            sent=False,
+            ordered_qty=None,
+            filled_qty=None,
+            query_failed=False,
+        )
+    # SAFETY: 세대가 둘인 날의 발화를 한 판정으로 접으면 다른 장부의 주문을 「재지정」으로 읽는다 — 새 잎은 이전 세대의 주문을 모른다
+    if len({firing["leaf_generation"] for firing in firings}) > 1:
+        return None
+    # SAFETY: 게이트 문서의 UNFILLED 는 «재지정 · 다음 봉 포함해 그날 닫히지 않음» 이다 — 앞의 발화가 전부 미체결이면 그 날의 결과는 마지막 발화의 것이다. 그 밖의 섞임은 게이트 문서가 정하지 않았으므로 값을 만들지 않는다
+    if all(firing["verdict"] == STOP_UNFILLED for firing in firings[:-1]):
+        last = firings[-1]["verdict"]
+        return last if isinstance(last, str) else None
+    return None
 
 
 def _stop_firing(gen: _Generation, *, bar: str, rule_id: str) -> dict[str, Any]:
@@ -1792,6 +1859,7 @@ def _stop_firing(gen: _Generation, *, bar: str, rule_id: str) -> dict[str, Any]:
     ordered, filled = (None, None) if attempt is None else _quantities(attempt, fill)
     return {
         "rule_id": rule_id,
+        "leaf_generation": gen.tag,
         "decision_bar_id": bar,
         "decision_bar_precision": PRECISION_BAR,
         "send_started_time": None if attempt is None else attempt["send_started_time"],
@@ -1803,12 +1871,14 @@ def _stop_firing(gen: _Generation, *, bar: str, rule_id: str) -> dict[str, Any]:
         "verdict": execution_stats.stop_execution(
             stop_fired=True,
             # SAFETY: 런타임이 «브로커가 받지 않았다» 로 닫은 주문을 전송됐다고 적으면 판정이 UNFILLED(집행 실패)가 되어, 나가지도 않은 손절을 「나갔는데 안 채워졌다」로 읽는다
-            sent=attempt is not None and not perf._never_sent(attempt),
+            sent=attempt is not None and not _never_received(attempt),
             ordered_qty=ordered,
             filled_qty=filled,
-            # 결과를 추적하지 못한 주문 — 체결·잔고 조회가 답을 주지 않았다.
+            # SAFETY: ACK 미추적 사유는 뒤에 날짜 복구로 추적이 되살아나도 지워지지 않는다(perf 는 그 행을 그대로 들고 있다) — 그 사유만 보고 QUERY_FAILED 를 적으면 **체결까지 관측된** 손절이 「결과를 모른다」로 보고된다
             query_failed=(
-                attempt is not None and attempt["ack_untrackable_reason"] is not None
+                attempt is not None
+                and attempt["status"] == perf.STATUS_UNRESOLVED
+                and attempt["ack_untrackable_reason"] is not None
             ),
         ),
     }
@@ -2515,10 +2585,8 @@ def _cost_assumption_lines(document: dict[str, Any]) -> list[str]:
     """문서 머리의 비용 가정 — 쓰인 율마다 값(없으면 «미설정»)과 그 설정 경로."""
     block = document["cost_assumptions"]
     lines: list[str] = []
-    if not block["contracts"]:
-        lines.append(
-            f"비용 가정: 계약 규격을 고르지 못했다 — 비용 칸은 전부 {COST_UNSET} 이다"
-        )
+    # 계약 규격을 고르지 못한 것은 머리가 아니라 **그 tenant** 줄이 말한다
+    # (:data:`COST_CONTRACT_UNRESOLVED`) — 어느 tenant 의 칸이 비었는지가 중요하다.
     for entry in block["contracts"]:
         lines.append(f"비용 가정 {entry['contract']}:")
         for name, label in _RATE_LABELS:
@@ -2552,7 +2620,7 @@ def _execution_lines(day: dict[str, Any]) -> list[str]:
             f" · {_diff_phrase('전송→체결', path['send_to_fill_krw'], path['send_to_fill_bp'])}"
         )
     states = day["fill_states"]
-    noisy = ("partial", "unfilled", "unknown", "attempts_unreadable")
+    noisy = ("partial", "unfilled", "unknown", "never_sent", "attempts_unreadable")
     retries = states["same_side_retries_estimated"]
     if any(states[key] for key in noisy) or retries:
         body = " · ".join(
@@ -2562,19 +2630,28 @@ def _execution_lines(day: dict[str, Any]) -> list[str]:
                 ("partial", "부분"),
                 ("unfilled", "미체결"),
                 ("unknown", "모름"),
+                ("never_sent", "브로커 미접수"),
                 ("attempts_unreadable", "읽지 못한 전송"),
             )
             if states[key]
         )
         tail = f" · 같은 방향 재시도(추정) {retries}" if retries else ""
         lines.append(f"체결 상태 {body}{tail}")
-    for firing in day["stop_execution"]["firings"]:
+    stop = day["stop_execution"]
+    for firing in stop["firings"]:
         lines.append(
             f"손절 집행 {firing['verdict'] or '게이트 문서에 없는 경우'}"
             f" — 결정 봉 {firing['decision_bar_id']}(1분)"
             f" · 전송 {firing['send_started_time'] or '모름'}(초)"
             f" · 체결 관측 봉 {firing['fill_observed_bar_id'] or '없음'}(1분)"
-            f" · 규칙 {firing['rule_id']}"
+            f" · 규칙 {firing['rule_id']} · 세대 {firing['leaf_generation']}"
+        )
+    # 판정이 null 인 이유는 둘 중 하나다 — 어느 규칙이 손절인지 모르거나, 그 날의
+    # 결정 봉을 봉 문서가 다 담지 않았다. 「발화 없음」과 섞이지 않게 적는다.
+    if stop["verdict"] is None and not stop["decision_bars_covered"]:
+        lines.append(
+            "손절 집행 모름 — 내보낸 봉 문서가 그 날의 결정 봉을 다 담지 않았다"
+            "(어느 봉이 손절이었는지 가릴 수 없다)"
         )
     return lines
 
@@ -2719,6 +2796,10 @@ def _outside_line(entry: dict[str, Any]) -> str:
 def _tenant_warn_lines(tenant: dict[str, Any]) -> list[str]:
     """그 tenant 의 날짜 행 **밖**에 있는 것 — 세대, 구간 밖 미해결, 집계 밖 체결."""
     lines: list[str] = []
+    if tenant["cost_contract"] is None:
+        # 다른 tenant 는 율을 읽었는데 이 tenant 만 읽지 못한 날이 있다 — 그 비용
+        # 칸이 왜 비었는지 tenant 줄에서 읽히게 한다(JSON 은 `cost_contract: null`).
+        lines.append(f"  {COST_CONTRACT_UNRESOLVED}")
     generations = tenant["generations"]
     if len(generations) > 1:
         body = " · ".join(
