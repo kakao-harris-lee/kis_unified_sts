@@ -87,6 +87,12 @@ class Bar:
     ack: str | None = None
     fill_krw: int | None = None
     absent: str | None = None
+    #: ``ack`` 가 적는 egress 결과의 종류. 접수가 확인되지 않은 전송은 ``UNKNOWN`` 이다.
+    egress_kind: str = "ACK"
+    #: 런타임이 뒤에 재조회로 닫은 결과(``UNCERTAIN_SEND_RECONCILED`` 의 ``outcome``).
+    reconciled: str | None = None
+    #: 브로커 쪽에서 **관측된** 부분 체결 수량. 전량 체결은 관측되지 않았다.
+    partial_qty: str | None = None
 
 
 def _raw_event_id(instrument: str, day: str, minute: str) -> str:
@@ -178,9 +184,33 @@ def _rows(
                             "kind": "EGRESS_RESULT_CONSUMED",
                             "attempt_id": attempt,
                             "broker_execution_id": bar.ack,
-                            "egress_result_kind": "ACK",
+                            "egress_result_kind": bar.egress_kind,
                             "knowledge": "ACKNOWLEDGED",
                             "trading_date": bar.day,
+                        },
+                    )
+                )
+            if bar.reconciled is not None:
+                entries.append(
+                    (
+                        base + 6,
+                        "UNCERTAIN_SEND_RECONCILED",
+                        {"attempt_id": attempt, "outcome": bar.reconciled},
+                    )
+                )
+            if bar.partial_qty is not None:
+                entries.append(
+                    (
+                        base + 7,
+                        "FILL_OBSERVED",
+                        {
+                            "attempt_id": attempt,
+                            "broker_execution_id": bar.ack,
+                            "trading_date": bar.day,
+                            "kind": "PARTIAL_FILL",
+                            "filled_quantity": bar.partial_qty,
+                            "remaining_quantity": "0",
+                            "reason": "partial",
                         },
                     )
                 )
@@ -1728,6 +1758,27 @@ def unresolved_send(day: str, minute: str, prefix: str, side: str = "SELL") -> B
     )
 
 
+def never_accepted_send(
+    day: str, minute: str, prefix: str, *, partial_qty: str | None = None
+) -> Bar:
+    """전송 결과가 불명이었다가 **브로커가 받지 않았다** 로 닫힌 주문.
+
+    ``perf`` 는 이것을 «미해결» 이 아니라 «비체결 종료» 로 적는다 — 뒤에 채워지지
+    않는다. ``partial_qty`` 가 있으면 부분 체결이 관측된 것이고, 그때는 그 판정을
+    믿지 않는다.
+    """
+    return Bar(
+        day,
+        minute,
+        PROPOSAL_OUTCOME,
+        send=(f"{prefix}-never", "BUY", ENTRY_KRW),
+        ack=f"{prefix}-u",
+        egress_kind="UNKNOWN",
+        reconciled="never_accepted",
+        partial_qty=partial_qty,
+    )
+
+
 def write_generations(
     world: World, *, archived: dict[str, list[Bar]], live: list[Bar] | None = None
 ) -> None:
@@ -1799,6 +1850,83 @@ def test_a_live_unresolved_order_taints_the_days_after_it(world: World) -> None:
         False,
     ]
     assert tenant["totals"]["days_clean"] == 1
+
+
+def _then_two_clean_days(opening: Bar) -> list[Bar]:
+    """12-03 에 그 주문 하나 · 12-04 와 12-07 은 깨끗한 왕복만 — 라이브 잎 하나."""
+    return [opening, *round_trip("20261204", "z1"), *round_trip("20261207", "z2")]
+
+
+CLEAN_AFTER = ("2026-12-04", "2026-12-07")
+
+
+def test_an_order_closed_as_never_sent_taints_only_its_own_day(world: World) -> None:
+    """런타임이 «브로커가 받지 않았다» 로 닫은 주문은 그 날만 더럽힌다.
+
+    ``perf`` 가 «비체결 종료» 로 적는 이 attempt 는 뒤에 채워질 수 없다. 라이브
+    미해결처럼 앞으로 더럽히면 그 뒤의 모든 날이 영영 깨끗한 날에서 빠진다.
+    """
+    write_generations(
+        world,
+        archived={},
+        live=_then_two_clean_days(never_accepted_send("20261203", "0900", "n1")),
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    (entry,) = _day(tenant, "2026-12-03")["unresolved"]
+    assert "전송되지 않음" in entry["reason"]
+    # 내부 표식은 계약에 없다 — 문서로 새어 나가면 안 된다.
+    assert dr.STILL_OPEN_KEY not in entry
+    assert _day(tenant, "2026-12-03")["clean"] is False
+    assert [_day(tenant, date)["clean"] for date in CLEAN_AFTER] == [True, True]
+
+
+def test_a_never_sent_order_before_the_window_does_not_taint_it(world: World) -> None:
+    """그 날이 구간 밖이면 목록에는 서되 이 구간의 깨끗한 날 수를 바꾸지 않는다."""
+    write_generations(
+        world,
+        archived={},
+        live=_then_two_clean_days(never_accepted_send("20261203", "0900", "n1")),
+    )
+    tenant = _tenant(_document(world, start=dt.date(2026, 12, 4)), STRATEGY_TREE)
+
+    assert [
+        (entry["why"], entry["taints"]) for entry in tenant["unresolved_outside_days"]
+    ] == [(dr.OUTSIDE_BEFORE, False)]
+    assert dr.STILL_OPEN_KEY not in tenant["unresolved_outside_days"][0]
+    assert [_day(tenant, date)["clean"] for date in CLEAN_AFTER] == [True, True]
+
+
+def test_a_genuinely_unresolved_live_order_still_taints_forward(world: World) -> None:
+    """접수는 됐고 체결은 모르는 주문은 그대로다 — 그 날과 뒤의 모든 날을 뺀다."""
+    write_generations(
+        world,
+        archived={},
+        live=_then_two_clean_days(unresolved_send("20261203", "0900", "u1")),
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert _day(tenant, "2026-12-03")["clean"] is False
+    assert [_day(tenant, date)["clean"] for date in CLEAN_AFTER] == [False, False]
+
+
+def test_a_never_sent_order_with_a_partial_fill_still_taints_forward(
+    world: World,
+) -> None:
+    """부분 체결이 관측됐으면 «받지 않았다» 를 믿지 않는다 — 채워진 수량이 있다."""
+    write_generations(
+        world,
+        archived={},
+        live=_then_two_clean_days(
+            never_accepted_send("20261203", "0900", "p1", partial_qty="1")
+        ),
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    (entry,) = _day(tenant, "2026-12-03")["unresolved"]
+    assert "부분 체결" in entry["reason"]
+    assert _day(tenant, "2026-12-03")["clean"] is False
+    assert [_day(tenant, date)["clean"] for date in CLEAN_AFTER] == [False, False]
 
 
 WINDOWS = (
