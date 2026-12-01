@@ -71,7 +71,7 @@ M4 가 기다리지 않고 설계를 읽을 수 있게, 물결 1 이 내놓을 �
 @dataclass(frozen=True)
 class CostAssumptions:
     commission_rate: Decimal | None      # 편도
-    sell_tax_rate: Decimal | None        # 주식 매도. 미설정이면 None
+    sell_tax_rate: Decimal | None        # 주식 매도(`cost_assumptions.stock_sell_tax_rate`). 미설정이면 None
     slippage: Decimal | None             # 가상 손익 · 리플레이에만. 미설정이면 None
     sources: dict[str, str]              # 값마다 «파일::키 경로»
 
@@ -89,6 +89,9 @@ def drawdown_stats(daily_pnl: Sequence[Decimal | None]) -> dict[str, Decimal | i
 def adverse_diff(side: str, reference: Decimal, price: Decimal) -> tuple[Decimal, Decimal]:
     # (원, bp). 불리한 쪽이 양수: BUY 는 price-reference, SELL 은 reference-price
 ```
+
+경계: 누적의 시작점(0)도 고점 후보다. 손익 0 인 날은 손실이 아니고 연속을 끊는다. `adverse_diff` 는
+반올림하지 않는다.
 
 세 모듈 모두 `tos` · `tos_runtime` 을 import 하지 않는다. 금액은 `Decimal`, 출력 직전에만 문자열로 바꾼다.
 

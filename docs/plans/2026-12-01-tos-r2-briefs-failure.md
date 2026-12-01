@@ -79,9 +79,10 @@ F1 과 파일이 겹치지 않게 한다. 시나리오 하나에 파일 하나.
 ## F3 — 리플레이 시나리오: 갭 하락 · 연속 하락봉 (Codex)
 
 ```text
-브랜치 test/r2-f3-replay-scenarios · 소유(새 파일만): tests/tools/test_cp3_replay_r2_scenarios.py 와
-그 테스트가 쓰는 합성 봉 고정본(기존 리플레이 테스트가 고정본을 두는 자리의 새 파일).
-tools/tos_cp3/replay.py 는 고치지 않는다. 기존 골든 고정본도 고치지 않는다.
+브랜치 test/r2-f3-replay-scenarios · 소유(새 파일 하나): tests/tools/test_cp3_replay_r2_scenarios.py.
+합성 봉은 테스트 안에서 만들어 tmp_path 에 쓴다 — 고정본 파일을 커밋하지 않는다.
+tools/tos_cp3/replay.py · synthetic_bars.py, config/tos_replay_golden.yaml, tests/fixtures/tos/replay/ 는
+고치지 않는다(골든 집합에 더하면 `--golden check` 의 정답이 바뀐다).
 
 리플레이의 체결 모형은 «결정 봉의 가격에 전량 체결, 다음 봉부터 보임» 하나다. 그 모형 안에서 본다.
 출하 트리 중 포지션 값을 켠 것(000660 · 005380)을 읽기 전용으로 쓴다. 손절 임계값은 트리의 YAML 에서

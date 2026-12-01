@@ -74,17 +74,21 @@ tools/tos_cp3/hypothetical_pnl.py, tests/tools/test_cp3_hypothetical_pnl.py, con
 
 1) costs.py — 보드 §4 의 CostAssumptions, load_cost_assumptions, round_trip_costs 를 그 서명대로 만든다.
    - 수수료는 config/execution.yaml 계약 명세에 이미 있는 commission_rate 를 읽는다. 새 키를 만들지 않는다.
-   - 거래세: 주식 계약 명세에 매도 세율 키 하나(sell_tax_rate)를 더한다. **값은 넣지 않는다(null)** — 운영자가
-     정한다. 키 옆에 `# SAFETY:` 한 줄로 «값이 없으면 비용 후 손익은 미설정으로 나온다» 를 적는다.
-   - 슬리피지 가정: 가상 손익 · 리플레이 전용 키 하나를 같은 파일에 null 로 더한다. 기존 slippage_model
-     (선물용)은 건드리지 않는다.
-   - 먼저 이 YAML 을 읽는 코드(shared/execution/contract_spec.py 와 그 테스트)가 새 키 · null 값을 거부하는지
-     확인한다. 거부하면 그 로더를 고치지 말고 멈춰서 PR 본문에 적는다.
+     YAML 을 직접 읽고 Decimal(str(값)) 으로 바꾼다 — ContractSpec 은 이 값을 float 로 들고 있다.
+   - 거래세 · 슬리피지 가정: config/execution.yaml 에 **새 최상위 블록** cost_assumptions 를 더한다:
+     stock_sell_tax_rate: null, hypothetical_slippage: null. **값은 넣지 않는다** — 운영자가 정한다.
+     블록 위에 `# SAFETY:` 한 줄로 «값이 없으면 비용 후 손익은 미설정으로 나온다» 를 적는다.
+   - **계약 명세 블록(stock_contract_spec · futures_contract_spec) 안에는 키를 더하지 않는다.**
+     shared/instruments/contract_spec.py 의 로더가 ContractSpec(name=…, **fields) 로 읽어 모르는 키에서
+     TypeError 가 나고, 그러면 생산자가 기동하지 않는다. 그 로더와 기존 slippage_model 은 건드리지 않는다.
+   - config/execution.yaml 전체를 엄격한 스키마로 읽는 곳이 있는지 먼저 찾아본다. 새 최상위 블록을
+     거부하는 곳이 있으면 멈추고 PR 본문에 적는다.
    - sources 에는 값마다 «config/execution.yaml::<키 경로>» 를 싣는다.
 2) round_trip_costs — 수수료 = (매수 금액 + 매도 금액) × 편도율, 세금 = 매도 금액 × 세율.
    필요한 율이 None 이면 그 항목과 total 이 None 이다. 0 으로 바꾸지 않는다.
 3) hypothetical_pnl.py — 문서에 비용 가정 블록(쓰인 율과 sources)과 비용 후 손익 키를 **더한다**. 기존 손익
-   키의 뜻(비용 전)은 바꾸지 않는다. 슬리피지 가정이 None 이면 적용하지 않고 «미설정» 으로 적는다.
+   키(hypothetical_pnl_krw)의 뜻(비용 전)과 ASSUMPTIONS 튜플(NO_FEES · NO_SLIPPAGE 포함)은 바꾸지 않는다 —
+   그것은 기존 키의 가정이다. 이 문서는 선물 계약 기준이므로 세금은 해당 없음(null)이다. 슬리피지 가정이 None 이면 적용하지 않고 «미설정» 으로 적는다.
    실제 MOCK 체결에는 슬리피지 가정을 더하지 않는다 — 이 파일(가상 손익)에만 쓴다.
 
 수용 기준
