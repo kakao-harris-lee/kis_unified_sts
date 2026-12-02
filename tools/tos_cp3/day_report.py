@@ -63,6 +63,7 @@ from tools.tos_cp3 import (  # noqa: E402
     execution_stats,
     export_bars,
     export_symbols,
+    inspect_session,
     perf,
     redact,
     risk_stats,
@@ -105,7 +106,9 @@ __all__ = [
     "SLIPPAGE_NOT_APPLIED",
     "SOURCE_REAL",
     "SOURCE_SYNTHETIC",
+    "STOP_RULE_ABSENT",
     "STOP_RULE_IDS_KEY",
+    "STOP_RULE_UNKNOWN",
     "STOP_UNFILLED",
     "TENANTS_FILE",
     "boot_result",
@@ -126,6 +129,7 @@ __all__ = [
     "source_of",
     "tenant_block",
     "transport_of",
+    "tree_rule_ids",
 ]
 
 #: 화면 작업자와 같은 글을 본다 — K1 블록의 계약 이름.
@@ -548,6 +552,38 @@ def load_stop_rule_ids(
     if not isinstance(declared, list):
         return None
     return frozenset(str(item) for item in declared if isinstance(item, str) and item)
+
+
+def tree_rule_ids(tree_dir: Path) -> frozenset[str] | None:
+    """그 트리의 전략이 선언한 규칙 id 전부. 읽지 못하면 ``None``(빈 집합이 아니다).
+
+    전략 파일을 고르는 것은 :func:`inspect_session._sole_strategy_file`, 규칙 id
+    도출은 :func:`bars_explain.rule_id_of` — 둘 다 이미 있는 것을 쓴다(커널의
+    ``cp3/strategy.py::_rule_id`` 와 어긋나면 엉뚱한 규칙을 가린다).
+    """
+    import yaml
+
+    try:
+        path = inspect_session._sole_strategy_file(tree_dir)
+        strategy = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (inspect_session.InspectRefusal, OSError, yaml.YAMLError):
+        return None
+    if not isinstance(strategy, dict):
+        return None
+    policy = strategy.get("policy")
+    rules = policy.get("rules") if isinstance(policy, dict) else None
+    if not isinstance(rules, list):
+        return None
+    found: set[str] = set()
+    for rule in rules:
+        decision = rule.get("decision") if isinstance(rule, dict) else None
+        rationale = decision.get("rationale") if isinstance(decision, dict) else None
+        rule_id = bars_explain.rule_id_of(
+            rationale if isinstance(rationale, str) else None
+        )
+        if rule_id is not None:
+            found.add(rule_id)
+    return frozenset(found)
 
 
 def _price_field_of(tree_dir: Path) -> tuple[str | None, int | None]:
@@ -1793,42 +1829,74 @@ def _stop_execution(
     *,
     facts: _BarFacts,
     stop_rule_ids: frozenset[str] | None,
+    in_tree: bool | None,
+    ran: bool,
+    unknown: bool,
+    unreadable: bool,
 ) -> dict[str, Any]:
-    """손절 규칙이 발화한 봉마다 결정 봉 · 전송 시각 · 체결을 관측한 봉 · 게이트 판정.
+    """``null`` 판정의 사유가 여럿이므로 옆 키들이 그것을 가른다 — 한 칸으로 읽지 말 것.
 
-    어느 규칙이 손절인지는 **설정**이 말하고(:func:`load_stop_rule_ids`), 어느 봉이
-    그 규칙을 발화했는지는 내보낸 봉 문서만 안다. 둘 중 하나라도 없으면 판정은
-    ``null`` 이다 — 「발화하지 않았다」가 아니라 「가릴 수 없다」다.
+    어느 규칙이 손절인지는 **설정**이 말하고(:func:`load_stop_rule_ids`), 그 규칙이
+    이 트리에 있는지는 트리의 전략이, 어느 봉이 그것을 발화했는지는 내보낸 봉
+    문서만 안다. 판정이 ``null`` 인 사유는 다섯이고 서로 다른 뜻이다:
+    ``rule_ids_declared`` 거짓(설정에 목록이 없거나 비었다) · ``stop_rule_in_tree``
+    가 거짓(이 트리에 손절 규칙이 없다)이나 ``null``(트리의 규칙이나 그 선언을 읽지
+    못했다) · ``decision_bars_covered`` 거짓(그 날의 결정 봉을 봉 문서가 다 담지
+    않았다 · 그 날의 기록을 읽지 못했다) · 그 날의 ``boot`` 이 ``not_run``(세션이
+    돌지 않았다) · 발화마다의 ``verdict`` 가 ``null``(발화했으나 전송되지 않음 ·
+    부분 체결 — 게이트 문서가 정하지 않은 경우) · ``firings`` 가 여러 세대에
+    걸치거나 섞인 결과여서 하루로 접을 수 없는 날.
     """
     # SAFETY: 선언이 빈 목록인 것과 없는 것을 「발화 없음」으로 읽지 않는다 — 어느 규칙이 손절인지 모르는 날이 UNOBSERVED 로 보고되면 게이트가 열리지 않는 사실이 열린 것처럼 보인다
     declared = bool(stop_rule_ids)
+    declared_ids = stop_rule_ids or frozenset()
     firings: list[dict[str, Any]] = []
-    covered = True
+    # SAFETY: 그 날의 기록을 읽지 못한 날(잎을 읽지 못했다 · 부팅했는데 어느 세대에도 기록이 없다)을 「결정 봉이 전부 담겼다」로 두면 발화를 셀 수 없는 날이 UNOBSERVED 로 보고된다 — 봉 문서에 손절 봉이 있어도 그 날의 색인에는 없으므로 아무 발화도 세지 못한다
+    covered = not (unknown or unreadable)
+    day_bars: set[str] = set()
     for gen in generations:
         for record in gen.index.records_by_day.get(day_key, []):
             bar = str(record["raw_event_id"])
+            day_bars.add(bar)
             if bar not in facts.bars:
                 # SAFETY: 봉 문서가 그 날의 결정 봉을 다 담지 않으면 어느 봉이 손절이었는지 알 수 없다 — 규칙 id 가 비었다고 「발화 없음」으로 적으면 손절이 실제로 닫은 날이 UNOBSERVED 로 보고된다
                 covered = False
                 continue
             rule_id = facts.rules.get(bar)
-            if not declared or rule_id is None or rule_id not in (stop_rule_ids or ()):
+            if not declared or rule_id is None or rule_id not in declared_ids:
                 continue
             firings.append(_stop_firing(gen, bar=bar, rule_id=rule_id))
+    # SAFETY: 봉 문서가 손절이라고 적은 봉이 그 날의 색인에 없으면 그 발화를 셀 수 없다 — 그래도 「발화 없음」으로 적으면 손절이 닫은 날이 UNOBSERVED 로 보고된다(잎을 새로 열어 그 날의 기록이 사라진 날의 모양)
+    if declared and any(
+        rule_id in declared_ids and bar not in day_bars
+        for bar, rule_id in facts.rules.items()
+    ):
+        covered = False
     return {
         "rule_ids_declared": declared,
-        # 그 날의 결정 봉이 **전부** 봉 문서에 있나. 없으면 판정은 ``null`` 이다.
+        # 선언된 손절 규칙이 **이 트리의 전략에** 있나. 없으면(카나리아 · 선물)
+        # 그 날은 «발화 없음» 이 아니다 — 발화할 규칙 자체가 없다.
+        "stop_rule_in_tree": in_tree,
+        # 그 날의 결정 봉이 **전부** 봉 문서에 있고 그 날을 셀 수 있나.
         "decision_bars_covered": covered,
-        "verdict": _stop_verdict(firings, declared=declared, covered=covered),
+        "verdict": _stop_verdict(
+            firings, declared=declared, in_tree=in_tree, ran=ran, covered=covered
+        ),
         "firings": firings,
     }
 
 
 def _stop_verdict(
-    firings: Sequence[dict[str, Any]], *, declared: bool, covered: bool
+    firings: Sequence[dict[str, Any]],
+    *,
+    declared: bool,
+    in_tree: bool | None,
+    ran: bool,
+    covered: bool,
 ) -> str | None:
     """그 날 그 tenant 의 ``STOP_EXECUTION`` — 접을 수 없으면 ``null`` 이다."""
-    if not declared or not covered:
+    # SAFETY: 손절 규칙이 없는 트리(카나리아 · 선물)와 돌지 않은 날을 UNOBSERVED 로 적으면 「손절 규칙이 있는데 한 번도 발화하지 않았다」로 읽힌다 — 게이트 문서의 UNOBSERVED 는 그 뜻이다
+    if not declared or in_tree is not True or not ran or not covered:
         return None
     if not firings:
         return execution_stats.stop_execution(
@@ -2202,6 +2270,13 @@ def tenant_block(
     bars_by_session: dict[str, _BarFacts] = {}
     price_field, price_scale = _price_field_of(tree_dir)
     stop_rule_ids = load_stop_rule_ids(stop_rules_config)
+    # 선언된 손절 규칙이 **이 트리에** 있나. 트리의 규칙을 읽지 못하면 ``None``
+    # 이고, 그때 그 날의 손절 판정은 «발화 없음» 이 아니라 모름이다.
+    in_tree = tree_rule_ids(tree_dir)
+    # SAFETY: 선언이 비었을 때 「이 트리에 손절이 없다」로 단정하지 않는다 — 어느 id 가 손절인지 모르는 채로 트리를 가릴 수는 없다
+    stop_in_tree = (
+        None if in_tree is None or not stop_rule_ids else bool(in_tree & stop_rule_ids)
+    )
 
     day_blocks: list[dict[str, Any]] = []
     countable_by_day: dict[str, bool] = {}
@@ -2287,9 +2362,16 @@ def tenant_block(
                 "price_paths": _price_paths(mine, day_key, bar_facts.prices),
                 # 그날 전송의 체결 상태 건수와 같은 방향 재시도의 **추정** 건수.
                 "fill_states": _fill_states(mine, day_key),
-                # 손절 집행 — 규칙 id 선언이 없으면 판정은 ``null`` 이다.
+                # 손절 집행 — 판정이 ``null`` 인 사유는 옆 키들이 가른다.
                 "stop_execution": _stop_execution(
-                    mine, day_key, facts=bar_facts, stop_rule_ids=stop_rule_ids
+                    mine,
+                    day_key,
+                    facts=bar_facts,
+                    stop_rule_ids=stop_rule_ids,
+                    in_tree=stop_in_tree,
+                    ran=boot != BOOT_NOT_RUN,
+                    unknown=unknown,
+                    unreadable=unreadable is not None,
                 ),
                 "holding_at_close": holding,
                 "end_check": end_check,
@@ -2646,12 +2728,17 @@ def _execution_lines(day: dict[str, Any]) -> list[str]:
             f" · 체결 관측 봉 {firing['fill_observed_bar_id'] or '없음'}(1분)"
             f" · 규칙 {firing['rule_id']} · 세대 {firing['leaf_generation']}"
         )
-    # 판정이 null 인 이유는 둘 중 하나다 — 어느 규칙이 손절인지 모르거나, 그 날의
-    # 결정 봉을 봉 문서가 다 담지 않았다. 「발화 없음」과 섞이지 않게 적는다.
-    if stop["verdict"] is None and not stop["decision_bars_covered"]:
+    # 그 날에만 있는 null 사유 — 트리에 손절 규칙이 없거나 선언이 없는 것은 그
+    # tenant 의 성질이므로 tenant 줄이 말한다(:func:`_tenant_warn_lines`).
+    if (
+        stop["verdict"] is None
+        and stop["rule_ids_declared"]
+        and stop["stop_rule_in_tree"] is True
+        and not stop["decision_bars_covered"]
+    ):
         lines.append(
-            "손절 집행 모름 — 내보낸 봉 문서가 그 날의 결정 봉을 다 담지 않았다"
-            "(어느 봉이 손절이었는지 가릴 수 없다)"
+            "손절 집행 모름 — 그 날의 결정 봉을 가릴 수 없다"
+            "(봉 문서가 다 담지 않았다 · 그 날의 기록을 읽지 못했다)"
         )
     return lines
 
@@ -2793,6 +2880,26 @@ def _outside_line(entry: dict[str, Any]) -> str:
     )
 
 
+#: 그 트리에 손절 규칙이 없을 때·트리의 규칙을 읽지 못했을 때의 말. 둘 다 그 날이
+#: «발화 없음»(UNOBSERVED)이 **아니라는** 뜻이다 — 발화할 규칙 자체가 없거나 모른다.
+STOP_RULE_ABSENT = (
+    "손절 규칙 없음 — 이 트리의 전략에 손절 규칙이 없다(그 날의 손절 집행 판정은 null)"
+)
+STOP_RULE_UNKNOWN = (
+    "손절 규칙 모름 — 이 트리의 전략 규칙이나 손절 id 선언을 읽지 못했다"
+)
+
+
+def _stop_rule_lines(tenant: dict[str, Any]) -> list[str]:
+    """그 tenant 의 손절 규칙에 대해 날짜 행 밖에서 한 번만 적을 것."""
+    states = {day["stop_execution"]["stop_rule_in_tree"] for day in tenant["days"]}
+    if False in states:
+        return [STOP_RULE_ABSENT]
+    if None in states:
+        return [STOP_RULE_UNKNOWN]
+    return []
+
+
 def _tenant_warn_lines(tenant: dict[str, Any]) -> list[str]:
     """그 tenant 의 날짜 행 **밖**에 있는 것 — 세대, 구간 밖 미해결, 집계 밖 체결."""
     lines: list[str] = []
@@ -2800,6 +2907,7 @@ def _tenant_warn_lines(tenant: dict[str, Any]) -> list[str]:
         # 다른 tenant 는 율을 읽었는데 이 tenant 만 읽지 못한 날이 있다 — 그 비용
         # 칸이 왜 비었는지 tenant 줄에서 읽히게 한다(JSON 은 `cost_contract: null`).
         lines.append(f"  {COST_CONTRACT_UNRESOLVED}")
+    lines.extend(f"  {line}" for line in _stop_rule_lines(tenant))
     generations = tenant["generations"]
     if len(generations) > 1:
         body = " · ".join(

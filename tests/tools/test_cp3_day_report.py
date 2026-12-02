@@ -409,6 +409,8 @@ class TreeSpec:
     direction: str = "LONG"
     sessions: dict[str, str] = field(default_factory=dict)
     bars: list[Bar] = field(default_factory=list)
+    #: 그 트리의 전략이 선언하는 규칙 id — «이 트리에 손절이 있나» 를 이것이 말한다.
+    rules: tuple[str, ...] = ()
 
 
 def write_tree(root: Path, spec: TreeSpec) -> Path:
@@ -431,6 +433,17 @@ def write_tree(root: Path, spec: TreeSpec) -> Path:
         '  - name: "THE_ONE"\n'
         "    profile_key:\n"
         f'      environment: "{spec.environment}"\n',
+        encoding="utf-8",
+    )
+    # 그 트리의 전략 — 규칙 id 가 있는 자리다(손절이 이 트리에 있나를 여기서 읽는다).
+    strategies = tree / "strategies"
+    strategies.mkdir()
+    (strategies / f"{spec.tree_id}.strategy.yaml").write_text(
+        "policy:\n  rules:\n"
+        + "".join(
+            f'    - decision: {{rationale: "{rule_id}: 합성 규칙."}}\n'
+            for rule_id in spec.rules
+        ),
         encoding="utf-8",
     )
     # 가격 필드의 **발행 이름과 배수** — 결정가를 봉 문서에서 읽는 데 쓴다.
@@ -649,18 +662,22 @@ def world(tmp_path: Path) -> World:
         market="stock",
         symbol=STRATEGY_SYMBOL,
         environment="MOCK_VTS",
+        rules=(ENTRY_RULE, TARGET_RULE, STOP_RULE),
     )
+    # 카나리아와 선물 트리는 출하 트리와 같이 **손절 규칙이 없다**.
     canary = TreeSpec(
         tree_id=f"cp3-setup-d-stock-{CANARY_SYMBOL}",
         market="stock",
         symbol=CANARY_SYMBOL,
         environment="MOCK_VTS",
+        rules=(ENTRY_RULE, TARGET_RULE),
     )
     futures = TreeSpec(
         tree_id="cp3-setup-d-long",
         market="futures",
         symbol=None,
         environment="SYNTHETIC",
+        rules=(ENTRY_RULE, TARGET_RULE),
     )
     for spec in (strategy, canary, futures):
         write_tree(trees, spec)
@@ -862,6 +879,13 @@ def test_every_contract_key_is_present(world: World) -> None:
         "pnl_after_costs_krw",
         "days_clean",
         "days_total",
+    }
+    assert set(_day(tenant, "2026-12-03")["stop_execution"]) == {
+        "rule_ids_declared",
+        "stop_rule_in_tree",
+        "decision_bars_covered",
+        "verdict",
+        "firings",
     }
     assert set(_day(tenant, "2026-12-03")) == {
         "date",
@@ -3068,6 +3092,8 @@ def test_m4_without_a_declared_stop_rule_the_verdict_is_null_not_unobserved(
     )["stop_execution"]
     assert block == {
         "rule_ids_declared": False,
+        # 어느 id 가 손절인지 모르면 트리를 가릴 수도 없다.
+        "stop_rule_in_tree": None,
         "decision_bars_covered": True,
         "verdict": None,
         "firings": [],
@@ -3258,7 +3284,9 @@ def test_m4_a_bars_document_that_misses_the_day_is_unknown_not_unobserved(
     nowhere = _day(_tenant(document, STRATEGY_TREE), "2026-12-04")["stop_execution"]
     assert (nowhere["decision_bars_covered"], nowhere["verdict"]) == (False, None)
     # 표에도 「발화 없음」이 아니라 모름으로 난다.
-    assert "손절 집행 모름 — 내보낸 봉 문서가" in dr.render_text(document, notes=notes)
+    assert "손절 집행 모름 — 그 날의 결정 봉을 가릴 수 없다" in dr.render_text(
+        document, notes=notes
+    )
 
 
 def test_m4_a_complete_document_with_no_stop_is_unobserved(
@@ -3471,3 +3499,157 @@ def test_m4_a_tenant_without_a_contract_says_why_its_cost_cells_are_empty(
     lines = dr._tenant_warn_lines(_tenant(document, CANARY_TREE))
     assert any(dr.COST_CONTRACT_UNRESOLVED in line for line in lines)
     assert dr.COST_CONTRACT_UNRESOLVED in dr.render_text(document, notes=notes)
+
+
+# --------------------------------------------------------------------------- #
+# M4 리뷰 2회차 — 셀 수 없는 날 · 손절 규칙이 없는 트리 · 세대를 넘은 발화
+# --------------------------------------------------------------------------- #
+
+
+def test_m4_a_day_whose_records_are_missing_cannot_judge_the_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """부팅했는데 그 날의 기록이 어느 세대에도 없으면 발화를 셀 수 없다 — ``null`` 이다.
+
+    봉 문서는 그 날의 손절을 적고 있는데 잎에는 그 날이 없다(잎을 새로 열어 그 전
+    날들이 사라진 날의 모양). «발화 없음» 으로 적으면 닫힌 손절이 UNOBSERVED 다.
+    """
+    rewrite_strategy_leaf(
+        world, [bar for bar in STRATEGY_BARS if bar.day == "20261203"]
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert block["stop_rule_in_tree"] is True
+    assert block["decision_bars_covered"] is False
+    assert block["verdict"] is None
+    assert block["firings"] == []
+
+
+def test_m4_a_leaf_it_cannot_read_cannot_judge_the_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """체결을 읽지 못한 tenant 의 손절 판정은 «발화 없음» 이 아니라 ``null`` 이다."""
+    leaf = world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL
+    (leaf / si.EVIDENCE_FILE_NAME).write_text("not a sqlite file", encoding="utf-8")
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    tenant = _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE)
+    assert tenant["error"] is not None
+    for date in ("2026-12-03", "2026-12-04"):
+        block = _day(tenant, date)["stop_execution"]
+        assert block["decision_bars_covered"] is False
+        assert block["verdict"] is None
+
+
+def test_m4_a_tree_without_a_stop_rule_is_never_unobserved(
+    world: World, tmp_path: Path
+) -> None:
+    """손절 규칙이 없는 트리(카나리아 · 선물)의 날은 «발화 없음» 이 아니다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document, notes = _build(world, stop_rules_config=config)
+    canary = _tenant(document, CANARY_TREE)
+    block = _day(canary, "2026-12-03")["stop_execution"]
+    assert block["rule_ids_declared"] is True
+    assert block["stop_rule_in_tree"] is False
+    assert block["verdict"] is None
+    # 전략 트리는 그 규칙을 선언했으므로 그 날은 판정이 난다.
+    strategy = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")["stop_execution"]
+    assert (strategy["stop_rule_in_tree"], strategy["verdict"]) == (True, "UNOBSERVED")
+    # tenant 줄에 한 번만 적힌다 — 날마다 다섯 줄로 늘리지 않는다.
+    text = dr.render_text(document, notes=notes)
+    assert text.count(dr.STOP_RULE_ABSENT) == 2  # 카나리아와 선물
+    assert dr.STOP_RULE_UNKNOWN not in text
+
+
+def test_m4_a_tree_whose_rules_cannot_be_read_is_unknown_not_absent(
+    world: World, tmp_path: Path
+) -> None:
+    """트리의 전략을 읽지 못하면 «손절 없음» 이 아니라 모름이다 — 둘은 다른 말이다."""
+    shutil.rmtree(world.trees / STRATEGY_TREE / "strategies")
+    assert dr.tree_rule_ids(world.trees / STRATEGY_TREE) is None
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document, notes = _build(world, stop_rules_config=config)
+    block = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")["stop_execution"]
+    assert block["stop_rule_in_tree"] is None
+    assert block["verdict"] is None
+    assert dr.STOP_RULE_UNKNOWN in dr.render_text(document, notes=notes)
+
+
+def test_m4_a_day_the_tenant_did_not_run_cannot_judge_the_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """세션이 아예 돌지 않은 날은 «발화 없음» 이 아니다 — 돌지 않았다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    # 카나리아는 12-04 에 세션이 없다. 손절 규칙이 있는 전략 트리로 본다.
+    document = _document(world, stop_rules_config=config)
+    quiet = _day(_tenant(document, STRATEGY_TREE), "2026-12-07")
+    assert quiet["boot"] == dr.BOOT_OK
+    assert quiet["stop_execution"]["verdict"] is None  # 봉 문서가 없는 날이다
+    tenant = _tenant(_document(world, stop_rules_config=config), CANARY_TREE)
+    not_run = _day(tenant, "2026-12-04")
+    assert not_run["boot"] == dr.BOOT_NOT_RUN
+    assert not_run["stop_execution"]["verdict"] is None
+
+
+def test_m4_firings_in_two_generations_on_one_day_make_no_day_verdict(
+    world: World, tmp_path: Path
+) -> None:
+    """한 날에 두 세대가 발화하면 접지 않는다 — 새 잎은 이전 세대의 주문을 모른다."""
+    early = [
+        *_stop_bars(
+            send=("s-2", "SELL", STOP_KRW), ack="s-ack-2", egress_kind=REJECTED
+        ),
+    ]
+    late = [
+        Bar(
+            "20261204",
+            "1001",
+            PROPOSAL_OUTCOME,
+            send=("s-3", "SELL", STOP_KRW),
+            ack="s-ack-3",
+            fill_krw=STOP_KRW,
+        ),
+    ]
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(
+        parent / "archive" / f"{STRATEGY_SYMBOL}.{ARCHIVE_TAG}", STRATEGY_SYMBOL, early
+    )
+    write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, late)
+    write_bars_document(
+        world.bars_dir,
+        f"stock-{STRATEGY_SYMBOL}-r1-20261204",
+        STRATEGY_SYMBOL,
+        [*early, *late],
+        {"0900": ENTRY_RULE, "1000": STOP_RULE, "1001": STOP_RULE},
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [
+        (firing["leaf_generation"], firing["verdict"]) for firing in block["firings"]
+    ] == [(ARCHIVE_TAG, "UNFILLED"), (dr.LIVE_GENERATION, "OBSERVED")]
+    # 세대가 둘이면 접을 수 없다 — 발화마다의 판정은 그대로 읽힌다.
+    assert block["verdict"] is None
+
+
+def test_m4_a_stop_bar_the_evidence_does_not_have_is_not_no_firing(
+    world: World, tmp_path: Path
+) -> None:
+    """봉 문서가 손절이라고 적은 봉이 그 날의 기록에 없으면 셀 수 없다 — ``null`` 이다.
+
+    그 날의 다른 봉은 문서에 있으므로 「문서가 그 봉을 안 담았다」 쪽 검사로는
+    걸리지 않는다. 반대 방향(문서에는 있고 기록에는 없다)을 따로 본다.
+    """
+    kept = _stop_bars()[0]
+    rewrite_strategy_leaf(world, [kept])
+    write_bars_document(
+        world.bars_dir,
+        f"stock-{STRATEGY_SYMBOL}-r1-20261204",
+        STRATEGY_SYMBOL,
+        [kept, Bar("20261204", "1000", PROPOSAL_OUTCOME)],
+        {"0900": ENTRY_RULE, "1000": STOP_RULE},
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert block["decision_bars_covered"] is False
+    assert block["verdict"] is None
+    assert block["firings"] == []
