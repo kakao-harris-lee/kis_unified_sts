@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import BarsRuleBands from './BarsRuleBands';
 import BarsPanel from './BarsPanel';
 import type { BarsRead } from './queries';
 import type { BarsState, TosBarsDocument } from '@/lib/dashboard/tosBars';
@@ -461,5 +462,119 @@ describe('가상 거래 — 셀 수 없는 세션', () => {
     document.hypothetical_pnl_error = null;
     mount({ document });
     expect(screen.queryByRole('group', { name: '가상 거래' })).not.toBeInTheDocument();
+  });
+});
+
+describe('봉 규칙 띠의 포지션 값', () => {
+  it('marks only an explicitly false rule on an explicitly absent position', () => {
+    const rule_id = 'TEST-EXIT';
+    render(<BarsRuleBands
+      rules={[{ rule_id }]}
+      explanations={[{ rule_id, position_fields: ['unrealized_bp'] }]}
+      bars={[
+        { time_kst: '10:00', position: { state: 'absent' }, rules: [{ rule_id, fired: false }] },
+        { time_kst: '10:10', rules: [{ rule_id, fired: false }] },
+        { time_kst: '10:20', position: { state: 'held' }, rules: [{ rule_id, fired: false }] },
+        { time_kst: '10:30', position: { state: 'absent' }, rules: [{ rule_id, fired: null }] },
+      ]}
+    />);
+    expect(screen.getByText(/TEST-EXIT · 포지션 값을 읽는 규칙/)).toHaveTextContent('unrealized_bp');
+    const bands = within(screen.getByRole('group', { name: '규칙별 통과 띠' }));
+    expect(bands.getAllByText(/포지션 값 없음으로 미충족/, { selector: 'title' })).toHaveLength(1);
+    expect(bands.getByText('10:00 · 포지션 값 없음으로 미충족').parentElement).toHaveClass('fill-slate-500');
+  });
+});
+
+describe('비용 후 가상 손익', () => {
+  it.each([[null, '미설정'], ['0', '0원'], ['-1000', '-1,000원']] as const)(
+    'keeps trade and total values beside the costs excluded (%s)',
+    (amount, expected) => {
+      const document = futuresBarsDocument();
+      const block = document.hypothetical_pnl!;
+      block.cost_assumptions = { commission_rate: '0.001', sell_tax_rate: '0', slippage: null };
+      block.after_costs_excludes = ['SLIPPAGE_UNSET', 'NEW_COST'];
+      block.hypothetical_pnl_after_costs_krw = amount;
+      block.trades![0].hypothetical_pnl_after_costs_krw = amount;
+      mount({ document });
+      const group = within(screen.getByRole('group', { name: '가상 거래' }));
+      expect(group.getByText(/비용 후 계산 가정/)).toHaveTextContent('수수료율 0.001 · 매도 세율 0 · 슬리피지 미설정');
+      const cell = group.getByRole('cell', { name: /빠진 것/ });
+      const total = group.getByText('비용 후 가상 손익 합계');
+      for (const line of [cell, total]) {
+        expect(line).toHaveTextContent(expected);
+        expect(line).toHaveTextContent('빠진 것: 슬리피지 미설정 · NEW_COST');
+      }
+    },
+  );
+
+  it('omits new cost labels on a document without cost keys', () => {
+    mount();
+    expect(screen.queryByText(/비용 후/)).not.toBeInTheDocument();
+  });
+
+  // The futures branch of `tools/tos_cp3/costs.py::load_cost_assumptions`
+  // leaves `sell_tax_rate` null and writes «해당 없음» as its source. Only the
+  // source tells that apart from a rate the operator has yet to fill in.
+  it.each<[Record<string, string> | undefined, string]>([
+    [{ sell_tax_rate: '해당 없음' }, '해당 없음'],
+    [{ sell_tax_rate: 'config/execution.yaml::cost_assumptions.stock_sell_tax_rate' }, '미설정'],
+    [undefined, '미설정'],
+  ])('separates «no sell tax at all» from «rate not set» (%o)', (sources, expected) => {
+    const document = futuresBarsDocument();
+    const block = document.hypothetical_pnl!;
+    block.cost_assumptions = { commission_rate: '0.00003', sell_tax_rate: null, slippage: null, sources };
+    mount({ document });
+    const group = within(screen.getByRole('group', { name: '가상 거래' }));
+    expect(group.getByText(/비용 후 계산 가정/)).toHaveTextContent(
+      `수수료율 0.00003 · 매도 세율 ${expected} · 슬리피지 미설정`,
+    );
+  });
+
+  it('never reads 0원 보합 on a session with no countable trade', () => {
+    const document = futuresBarsDocument();
+    document.hypothetical_pnl = {
+      ...document.hypothetical_pnl,
+      trades: [],
+      totals: { trades: 0, wins: 0, points: null, hypothetical_pnl_krw: null, forced_closes: 0 },
+      skipped_decisions: [],
+      unpriced_decisions: [],
+      cost_assumptions: { commission_rate: '0.00003', sell_tax_rate: null, slippage: null },
+      after_costs_excludes: ['SLIPPAGE_UNSET'],
+      // What the producer sums for a day that traded nothing — 0, not null.
+      hypothetical_pnl_after_costs_krw: '0',
+    };
+    mount({ document });
+    const group = within(screen.getByRole('group', { name: '가상 거래' }));
+    const total = group.getByText('비용 후 가상 손익 합계');
+    expect(total).toHaveTextContent('진입 없음');
+    expect(total).not.toHaveTextContent('0원');
+    // Both total lines say the same thing; neither invents a figure.
+    expect(group.getAllByText('진입 없음')).toHaveLength(2);
+    expect(group.queryByText('0원')).not.toBeInTheDocument();
+  });
+
+  it('repeats the holding caveat on the after-costs total', () => {
+    const document = futuresBarsDocument();
+    document.hypothetical_pnl = {
+      ...document.hypothetical_pnl,
+      session_ended: false,
+      cost_assumptions: { commission_rate: '0.00003', sell_tax_rate: null, slippage: null },
+      hypothetical_pnl_after_costs_krw: '146000',
+      open_position: {
+        entry_time_kst: '09:14',
+        entry_rule_id: 'R1-ENTRY-LONG',
+        entry_price_points: '735.64',
+        as_of_time_kst: '15:45',
+        as_of_price_points: '738.58',
+        points: '2.94',
+        unrealized_pnl_krw: '147000',
+        basis: 'OPEN_MARKED_TO_LAST_BAR',
+      },
+    };
+    mount({ document });
+    const group = within(screen.getByRole('group', { name: '가상 거래' }));
+    expect(group.getByText('비용 후 가상 손익 합계')).toHaveTextContent('+146,000원');
+    // Once under the gross total, once under the after-costs one.
+    expect(group.getAllByText(/보유 중인 건은 합계에 없습니다/)).toHaveLength(2);
   });
 });
