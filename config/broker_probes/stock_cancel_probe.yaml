@@ -7,7 +7,7 @@
 # 승인·수정할 수 있어야 한다. 프로브가 `config/execution.yaml` 에서 선물 틱을
 # 읽는 것과 같은 경로다(tools/broker_probes/probes_order.py::_EXECUTION_CONFIG).
 #
-# 기본값은 **없다**. 키가 하나라도 빠지면 프로브는 거부한다
+# 기본값은 **없다**. 필수 키가 하나라도 빠지면 프로브는 거부한다
 # (tools/broker_probes/probes_stock_cancel.py::load_config) — 러너 템플릿이
 # 인스턴스 기본값을 싣지 않는 것과 같은 규율이다
 # (tools/broker_probes/runners/README.md).
@@ -45,7 +45,11 @@ session:
   market_open_producer_config: "config/tos_probes/cp3-live-producer.yaml"
   window:
     start: "09:00"   # KRX 정규장 개장
-    end: "15:20"     # 종가 단일가 시작 전. 이후 구간은 측정 대상 아님
+    end: "15:20"     # 기본 착수 창의 끝
+    # --late-window 를 명시한 측정의 착수 창. 그 경로는 시행 A 만 받고,
+    # 「지금 + 이 설정이 필요한 운행 시간」이 late_end 를 넘으면 거부한다
+    # (observation.cancel_window_s · limits.cleanup 에서 도출 — 코드 상수 없음).
+    late_end: "15:30"
 
 limits:
   # 호출 간 최소 간격(초). P-13 실측 clean rate 는 1.0 rps 지만, 이 프로브는
@@ -56,8 +60,8 @@ limits:
   # 경계」가 된다(CLAUDE.md Redis TTL 규칙과 같은 취지).
   pace_s_floor: 2.0
   # 주문성 POST(신규·취소·되팔기) 총 호출 상한. 초과 시도는 SafetyViolation.
-  # 예산: A 2(신규+취소) + B 3(신규+취소+되팔기) + 정리 취소 3 + 여유 2.
-  max_order_calls: 10
+  # A 2 + B 2 + S 4(매수·매도·취소 2) + 정리 취소 3 + 되팔기 예비 2.
+  max_order_calls: 13
   # 한 주문의 최대 수량. trials.*.quantity 가 이보다 크면 거부한다.
   max_quantity: 2
   cleanup:
@@ -103,3 +107,20 @@ trials:
     # 체결되지 않았고 시장가는 즉시 전량 체결됐다 — 그래서 여기서 기대하는 1순위
     # 결과는 NO_FILL 이고, 그것도 기록 대상이다.
     price_offset_pct: 5.0
+  s:
+    # 시행 S 는 **옵트인**이다 — 이 키가 true 여도 `--trial s` 또는 `--trial all`
+    # 을 명시해야 돈다(기본값 `--trial both` = 기존 A+B). 1주를 실제로 사므로
+    # 기본 경로가 조용히 넓어지면 안 된다.
+    enabled: true
+    # 현재가보다 이 비율만큼 높은 매도 지정가. 상한가(stck_mxpr)로 자른 뒤
+    # «도착 가격»의 호가단위로 내림한다.
+    price_offset_pct: 25.0
+    # 호가가격단위 사다리의 출처. 현재가의 `aspr_unit` 하나로 스냅하면 더 거친
+    # 칸에서 거부된다 — 현재가 170,100원(틱 100원)에서 +25% 는 212,700원이지만
+    # 200,000~500,000원 구간의 격자는 500원이라 주문이 거부되고 시행은 아무것도
+    # 측정하지 못한다. 그래서 «도착 가격»이 떨어지는 칸의 틱으로 내림한다.
+    # 사다리 원본은 이 저장소에 **한 곳**뿐이다: tenant 트리의 venue 제약
+    # (`config/execution.yaml::stock_contract_spec` 의 주석이 그렇게 적고 있다).
+    # 사다리는 가격대가 고르는 것이라 종목과 무관하므로, 세 주식 tenant 중 어느
+    # 트리를 가리켜도 같은 표다.
+    tick_ladder_policy: "config/tos_runtime/cp3-setup-d-stock-005930/venue_constraint_policy.yaml"
