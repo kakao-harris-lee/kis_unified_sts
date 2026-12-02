@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 import type { TosProjection } from '@/lib/dashboard/tos';
-import type { TosBarsBar, TosBarsSummary } from '@/lib/dashboard/tosBars';
+import type { TosBarsBar, TosBarsExplainRule, TosBarsSummary } from '@/lib/dashboard/tosBars';
 import BarsRuleBands from './BarsRuleBands';
 import BarsSummaryTable from './BarsSummaryTable';
 import Term from './Term';
@@ -43,6 +43,12 @@ interface SystemInternalsProps {
   /** The verification summary of the session the sections above describe. */
   summary: TosBarsSummary | null | undefined;
   bars: TosBarsBar[];
+  /**
+   * The document's own rule explanations, so the bands can mark which rules
+   * read a position value. Absent on a document without an `explain` block,
+   * where the bands draw exactly as they did before.
+   */
+  explanations?: TosBarsExplainRule[] | null;
   sessionLabel: string;
 }
 
@@ -64,6 +70,7 @@ export default function SystemInternals({
   projection,
   summary,
   bars,
+  explanations,
   sessionLabel,
 }: SystemInternalsProps) {
   return (
@@ -138,7 +145,11 @@ export default function SystemInternals({
           </p>
           {summary ? (
             <>
-              <BarsRuleBands bars={bars} rules={summary.rules ?? []} />
+              <BarsRuleBands
+                bars={bars}
+                rules={summary.rules ?? []}
+                explanations={explanations}
+              />
               <BarsSummaryTable summary={summary} />
             </>
           ) : (
