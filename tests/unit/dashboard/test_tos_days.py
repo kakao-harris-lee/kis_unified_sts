@@ -544,6 +544,35 @@ def test_exported_document_survives_the_route(
     )
 
 
+def test_the_stop_verdicts_reach_the_body_verbatim(
+    client: TestClient, document: Path
+) -> None:
+    """``NOT_SENT`` · ``PARTIAL`` 도 그대로 실린다 — 이 계층은 판정을 다시 가리지 않는다."""
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    firing = {
+        "rule_id": "R5-EXIT-STOP-LOSS",
+        "leaf_generation": "live",
+        "decision_bar_id": "000660:1m:20261204T100000+0900",
+        "decision_bar_precision": "bar_1m",
+        "send_started_time": None,
+        "send_started_time_precision": "second",
+        "fill_observed_bar_id": None,
+        "fill_observed_bar_precision": "bar_1m",
+        "verdict": "NOT_SENT",
+    }
+    payload["tenants"][0]["days"][1]["stop_execution"] = {
+        "rule_ids_declared": True,
+        "stop_rule_in_tree": True,
+        "decision_bars_covered": True,
+        "verdict": "PARTIAL",
+        "firings": [firing, {**firing, "verdict": "PARTIAL"}],
+    }
+    _write(document, payload)
+    block = _get(client)["document"]["tenants"][0]["days"][1]["stop_execution"]
+    assert block["verdict"] == "PARTIAL"
+    assert [item["verdict"] for item in block["firings"]] == ["NOT_SENT", "PARTIAL"]
+
+
 def test_a_traded_day_keeps_its_counts_rules_and_fallback_flag(
     client: TestClient, document: Path
 ) -> None:

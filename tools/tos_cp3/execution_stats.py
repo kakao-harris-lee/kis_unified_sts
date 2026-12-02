@@ -68,14 +68,17 @@ def stop_execution(
         raise ValueError("filled_qty must be nonnegative")
     if not stop_fired:
         return "UNOBSERVED"
+    # SAFETY: 보내지 않은 주문에는 조회 실패가 없다 — query_failed 를 먼저 보면 나가지도 않은 손절이 「결과를 모른다」로 적혀, 집행이 멎은 사실이 조회 실패로 읽힌다
+    if not sent:
+        return "NOT_SENT"
     if query_failed:
         return "QUERY_FAILED"
-    if sent and filled_qty is not None:
+    if filled_qty is not None:
         if filled_qty == 0:
             return "UNFILLED"
-        if ordered_qty is not None and filled_qty >= ordered_qty:
-            return "OBSERVED"
-    # SAFETY: 게이트 문서에 없는 경우는 값을 만들지 않고 None 으로 둔다.
+        if ordered_qty is not None:
+            return "OBSERVED" if filled_qty >= ordered_qty else "PARTIAL"
+    # SAFETY: 체결 수량을 모르거나 주문 수량을 몰라 부분·전량을 가를 수 없는 전송은 값을 만들지 않는다 — OBSERVED 로 적으면 결과를 모르는 손절이 집행 성공으로 보고된다
     return None
 
 

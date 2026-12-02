@@ -198,7 +198,7 @@ def test_stop_execution_zero_fill_without_order_is_unfilled() -> None:
     )
 
 
-def test_stop_execution_fired_without_send_is_not_invented() -> None:
+def test_stop_execution_fired_without_send_is_not_sent() -> None:
     assert (
         stop_execution(
             stop_fired=True,
@@ -207,16 +207,44 @@ def test_stop_execution_fired_without_send_is_not_invented() -> None:
             filled_qty=0,
             query_failed=False,
         )
-        is None
+        == "NOT_SENT"
     )
 
 
-def test_stop_execution_partial_fill_is_not_invented() -> None:
+def test_stop_execution_without_a_send_cannot_have_failed_a_query() -> None:
+    """보내지 않은 주문에는 조회 실패가 없다 — 미전송이 조회 실패보다 앞선다."""
+    assert (
+        stop_execution(
+            stop_fired=True,
+            sent=False,
+            ordered_qty=2,
+            filled_qty=None,
+            query_failed=True,
+        )
+        == "NOT_SENT"
+    )
+
+
+def test_stop_execution_partial_fill_is_partial() -> None:
     assert (
         stop_execution(
             stop_fired=True,
             sent=True,
             ordered_qty=2,
+            filled_qty=1,
+            query_failed=False,
+        )
+        == "PARTIAL"
+    )
+
+
+def test_stop_execution_partial_without_an_order_quantity_is_not_invented() -> None:
+    """주문 수량을 모르면 부분과 전량을 가를 수 없다 — PARTIAL 을 지어내지 않는다."""
+    assert (
+        stop_execution(
+            stop_fired=True,
+            sent=True,
+            ordered_qty=None,
             filled_qty=1,
             query_failed=False,
         )

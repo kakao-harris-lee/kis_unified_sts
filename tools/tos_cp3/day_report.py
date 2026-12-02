@@ -106,6 +106,8 @@ __all__ = [
     "SLIPPAGE_NOT_APPLIED",
     "SOURCE_REAL",
     "SOURCE_SYNTHETIC",
+    "STOP_NOT_SENT",
+    "STOP_PARTIAL",
     "STOP_RULE_ABSENT",
     "STOP_RULE_IDS_KEY",
     "STOP_RULE_UNKNOWN",
@@ -186,10 +188,15 @@ STOP_RULE_IDS_KEY = "stop_rule_ids"
 PRECISION_BAR = "bar_1m"
 PRECISION_SECOND = "second"
 
-#: 게이트 문서(``docs/plans/2026-12-01-tos-risk-first-gates.md`` §3)의 값 하나.
-#: 하루의 판정을 접을 때 «앞의 발화가 전부 미체결» 인지를 이것으로 본다 — 그 문서의
-#: UNFILLED 는 «재지정 · 다음 봉 포함해 그날 닫히지 않음» 이다.
+#: 게이트 문서(``docs/plans/2026-12-01-tos-risk-first-gates.md`` §3)의 값들.
+#: 하루의 판정을 접을 때 «앞의 발화가 전부 미체결이거나 미전송» 인지를 이것으로 본다
+#: — 그 문서의 UNFILLED 는 «재지정 · 다음 봉 포함해 그날 닫히지 않음» 이고,
+#: NOT_SENT 는 «발화했으나 주문이 나가지 않음» 이다. 둘 다 그 발화가 포지션을 닫지
+#: 않았다는 뜻이므로 뒤의 발화가 그 날의 결과를 말한다.
 STOP_UNFILLED = "UNFILLED"
+STOP_NOT_SENT = "NOT_SENT"
+#: 부분 체결 — 접는 규칙 밖이다. 앞쪽에 끼면 그 날은 접지 않는다(``_stop_verdict``).
+STOP_PARTIAL = "PARTIAL"
 
 
 ROLE_STRATEGY = "strategy"
@@ -1843,9 +1850,9 @@ def _stop_execution(
     가 거짓(이 트리에 손절 규칙이 없다)이나 ``null``(트리의 규칙이나 그 선언을 읽지
     못했다) · ``decision_bars_covered`` 거짓(그 날의 결정 봉을 봉 문서가 다 담지
     않았다 · 그 날의 기록을 읽지 못했다) · 그 날의 ``boot`` 이 ``not_run``(세션이
-    돌지 않았다) · 발화마다의 ``verdict`` 가 ``null``(발화했으나 전송되지 않음 ·
-    부분 체결 — 게이트 문서가 정하지 않은 경우) · ``firings`` 가 여러 세대에
-    걸치거나 섞인 결과여서 하루로 접을 수 없는 날.
+    돌지 않았다) · 발화마다의 ``verdict`` 가 ``null``(전송됐는데 체결 수량을 모르거나,
+    체결은 있고 주문 수량을 몰라 부분·전량을 가를 수 없다) · ``firings`` 가 여러
+    세대에 걸치거나 섞인 결과여서 하루로 접을 수 없는 날.
     """
     # SAFETY: 선언이 빈 목록인 것과 없는 것을 「발화 없음」으로 읽지 않는다 — 어느 규칙이 손절인지 모르는 날이 UNOBSERVED 로 보고되면 게이트가 열리지 않는 사실이 열린 것처럼 보인다
     declared = bool(stop_rule_ids)
@@ -1909,8 +1916,10 @@ def _stop_verdict(
     # SAFETY: 세대가 둘인 날의 발화를 한 판정으로 접으면 다른 장부의 주문을 「재지정」으로 읽는다 — 새 잎은 이전 세대의 주문을 모른다
     if len({firing["leaf_generation"] for firing in firings}) > 1:
         return None
-    # SAFETY: 게이트 문서의 UNFILLED 는 «재지정 · 다음 봉 포함해 그날 닫히지 않음» 이다 — 앞의 발화가 전부 미체결이면 그 날의 결과는 마지막 발화의 것이다. 그 밖의 섞임은 게이트 문서가 정하지 않았으므로 값을 만들지 않는다
-    if all(firing["verdict"] == STOP_UNFILLED for firing in firings[:-1]):
+    # SAFETY: 게이트 문서의 UNFILLED 는 «재지정 · 다음 봉 포함해 그날 닫히지 않음» 이고 NOT_SENT 는 «나가지 않음» 이다 — 앞의 발화가 전부 그 둘이면 포지션은 그대로였으므로 그 날의 결과는 마지막 발화의 것이다. 앞쪽에 부분 체결이 끼면 포지션이 줄어든 뒤의 발화라 마지막 판정이 그 날을 말하지 않으므로 값을 만들지 않는다
+    if all(
+        firing["verdict"] in (STOP_UNFILLED, STOP_NOT_SENT) for firing in firings[:-1]
+    ):
         last = firings[-1]["verdict"]
         return last if isinstance(last, str) else None
     return None
