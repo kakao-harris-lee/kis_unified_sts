@@ -10,7 +10,7 @@ import {
   type TosProjection,
   type TosProjectionResponse,
 } from '@/lib/dashboard/tos';
-import { tosBarsApi, type TosSessionEntry } from '@/lib/dashboard/tosBars';
+import { tosBarsApi, type TosBarsDocument, type TosSessionEntry } from '@/lib/dashboard/tosBars';
 import { tosDaysApi, type TosDaysDocument } from '@/lib/dashboard/tosDays';
 import { tosStatusApi } from '@/lib/dashboard/tosStatus';
 import { tosSymbolsApi } from '@/lib/dashboard/tosSymbols';
@@ -91,7 +91,12 @@ function internals(): HTMLDetailsElement {
 
 let client: QueryClient;
 
-function mount(response?: Partial<TosProjectionResponse>, days: TosDaysDocument = daysDocument()) {
+function mount(
+  response?: Partial<TosProjectionResponse>,
+  /** Rewrites the bars document the page reads, before the page renders. */
+  rewriteBars?: (document: TosBarsDocument) => TosBarsDocument,
+  days: TosDaysDocument = daysDocument(),
+) {
   // Only when a response is asked for: a test that set its own rejection on
   // `getProjection` must keep it.
   if (response) {
@@ -117,7 +122,8 @@ function mount(response?: Partial<TosProjectionResponse>, days: TosDaysDocument 
   });
   vi.mocked(tosBarsApi.getBars).mockImplementation(async (session: string) => {
     const resolved = session === 'latest' ? 'long-20261125' : session;
-    const document = resolved.startsWith('long') ? futuresBarsDocument() : stockBarsDocument();
+    const base = resolved.startsWith('long') ? futuresBarsDocument() : stockBarsDocument();
+    const document = rewriteBars ? rewriteBars(base) : base;
     return { available: true, reason: null, age_seconds: 12, session: resolved, document };
   });
   vi.mocked(tosSymbolsApi.getSymbolsToday).mockResolvedValue({
@@ -273,7 +279,7 @@ describe('TOS 운영 페이지', () => {
         }),
       ],
     }));
-    mount({}, days);
+    mount({}, undefined, days);
     expect(await screen.findByText('손절 집행 경고')).toBeInTheDocument();
     expect(
       screen.getByText('cp3-stop-test · 2026-12-09 · 미전송 · 발화 규칙 R5-EXIT-STOP-LOSS'),
@@ -407,5 +413,60 @@ describe('TOS 운영 페이지', () => {
       { timeout: config.clockTickMs * 3 },
     );
     vi.restoreAllMocks();
+  });
+});
+
+/**
+ * The bands can only mark a position-reading rule if the page hands them the
+ * document's own `explain.rules`. Nothing else on the page carries
+ * `position_fields`, so these two cases separate "wired" from "drawn the same
+ * as before".
+ */
+describe('시스템 내부 — 포지션 값을 읽는 규칙', () => {
+  const RULE_ID = 'R2-EXIT-VWAP-REVERTED';
+
+  /** Marks R2 as position-reading and leaves 08:46 (R2 false) without one. */
+  function withPositionRule(document: TosBarsDocument): TosBarsDocument {
+    return {
+      ...document,
+      explain: {
+        ...document.explain,
+        rules: (document.explain?.rules ?? []).map((rule) =>
+          rule.rule_id === RULE_ID ? { ...rule, position_fields: ['unrealized_bp'] } : rule,
+        ),
+      },
+      bars: document.bars?.map((bar) =>
+        bar.time_kst === '08:46'
+          ? { ...bar, position: { state: 'absent', reason: 'NO_POSITION_NAMESPACE' } }
+          : bar,
+      ),
+    };
+  }
+
+  it('hands the document’s rule explanations to the verification bands', async () => {
+    mount({}, withPositionRule);
+    await screen.findByText('최근 상태 도착');
+    const details = within(internals());
+    await waitFor(() =>
+      expect(details.getByText(new RegExp(`${RULE_ID} · 포지션 값을 읽는 규칙`))).toHaveTextContent(
+        'unrealized_bp',
+      ),
+    );
+    // The bar whose R2 was false only because no position value existed.
+    expect(
+      details.getAllByText('08:46 · 포지션 값 없음으로 미충족', { selector: 'title' }),
+    ).toHaveLength(1);
+  });
+
+  it('draws the bands unchanged when the document carries no explain block', async () => {
+    mount({}, (document) => ({ ...withPositionRule(document), explain: null }));
+    await screen.findByText('최근 상태 도착');
+    const details = within(internals());
+    // The bands themselves are still there — only the position note is gone.
+    await waitFor(() => expect(details.getByLabelText('띠 이름')).toBeInTheDocument());
+    expect(details.queryByText(/포지션 값을 읽는 규칙/)).not.toBeInTheDocument();
+    expect(
+      details.queryByText(/포지션 값 없음으로 미충족/, { selector: 'title' }),
+    ).not.toBeInTheDocument();
   });
 });

@@ -123,6 +123,24 @@ class StatusTenantIssue(BaseModel):
     text: str | None = None
 
 
+class StatusExitEvaluability(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    bars: int | None = None
+    possible: int | None = None
+    impossible: int | None = None
+    impossible_by_reason: dict[str, int] | None = None
+    unrecorded: int | None = None
+
+
+class StatusRiskStageProof(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    bars: int | None = None
+    by_proof_status: dict[str, int] | None = None
+    without_close_effect: int | None = None
+
+
 class StatusTenant(BaseModel):
     """One CP-3 tenant session on the board's day."""
 
@@ -146,6 +164,8 @@ class StatusTenant(BaseModel):
     producer_rc: int | None = None
     ticks: int | None = None
     issues: list[StatusTenantIssue] | None = None
+    exit_evaluability: StatusExitEvaluability | None = None
+    risk_stage_proof: StatusRiskStageProof | None = None
 
 
 class StatusStreak(BaseModel):
