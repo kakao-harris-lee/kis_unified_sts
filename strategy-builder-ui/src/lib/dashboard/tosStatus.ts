@@ -32,6 +32,20 @@ export interface TosStatusTenantIssue {
   text?: string | null;
 }
 
+export interface TosStatusExitEvaluability {
+  bars?: number | null;
+  possible?: number | null;
+  impossible?: number | null;
+  impossible_by_reason?: Record<string, number> | null;
+  unrecorded?: number | null;
+}
+
+export interface TosStatusRiskStageProof {
+  bars?: number | null;
+  by_proof_status?: Record<string, number> | null;
+  without_close_effect?: number | null;
+}
+
 export interface TosStatusTenant {
   name?: string | null;
   label?: string | null;
@@ -52,6 +66,8 @@ export interface TosStatusTenant {
   producer_rc?: number | null;
   ticks?: number | null;
   issues?: TosStatusTenantIssue[] | null;
+  exit_evaluability?: TosStatusExitEvaluability | null;
+  risk_stage_proof?: TosStatusRiskStageProof | null;
 }
 
 export interface TosStatusStreak {
@@ -339,3 +355,26 @@ export const tosStatusApi = {
     return data;
   },
 };
+
+/** The board counts halted bars by proof status, not by consecutive failures. */
+export function proofStatusPhrase(code: string): string {
+  const labels: Record<string, string> = {
+    PROOF_ACCEPTED: '보유 증명 확인',
+    PROOF_UNAVAILABLE: '보유 증명을 받지 못함',
+    PROOF_INVALID: '보유 증명이 유효하지 않음',
+    PROOF_SCOPE_OR_SIDE_INVALID: '증명의 범위 또는 보유 방향 불일치',
+    PROVIDER_NOT_CONFIGURED: '보유 증명 조회 미설정',
+    PROVIDER_ERROR: '보유 증명 조회 오류',
+    DIRECTION_ERROR: '보유 방향 조회 오류',
+    ENTRY_BOUND_UNPROVEN: '진입 기록으로 남은 수량을 증명하지 못함',
+    DIRECTION_UNAVAILABLE: '보유 방향 확인 불가',
+    // The bound is `tightest_cap(held_quantity, bound.remaining)`
+    // (`tos_runtime/riskstate/service.py::_broker_close_effect`), so naming the
+    // broker holding alone sent an operator to check the wrong number.
+    QUANTITY_EXCEEDS_HELD: '청산 수량이 보유 · 남은 진입 중 작은 한도를 초과',
+    QUANTITY_EXCEEDS_ENTRY: '청산 수량이 남은 진입 수량을 초과',
+    QUANTITY_UNKNOWN: '청산 수량 확인 불가',
+    '증거에 없음': '해당 봉의 위험 단계 기록을 찾지 못함',
+  };
+  return Object.hasOwn(labels, code) ? `${code} (${labels[code]})` : code;
+}
