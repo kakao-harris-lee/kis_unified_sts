@@ -225,9 +225,7 @@ def test_stop_execution_partial_fill_is_not_invented() -> None:
 
 
 @pytest.mark.parametrize("stop_fired", [False, True])
-@pytest.mark.parametrize(
-    ("ordered_qty", "filled_qty"), [(0, 0), (-1, 0), (2, -1)]
-)
+@pytest.mark.parametrize(("ordered_qty", "filled_qty"), [(0, 0), (-1, 0), (2, -1)])
 def test_stop_execution_rejects_invalid_quantities_before_stop_check(
     stop_fired: bool, ordered_qty: int | None, filled_qty: int | None
 ) -> None:
