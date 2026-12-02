@@ -3757,3 +3757,101 @@ def test_m4_a_stop_bar_the_evidence_does_not_have_is_not_no_firing(
     assert block["decision_bars_covered"] is False
     assert block["verdict"] is None
     assert block["firings"] == []
+
+
+# --------------------------------------------------------------------------- #
+# R2 #1245 — 그 날 뒤에 바뀐 트리 · 진행 중인 날 · 부팅이 거부된 날
+# --------------------------------------------------------------------------- #
+
+RENAMED_STOP_RULE = "R5-EXIT-STOP-LOSS-V2"
+
+
+def rename_tree_stop_rule(world: World) -> None:
+    """트리의 손절 규칙 이름만 바꿔 쓴다 — 옛 날의 봉 문서는 옛 이름을 그대로 갖는다."""
+    path = world.trees / STRATEGY_TREE / "strategies" / f"{STRATEGY_TREE}.strategy.yaml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(STOP_RULE, RENAMED_STOP_RULE),
+        encoding="utf-8",
+    )
+    assert dr.tree_rule_ids(world.trees / STRATEGY_TREE) == frozenset(
+        {ENTRY_RULE, TARGET_RULE, RENAMED_STOP_RULE}
+    )
+
+
+def test_r2_a_tree_renamed_after_the_day_cannot_judge_that_days_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """설정을 새 이름으로 고쳐도 옛 날은 판정하지 않는다 — 그 날 뒤에 트리가 바뀌었다."""
+    rename_tree_stop_rule(world)
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", RENAMED_STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert block["stop_rule_in_tree"] is True
+    assert block["decision_bars_covered"] is False
+    assert block["verdict"] is None
+    # 그 날의 봉 문서가 지금 트리의 규칙만 적은 날은 그대로 판정이 난다.
+    assert _stop_block(world, config, "2026-12-03")["verdict"] == "UNOBSERVED"
+
+
+def test_r2_a_tree_renamed_with_the_old_name_left_in_the_config_is_null_too(
+    world: World, tmp_path: Path
+) -> None:
+    """설정에 옛 이름을 남긴 재현도 ``null`` 이다 — 이슈의 두 재현이 한 자리로 모인다."""
+    rename_tree_stop_rule(world)
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert block["stop_rule_in_tree"] is False
+    assert block["decision_bars_covered"] is False
+    assert block["verdict"] is None
+
+
+def test_r2_a_tree_it_cannot_read_still_covers_the_decision_bars(
+    world: World, tmp_path: Path
+) -> None:
+    """트리를 읽지 못하면 «그 날 뒤에 바뀌었다» 로 읽지 않는다 — 기존 동작 그대로다."""
+    shutil.rmtree(world.trees / STRATEGY_TREE / "strategies")
+    assert dr.tree_rule_ids(world.trees / STRATEGY_TREE) is None
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert block["stop_rule_in_tree"] is None
+    assert block["decision_bars_covered"] is True
+    assert block["verdict"] is None
+
+
+def test_r2_the_table_names_the_tree_that_changed_after_that_day(
+    world: World, tmp_path: Path
+) -> None:
+    """사유 줄이 그 경우도 말한다 — 봉 문서 탓으로만 읽히지 않는다."""
+    rename_tree_stop_rule(world)
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", RENAMED_STOP_RULE)
+    document, notes = _build(world, stop_rules_config=config)
+    assert "그 날 뒤에 트리의 규칙이 바뀌었다" in dr.render_text(document, notes=notes)
+
+
+def test_r2_a_running_day_makes_no_day_verdict_but_keeps_its_firings(
+    world: World, tmp_path: Path
+) -> None:
+    """진행 중인 날은 잠정 판정을 내지 않는다 — 세션이 닫히기 전에 발화가 더 올 수 있다."""
+    _preboot_session(world, "20261204")
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document = _document(world, stop_rules_config=config, today=dt.date(2026, 12, 4))
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-04")
+    assert day["boot"] == dr.BOOT_RUNNING
+    block = day["stop_execution"]
+    assert block["decision_bars_covered"] is True
+    # 발화별 판정은 그대로다 — 그 발화는 이미 종결됐다.
+    assert [firing["verdict"] for firing in block["firings"]] == ["OBSERVED"]
+    assert block["verdict"] is None
+
+
+def test_r2_a_refused_boot_cannot_judge_the_stop(world: World, tmp_path: Path) -> None:
+    """부팅이 거부된 날은 «발화 없음» 이 아니다 — 그 날은 봉이 돌지 않았다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document = _document(world, stop_rules_config=config)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-08")
+    assert day["boot"] == dr.BOOT_REFUSED
+    block = day["stop_execution"]
+    assert block["rule_ids_declared"] is True
+    assert block["stop_rule_in_tree"] is True
+    # 봉 문서의 문제가 아니다 — 그 날은 돌지 않았다.
+    assert block["decision_bars_covered"] is True
+    assert block["verdict"] is None

@@ -1837,7 +1837,8 @@ def _stop_execution(
     facts: _BarFacts,
     stop_rule_ids: frozenset[str] | None,
     in_tree: bool | None,
-    ran: bool,
+    tree_rules: frozenset[str] | None,
+    boot_ok: bool,
     unknown: bool,
     unreadable: bool,
 ) -> dict[str, Any]:
@@ -1845,12 +1846,13 @@ def _stop_execution(
 
     어느 규칙이 손절인지는 **설정**이 말하고(:func:`load_stop_rule_ids`), 그 규칙이
     이 트리에 있는지는 트리의 전략이, 어느 봉이 그것을 발화했는지는 내보낸 봉
-    문서만 안다. 판정이 ``null`` 인 사유는 다섯이고 서로 다른 뜻이다:
+    문서만 안다. 판정이 ``null`` 인 사유는 서로 다른 뜻이다:
     ``rule_ids_declared`` 거짓(설정에 목록이 없거나 비었다) · ``stop_rule_in_tree``
     가 거짓(이 트리에 손절 규칙이 없다)이나 ``null``(트리의 규칙이나 그 선언을 읽지
     못했다) · ``decision_bars_covered`` 거짓(그 날의 결정 봉을 봉 문서가 다 담지
-    않았다 · 그 날의 기록을 읽지 못했다) · 그 날의 ``boot`` 이 ``not_run``(세션이
-    돌지 않았다) · 발화마다의 ``verdict`` 가 ``null``(전송됐는데 체결 수량을 모르거나,
+    않았다 · 그 날의 기록을 읽지 못했다 · 그 날 뒤에 트리의 규칙이 바뀌었다) · 그 날의
+    ``boot`` 이 ``ok`` 가 아니다(돌지 않았다 · 거부됐다 · 아직 진행 중이다) ·
+    발화마다의 ``verdict`` 가 ``null``(전송됐는데 체결 수량을 모르거나,
     체결은 있고 주문 수량을 몰라 부분·전량을 가를 수 없다) · ``firings`` 가 여러
     세대에 걸치거나 섞인 결과여서 하루로 접을 수 없는 날.
     """
@@ -1870,6 +1872,13 @@ def _stop_execution(
                 covered = False
                 continue
             rule_id = facts.rules.get(bar)
+            # SAFETY: 지금 트리에 없는 규칙 id 가 그 날 발화했으면 그 날 뒤에 트리가 바뀐 것이다 — 지금의 손절 이름으로 옛 날을 세면 손절이 실제로 닫은 날이 UNOBSERVED 로 보고된다(옛 이름을 설정에 남기면 「이 트리에 손절 규칙이 없다」로도 읽힌다)
+            if (
+                tree_rules is not None
+                and rule_id is not None
+                and rule_id not in tree_rules
+            ):
+                covered = False
             if not declared or rule_id is None or rule_id not in declared_ids:
                 continue
             firings.append(_stop_firing(gen, bar=bar, rule_id=rule_id))
@@ -1887,7 +1896,11 @@ def _stop_execution(
         # 그 날의 결정 봉이 **전부** 봉 문서에 있고 그 날을 셀 수 있나.
         "decision_bars_covered": covered,
         "verdict": _stop_verdict(
-            firings, declared=declared, in_tree=in_tree, ran=ran, covered=covered
+            firings,
+            declared=declared,
+            in_tree=in_tree,
+            boot_ok=boot_ok,
+            covered=covered,
         ),
         "firings": firings,
     }
@@ -1898,12 +1911,12 @@ def _stop_verdict(
     *,
     declared: bool,
     in_tree: bool | None,
-    ran: bool,
+    boot_ok: bool,
     covered: bool,
 ) -> str | None:
     """그 날 그 tenant 의 ``STOP_EXECUTION`` — 접을 수 없으면 ``null`` 이다."""
-    # SAFETY: 손절 규칙이 없는 트리(카나리아 · 선물)와 돌지 않은 날을 UNOBSERVED 로 적으면 「손절 규칙이 있는데 한 번도 발화하지 않았다」로 읽힌다 — 게이트 문서의 UNOBSERVED 는 그 뜻이다
-    if not declared or in_tree is not True or not ran or not covered:
+    # SAFETY: 손절 규칙이 없는 트리(카나리아 · 선물)와 부팅이 ok 가 아닌 날(돌지 않았다 · 거부됐다 · 아직 진행 중이다)을 UNOBSERVED 로 적으면 「손절 규칙이 있는데 한 번도 발화하지 않았다」로 읽힌다 — 게이트 문서의 UNOBSERVED 는 그 뜻이다. 진행 중인 날은 뒤에 발화가 더 올 수 있으므로 날 판정만 접지 않고 발화별 판정은 그대로 둔다
+    if not declared or in_tree is not True or not boot_ok or not covered:
         return None
     if not firings:
         return execution_stats.stop_execution(
@@ -2281,10 +2294,12 @@ def tenant_block(
     stop_rule_ids = load_stop_rule_ids(stop_rules_config)
     # 선언된 손절 규칙이 **이 트리에** 있나. 트리의 규칙을 읽지 못하면 ``None``
     # 이고, 그때 그 날의 손절 판정은 «발화 없음» 이 아니라 모름이다.
-    in_tree = tree_rule_ids(tree_dir)
+    tree_rules = tree_rule_ids(tree_dir)
     # SAFETY: 선언이 비었을 때 「이 트리에 손절이 없다」로 단정하지 않는다 — 어느 id 가 손절인지 모르는 채로 트리를 가릴 수는 없다
     stop_in_tree = (
-        None if in_tree is None or not stop_rule_ids else bool(in_tree & stop_rule_ids)
+        None
+        if tree_rules is None or not stop_rule_ids
+        else bool(tree_rules & stop_rule_ids)
     )
 
     day_blocks: list[dict[str, Any]] = []
@@ -2378,7 +2393,8 @@ def tenant_block(
                     facts=bar_facts,
                     stop_rule_ids=stop_rule_ids,
                     in_tree=stop_in_tree,
-                    ran=boot != BOOT_NOT_RUN,
+                    tree_rules=tree_rules,
+                    boot_ok=boot == BOOT_OK,
                     unknown=unknown,
                     unreadable=unreadable is not None,
                 ),
@@ -2747,7 +2763,8 @@ def _execution_lines(day: dict[str, Any]) -> list[str]:
     ):
         lines.append(
             "손절 집행 모름 — 그 날의 결정 봉을 가릴 수 없다"
-            "(봉 문서가 다 담지 않았다 · 그 날의 기록을 읽지 못했다)"
+            "(봉 문서가 다 담지 않았다 · 그 날의 기록을 읽지 못했다"
+            " · 그 날 뒤에 트리의 규칙이 바뀌었다)"
         )
     return lines
 
