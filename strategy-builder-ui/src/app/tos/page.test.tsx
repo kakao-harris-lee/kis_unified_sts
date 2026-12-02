@@ -11,11 +11,16 @@ import {
   type TosProjectionResponse,
 } from '@/lib/dashboard/tos';
 import { tosBarsApi, type TosBarsDocument, type TosSessionEntry } from '@/lib/dashboard/tosBars';
-import { tosDaysApi } from '@/lib/dashboard/tosDays';
+import { tosDaysApi, type TosDaysDocument } from '@/lib/dashboard/tosDays';
 import { tosStatusApi } from '@/lib/dashboard/tosStatus';
 import { tosSymbolsApi } from '@/lib/dashboard/tosSymbols';
 import { tosFixture } from '@/test/tosFixture';
-import { daysDocument } from '@/test/tosDaysFixture';
+import {
+  cleanDay,
+  daysDocument,
+  oneTenantDocument,
+  strategyTenant,
+} from '@/test/tosDaysFixture';
 import {
   futuresBarsDocument,
   statusDocument,
@@ -90,6 +95,7 @@ function mount(
   response?: Partial<TosProjectionResponse>,
   /** Rewrites the bars document the page reads, before the page renders. */
   rewriteBars?: (document: TosBarsDocument) => TosBarsDocument,
+  days: TosDaysDocument = daysDocument(),
 ) {
   // Only when a response is asked for: a test that set its own rejection on
   // `getProjection` must keep it.
@@ -130,7 +136,7 @@ function mount(
     available: true,
     reason: null,
     age_seconds: 40,
-    document: daysDocument(),
+    document: days,
   });
   vi.mocked(tosStatusApi.getStatus).mockResolvedValue({
     available: true,
@@ -259,6 +265,25 @@ describe('TOS 운영 페이지', () => {
     const target = document.getElementById(link.getAttribute('href')?.slice(1) ?? '');
     expect(target).not.toBeNull();
     expect(within(target as HTMLElement).getByRole('rowheader', { name: /005930/ })).toBeInTheDocument();
+  });
+
+  it('passes the existing days read to the unclosed strip for stop warnings', async () => {
+    const days = oneTenantDocument(strategyTenant({
+      tenant: 'cp3-stop-test',
+      days: [
+        cleanDay('2026-12-09', {
+          stop_execution: {
+            verdict: 'NOT_SENT',
+            firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+          },
+        }),
+      ],
+    }));
+    mount({}, undefined, days);
+    expect(await screen.findByText('손절 집행 경고')).toBeInTheDocument();
+    expect(
+      screen.getByText('cp3-stop-test · 2026-12-09 · 미전송 · 발화 규칙 R5-EXIT-STOP-LOSS'),
+    ).toBeInTheDocument();
   });
 
   it('offers exactly one command-shaped control, and it only re-reads', async () => {

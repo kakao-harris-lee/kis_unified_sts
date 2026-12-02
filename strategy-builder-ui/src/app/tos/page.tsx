@@ -177,7 +177,7 @@ export default function TosPage() {
           closed — it exists only for a holding no session is closing, an
           unresolved order, or a read that could not say either way. Each item
           links to its SymbolsPanel row. */}
-      <UnclosedStrip read={symbols} />
+      <UnclosedStrip read={symbols} days={days} />
 
       <TenantCards sessions={sessions} symbols={symbols} selected={active} onSelect={setSession} />
       <SessionPicker sessions={sessions} value={session} onChange={setSession} />

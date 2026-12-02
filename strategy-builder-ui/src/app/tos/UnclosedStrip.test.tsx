@@ -2,12 +2,14 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import UnclosedStrip from './UnclosedStrip';
-import type { SymbolsRead } from './queries';
+import type { DaysRead, SymbolsRead } from './queries';
+import type { TosDaysDay, TosDaysDocument } from '@/lib/dashboard/tosDays';
 import type {
   SymbolsState,
   TosSymbolRow,
   TosSymbolsDocument,
 } from '@/lib/dashboard/tosSymbols';
+import { cleanDay, oneTenantDocument, strategyTenant } from '@/test/tosDaysFixture';
 
 const TODAY = '2026-11-25';
 
@@ -106,6 +108,24 @@ function readOf(
   };
 }
 
+function daysReadOf(document: TosDaysDocument | null): DaysRead {
+  return {
+    state: document ? 'ready' : 'missing',
+    document,
+    response: {
+      available: document != null,
+      reason: null,
+      age_seconds: 40,
+      document,
+    },
+    authError: false,
+  };
+}
+
+function stopDocument(days: TosDaysDay[], tenant = 'cp3-stop-test'): TosDaysDocument {
+  return oneTenantDocument(strategyTenant({ tenant, days }));
+}
+
 beforeEach(() => {
   // The staleness judgement compares the document's date against today in
   // KST — pin the clock so the suite reads the same at any hour.
@@ -123,6 +143,198 @@ describe('UnclosedStrip', () => {
     // No «이상 없음» band: an ordinary evening shows no band at all.
     const { container } = render(
       <UnclosedStrip read={readOf(documentOf([settledFlat('005930'), settledFlat('000660')]))} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it.each([
+    ['UNFILLED', '미체결'],
+    ['QUERY_FAILED', '조회 실패'],
+    ['NOT_SENT', '미전송'],
+    ['PARTIAL', '부분 체결'],
+  ])('warns when the latest day’s stop verdict is %s', (verdict, label) => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: {
+          verdict,
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+    ]));
+    render(
+      <UnclosedStrip read={readOf(documentOf([settledFlat('005930')]))} days={days} />,
+    );
+    expect(screen.getByText('손절 집행 경고')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `cp3-stop-test · 2026-12-09 · ${label} · 발화 규칙 R5-EXIT-STOP-LOSS`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('shows only the stop warning while symbols are on their first load', () => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: {
+          verdict: 'UNFILLED',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+    ]));
+    render(
+      <UnclosedStrip
+        read={readOf(null, { ageSeconds: null, state: 'loading' })}
+        days={days}
+      />,
+    );
+    expect(screen.getByText('손절 집행 경고')).toBeInTheDocument();
+    expect(screen.queryByText('안 닫힌 것 확인 불가')).not.toBeInTheDocument();
+    expect(screen.getByText('손절 집행 경고').parentElement).not.toHaveClass('mt-2');
+  });
+
+  it.each(['error', 'missing'] as const)(
+    'shows the stop warning and the symbols read warning together for %s',
+    (state) => {
+      const days = daysReadOf(stopDocument([
+        cleanDay('2026-12-09', {
+          stop_execution: {
+            verdict: 'QUERY_FAILED',
+            firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+          },
+        }),
+      ]));
+      render(
+        <UnclosedStrip read={readOf(null, { ageSeconds: null, state })} days={days} />,
+      );
+      expect(screen.getByText('안 닫힌 것 확인 불가')).toBeInTheDocument();
+      expect(screen.getByText('손절 집행 경고')).toBeInTheDocument();
+      expect(screen.getByText('손절 집행 경고').parentElement).toHaveClass('mt-2');
+    },
+  );
+
+  it('adds a stop warning only for the tenant whose latest finished day has one', () => {
+    const document = stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: {
+          verdict: 'NOT_SENT',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+    ], 'cp3-stop-warning');
+    document.tenants = [
+      ...(document.tenants ?? []),
+      strategyTenant({ tenant: 'cp3-stop-quiet', days: [cleanDay('2026-12-09')] }),
+    ];
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([settledFlat('005930')]))}
+        days={daysReadOf(document)}
+      />,
+    );
+    expect(screen.getAllByText('손절 집행 경고')).toHaveLength(1);
+    expect(
+      screen.getByText('cp3-stop-warning · 2026-12-09 · 미전송 · 발화 규칙 R5-EXIT-STOP-LOSS'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/cp3-stop-quiet/)).not.toBeInTheDocument();
+  });
+
+  it('words an empty firings list as rule unknown', () => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: { verdict: 'PARTIAL', firings: [] },
+      }),
+    ]));
+    render(
+      <UnclosedStrip read={readOf(documentOf([settledFlat('005930')]))} days={days} />,
+    );
+    expect(
+      screen.getByText('cp3-stop-test · 2026-12-09 · 부분 체결 · 발화 규칙 모름'),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps another tenant’s warning when only one tenant has a later calendar row', () => {
+    const document = stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: {
+          verdict: 'UNFILLED',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+    ], 'cp3-stop-warning');
+    document.tenants = [
+      ...(document.tenants ?? []),
+      strategyTenant({ tenant: 'cp3-later-only', days: [cleanDay('2026-12-12')] }),
+    ];
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([settledFlat('005930')]))}
+        days={daysReadOf(document)}
+      />,
+    );
+    expect(
+      screen.getByText('cp3-stop-warning · 2026-12-09 · 미체결 · 발화 규칙 R5-EXIT-STOP-LOSS'),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the previous finished day’s warning when the tenant’s latest row is running', () => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-08', {
+        stop_execution: {
+          verdict: 'UNFILLED',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+      cleanDay('2026-12-09', { boot: 'running', clean: null }),
+    ]));
+    render(
+      <UnclosedStrip read={readOf(documentOf([settledFlat('005930')]))} days={days} />,
+    );
+    expect(
+      screen.getByText('cp3-stop-test · 2026-12-08 · 미체결 · 발화 규칙 R5-EXIT-STOP-LOSS'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/2026-12-09/)).not.toBeInTheDocument();
+  });
+
+  it.each(['OBSERVED', 'UNOBSERVED', null, 'SOMETHING_NEW', 'missing'] as const)(
+    'adds no stop warning for %s',
+    (verdict) => {
+      const day = verdict === 'missing'
+        ? cleanDay('2026-12-09')
+        : cleanDay('2026-12-09', {
+            stop_execution: { verdict, firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }] },
+          });
+      const { container } = render(
+        <UnclosedStrip
+          read={readOf(documentOf([settledFlat('005930')]))}
+          days={daysReadOf(stopDocument([day]))}
+        />,
+      );
+      expect(container).toBeEmptyDOMElement();
+    },
+  );
+
+  it('does not carry a stop warning forward from an older trading day', () => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-08', {
+        stop_execution: {
+          verdict: 'UNFILLED',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+      cleanDay('2026-12-09'),
+    ]));
+    const { container } = render(
+      <UnclosedStrip read={readOf(documentOf([settledFlat('005930')]))} days={days} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('keeps an ordinary quiet day quiet when the days read has no document', () => {
+    const { container } = render(
+      <UnclosedStrip
+        read={readOf(documentOf([settledFlat('005930')]))}
+        days={daysReadOf(null)}
+      />,
     );
     expect(container).toBeEmptyDOMElement();
   });
