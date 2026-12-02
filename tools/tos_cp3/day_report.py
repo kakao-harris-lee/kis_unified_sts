@@ -1839,6 +1839,7 @@ def _stop_execution(
     in_tree: bool | None,
     tree_rules: frozenset[str] | None,
     boot: str,
+    booted: bool,
     unknown: bool,
     unreadable: bool,
 ) -> dict[str, Any]:
@@ -1851,8 +1852,9 @@ def _stop_execution(
     가 거짓(이 트리에 손절 규칙이 없다)이나 ``null``(트리의 규칙이나 그 선언을 읽지
     못했다) · ``decision_bars_covered`` 거짓(그 날의 결정 봉을 봉 문서가 다 담지
     않았다 · 그 날의 기록을 읽지 못했다 · 그 날 뒤에 트리의 규칙이 바뀌었다 · 봉인 행을
-    다 읽지 못한 세대가 그 날에 있다) · 그 날의 ``boot`` 이 ``ok`` 가 아니다(돌지
-    않았다 · 거부됐다 · 아직 진행 중이다) · 발화마다의 ``verdict`` 가 ``null``
+    다 읽지 못한 세대가 그 날에 있다) · 그 날 **봉이 돌지 않았다**(세션이 없다 ·
+    부팅이 거부됐다 — 부팅한 뒤 장중에 죽거나 ``rc`` 가 불량한 날은 봉이 돌았으므로
+    판정한다) · 그 날이 아직 진행 중이다 · 발화마다의 ``verdict`` 가 ``null``
     (전송됐는데 체결 수량을 모르거나, 체결은 있고 주문 수량을 몰라 부분·전량을 가를 수
     없거나, 전송이 있었는지 자체를 모른다) · ``firings`` 가 여러
     세대에 걸치거나 섞인 결과여서 하루로 접을 수 없는 날.
@@ -1915,7 +1917,8 @@ def _stop_execution(
             firings,
             declared=declared,
             in_tree=in_tree,
-            boot_ok=boot == BOOT_OK,
+            booted=booted,
+            running=boot == BOOT_RUNNING,
             covered=covered,
         ),
         "firings": firings,
@@ -1927,12 +1930,19 @@ def _stop_verdict(
     *,
     declared: bool,
     in_tree: bool | None,
-    boot_ok: bool,
+    booted: bool,
+    running: bool,
     covered: bool,
 ) -> str | None:
-    """그 날 그 tenant 의 ``STOP_EXECUTION`` — 접을 수 없으면 ``null`` 이다."""
-    # SAFETY: 손절 규칙이 없는 트리(카나리아 · 선물)와 부팅이 ok 가 아닌 날(돌지 않았다 · 거부됐다 · 아직 진행 중이다)을 UNOBSERVED 로 적으면 「손절 규칙이 있는데 한 번도 발화하지 않았다」로 읽힌다 — 게이트 문서의 UNOBSERVED 는 그 뜻이다. 진행 중인 날은 뒤에 발화가 더 올 수 있으므로 날 판정만 접지 않고 발화별 판정은 그대로 둔다
-    if not declared or in_tree is not True or not boot_ok or not covered:
+    """그 날 그 tenant 의 ``STOP_EXECUTION`` — 접을 수 없으면 ``null`` 이다.
+
+    ``booted`` 는 그 날 **봉이 돌았나**(:func:`_booted` — 잎을 열었고 거부가 없다)다.
+    부팅 결과가 «거부» 인 날은 두 가지다: 잎을 열지 못한 날(봉이 돌지 않았다)과,
+    부팅한 뒤 장중에 죽거나 ``rc`` 가 불량해 깨끗하지 않은 날(봉은 돌았다). 뒤쪽은
+    판정한다 — 그 날 실제로 집행된 손절의 판정을 지우지 않는다.
+    """
+    # SAFETY: 손절 규칙이 없는 트리(카나리아 · 선물)와 봉이 돌지 않은 날(세션 없음 · 부팅 거부)과 진행 중인 날을 UNOBSERVED 로 적으면 「손절 규칙이 있는데 한 번도 발화하지 않았다」로 읽힌다 — 게이트 문서의 UNOBSERVED 는 그 뜻이다. 진행 중인 날은 뒤에 발화가 더 올 수 있으므로 날 판정만 접지 않고 발화별 판정은 그대로 둔다
+    if not declared or in_tree is not True or not booted or running or not covered:
         return None
     if not firings:
         return execution_stats.stop_execution(
@@ -2432,6 +2442,7 @@ def tenant_block(
                     in_tree=stop_in_tree,
                     tree_rules=tree_rules,
                     boot=boot,
+                    booted=_booted(session),
                     unknown=unknown,
                     unreadable=unreadable is not None,
                 ),

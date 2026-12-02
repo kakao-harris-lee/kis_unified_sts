@@ -3919,3 +3919,37 @@ def test_r2_a_running_days_last_firing_without_a_seal_is_not_yet_not_sent(
         None,
     ]
     assert block["verdict"] is None
+
+
+def crash_session_after_boot(world: World, day: str) -> None:
+    """부팅한 뒤 END 줄 없이 끝난 세션 — 봉은 돌았고 그 날은 깨끗하지 않다(상태 LOST)."""
+    path = (
+        world.cfg.state_dir
+        / sb.load_config().tenant_sessions_subdir
+        / f"stock-{STRATEGY_SYMBOL}-r1-{day}"
+        / "session.log"
+    )
+    path.write_text(
+        "".join(
+            line
+            for line in path.read_text(encoding="utf-8").splitlines(keepends=True)
+            if "=== END" not in line
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_r2_a_session_that_died_after_boot_still_judges_its_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """장중에 죽은 날은 봉이 돌았다 — 그 날 집행된 손절의 판정을 지우지 않는다."""
+    crash_session_after_boot(world, "20261204")
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document = _document(world, stop_rules_config=config)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-04")
+    # 부팅 결과는 «거부» 로 적히지만 거부된 것은 부팅이 아니다 — 봉은 돌았다.
+    assert day["boot"] == dr.BOOT_REFUSED
+    assert "LOST" in day["boot_reason"]
+    block = day["stop_execution"]
+    assert [firing["verdict"] for firing in block["firings"]] == ["OBSERVED"]
+    assert block["verdict"] == "OBSERVED"
