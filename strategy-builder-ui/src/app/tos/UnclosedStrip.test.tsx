@@ -2,12 +2,14 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import UnclosedStrip from './UnclosedStrip';
-import type { SymbolsRead } from './queries';
+import type { DaysRead, SymbolsRead } from './queries';
+import type { TosDaysDay, TosDaysDocument } from '@/lib/dashboard/tosDays';
 import type {
   SymbolsState,
   TosSymbolRow,
   TosSymbolsDocument,
 } from '@/lib/dashboard/tosSymbols';
+import { cleanDay, oneTenantDocument, strategyTenant } from '@/test/tosDaysFixture';
 
 const TODAY = '2026-11-25';
 
@@ -106,6 +108,24 @@ function readOf(
   };
 }
 
+function daysReadOf(document: TosDaysDocument | null): DaysRead {
+  return {
+    state: document ? 'ready' : 'missing',
+    document,
+    response: {
+      available: document != null,
+      reason: null,
+      age_seconds: 40,
+      document,
+    },
+    authError: false,
+  };
+}
+
+function stopDocument(days: TosDaysDay[], tenant = 'cp3-stop-test'): TosDaysDocument {
+  return oneTenantDocument(strategyTenant({ tenant, days }));
+}
+
 beforeEach(() => {
   // The staleness judgement compares the document's date against today in
   // KST — pin the clock so the suite reads the same at any hour.
@@ -123,6 +143,75 @@ describe('UnclosedStrip', () => {
     // No «이상 없음» band: an ordinary evening shows no band at all.
     const { container } = render(
       <UnclosedStrip read={readOf(documentOf([settledFlat('005930'), settledFlat('000660')]))} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it.each([
+    ['UNFILLED', '미체결'],
+    ['QUERY_FAILED', '조회 실패'],
+    ['NOT_SENT', '미전송'],
+    ['PARTIAL', '부분 체결'],
+  ])('warns when the latest day’s stop verdict is %s', (verdict, label) => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: {
+          verdict,
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+    ]));
+    render(
+      <UnclosedStrip read={readOf(documentOf([settledFlat('005930')]))} days={days} />,
+    );
+    expect(screen.getByText('손절 집행 경고')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `cp3-stop-test · 2026-12-09 · ${label} · 발화 규칙 R5-EXIT-STOP-LOSS`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it.each(['OBSERVED', 'UNOBSERVED', null, 'SOMETHING_NEW', 'missing'] as const)(
+    'adds no stop warning for %s',
+    (verdict) => {
+      const day = verdict === 'missing'
+        ? cleanDay('2026-12-09')
+        : cleanDay('2026-12-09', {
+            stop_execution: { verdict, firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }] },
+          });
+      const { container } = render(
+        <UnclosedStrip
+          read={readOf(documentOf([settledFlat('005930')]))}
+          days={daysReadOf(stopDocument([day]))}
+        />,
+      );
+      expect(container).toBeEmptyDOMElement();
+    },
+  );
+
+  it('does not carry a stop warning forward from an older trading day', () => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-08', {
+        stop_execution: {
+          verdict: 'UNFILLED',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+      cleanDay('2026-12-09'),
+    ]));
+    const { container } = render(
+      <UnclosedStrip read={readOf(documentOf([settledFlat('005930')]))} days={days} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('keeps an ordinary quiet day quiet when the days read has no document', () => {
+    const { container } = render(
+      <UnclosedStrip
+        read={readOf(documentOf([settledFlat('005930')]))}
+        days={daysReadOf(null)}
+      />,
     );
     expect(container).toBeEmptyDOMElement();
   });
