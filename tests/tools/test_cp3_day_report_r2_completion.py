@@ -40,7 +40,7 @@ def test_each_strategy_source_has_its_own_totals(world, tmp_path: Path):
     scopes = world.trees / leaves.CANARY_TREE / dr.BROKER_SCOPES_FILE
     scopes.write_text(scopes.read_text().replace("MOCK_VTS", "SYNTHETIC"))
     world.roles.write_text(
-        world.roles.read_text().replace("role: \"canary\"", "role: \"experiment-b\"")
+        world.roles.read_text().replace('role: "canary"', 'role: "experiment-b"')
     )
     config = leaves.write_execution_config(tmp_path / "execution.yaml")
     doc = leaves._document(world, execution_config=config, end=leaves.WINDOW_FROM)
@@ -61,11 +61,18 @@ def test_each_strategy_source_has_its_own_totals(world, tmp_path: Path):
             "days_total": 1,
         }
     assert set(doc) == {
-        "schema", "generated_at", "revision", "window",
-        "pnl_basis_note", "cost_assumptions", "tenants",
+        "schema",
+        "generated_at",
+        "revision",
+        "window",
+        "pnl_basis_note",
+        "cost_assumptions",
+        "tenants",
     }
     lines = [
-        line for line in dr.render_text(doc).splitlines() if line.startswith("전략 합계")
+        line
+        for line in dr.render_text(doc).splitlines()
+        if line.startswith("전략 합계")
     ]
     assert lines == [
         "전략 합계 (KIS_MOCK · real): 왕복 1 · 승 1 · 손익 1,500 · 깨끗한 날 1 / 1",
@@ -73,7 +80,9 @@ def test_each_strategy_source_has_its_own_totals(world, tmp_path: Path):
     ]
 
 
-def test_cost_configuration_preserves_gross_days_totals_and_basis(world, tmp_path: Path):
+def test_cost_configuration_preserves_gross_days_totals_and_basis(
+    world, tmp_path: Path
+):
     config = tmp_path / "execution.yaml"
     unpriced = leaves._document(world, execution_config=config)
     leaves.write_execution_config(config)
