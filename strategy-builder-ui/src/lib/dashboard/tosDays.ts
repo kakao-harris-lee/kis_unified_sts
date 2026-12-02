@@ -1,6 +1,7 @@
 import { apiClient } from './client';
 import { glossaryLabel } from './tosGlossary';
 import { sessionDayLabel } from './tosBars';
+import { krwLabel, pnlFigure } from './tosMoney';
 
 // Wire contract: services/dashboard/routes/tos_days.py, the `tos-days/1`
 // document of docs/plans/2026-11-29-kimi-ux-briefs.md K1 (exported on the host
@@ -434,6 +435,263 @@ export function isMeasuredDay(day: TosDaysDay): boolean {
   return day.boot === 'ok' || day.boot === BOOT_RUNNING;
 }
 
+const COST_KEYS = ['commission_krw', 'tax_krw', 'pnl_after_costs_krw'] as const;
+
+export function hasCostFigures(tenant: TosDaysTenant): boolean {
+  const present = (row: TosDaysDay | TosDaysTotals | null | undefined) =>
+    row != null && COST_KEYS.some((key) => row[key] !== undefined);
+  return (tenant.days ?? []).some(present) || present(tenant.totals);
+}
+
+/** Which cost cell a figure sits in — each one needs its own rates. */
+export type CostCell = 'commission' | 'tax' | 'after_costs';
+
+/**
+ * Why a cost cell is empty. Three different facts, three different words.
+ *
+ * `unset` is «율이 설정에 없다» — the ONLY case the exporter calls 미설정
+ * (`day_report.py::COST_UNSET`, and `COST_CONTRACT_UNRESOLVED` for a tenant
+ * whose contract could not be chosen at all). `not_applicable` is the futures
+ * contract's sell tax: there is no value to set. Everything else is a day the
+ * figure could not be counted on — `boot == not_run`, a record nobody could
+ * read, a tenant that cannot trade (`can_trade = tenant.market == KIND_STOCK`,
+ * `day_report.py::_cost_cells(countable=False)`) — and the exporter's own text
+ * prints those as «—» (`day_report.py::_money`).
+ */
+export type CostAbsence = 'unset' | 'not_applicable' | 'uncountable';
+
+const COST_ABSENCE_LABELS: Record<CostAbsence, string> = {
+  unset: '미설정',
+  not_applicable: '해당 없음',
+  uncountable: '—',
+};
+
+/** The rates a cell needs. Slippage is in none: no cost cell subtracts it. */
+const COST_CELL_RATES: Record<CostCell, readonly string[]> = {
+  commission: ['commission_rate'],
+  tax: ['sell_tax_rate'],
+  after_costs: ['commission_rate', 'sell_tax_rate'],
+};
+
+export function costAbsenceLabel(absence: CostAbsence): string {
+  return COST_ABSENCE_LABELS[absence];
+}
+
+function contractAbsence(
+  cell: CostCell,
+  contract: string | null | undefined,
+  assumptions: TosDaysCostAssumptions | null | undefined,
+): CostAbsence {
+  // A tenant whose contract could not be chosen has «미설정» in all three
+  // cells, and the reason is on the tenant rather than in the header block
+  // (`day_report.py::COST_CONTRACT_UNRESOLVED`).
+  if (contract == null) return 'unset';
+  const head = (assumptions?.contracts ?? []).find((entry) => entry.contract === contract);
+  if (head == null) return 'uncountable';
+  // The futures head carries `sell_tax_applicable: false` and DROPS
+  // `sell_tax_rate` from `unset` (`day_report.py::_cost_block`), so the tax
+  // cell has to read the flag — the unset list alone would call it countable.
+  if (cell === 'tax' && head.sell_tax_applicable === false) return 'not_applicable';
+  const unset = head.unset ?? [];
+  return COST_CELL_RATES[cell].some((rate) => unset.includes(rate)) ? 'unset' : 'uncountable';
+}
+
+/**
+ * Why one cost cell is empty, over the tenants whose figures it adds.
+ *
+ * One tenant for a date row and for a tenant's own totals; a whole transport
+ * group for the window totals, where `sumOrNull` nulls the sum as soon as one
+ * addend is missing. A mixed group therefore states no cause at all — «—» —
+ * rather than claiming the whole line's rate is unset because one tenant's is.
+ */
+export function costAbsence(
+  cell: CostCell,
+  contracts: readonly (string | null | undefined)[],
+  assumptions: TosDaysCostAssumptions | null | undefined,
+): CostAbsence {
+  const kinds = new Set(contracts.map((contract) => contractAbsence(cell, contract, assumptions)));
+  return kinds.size === 1 ? ([...kinds][0] as CostAbsence) : 'uncountable';
+}
+
+/** The three cells' causes at once — what a table row needs to draw itself. */
+export function costAbsences(
+  contracts: readonly (string | null | undefined)[],
+  assumptions: TosDaysCostAssumptions | null | undefined,
+): Record<CostCell, CostAbsence> {
+  return {
+    commission: costAbsence('commission', contracts, assumptions),
+    tax: costAbsence('tax', contracts, assumptions),
+    after_costs: costAbsence('after_costs', contracts, assumptions),
+  };
+}
+
+/**
+ * A magnitude, unsigned — a commission, a tax, an MDD.
+ *
+ * `krwLabel` prints a sign, which turns a 3,500원 commission into «+3,500원»
+ * and reads as a gain. These three figures are sizes the exporter already
+ * made non-negative (`costs.py` multiplies a traded amount by a rate;
+ * `risk_stats.drawdown_stats` keeps `mdd` at `max(mdd, peak - cumulative)`),
+ * so a `+` carries no information. A negative one would break that contract,
+ * so this prints the digits as they are rather than taking an absolute value
+ * — hiding the minus is how a broken figure stops looking broken.
+ */
+export function magnitudeLabel(value: number): string {
+  return `${value.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}원`;
+}
+
+/** A cost cell: the figure as a magnitude, or the word for why it is empty. */
+export function costAmountLabel(
+  value: number | null | undefined,
+  absence: CostAbsence,
+): string {
+  return value == null ? costAbsenceLabel(absence) : magnitudeLabel(value);
+}
+
+/** A risk MAGNITUDE (MDD) the document may not carry — «모름», never 0. */
+export function riskMoneyLabel(value: number | null | undefined): string {
+  return value == null ? '모름' : magnitudeLabel(value);
+}
+
+/**
+ * A risk PnL (the worst day) — signed, because its direction is the fact.
+ *
+ * `worst_day` is `min(values)` over the daily after-cost PnL
+ * (`risk_stats.drawdown_stats`), so it is a loss on any window that had one
+ * and a gain on a window that had none. Printing it unsigned would read a
+ * -12,000원 day and a +12,000원 day as the same number.
+ */
+export function riskPnlLabel(value: number | null | undefined): string {
+  return value == null ? '모름' : krwLabel(value);
+}
+
+export function riskCountLabel(value: number | null | undefined, unit: string): string {
+  return value == null ? '모름' : `${value.toLocaleString('ko-KR')}${unit}`;
+}
+
+export function afterCostsExcludesNote(
+  assumptions: TosDaysCostAssumptions | null | undefined,
+): string | null {
+  const excluded = assumptions?.after_costs_excludes;
+  return excluded != null && excluded.length > 0
+    ? `비용 후 손익에 빠진 것: ${excluded.join(' · ')}`
+    : null;
+}
+
+const STOP_VERDICT_LABELS: Record<string, string> = {
+  UNOBSERVED: '발화 없음',
+  OBSERVED: '체결 확인',
+  UNFILLED: '미체결',
+  QUERY_FAILED: '조회 실패',
+  NOT_SENT: '미전송',
+  PARTIAL: '부분 체결',
+};
+
+export function stopVerdictLabel(verdict: string | null | undefined): string {
+  if (verdict == null) return '판정 없음';
+  return STOP_VERDICT_LABELS[verdict] ?? verdict;
+}
+
+/**
+ * Why the day's stop verdict is null — in the exporter's own order.
+ *
+ * `day_report.py::_stop_verdict` decides null in this sequence: the rule ids
+ * were never declared, the declared rule is not in this tree (or the tree
+ * could not be read), **the session did not run**, the day's decision bars
+ * are not all covered, the firings span more than one leaf generation, the
+ * firings cannot be folded into one day, and the last firing's own verdict is
+ * null. The day's `boot` is the third of those, so it has to be read BEFORE
+ * `decision_bars_covered`: a `not_run` day carries
+ * `decision_bars_covered: true` (nothing was uncovered — nothing ran), and
+ * reading the keys in the wrong order printed «합칠 수 없는 발화» on a day
+ * with no session at all.
+ *
+ * `running` joins `not_run` there — a session still going has not reached its
+ * day's verdict yet. `refused` does NOT: a boot can be refused after bars have
+ * run, so that one reads last and only for a day with no firing.
+ */
+export function stopVerdictReason(
+  stop: TosDaysStopExecution,
+  boot: string | null | undefined,
+): string | null {
+  if (stop.verdict != null) return null;
+  if (stop.rule_ids_declared === false) return '손절 규칙 목록 미선언';
+  // false and null are different facts (`day_report.py` §_stop_execution): the
+  // canary and the futures trees HAVE no stop rule, while null means the tree's
+  // rules or their declaration could not be read.
+  if (stop.stop_rule_in_tree === false) return '이 트리에 손절 규칙 없음';
+  if (stop.stop_rule_in_tree !== true) return '트리의 손절 규칙 선언을 읽지 못함';
+  if (boot === 'not_run') return '세션이 돌지 않음';
+  if (boot === BOOT_RUNNING) return '세션 진행 중(잠정)';
+  // Three shapes share this branch rather than one: the bars document does not
+  // hold all of the day's decision bars, that day's record could not be read
+  // at all, and a stop bar the bars document names is missing from the day's
+  // index because the tree's rules moved (`day_report.py::_stop_execution`
+  // clears `covered` in all three). The wording covers rules as well as bars.
+  if (stop.decision_bars_covered === false) return '결정 봉 · 규칙을 다 가리지 못함';
+  const firings = stop.firings ?? [];
+  if (new Set(firings.map((firing) => firing.leaf_generation)).size > 1) return '여러 세대의 발화';
+  if (firings.length === 1 && firings[0].verdict == null) return '발화 판정 불가';
+  // A refused boot is not a reason on its own: the runner can refuse AFTER
+  // bars have already run (an intraday death, a bad rc), and the exporter
+  // judges such a day like any other. So it reads last, and only for a day
+  // that recorded no firing — ahead of the two checks above it hid
+  // «결정 봉 · 규칙을 다 가리지 못함» and «여러 세대의 발화» behind itself.
+  if (boot === 'refused' && firings.length === 0) return '부팅 거부 — 봉이 돌지 않음';
+  return '합칠 수 없는 발화';
+}
+
+export function isWarningStopVerdict(verdict: string | null | undefined): boolean {
+  return verdict === 'UNFILLED' || verdict === 'QUERY_FAILED' || verdict === 'NOT_SENT' || verdict === 'PARTIAL';
+}
+
+const FILL_STATE_FIELDS = [
+  ['full', '전량'],
+  ['partial', '부분'],
+  ['unfilled', '미체결'],
+  ['unknown', '모름'],
+  ['never_sent', '미전송'],
+  ['attempts_unreadable', '읽지 못함'],
+  ['same_side_retries_estimated', '같은 방향 재시도(추정)'],
+] as const;
+
+export interface FillStateItem {
+  key: keyof TosDaysFillStates;
+  label: string;
+  value: number | null;
+}
+
+export function fillStateItems(states: TosDaysFillStates): FillStateItem[] {
+  return FILL_STATE_FIELDS.map(([key, label]) => ({ key, label, value: states[key] ?? null }));
+}
+
+export function allFillStatesZero(states: TosDaysFillStates): boolean {
+  return FILL_STATE_FIELDS.every(([key]) => states[key] === 0);
+}
+
+// The exporter's own values (`day_report.py::PRECISION_BAR` /
+// `PRECISION_SECOND`): decisions and fill observations are minute bars, only
+// the send is a second. An invented `BAR`/`SECOND` pair translated nothing the
+// document actually carries, so every precision on screen printed raw.
+const PRECISION_LABELS: Record<string, string> = {
+  bar_1m: '봉(1분)',
+  second: '초',
+};
+
+export function precisionLabel(precision: string | null | undefined): string {
+  if (precision == null) return '모름';
+  return PRECISION_LABELS[precision] ?? precision;
+}
+
+export function priceLabel(value: number | null | undefined): string {
+  return value == null ? '—' : `${value.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}원`;
+}
+
+export function priceDifferenceLabel(value: number | null | undefined, unit: '원' | 'bp'): string {
+  const figure = pnlFigure(value);
+  return figure ? `${figure.signed}${unit}` : '—';
+}
+
 // The exit rules are matched on their ID SUFFIX, not on a full id: the stop
 // and the target carry a different rule NUMBER in every tenant tree
 // (`R5-EXIT-STOP-LOSS` on 000660, `R4-EXIT-STOP-LOSS` on 005380), and a map
@@ -814,6 +1072,11 @@ export interface TransportTotals {
   round_trips: number | null;
   wins: number | null;
   pnl_krw: number | null;
+  commission_krw: number | null;
+  tax_krw: number | null;
+  pnl_after_costs_krw: number | null;
+  /** This group's cost contracts, so an empty cost cell can say WHY it is empty. */
+  cost_contracts: (string | null | undefined)[];
   /** Counted by date over this transport's tenants — never a sum of theirs. */
   days: CleanDayCount;
 }
@@ -838,6 +1101,10 @@ export function journalTotals(tenants: TosDaysTenant[]): TransportTotals[] {
     round_trips: sumOrNull(group.map((tenant) => tenant.totals?.round_trips)),
     wins: sumOrNull(group.map((tenant) => tenant.totals?.wins)),
     pnl_krw: sumOrNull(group.map((tenant) => tenant.totals?.pnl_krw)),
+    commission_krw: sumOrNull(group.map((tenant) => tenant.totals?.commission_krw)),
+    tax_krw: sumOrNull(group.map((tenant) => tenant.totals?.tax_krw)),
+    pnl_after_costs_krw: sumOrNull(group.map((tenant) => tenant.totals?.pnl_after_costs_krw)),
+    cost_contracts: group.map((tenant) => tenant.cost_contract),
     days: cleanDays(group),
   }));
 }
