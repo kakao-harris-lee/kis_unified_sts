@@ -2,6 +2,7 @@
 
 import {
   excludedDecisionCount,
+  hasHypotheticalCosts,
   hasHypotheticalPnl,
   hypotheticalError,
   type TosBarsDocument,
@@ -34,6 +35,21 @@ function Money({ krw }: { krw: string | null | undefined }) {
     <span className={PNL_CLASSES[figure.direction]}>
       <span className="font-semibold tabular-nums">{figure.signed}원</span>{' '}
       <span className="text-xs">{PNL_WORDS[figure.direction]}</span>
+    </span>
+  );
+}
+
+function AfterCosts({ amount, excludes }: {
+  amount: string | null | undefined;
+  excludes: string[] | null | undefined;
+}) {
+  const omitted = excludes?.map((code) =>
+    code === 'SLIPPAGE_UNSET' ? '슬리피지 미설정' : code);
+  return (
+    <span>
+      {amount == null ? '미설정' : <Money krw={amount} />}
+      {omitted == null ? ' · 빠진 항목 모름' :
+        omitted.length > 0 && ` · 빠진 것: ${omitted.join(' · ')}`}
     </span>
   );
 }
@@ -89,6 +105,8 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
   }
   const block = document?.hypothetical_pnl;
   const totals = block?.totals;
+  const showCosts = hasHypotheticalCosts(block);
+  const costs = block?.cost_assumptions;
   const trades = block?.trades ?? [];
   const skipped = block?.skipped_decisions ?? [];
   const unpriced = block?.unpriced_decisions ?? [];
@@ -136,6 +154,14 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
         )}
       </p>
 
+      {showCosts && (
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          비용 후 계산 가정 (거래대금 대비 비율) · 수수료율 {costs?.commission_rate ?? '미설정'}
+          {' · 매도 세율 '}{costs?.sell_tax_rate ?? '미설정'}
+          {' · 슬리피지 '}{costs?.slippage ?? '미설정'}
+        </p>
+      )}
+
       {trades.length === 0 ? (
         <p className="text-sm font-medium">
           {open
@@ -156,6 +182,9 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
                 <th role="columnheader" scope="col" className="py-2 pr-3">청산</th>
                 <th role="columnheader" scope="col" className="py-2 pr-3 text-right">포인트</th>
                 <th role="columnheader" scope="col" className="py-2 pr-3 text-right">가상 손익</th>
+                {showCosts && (
+                  <th role="columnheader" scope="col" className="py-2 pr-3 text-right">비용 후 가상 손익</th>
+                )}
                 <th role="columnheader" scope="col" className="py-2">비고</th>
               </tr>
             </thead>
@@ -188,6 +217,11 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
                   <td role="cell" data-label="가상 손익" className={`${RESPONSIVE_CELL_CLASS} lg:py-2! lg:text-right`}>
                     <Money krw={trade.hypothetical_pnl_krw} />
                   </td>
+                  {showCosts && (
+                    <td role="cell" data-label="비용 후 가상 손익" className={`${RESPONSIVE_CELL_CLASS} lg:py-2! lg:text-right`}>
+                      <AfterCosts amount={trade.hypothetical_pnl_after_costs_krw} excludes={block?.after_costs_excludes} />
+                    </td>
+                  )}
                   <td role="cell" data-label="비고" className={`${RESPONSIVE_CELL_CLASS} text-xs lg:py-2! lg:pr-0! lg:text-left`}>
                     {trade.forced_close === true ? (
                       <Badge tone="warn" title={trade.forced_close_reason ?? undefined}>
@@ -237,6 +271,13 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
           {open ? ' · 보유 중인 건은 합계에 없습니다' : ''}
         </span>
       </p>
+
+      {showCosts && (
+        <p className="flex flex-wrap items-baseline gap-x-3 text-sm">
+          비용 후 가상 손익 합계
+          <AfterCosts amount={block?.hypothetical_pnl_after_costs_krw} excludes={block?.after_costs_excludes} />
+        </p>
+      )}
 
       {skipped.length > 0 && (
         <div className="text-xs">

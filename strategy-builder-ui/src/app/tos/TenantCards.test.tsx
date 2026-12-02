@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TenantCards from './TenantCards';
 import type { SessionsRead, SymbolsRead } from './queries';
 import { tosBarsApi, type TosBarsDocument, type TosSessionEntry } from '@/lib/dashboard/tosBars';
+import { tosStatusApi, type TosStatusTenant } from '@/lib/dashboard/tosStatus';
 import type { TosSymbolsDocument } from '@/lib/dashboard/tosSymbols';
 import {
   futuresBarsDocument,
@@ -87,7 +88,14 @@ function card(label: string): HTMLElement {
   return screen.getByText(label).closest('li') as HTMLElement;
 }
 
+function statusBoard(tenants: TosStatusTenant[], date = '2026-11-25') {
+  vi.spyOn(tosStatusApi, 'getStatus').mockResolvedValue({
+    available: true, age_seconds: 10, reason: null, document: { schema_version: 1, date, tenants },
+  });
+}
+
 beforeEach(() => {
+  statusBoard([]);
   vi.mocked(tosBarsApi.getBars).mockImplementation(async (session: string) => {
     const document = session.startsWith('long') ? futuresBarsDocument() : stockBarsDocument();
     return { available: true, reason: null, age_seconds: 10, session, document };
@@ -530,4 +538,37 @@ describe('지금 포지션', () => {
     const stock = within(card('주식 005930'));
     expect(await stock.findByTitle('손절 -100bp ~ 목표 +150bp')).toBeInTheDocument();
   });
+});
+
+describe('청산 평가와 보유 증명', () => {
+  it('matches the session and reports cumulative barred counts and proof codes', async () => {
+    statusBoard([
+      { name: 'long-20261125', exit_evaluability: { possible: 10, impossible: 0 } },
+      {
+        name: 'stock-r1-20261125',
+        exit_evaluability: { possible: 10, impossible: 2, impossible_by_reason: { QUANTITY_UNSETTLED: 2 } },
+        risk_stage_proof: {
+          bars: 2, by_proof_status: { PROOF_UNAVAILABLE: 1, NEW_PROOF_REASON: 1 }, without_close_effect: 0,
+        },
+      },
+    ]);
+    mount();
+    const stock = card('주식 005930');
+    await within(stock).findByText(/손절 · 목표 규칙 평가 불가/);
+    expect(stock).toHaveTextContent('이 세션에서 2봉 · 수량 미확정 2봉');
+    expect(stock).toHaveTextContent('PROOF_UNAVAILABLE (보유 증명을 받지 못함) 1봉');
+    expect(stock).toHaveTextContent('NEW_PROOF_REASON 1봉');
+    expect(stock).toHaveTextContent('청산 이외의 정지 0봉');
+    expect(card('선물 LONG')).not.toHaveTextContent('규칙 평가 불가');
+  });
+
+  it.each([{}, { exit_evaluability: null, risk_stage_proof: null }])(
+    'leaves the card without a verdict for an older or null board row',
+    async (row) => {
+      statusBoard([{ name: 'stock-r1-20261125', ...row }]);
+      mount();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(card('주식 005930')).not.toHaveTextContent(/규칙 평가 불가|보유 증명/);
+    },
+  );
 });

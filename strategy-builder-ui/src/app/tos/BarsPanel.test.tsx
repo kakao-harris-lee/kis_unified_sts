@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import BarsRuleBands from './BarsRuleBands';
 import BarsPanel from './BarsPanel';
 import type { BarsRead } from './queries';
 import type { BarsState, TosBarsDocument } from '@/lib/dashboard/tosBars';
@@ -461,5 +462,53 @@ describe('가상 거래 — 셀 수 없는 세션', () => {
     document.hypothetical_pnl_error = null;
     mount({ document });
     expect(screen.queryByRole('group', { name: '가상 거래' })).not.toBeInTheDocument();
+  });
+});
+
+describe('봉 규칙 띠의 포지션 값', () => {
+  it('marks only an explicitly false rule on an explicitly absent position', () => {
+    const rule_id = 'TEST-EXIT';
+    render(<BarsRuleBands
+      rules={[{ rule_id }]}
+      explanations={[{ rule_id, position_fields: ['unrealized_bp'] }]}
+      bars={[
+        { time_kst: '10:00', position: { state: 'absent' }, rules: [{ rule_id, fired: false }] },
+        { time_kst: '10:10', rules: [{ rule_id, fired: false }] },
+        { time_kst: '10:20', position: { state: 'held' }, rules: [{ rule_id, fired: false }] },
+        { time_kst: '10:30', position: { state: 'absent' }, rules: [{ rule_id, fired: null }] },
+      ]}
+    />);
+    expect(screen.getByText(/TEST-EXIT · 포지션 값을 읽는 규칙/)).toHaveTextContent('unrealized_bp');
+    const bands = within(screen.getByRole('group', { name: '규칙별 통과 띠' }));
+    expect(bands.getAllByText(/포지션 값 없음으로 미충족/, { selector: 'title' })).toHaveLength(1);
+    expect(bands.getByText('10:00 · 포지션 값 없음으로 미충족').parentElement).toHaveClass('fill-slate-500');
+  });
+});
+
+describe('비용 후 가상 손익', () => {
+  it.each([[null, '미설정'], ['0', '0원'], ['-1000', '-1,000원']] as const)(
+    'keeps trade and total values beside the costs excluded (%s)',
+    (amount, expected) => {
+      const document = futuresBarsDocument();
+      const block = document.hypothetical_pnl!;
+      block.cost_assumptions = { commission_rate: '0.001', sell_tax_rate: '0', slippage: null };
+      block.after_costs_excludes = ['SLIPPAGE_UNSET', 'NEW_COST'];
+      block.hypothetical_pnl_after_costs_krw = amount;
+      block.trades![0].hypothetical_pnl_after_costs_krw = amount;
+      mount({ document });
+      const group = within(screen.getByRole('group', { name: '가상 거래' }));
+      expect(group.getByText(/비용 후 계산 가정/)).toHaveTextContent('수수료율 0.001 · 매도 세율 0 · 슬리피지 미설정');
+      const cell = group.getByRole('cell', { name: /빠진 것/ });
+      const total = group.getByText('비용 후 가상 손익 합계');
+      for (const line of [cell, total]) {
+        expect(line).toHaveTextContent(expected);
+        expect(line).toHaveTextContent('빠진 것: 슬리피지 미설정 · NEW_COST');
+      }
+    },
+  );
+
+  it('omits new cost labels on a document without cost keys', () => {
+    mount();
+    expect(screen.queryByText(/비용 후/)).not.toBeInTheDocument();
   });
 });
