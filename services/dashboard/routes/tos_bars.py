@@ -411,6 +411,7 @@ class BarsExplainRule(BaseModel):
     fields: list[str] | None = None
     #: The binding keys it compares against; their values are in ``bindings``.
     bindings: list[str] | None = None
+    position_fields: list[str] | None = None
 
 
 class BarsExplainField(BaseModel):
@@ -474,6 +475,7 @@ class HypotheticalTrade(BaseModel):
     hypothetical_pnl_krw: str | None = None
     forced_close: bool | None = None
     forced_close_reason: str | None = None
+    hypothetical_pnl_after_costs_krw: str | None = None
 
 
 class HypotheticalTotals(BaseModel):
@@ -514,14 +516,24 @@ class HypotheticalSkipped(HypotheticalDecision):
     reason: str | None = None
 
 
+class HypotheticalCostAssumptions(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    commission_rate: str | None = None
+    sell_tax_rate: str | None = None
+    slippage: str | None = None
+    sources: dict[str, str] | None = None
+
+
 class BarsHypotheticalPnl(BaseModel):
     """What a decision-only tenant's decisions WOULD have earned, had they filled.
 
     Present only for the futures tenants, which decide but never order (operator
     decision 2026-11-05). Every field name here carries ``hypothetical``, the
     ``assumptions`` list travels with the numbers, and none of it is ever added
-    to a realized PnL: the three assumptions (a guaranteed fill, no fees, no
-    slippage) all push the figure the same, flattering way.
+    to a realized PnL. The gross figures assume a guaranteed fill, no fees and no
+    slippage; the after-costs figure subtracts only the costs ``cost_assumptions``
+    has a rate for, and ``after_costs_excludes`` names the ones it left out.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -546,6 +558,9 @@ class BarsHypotheticalPnl(BaseModel):
     #: The position still open at the last bar, when the session is running.
     #: Excluded from ``trades``, ``totals`` and the win count.
     open_position: HypotheticalOpenPosition | None = None
+    cost_assumptions: HypotheticalCostAssumptions | None = None
+    after_costs_excludes: list[str] | None = None
+    hypothetical_pnl_after_costs_krw: str | None = None
 
 
 class HypotheticalOpenPosition(BaseModel):

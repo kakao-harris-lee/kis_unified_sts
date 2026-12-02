@@ -203,6 +203,7 @@ export default function TosPage() {
         projection={projection}
         summary={bars.document?.summary}
         bars={bars.document?.bars ?? []}
+        explanations={bars.document?.explain?.rules}
         sessionLabel={bars.document?.session ?? session}
       />
     </div>
