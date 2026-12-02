@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
+from tools.tos_cp3 import bars_explain as be
 from tools.tos_cp3 import day_report as dr
 from tools.tos_cp3 import export_bars
 from tools.tos_cp3 import session_inputs as si
@@ -63,6 +65,8 @@ DECISION_KRW = 80_000
 
 REVISION = "a" * 40
 STOP_RULE = "R5-EXIT-STOP-LOSS"
+#: 출하 트리 다섯 모두의 기본 결정 id — 커널은 NO_ACTION 봉마다 이것을 싣는다.
+DEFAULT_RULE = "R0-DEFAULT-NO-ACTION"
 TARGET_RULE = "R6-EXIT-TAKE-PROFIT"
 ENTRY_RULE = "R1-ENTRY-Z"
 
@@ -441,12 +445,15 @@ def write_tree(root: Path, spec: TreeSpec) -> Path:
     # 그 트리의 전략 — 규칙 id 가 있는 자리다(손절이 이 트리에 있나를 여기서 읽는다).
     strategies = tree / "strategies"
     strategies.mkdir()
+    # 출하 트리와 같은 모양 — 규칙마다 ``target`` 이 있고, 기본 결정이 있다.
     (strategies / f"{spec.tree_id}.strategy.yaml").write_text(
         "policy:\n  rules:\n"
         + "".join(
-            f'    - decision: {{rationale: "{rule_id}: 합성 규칙."}}\n'
+            f'    - decision:\n        rationale: "{rule_id}: 합성 규칙."\n'
+            f'        target: {{rationale: "{rule_id}: 합성 대상."}}\n'
             for rule_id in spec.rules
-        ),
+        )
+        + f'  default: {{rationale: "{DEFAULT_RULE}: 아무 규칙도 발화하지 않았다."}}\n',
         encoding="utf-8",
     )
     # 가격 필드의 **발행 이름과 배수** — 결정가를 봉 문서에서 읽는 데 쓴다.
@@ -3774,7 +3781,7 @@ def rename_tree_stop_rule(world: World) -> None:
         encoding="utf-8",
     )
     assert dr.tree_rule_ids(world.trees / STRATEGY_TREE) == frozenset(
-        {ENTRY_RULE, TARGET_RULE, RENAMED_STOP_RULE}
+        {ENTRY_RULE, TARGET_RULE, RENAMED_STOP_RULE, DEFAULT_RULE}
     )
 
 
@@ -3844,26 +3851,28 @@ def test_r2_a_running_day_makes_no_day_verdict_but_keeps_its_firings(
 
 
 def test_r2_a_refused_boot_cannot_judge_the_stop(world: World, tmp_path: Path) -> None:
-    """부팅이 거부된 날은 «발화 없음» 이 아니다 — 그 날은 봉이 돌지 않았다."""
+    """BOOT 전에 끝난 날은 «발화 없음» 이 아니다 — 그 날은 봉이 돌지 않았다."""
+    # 12-08 의 세션을 BOOT 줄 없이 다시 쓴다 — 지난 날짜의 비부팅은 «거부» 다.
+    _preboot_session(world, "20261208")
     config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
     document = _document(world, stop_rules_config=config)
     day = _day(_tenant(document, STRATEGY_TREE), "2026-12-08")
     assert day["boot"] == dr.BOOT_REFUSED
+    assert "부팅 전에 끝났다" in day["boot_reason"]
     block = day["stop_execution"]
     assert block["rule_ids_declared"] is True
     assert block["stop_rule_in_tree"] is True
-    # 봉 문서의 문제가 아니다 — 그 날은 돌지 않았다.
+    # 봉 문서의 문제가 아니다 — 그 날은 봉이 돌지 않았다.
     assert block["decision_bars_covered"] is True
     assert block["verdict"] is None
 
 
-def break_one_band_row(world: World) -> None:
+def break_one_band_row(leaf: Path) -> None:
     """``SqliteEvidenceStore`` 가 쓰지 않는 모양의 행 하나 — perf 는 읽지 않는 종류다.
 
     결정 기록을 읽은 **뒤** 상태판의 ``_kind_rows`` 가 그 행에서 거부되므로, 그 잎은
     «체결을 읽지 못했다» 가 아니라 메모만 남고 봉인·전송이 전부 빈다.
     """
-    leaf = world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL
     conn = sqlite3.connect(leaf / si.EVIDENCE_FILE_NAME)
     try:
         conn.execute(
@@ -3895,7 +3904,7 @@ def test_r2_a_partly_read_leaf_cannot_say_a_stop_was_not_sent(
     world: World, tmp_path: Path
 ) -> None:
     """봉인 행을 다 읽지 못한 세대는 전송 유무를 모른다 — NOT_SENT 를 지어내지 않는다."""
-    break_one_band_row(world)
+    break_one_band_row(world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL)
     config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
     block = _stop_block(world, config, "2026-12-04")
     assert [firing["verdict"] for firing in block["firings"]] == [None]
@@ -3953,3 +3962,195 @@ def test_r2_a_session_that_died_after_boot_still_judges_its_stop(
     block = day["stop_execution"]
     assert [firing["verdict"] for firing in block["firings"]] == ["OBSERVED"]
     assert block["verdict"] == "OBSERVED"
+
+
+# --------------------------------------------------------------------------- #
+# #1245 리뷰 — 기본 규칙 id · 부팅 뒤 ABORT · 세대별 결손 · 진행 중 · 사유 줄
+# --------------------------------------------------------------------------- #
+
+
+def _every_rationale_id(node: Any, found: set[str]) -> set[str]:
+    """그 문서의 **모든** ``rationale`` 에서 나온 규칙 id — 세 자리를 따로 세지 않는다."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "rationale" and isinstance(value, str):
+                rule_id = be.rule_id_of(value)
+                if rule_id is not None:
+                    found.add(rule_id)
+            _every_rationale_id(value, found)
+    elif isinstance(node, list):
+        for item in node:
+            _every_rationale_id(item, found)
+    return found
+
+
+SHIPPED_TREES = sorted((dr.REPO_ROOT / "config" / "tos_runtime").glob("cp3-setup-d-*"))
+
+
+def test_r2_the_shipped_trees_rule_ids_cover_their_whole_strategy() -> None:
+    """출하 트리의 전략 YAML 에 적힌 모든 rationale 의 id 가 집합에 있어야 한다.
+
+    커널의 ``_rule_index`` 는 규칙 결정 · 그 ``target`` · 기본 결정의 rationale 을
+    모두 등록하고, 봉마다 그 id 가 실린다. 집합에 빠진 id 가 있으면 그 봉이 「지금
+    트리에 없는 규칙」으로 보여 그 날의 손절 판정이 null 이 된다.
+    """
+    assert [tree.name for tree in SHIPPED_TREES]  # 트리를 못 찾으면 테스트가 빈다
+    for tree in SHIPPED_TREES:
+        found = dr.tree_rule_ids(tree)
+        assert found is not None, tree.name
+        (strategy,) = sorted((tree / "strategies").glob("*.strategy.yaml"))
+        every = _every_rationale_id(
+            yaml.safe_load(strategy.read_text(encoding="utf-8")), set()
+        )
+        assert every, tree.name
+        assert found >= every, (tree.name, sorted(every - found))
+        # 기본 결정의 id 는 NO_ACTION 봉마다 실린다 — 빠지면 거래일이 전부 null 이다.
+        assert DEFAULT_RULE in found, tree.name
+
+
+def test_r2_a_no_action_bars_default_rule_id_does_not_void_the_day(
+    world: World, tmp_path: Path
+) -> None:
+    """NO_ACTION 봉이 실은 기본 규칙 id 는 «그 날 뒤에 트리가 바뀌었다» 가 아니다."""
+    bars = [
+        *[bar for bar in STRATEGY_BARS if bar.day == "20261204"],
+        Bar("20261204", "1001", NO_ACTION_OUTCOME),
+    ]
+    rewrite_strategy_leaf(world, bars)
+    write_bars_document(
+        world.bars_dir,
+        f"stock-{STRATEGY_SYMBOL}-r1-20261204",
+        STRATEGY_SYMBOL,
+        bars,
+        {"0900": ENTRY_RULE, "1000": STOP_RULE, "1001": DEFAULT_RULE},
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert block["decision_bars_covered"] is True
+    assert block["verdict"] == "OBSERVED"
+
+
+def test_r2_an_abort_written_after_boot_still_judges_the_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """러너가 봉이 돈 **뒤** 에 적는 ABORT 는 «부팅이 거부됐다» 가 아니다."""
+    path = (
+        world.cfg.state_dir
+        / sb.load_config().tenant_sessions_subdir
+        / f"stock-{STRATEGY_SYMBOL}-r1-20261204"
+        / "session.log"
+    )
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + "2026-12-04 15:50:02 ABORT: the producer halted in the session"
+        " (producer rc=1, run rc=0)\n",
+        encoding="utf-8",
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    day = _day(
+        _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE), "2026-12-04"
+    )
+    assert day["boot"] == dr.BOOT_REFUSED
+    assert "producer halted" in day["boot_reason"]
+    block = day["stop_execution"]
+    assert [firing["verdict"] for firing in block["firings"]] == ["OBSERVED"]
+    assert block["verdict"] == "OBSERVED"
+
+
+def add_market_bar_only(leaf: Path, instrument: str, day: str, minute: str) -> None:
+    """그 잎의 **시세 저장소에만** 봉 하나를 더한다 — 결정 기록이 없는 봉이다.
+
+    그 세대는 그 날을 «가진» 세대로 셈해지지만(:func:`day_report._attributed` 는
+    시세 봉의 날도 본다) 그 날의 결정 기록은 하나도 없다.
+    """
+    raw_event_id = _raw_event_id(instrument, day, minute)
+    snapshot_id = f"snap-{day}-{minute}"
+    conn = sqlite3.connect(leaf / si.MARKETFEED_FILE_NAME)
+    try:
+        conn.execute(
+            "INSERT INTO snapshots VALUES (?, ?, ?, ?)",
+            (snapshot_id, instrument, _as_of_ms(raw_event_id), "{}"),
+        )
+        conn.execute(
+            "INSERT INTO preimages VALUES (?, ?, ?)",
+            (snapshot_id, raw_event_id, json.dumps({"entries": []})),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_r2_a_partly_read_generation_only_voids_the_days_it_has_records_for(
+    world: World, tmp_path: Path
+) -> None:
+    """봉인을 다 읽지 못한 옛 세대가 그 날의 기록이 없는 날까지 못 세게 하지는 않는다."""
+    regenesis(
+        world,
+        early=[bar for bar in STRATEGY_BARS if bar.day == "20261203"],
+        late=[bar for bar in STRATEGY_BARS if bar.day == "20261204"],
+    )
+    archive = (
+        world.cfg.state_dir
+        / f"{STRATEGY_TREE}-data"
+        / "archive"
+        / f"{STRATEGY_SYMBOL}.{ARCHIVE_TAG}"
+    )
+    # 옛 세대는 12-04 의 시세 봉만 갖는다 — 그 날의 결정 기록은 없다.
+    add_market_bar_only(archive, STRATEGY_SYMBOL, "20261204", "0800")
+    break_one_band_row(archive)
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    tenant = _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE)
+    # 전제: 12-04 에 두 세대가 걸려 있다 — 그래서 한 세대로 적히지 않는다.
+    assert _day(tenant, "2026-12-04")["leaf_generation"] is None
+    # 12-03 은 그 세대가 기록을 가진 날이다 — 그 날은 셀 수 없다.
+    early = _day(tenant, "2026-12-03")["stop_execution"]
+    assert (early["decision_bars_covered"], early["verdict"]) == (False, None)
+    # 12-04 의 결정 기록은 라이브 세대만의 것이다 — 옛 세대의 결손이 묶지 않는다.
+    late = _day(tenant, "2026-12-04")["stop_execution"]
+    assert late["decision_bars_covered"] is True
+    assert late["verdict"] == "OBSERVED"
+
+
+def alive_proc_root(world: World, day: str, tmp_path: Path) -> Path:
+    """그 세션의 ``run pid`` 가 살아 있는 ``/proc`` 대역 — 상태를 RUNNING 으로 만든다."""
+    session = (
+        world.cfg.state_dir
+        / sb.load_config().tenant_sessions_subdir
+        / f"stock-{STRATEGY_SYMBOL}-r1-{day}"
+    )
+    proc = tmp_path / "proc" / "1"
+    proc.mkdir(parents=True)
+    (proc / "cmdline").write_bytes(b"bash\x00" + str(session).encode() + b"\x00")
+    return tmp_path / "proc"
+
+
+def test_r2_a_booted_day_still_running_makes_no_day_verdict(
+    world: World, tmp_path: Path
+) -> None:
+    """부팅해 봉이 도는 중인 날은 판정하지 않는다 — 봉이 돌았는지와는 다른 사유다."""
+    crash_session_after_boot(world, "20261204")
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document = _document(
+        world,
+        stop_rules_config=config,
+        today=dt.date(2026, 12, 4),
+        proc_root=alive_proc_root(world, "20261204", tmp_path),
+    )
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-04")
+    # 부팅은 했다(BOOT 줄이 있다) — 그래서 「봉이 돌지 않았다」로는 걸리지 않는다.
+    assert day["boot"] == dr.BOOT_RUNNING
+    assert "RUNNING" in day["boot_reason"]
+    block = day["stop_execution"]
+    assert block["decision_bars_covered"] is True
+    assert [firing["verdict"] for firing in block["firings"]] == ["OBSERVED"]
+    assert block["verdict"] is None
+
+
+def test_r2_the_reason_line_names_the_unread_seal_rows(
+    world: World, tmp_path: Path
+) -> None:
+    """사유 줄이 «봉인 행을 다 읽지 못한 세대» 도 적는다 — 봉 문서 탓으로만 읽히지 않는다."""
+    break_one_band_row(world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL)
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document, notes = _build(world, stop_rules_config=config)
+    assert "봉인 행을 다 읽지 못했다" in dr.render_text(document, notes=notes)
