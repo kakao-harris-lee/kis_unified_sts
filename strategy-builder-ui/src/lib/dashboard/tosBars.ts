@@ -788,3 +788,12 @@ export const tosBarsApi = {
     return data;
   },
 };
+
+/** Older documents pass through an API model that defaults all cost keys to null. */
+export function hasHypotheticalCosts(block: TosBarsHypotheticalPnl | null | undefined): boolean {
+  return block != null && (
+    block.cost_assumptions != null || block.after_costs_excludes != null ||
+    block.hypothetical_pnl_after_costs_krw != null ||
+    block.trades?.some((trade) => trade.hypothetical_pnl_after_costs_krw != null) === true
+  );
+}
