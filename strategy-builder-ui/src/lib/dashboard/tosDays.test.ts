@@ -794,7 +794,7 @@ describe('R2.4 cost, risk and execution readings', () => {
           { verdict: null, rule_ids_declared: true, stop_rule_in_tree: true, decision_bars_covered: false },
           'ok',
         ),
-      ).toBe('결정 봉을 다 확인하지 못함');
+      ).toBe('결정 봉 · 규칙을 다 가리지 못함');
       expect(stopVerdictReason({ ...covered, firings: [] }, 'ok')).toBe('합칠 수 없는 발화');
       expect(stopVerdictReason({ verdict: 'OBSERVED', rule_ids_declared: false }, 'ok')).toBeNull();
     });
@@ -814,8 +814,35 @@ describe('R2.4 cost, risk and execution readings', () => {
       // `decision_bars_covered` is true because nothing ran). It printed
       // «판정 없음 · 합칠 수 없는 발화».
       expect(stopVerdictReason({ ...covered, firings: [] }, 'not_run')).toBe('세션이 돌지 않음');
-      expect(stopVerdictReason({ ...covered, firings: [] }, 'refused')).toBe('부팅이 거부됨');
       expect(stopVerdictReason({ ...covered, firings: [] }, 'running')).toBe('세션 진행 중(잠정)');
+    });
+
+    it('lets a refused day’s own keys speak first — a boot can be refused after bars ran', () => {
+      // Failing input 1: the runner refused the boot mid-session, and the
+      // reason the verdict is null is that the day's bars are not covered.
+      expect(
+        stopVerdictReason(
+          { verdict: null, rule_ids_declared: true, stop_rule_in_tree: true, decision_bars_covered: false, firings: [] },
+          'refused',
+        ),
+      ).toBe('결정 봉 · 규칙을 다 가리지 못함');
+      // Failing input 2: the same day's firings span two leaf generations.
+      expect(
+        stopVerdictReason(
+          {
+            ...covered,
+            firings: [
+              { rule_id: 'R5-EXIT-STOP-LOSS', leaf_generation: 'r1', verdict: 'UNFILLED' },
+              { rule_id: 'R5-EXIT-STOP-LOSS', leaf_generation: 'live', verdict: 'OBSERVED' },
+            ],
+          },
+          'refused',
+        ),
+      ).toBe('여러 세대의 발화');
+      // Only a refused day that recorded no firing at all is the boot's doing.
+      expect(stopVerdictReason({ ...covered, firings: [] }, 'refused')).toBe(
+        '부팅 거부 — 봉이 돌지 않음',
+      );
     });
 
     it('splits the three shapes a day’s firings cannot be folded into one verdict', () => {

@@ -606,9 +606,9 @@ export function stopVerdictLabel(verdict: string | null | undefined): string {
  * reading the keys in the wrong order printed «합칠 수 없는 발화» on a day
  * with no session at all.
  *
- * `refused` and `running` join `not_run` there: a boot that was refused ran no
- * bars either, and a session still going has not reached its day's verdict
- * yet — neither is a finding about the stop rule.
+ * `running` joins `not_run` there — a session still going has not reached its
+ * day's verdict yet. `refused` does NOT: a boot can be refused after bars have
+ * run, so that one reads last and only for a day with no firing.
  */
 export function stopVerdictReason(
   stop: TosDaysStopExecution,
@@ -622,12 +622,22 @@ export function stopVerdictReason(
   if (stop.stop_rule_in_tree === false) return '이 트리에 손절 규칙 없음';
   if (stop.stop_rule_in_tree !== true) return '트리의 손절 규칙 선언을 읽지 못함';
   if (boot === 'not_run') return '세션이 돌지 않음';
-  if (boot === 'refused') return '부팅이 거부됨';
   if (boot === BOOT_RUNNING) return '세션 진행 중(잠정)';
-  if (stop.decision_bars_covered === false) return '결정 봉을 다 확인하지 못함';
+  // Three shapes share this branch rather than one: the bars document does not
+  // hold all of the day's decision bars, that day's record could not be read
+  // at all, and a stop bar the bars document names is missing from the day's
+  // index because the tree's rules moved (`day_report.py::_stop_execution`
+  // clears `covered` in all three). The wording covers rules as well as bars.
+  if (stop.decision_bars_covered === false) return '결정 봉 · 규칙을 다 가리지 못함';
   const firings = stop.firings ?? [];
   if (new Set(firings.map((firing) => firing.leaf_generation)).size > 1) return '여러 세대의 발화';
   if (firings.length === 1 && firings[0].verdict == null) return '발화 판정 불가';
+  // A refused boot is not a reason on its own: the runner can refuse AFTER
+  // bars have already run (an intraday death, a bad rc), and the exporter
+  // judges such a day like any other. So it reads last, and only for a day
+  // that recorded no firing — ahead of the two checks above it hid
+  // «결정 봉 · 규칙을 다 가리지 못함» and «여러 세대의 발화» behind itself.
+  if (boot === 'refused' && firings.length === 0) return '부팅 거부 — 봉이 돌지 않음';
   return '합칠 수 없는 발화';
 }
 
