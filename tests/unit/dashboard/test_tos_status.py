@@ -168,6 +168,8 @@ def test_a_valid_board_is_served_whole(client: TestClient, document: Path) -> No
         "long-20261125",
         "stock-r1-20261125",
     ]
+    assert served["tenants"][0]["exit_evaluability"] is None
+    assert served["tenants"][0]["risk_stage_proof"] is None
     assert served["blocked"] == 0
     assert served["checks"] == 2
     assert served["levels"] == {"blocked": "막힘", "check": "확인"}
@@ -175,6 +177,28 @@ def test_a_valid_board_is_served_whole(client: TestClient, document: Path) -> No
     assert served["clean_streak"][0]["target_days"] == 5
     assert served["paper"]["boot_ok"] is True
     assert served["paper"]["report"]["verdict"] == "ok"
+
+
+def test_tenant_exit_evaluability_and_risk_stage_proof_reach_the_body(
+    client: TestClient, document: Path
+) -> None:
+    exit_eval = {
+        "bars": 6,
+        "possible": 2,
+        "impossible": 3,
+        "impossible_by_reason": {"BOUND_REFUSED": 3},
+        "unrecorded": 1,
+    }
+    risk_proof = {
+        "bars": 3,
+        "by_proof_status": {"PROOF_UNAVAILABLE": 2},
+        "without_close_effect": 1,
+    }
+    tenant = {"exit_evaluability": exit_eval, "risk_stage_proof": risk_proof}
+    _write(document, {"schema_version": 1, "tenants": [tenant]})
+    row = _get(client)["document"]["tenants"][0]
+    assert row["exit_evaluability"] == exit_eval
+    assert row["risk_stage_proof"] == risk_proof
 
 
 def test_the_issue_list_keeps_its_level_and_its_where(
