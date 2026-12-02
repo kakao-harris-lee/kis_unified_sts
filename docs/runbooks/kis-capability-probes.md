@@ -1143,8 +1143,9 @@ UNSUPPORTED` 1회 기록 + 예약 유지), #948 순서 2·3 과 #980 은 추측 
 | 모의 **자격증명** | `assert_mock_only_env()` — `KIS_STOCK_MARKET`/`KIS_FUTURES_MARKET` 이 `mock` 이 아니거나 `KIS_REAL_TRADING` 이 참이면 첫 소켓 전에 거부. paper 스택은 실제로 `KIS_STOCK_MARKET=real` 로 돈다(주식 시세가 실전 키를 요구한다) — 즉 paper `.env` 를 소싱한 실수가 실주문 자격증명이 된다 |
 | `--asset stock` | 취소 TR(`VTTC0013U`)과 두 조회면(`VTTC0081R`·`VTTC8434R`)이 전부 국내주식. 선물은 거부 |
 | 거래일 09:00-15:20 KST | `assert_session_window()` — 휴장일은 `config/tos_runtime/paper/calendar.yaml` 의 `holidays`(`tools/tos_cp3/session_day.py` 가 유일한 판독기), 창은 YAML `session.window`. 늦은 창은 `--late-window`와 YAML `session.window.late_end`를 함께 지정할 때만 열리며, 종료 시각은 15:30 KST 이하여야 한다. 거래일 판정은 **두 단계**다(#1149): 달력이 거부하지 않은 날은 KIS 국내휴장일조회(`CTCA0903R`, GET 전용·하루 1회 캐시 — `tools/tos_cp3/ops/market_open.py`, CP-3 cron tenant 게이트와 같은 캐시)에 묻고 `opnd_yn=N` 이면 거부한다. 달력에 **적히지 않은** 휴장일(예: 2027-01-01 신정)에 닫힌 시장으로 MOCK 주문을 보내지 않기 위해서다. KIS 를 읽지 못하면 달력 규칙(주말·적힌 휴장일)만으로 판정하고, 아티팩트의 `session_gate.market_open` 이 어느 쪽이 답했는지 남긴다 |
-| 계좌가 비어 있음 | `assert_flat_start()` — 대상 종목 보유 0 **과** 미결 주문 0 을 GET 으로 증명해야 시작한다. 잔고는 연속조회 키를 걸어 페이지를 넘긴다(1페이지만 읽으면 2페이지 보유가 「미보유」로 읽힌다 — P-BAL 실측). 읽기가 **답하지 못하면**(페이지 캡·거부·스로틀·꽉 찬 페이지) 그것도 거부다 |
-| 주문 호출 예산 | `OrderBudget` — YAML `limits.max_order_calls`. 배포값은 A·B·S 시행 8회와 정리 취소 3회, 되팔기 예비 2회를 합한 13회다. 초과 시도는 `SafetyViolation`(아티팩트 없음, exit 3) |
+| 늦은 창은 시행 A 만 · 운행 시간만큼의 여유 | `assert_late_window()` — `--late-window` 는 (1) `--trial a` 외의 선택을 거부하고(B 는 체결을 쓰고 S 는 1주를 산다 — 남은 몇 분 안에 되돌릴 수 없다), (2) 「지금 + 이 설정이 필요한 운행 시간」이 `session.window.late_end` 를 넘으면 거부한다. 그 시간은 설정에서 도출한다(`Config.run_duration_s` = 켜진 시행 수 × `observation.cancel_window_s` + `limits.cleanup.cancel_attempts` × `retry_s`) — 코드 상수가 아니다. 둘 다 **브로커 호출 0회**의 로컬 거부이고, 자격증명을 쓰는 `assert_session_window()` 보다 먼저 돈다 |
+| 계좌가 비어 있음 | `assert_flat_start()` — 대상 종목 보유 0 **과** 미결 주문 0 을 GET 으로 증명해야 시작한다. 잔고는 연속조회 키를 걸어 페이지를 넘긴다(1페이지만 읽으면 2페이지 보유가 「미보유」로 읽힌다 — P-BAL 실측). 읽기가 **답하지 못하면**(페이지 캡·거부·스로틀·꽉 찬 페이지) 그것도 거부다. 시행 B 뒤 시행 S 앞에서 이 확인이 실패하면(B 가 체결·미결 행을 남겼다) S 는 `trial_s_skipped.reason=not_flat_after_b` 로 **건너뛴다** — `probe_error` 가 아니다. 주문은 하나도 더 나가지 않고 정리는 평소대로 돈다 |
+| 주문 호출 예산 | `OrderBudget` — YAML `limits.max_order_calls`. 배포값은 A·B·S 시행 8회와 정리 취소 3회, 되팔기 예비 2회를 합한 13회다. 한 운행의 주문성 POST 상한은 선택에 따라 `--trial a`·`b` 6회, `both` 12회, `s` 8회, `all` 13회(= 예산 전부)다. 초과 시도는 `SafetyViolation`(아티팩트 없음, exit 3) |
 | 정리 | `_cleanup()` 이 `finally` 에서 돈다 — 남은 주문 취소 → 체결분 **시장가** 되팔기 → 잔고 GET 으로 flat 확인. 자기 결과를 기록하고 예외를 올리지 않는다(정리 traceback 이 측정 결과를 덮어쓰면 운영자는 계좌 상태를 알 수 없게 된다) |
 
 #### 명령
@@ -1157,8 +1158,15 @@ python -m tools.broker_probes.run P-SC --asset stock --symbol 005930 --confirm \
 
 # 한도만 바꿔 돌릴 때 (기본 config/broker_probes/stock_cancel_probe.yaml)
 #   --config <다른 YAML>
-# 기본값 --trial all 은 YAML 에서 켜진 시행(A · B · S)을 차례로 수행한다.
-# --trial both 는 기존 A+B, --trial a / b / s 는 해당 시행만 선택한다.
+# 기본값은 --trial both = 시행 A+B 다. 시행 S 는 1주를 실제로 사므로 **옵트인**이고,
+# 명시해야 돈다 — 그것만으로도 모자라 YAML `trials.s.enabled` 가 true 여야 한다.
+# 시행 B 도 같은 규칙(`trials.b.enabled`)이다. 이 플래그는 **좁히기만** 하고
+# 절대 넓히지 않는다.
+#   --trial a | b | s        해당 시행만
+#   --trial both             A+B (기본값)
+#   --trial all              A+B+S
+# 늦은 창(YAML `session.window.late_end`, 15:30 KST 이하)에서는 **시행 A 만** 받는다:
+#   --late-window --trial a
 ```
 
 `--confirm` 없이 돌리면 네트워크 0 의 dry-run 이고, 보낼 **취소 본문**을 그대로
@@ -1178,7 +1186,23 @@ python -m tools.broker_probes.run P-SC --asset stock --symbol 005930 --confirm \
   `NOT_PRODUCIBLE__NO_FILL`** 이다. 전량 체결되면 `NOT_PRODUCIBLE__FILLED_FULLY`.
   「모의에서 부분체결은 만들 수 없다」도 유효한 측정이며, 그 경우 #980 은 모의
   증거 없이 처분해야 한다. 체결분은 정리 단계가 시장가로 되팔아 계좌를 비운다.
-- **S — 청산 매도 취소.** 시장가로 1주를 매수해 원주문의 전량 체결과 잔고 1주를 확인한다. 확인이 끝나면 그 매수 주문에 취소를 한 번 보내고, 전후 원주문 행을 대조한다. 이어서 현재가보다 `trials.s.price_offset_pct`만큼 높은 지정가로 1주를 매도한다. 가격은 호가단위에 맞추며 상한가 이내여야 한다. 매도 취소 전후에는 A와 같은 주기로 관측하고, 남은 보유분은 `_cleanup`에서 되판다.
+- **S — 청산 매도 취소(옵트인: `--trial s` 또는 `all` + `trials.s.enabled`).**
+  시장가로 1주를 매수해 원주문의 전량 체결과 잔고 1주를 확인한다. 확인이 끝나면 그
+  매수 주문에 취소를 한 번 보내고, 전후 원주문 행을 대조한다. 이어서 현재가보다
+  `trials.s.price_offset_pct` 만큼 높은 지정가로 1주를 매도한다. 매도 취소 전후에는
+  A 와 같은 주기로 관측하고, 남은 보유분은 `_cleanup` 에서 되판다.
+  - **가격은 «도착 가격»의 호가단위로 내림한다.** 상한가(`stck_mxpr`)로 먼저 자르고,
+    그 가격이 떨어지는 사다리 칸의 틱으로 **내림**한다(내림은 가격을 낮추기만 하므로
+    결과는 구조적으로 상한가 이내다). 현재가의 `aspr_unit` 하나로 스냅하면 더 거친
+    칸에서 거부된다 — 현재가 170,100원(틱 100원)의 +25% 는 212,700원이지만
+    200,000~500,000원 구간의 격자는 500원이라 주문이 거부되고 시행은 아무것도 측정하지
+    못한다. 사다리의 출처는 YAML `trials.s.tick_ladder_policy` 가 가리키는 tenant
+    `venue_constraint_policy.yaml::price_band_ticks` — 이 저장소에서 그 표가 있는
+    **유일한 곳**이고, 프로브는 자기 표를 들고 있지 않다. 두 출처(브로커 `aspr_unit` ·
+    사다리 칸)가 다르면 **거친 쪽**을 쓴다(거친 틱의 배수는 고운 틱의 배수이기도 하다).
+  - 상한가 이내에 현재가보다 **높은** 틱이 하나도 없으면 매도를 **보내지 않고**
+    `PSC_STOP=no_sell_price` 로 멈춘다(`trial_s.no_sell_price_because` 가 이유).
+    자금 매수로 받은 1주는 정리 단계가 시장가로 되판다.
 
 #### 아티팩트 읽는 법
 
@@ -1238,7 +1262,7 @@ python -m tools.broker_probes.run P-SC --asset stock --symbol 005930 --confirm \
 ```
 PSC_STOP=<none | dry_run | rejected | rate_limited | order_state_unknown
         | query_unanswered | cancel_not_confirmed | cancel_not_sendable
-        | holding_not_confirmed | probe_error>
+        | holding_not_confirmed | no_sell_price | probe_error>
 PSC_CANCEL_SHAPE=<위 5값>
 PSC_SELL_CANCEL_SHAPE=<위 5값>
 PSC_ORGNO_MATCH=<match | differ | unseen>
@@ -1250,6 +1274,9 @@ PSC_FLAT_AT_END=<yes | no | unknown>
   걸려 있을 수 있고 **재전송은 하지 않는다**(중복 주문 위험). 정리 기록과 계좌를
   손으로 확인한다.
 - `holding_not_confirmed` — 시행 S의 시장가 매수 전량 체결과 잔고 1주를 폴링 창 안에서 함께 확인하지 못해 정리 단계로 넘어갔다.
+- `no_sell_price` — 상한가 이내에 현재가보다 높은 **틱 유효** 가격이 없어 시행 S 가
+  매도를 보내지 않았다. 자금 매수분 1주는 정리가 되팔았는지 `PSC_FLAT_AT_END` 와
+  `measurements.cleanup.sell_back` 으로 확인한다.
 - `rejected` — 신규 주문 또는 일반 취소가 거부돼 시행을 멈췄다. 전량 체결을 확인한 매수의 취소 거부는 `PSC_CANCEL_OF_FILLED`에 별도로 기록한다.
 - `cancel_not_confirmed` — 취소는 **수락**됐는데 원주문이 멈춘 것을 끝까지 보지
   못했다. 모양 판정은 여전히 유효한 측정일 수 있다(§3 위 「두 질문」 참조).

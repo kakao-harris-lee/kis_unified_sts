@@ -46,7 +46,10 @@ session:
   window:
     start: "09:00"   # KRX 정규장 개장
     end: "15:20"     # 기본 착수 창의 끝
-    late_end: "15:30"  # --late-window 를 명시한 측정의 착수 창
+    # --late-window 를 명시한 측정의 착수 창. 그 경로는 시행 A 만 받고,
+    # 「지금 + 이 설정이 필요한 운행 시간」이 late_end 를 넘으면 거부한다
+    # (observation.cancel_window_s · limits.cleanup 에서 도출 — 코드 상수 없음).
+    late_end: "15:30"
 
 limits:
   # 호출 간 최소 간격(초). P-13 실측 clean rate 는 1.0 rps 지만, 이 프로브는
@@ -105,6 +108,19 @@ trials:
     # 결과는 NO_FILL 이고, 그것도 기록 대상이다.
     price_offset_pct: 5.0
   s:
+    # 시행 S 는 **옵트인**이다 — 이 키가 true 여도 `--trial s` 또는 `--trial all`
+    # 을 명시해야 돈다(기본값 `--trial both` = 기존 A+B). 1주를 실제로 사므로
+    # 기본 경로가 조용히 넓어지면 안 된다.
     enabled: true
-    # 현재가보다 이 비율만큼 높은 매도 지정가. 시세의 틱과 상한가를 적용한다.
+    # 현재가보다 이 비율만큼 높은 매도 지정가. 상한가(stck_mxpr)로 자른 뒤
+    # «도착 가격»의 호가단위로 내림한다.
     price_offset_pct: 25.0
+    # 호가가격단위 사다리의 출처. 현재가의 `aspr_unit` 하나로 스냅하면 더 거친
+    # 칸에서 거부된다 — 현재가 170,100원(틱 100원)에서 +25% 는 212,700원이지만
+    # 200,000~500,000원 구간의 격자는 500원이라 주문이 거부되고 시행은 아무것도
+    # 측정하지 못한다. 그래서 «도착 가격»이 떨어지는 칸의 틱으로 내림한다.
+    # 사다리 원본은 이 저장소에 **한 곳**뿐이다: tenant 트리의 venue 제약
+    # (`config/execution.yaml::stock_contract_spec` 의 주석이 그렇게 적고 있다).
+    # 사다리는 가격대가 고르는 것이라 종목과 무관하므로, 세 주식 tenant 중 어느
+    # 트리를 가리켜도 같은 표다.
+    tick_ladder_policy: "config/tos_runtime/cp3-setup-d-stock-005930/venue_constraint_policy.yaml"

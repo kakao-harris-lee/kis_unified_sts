@@ -200,6 +200,9 @@ else
   holding_not_confirmed)
     VERDICT="STOP: the market buy fill and one-share holding were not both confirmed; inspect trial S and cleanup"
     ;;
+  no_sell_price)
+    VERDICT="STOP: no tick-valid resting sell price existed above the last price and at or below the daily upper limit, so trial S sent NO sell — read measurements.trial_s.no_sell_price_because and check that the cleanup sold the funding share back"
+    ;;
   rejected)
     VERDICT="STOP: the broker REJECTED a submit or the cancel — read msg_cd/msg1 in the artifact. Inspect the trial and cleanup for the final order state"
     ;;
