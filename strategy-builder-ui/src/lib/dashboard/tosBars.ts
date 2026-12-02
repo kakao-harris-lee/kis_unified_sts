@@ -148,6 +148,7 @@ export interface TosBarsExplainRule {
   fields?: string[] | null;
   /** The binding keys it compares against; their values are in `bindings`. */
   bindings?: string[] | null;
+  position_fields?: string[] | null;
 }
 
 /** One field's definition from the tenant's `fields.yaml`. */
@@ -191,6 +192,7 @@ export interface TosHypotheticalTrade {
   hypothetical_pnl_krw?: string | null;
   forced_close?: boolean | null;
   forced_close_reason?: string | null;
+  hypothetical_pnl_after_costs_krw?: string | null;
 }
 
 export interface TosHypotheticalTotals {
@@ -263,6 +265,13 @@ export interface TosHypotheticalOpenPosition {
   basis?: string | null;
 }
 
+export interface TosHypotheticalCostAssumptions {
+  commission_rate?: string | null;
+  sell_tax_rate?: string | null;
+  slippage?: string | null;
+  sources?: Record<string, string> | null;
+}
+
 export interface TosBarsHypotheticalPnl {
   hypothetical?: boolean | null;
   direction?: string | null;
@@ -283,6 +292,9 @@ export interface TosBarsHypotheticalPnl {
   /** False means these figures are mid-session; an open position is marked. */
   session_ended?: boolean | null;
   open_position?: TosHypotheticalOpenPosition | null;
+  cost_assumptions?: TosHypotheticalCostAssumptions | null;
+  after_costs_excludes?: string[] | null;
+  hypothetical_pnl_after_costs_krw?: string | null;
 }
 
 export interface TosBarsDocument {
