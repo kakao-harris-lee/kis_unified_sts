@@ -1,6 +1,7 @@
 import { apiClient } from './client';
 import { glossaryLabel } from './tosGlossary';
 import { sessionDayLabel } from './tosBars';
+import { krwLabel, pnlFigure } from './tosMoney';
 
 // Wire contract: services/dashboard/routes/tos_days.py, the `tos-days/1`
 // document of docs/plans/2026-11-29-kimi-ux-briefs.md K1 (exported on the host
@@ -434,6 +435,101 @@ export function isMeasuredDay(day: TosDaysDay): boolean {
   return day.boot === 'ok' || day.boot === BOOT_RUNNING;
 }
 
+const COST_KEYS = ['commission_krw', 'tax_krw', 'pnl_after_costs_krw'] as const;
+
+export function hasCostFigures(tenant: TosDaysTenant): boolean {
+  const present = (row: TosDaysDay | TosDaysTotals | null | undefined) =>
+    row != null && COST_KEYS.some((key) => row[key] !== undefined);
+  return (tenant.days ?? []).some(present) || present(tenant.totals);
+}
+
+export function costAmountLabel(value: number | null | undefined): string {
+  return value == null ? '미설정' : krwLabel(value);
+}
+
+export function riskMoneyLabel(value: number | null | undefined): string {
+  return value == null ? '모름' : krwLabel(value);
+}
+
+export function riskCountLabel(value: number | null | undefined, unit: string): string {
+  return value == null ? '모름' : `${value.toLocaleString('ko-KR')}${unit}`;
+}
+
+export function afterCostsExcludesNote(
+  assumptions: TosDaysCostAssumptions | null | undefined,
+): string | null {
+  const excluded = assumptions?.after_costs_excludes;
+  return excluded != null && excluded.length > 0
+    ? `비용 후 손익에 빠진 것: ${excluded.join(' · ')}`
+    : null;
+}
+
+const STOP_VERDICT_LABELS: Record<string, string> = {
+  UNOBSERVED: '발화 없음',
+  OBSERVED: '체결 확인',
+  UNFILLED: '미체결',
+  QUERY_FAILED: '조회 실패',
+  NOT_SENT: '미전송',
+  PARTIAL: '부분 체결',
+};
+
+export function stopVerdictLabel(verdict: string | null | undefined): string {
+  if (verdict == null) return '판정 없음';
+  return STOP_VERDICT_LABELS[verdict] ?? verdict;
+}
+
+export function stopVerdictReason(stop: TosDaysStopExecution): string | null {
+  if (stop.verdict != null) return null;
+  if (stop.rule_ids_declared === false) return '손절 규칙 목록 미선언';
+  if (stop.stop_rule_in_tree !== true) return '이 트리에 손절 규칙 없음 / 확인 불가';
+  if (stop.decision_bars_covered === false) return '결정 봉을 다 확인하지 못함';
+  return '합칠 수 없는 발화';
+}
+
+export function isWarningStopVerdict(verdict: string | null | undefined): boolean {
+  return verdict === 'UNFILLED' || verdict === 'QUERY_FAILED' || verdict === 'NOT_SENT' || verdict === 'PARTIAL';
+}
+
+const FILL_STATE_FIELDS = [
+  ['full', '전량'],
+  ['partial', '부분'],
+  ['unfilled', '미체결'],
+  ['unknown', '모름'],
+  ['never_sent', '미전송'],
+  ['attempts_unreadable', '읽지 못함'],
+  ['same_side_retries_estimated', '같은 방향 재시도(추정)'],
+] as const;
+
+export interface FillStateItem {
+  key: keyof TosDaysFillStates;
+  label: string;
+  value: number | null;
+}
+
+export function fillStateItems(states: TosDaysFillStates): FillStateItem[] {
+  return FILL_STATE_FIELDS.map(([key, label]) => ({ key, label, value: states[key] ?? null }));
+}
+
+export function allFillStatesZero(states: TosDaysFillStates): boolean {
+  return FILL_STATE_FIELDS.every(([key]) => states[key] === 0);
+}
+
+export function precisionLabel(precision: string | null | undefined): string {
+  if (precision == null) return '모름';
+  if (precision === 'BAR') return '봉';
+  if (precision === 'SECOND') return '초';
+  return precision;
+}
+
+export function priceLabel(value: number | null | undefined): string {
+  return value == null ? '—' : `${value.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}원`;
+}
+
+export function priceDifferenceLabel(value: number | null | undefined, unit: '원' | 'bp'): string {
+  const figure = pnlFigure(value);
+  return figure ? `${figure.signed}${unit}` : '—';
+}
+
 // The exit rules are matched on their ID SUFFIX, not on a full id: the stop
 // and the target carry a different rule NUMBER in every tenant tree
 // (`R5-EXIT-STOP-LOSS` on 000660, `R4-EXIT-STOP-LOSS` on 005380), and a map
@@ -814,6 +910,9 @@ export interface TransportTotals {
   round_trips: number | null;
   wins: number | null;
   pnl_krw: number | null;
+  commission_krw: number | null;
+  tax_krw: number | null;
+  pnl_after_costs_krw: number | null;
   /** Counted by date over this transport's tenants — never a sum of theirs. */
   days: CleanDayCount;
 }
@@ -838,6 +937,9 @@ export function journalTotals(tenants: TosDaysTenant[]): TransportTotals[] {
     round_trips: sumOrNull(group.map((tenant) => tenant.totals?.round_trips)),
     wins: sumOrNull(group.map((tenant) => tenant.totals?.wins)),
     pnl_krw: sumOrNull(group.map((tenant) => tenant.totals?.pnl_krw)),
+    commission_krw: sumOrNull(group.map((tenant) => tenant.totals?.commission_krw)),
+    tax_krw: sumOrNull(group.map((tenant) => tenant.totals?.tax_krw)),
+    pnl_after_costs_krw: sumOrNull(group.map((tenant) => tenant.totals?.pnl_after_costs_krw)),
     days: cleanDays(group),
   }));
 }

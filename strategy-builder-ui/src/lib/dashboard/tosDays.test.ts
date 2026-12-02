@@ -3,9 +3,12 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   SUPPORTED_DAYS_SCHEMA,
+  afterCostsExcludesNote,
+  allFillStatesZero,
   bootLabel,
   cleanDays,
   cleanDaysLabel,
+  costAmountLabel,
   dayNotes,
   daysState,
   decisionsNote,
@@ -13,15 +16,24 @@ import {
   endCheckNote,
   exitBreakdown,
   exitRuleLabel,
+  fillStateItems,
   foldedTenants,
+  hasCostFigures,
   isAcceptedDaysDocument,
   isMeasuredDay,
   isRunningDay,
   isWarningDay,
   journalTotals,
   positionAbsentLabel,
+  precisionLabel,
+  priceDifferenceLabel,
+  priceLabel,
+  riskCountLabel,
+  riskMoneyLabel,
   roleLabel,
   shortSha,
+  stopVerdictLabel,
+  stopVerdictReason,
   strategyTenants,
   tenantAlerts,
   transportLabel,
@@ -623,6 +635,112 @@ describe('cleanDays', () => {
     expect(cleanDaysLabel({ clean: 3, total: 4, pending: 1 })).toBe(
       '깨끗한 날 3 / 4 (진행 중 1일 제외)',
     );
+  });
+});
+
+describe('R2.4 cost, risk and execution readings', () => {
+  it('keeps an unset cost, a measured zero and an unknown risk figure distinct', () => {
+    expect(costAmountLabel(null)).toBe('미설정');
+    expect(costAmountLabel(undefined)).toBe('미설정');
+    expect(costAmountLabel(0)).toBe('0원');
+    expect(costAmountLabel(100)).toBe('+100원');
+    expect(riskMoneyLabel(null)).toBe('모름');
+    expect(riskMoneyLabel(0)).toBe('0원');
+    expect(riskCountLabel(null, '일')).toBe('모름');
+    expect(riskCountLabel(0, '일')).toBe('0일');
+  });
+
+  it('adds cost columns only for a document that carries the new keys', () => {
+    expect(hasCostFigures(tenant({ days: [{}], totals: null }))).toBe(false);
+    expect(hasCostFigures(tenant({ days: [{ tax_krw: null }] }))).toBe(true);
+    expect(hasCostFigures(tenant({ totals: { pnl_after_costs_krw: 0 } }))).toBe(true);
+  });
+
+  it('names the exclusions whenever after-cost PnL has them', () => {
+    expect(afterCostsExcludesNote({ after_costs_excludes: ['미해결 주문', '평가 손익'] })).toBe(
+      '비용 후 손익에 빠진 것: 미해결 주문 · 평가 손익',
+    );
+    expect(afterCostsExcludesNote({ after_costs_excludes: [] })).toBeNull();
+    expect(afterCostsExcludesNote(null)).toBeNull();
+  });
+
+  it('words all six stop verdicts and a null verdict', () => {
+    const cases = [
+      ['UNOBSERVED', '발화 없음'],
+      ['OBSERVED', '체결 확인'],
+      ['UNFILLED', '미체결'],
+      ['QUERY_FAILED', '조회 실패'],
+      ['NOT_SENT', '미전송'],
+      ['PARTIAL', '부분 체결'],
+      [null, '판정 없음'],
+    ] as const;
+    for (const [verdict, label] of cases) expect(stopVerdictLabel(verdict)).toBe(label);
+  });
+
+  it('shows an unknown stop verdict verbatim rather than swallowing it', () => {
+    expect(stopVerdictLabel('NEW_VERDICT')).toBe('NEW_VERDICT');
+  });
+
+  it('explains each of the four reasons a daily stop verdict is null', () => {
+    expect(stopVerdictReason({ verdict: null, rule_ids_declared: false })).toBe('손절 규칙 목록 미선언');
+    expect(stopVerdictReason({ verdict: null, rule_ids_declared: true, stop_rule_in_tree: null })).toBe(
+      '이 트리에 손절 규칙 없음 / 확인 불가',
+    );
+    expect(
+      stopVerdictReason({ verdict: null, rule_ids_declared: true, stop_rule_in_tree: true, decision_bars_covered: false }),
+    ).toBe('결정 봉을 다 확인하지 못함');
+    expect(
+      stopVerdictReason({ verdict: null, rule_ids_declared: true, stop_rule_in_tree: true, decision_bars_covered: true }),
+    ).toBe('합칠 수 없는 발화');
+    expect(stopVerdictReason({ verdict: 'OBSERVED', rule_ids_declared: false })).toBeNull();
+  });
+
+  it('collapses only an all-zero fill-state record and marks retries as estimated', () => {
+    const zero = {
+      full: 0,
+      partial: 0,
+      unfilled: 0,
+      unknown: 0,
+      never_sent: 0,
+      attempts_unreadable: 0,
+      same_side_retries_estimated: 0,
+    };
+    expect(allFillStatesZero(zero)).toBe(true);
+    expect(allFillStatesZero({ ...zero, full: null })).toBe(false);
+    expect(fillStateItems({ ...zero, same_side_retries_estimated: 2 }).at(-1)).toEqual({
+      key: 'same_side_retries_estimated',
+      label: '같은 방향 재시도(추정)',
+      value: 2,
+    });
+    expect(fillStateItems({}).map((item) => item.value)).toEqual(Array(7).fill(null));
+  });
+
+  it('prints missing price observations as dashes and keeps adverse differences signed', () => {
+    expect(priceLabel(null)).toBe('—');
+    expect(priceLabel(100000)).toBe('100,000원');
+    expect(priceDifferenceLabel(100, '원')).toBe('+100원');
+    expect(priceDifferenceLabel(-2.5, 'bp')).toBe('-2.5bp');
+    expect(priceDifferenceLabel(null, 'bp')).toBe('—');
+    expect(precisionLabel('BAR')).toBe('봉');
+    expect(precisionLabel('SECOND')).toBe('초');
+    expect(precisionLabel(null)).toBe('모름');
+  });
+
+  it('adds after-cost totals only inside one transport and propagates an unknown addend', () => {
+    const lines = journalTotals([
+      tenant({ totals: { pnl_krw: 1000, commission_krw: 100, tax_krw: 20, pnl_after_costs_krw: 880 } }),
+      tenant({
+        tenant: 'same-transport',
+        totals: { pnl_krw: 2000, commission_krw: 200, tax_krw: null, pnl_after_costs_krw: null },
+      }),
+      tenant({
+        tenant: 'other-transport',
+        transport: 'SYNTHETIC',
+        totals: { pnl_krw: 3000, commission_krw: 300, tax_krw: 0, pnl_after_costs_krw: 2700 },
+      }),
+    ]);
+    expect(lines[0]).toMatchObject({ commission_krw: 300, tax_krw: null, pnl_after_costs_krw: null });
+    expect(lines[1]).toMatchObject({ commission_krw: 300, tax_krw: 0, pnl_after_costs_krw: 2700 });
   });
 });
 

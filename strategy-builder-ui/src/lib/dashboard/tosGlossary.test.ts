@@ -134,6 +134,25 @@ describe('the glossary', () => {
     }
   });
 
+  it('explains the cost, risk and execution terms the day journal adds', () => {
+    for (const key of [
+      'MDD',
+      'worst_day',
+      'max_loss_streak',
+      'days_counted',
+      'never_sent',
+      'partial_fill',
+      'same_side_retries',
+      'stop_execution',
+      'price_difference',
+      'lower_bound',
+    ]) {
+      expect(glossaryTerm(key), key).not.toBeNull();
+    }
+    expect(glossaryTerm('same_side_retries')?.label).toContain('추정');
+    expect(glossaryTerm('lower_bound')?.meaning).toContain('최소값');
+  });
+
   it('shows a term this page has never seen as itself, rather than hiding it', () => {
     // A tenant may publish a field no release of this page knows about.
     expect(glossaryTerm('a_brand_new_field')).toBeNull();
