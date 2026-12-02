@@ -341,7 +341,7 @@ def test_a_send_closed_as_never_accepted_leaves_the_exit_without_a_proof(
         ] == [], faults._diagnose(tenant)
         assert tenant.order_posts() == posts, "the release sent an order"
 
-        # SAFETY: 진입은 더 이상 원장에서 막히지 않는다 — 브로커가 그 수량을 들고 있는 동안 새 위험이 나간다(이 틀의 사전 전송 잔고 GET 은 언제나 «평탄» 을 답하므로 이것은 원장 게이트만의 관측이다)
+        # SAFETY: 진입은 더 이상 원장에서 막히지 않는다 — 브로커가 그 수량을 들고 있는 동안 새 위험이 나간다(전송 전 잔고 GET 은 `transport/kis_mock/broker_facts.py::_read_account` 가 rt_cd 만 보고 보유 수량을 읽지 않는다 — 운영도 같다)
         tenant.broker.order_ack(tenant.next_odno())
         reopened = _entry_attempt(tenant, seq=3)
         assert reopened.flow is not None, faults._diagnose(tenant)
