@@ -133,8 +133,17 @@ node_modules 가 없으면 TS 검사는 돌리지 않았다고 적는다.
 타입만 뒤로 뺀다(키가 굳은 뒤 Codex). M2 리뷰에서 나온 두 가지를 쓴다: `CostAssumptions.sell_tax_applicable`,
 문서 키 `after_costs_excludes`(슬리피지 미설정 표시).
 
-## 게이트 문서에 값이 없는 경우 — 운영자 결정
+## 게이트 문서에 값이 없던 경우 — 운영자 결정 (2026-12-02 확정)
 
-`STOP_EXECUTION` 의 네 값은 «손절이 발화했으나 전송되지 않음» 과 «부분 체결» 을 다루지 않는다. 앞의 것은
-F1 이 확정한 실제 경로다(미해결 주문이 있으면 청산이 위험 단계에서 멎는다). M6 은 이 둘에 값을 만들지 않고
-null 로 둔다. 무엇으로 적을지는 운영자가 정한다.
+`STOP_EXECUTION` 의 네 값은 «손절이 발화했으나 전송되지 않음» 과 «부분 체결» 을 다루지 않았다. 운영자가
+값 둘을 더했다: **NOT_SENT** · **PARTIAL**([게이트 문서](2026-12-01-tos-risk-first-gates.md) §3). 구현은 M10.
+일별 합치기: 마지막을 뺀 발화가 모두 UNFILLED 또는 NOT_SENT 면 마지막 발화의 판정, 앞쪽에 PARTIAL 이
+낀 섞임은 null.
+
+## 물결 2 뒤에 더해진 작업
+
+| ID | 작업 | 레인 | 브랜치 |
+| --- | --- | --- | --- |
+| M9 | 일지의 새 키를 대시보드 응답 모델 · 화면 타입 · K1 계약 원문에 | Codex | `feat/r2-m9-days-contract-models`(M4 위) |
+| M10 | 손절 집행 판정 NOT_SENT · PARTIAL | Claude | `feat/r2-m10-stop-verdicts`(M9 위) |
+| — | 주식 매도 세율 0.20% 설정(슬리피지는 미설정 유지) | Claude | `chore/r2-cost-tax-rate`(M9 위) |
