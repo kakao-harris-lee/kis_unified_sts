@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from tos.dsl import ScalarValue
+from tos.dsl import POSITION_NAMESPACE, DecisionKind, ScalarValue
 from tos.dsl.vocabulary import UNKNOWN
 
 from .inspect_evidence import BarEvidence
@@ -25,6 +25,7 @@ __all__ = [
     "RuleSummary",
     "RuleView",
     "halt_label",
+    "position_absent_note",
     "position_text",
     "render_json",
     "render_text",
@@ -216,6 +217,51 @@ def position_text(row: BarRow) -> str:
     )
 
 
+_ABSENT_NOTE_NO_ACTION = "관망"
+
+_ABSENT_NOTE_NO_VALUE = "포지션 값 없음"
+
+_ABSENT_NOTE_REASON_UNRECORDED = "증거에 없음"
+
+_ABSENT_NOTE_NOT_EVALUABLE = "평가 불가"
+
+_ABSENT_NOTE_SEPARATOR = " · "
+
+
+def _position_rule_ids(row: BarRow) -> tuple[str, ...]:
+    """The rules whose guard reads the position namespace, in the authored order."""
+    prefix = f"{POSITION_NAMESPACE}."
+    # SAFETY: an operand matches only as a whole space-separated token — a bare substring test lists a rule whose own field key merely ENDS in the namespace (`net_position.x`) as «평가 불가», telling the operator a value field was never read when it was
+    return tuple(
+        view.rule_id
+        for view in row.rules
+        if any(
+            token.startswith(prefix)
+            for compare in view.compares
+            for token in compare.expression.split(" ")
+        )
+    )
+
+
+def position_absent_note(row: BarRow) -> str | None:
+    """One absent-position bar's trailing note, or ``None`` where it needs none."""
+    evidence = row.evidence
+    refused = evidence is not None and evidence.position_context_refusal is not None
+    if row.position is not None or refused:
+        return None
+    blocked = _position_rule_ids(row)
+    if not blocked:
+        return None
+    # SAFETY: a rule that read no position prints the same `n ---` marks as one that was evaluated and did not trigger, so this note names the rules that were NOT evaluated — without it an operator reads a bar with no position value as «손절은 확인됐고 발동하지 않았다» and takes an unguarded holding for a guarded one
+    parts = (
+        [_ABSENT_NOTE_NO_ACTION] if row.decision_kind == DecisionKind.NO_ACTION else []
+    )
+    reason = row.position_absent_reason or _ABSENT_NOTE_REASON_UNRECORDED
+    parts.append(f"{_ABSENT_NOTE_NO_VALUE}({reason})")
+    parts.append(f"{_ABSENT_NOTE_SEPARATOR.join(blocked)} {_ABSENT_NOTE_NOT_EVALUABLE}")
+    return _ABSENT_NOTE_SEPARATOR.join(parts)
+
+
 def _marks(row: BarRow, position: int) -> str:
     """One rule's cell for one bar: fired flag plus a mark per comparison."""
     if not row.rules:
@@ -323,6 +369,10 @@ def _bar_cells(
     else:
         outcome = evidence.outcome_type or evidence.withheld_reason or "-"
         cells += [f"{outcome:<20}", halt_label(evidence) or "-"]
+    if report.position_mode is not None:
+        note = position_absent_note(row)
+        if note is not None:
+            cells.append(note)
     return cells
 
 
