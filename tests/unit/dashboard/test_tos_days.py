@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from services.dashboard.routes import tos_days
+from tests.tools import test_cp3_day_report as exporter_cases
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_days.py"
@@ -496,7 +498,50 @@ def test_a_valid_document_is_served_with_every_tenant(
         "unreadable_sessions": 0,
     }
     assert served["pnl_basis_note"] == "수수료·세금·슬리피지 전"
+    tenant = served["tenants"][0]
+    assert served["cost_assumptions"] is None
+    assert tenant["source"] is None and tenant["cost_contract"] is None
+    assert tenant["generations"][0]["risk"] is None
+    day = tenant["days"][0]
+    for key in (
+        "commission_krw", "tax_krw", "pnl_after_costs_krw",
+        "unresolved_waited_ms_max_lower_bound", "exit_evaluability", "risk_stage_proof",
+        "price_paths", "fill_states", "stop_execution",
+    ):
+        assert day[key] is None
     assert body["age_seconds"] is not None and body["age_seconds"] >= 0
+
+
+# Reuse the exporter's synthetic sessions, including real serialization of its
+# fractional costs, price paths and stop firings.
+report_world = exporter_cases.world
+
+
+def test_exported_document_survives_the_route(
+    client: TestClient, document: Path, report_world: exporter_cases.World, tmp_path: Path
+) -> None:
+    bars = [
+        replace(bar, waited_ms=0) if bar.send and bar.ack is None else bar
+        for bar in exporter_cases.STRATEGY_BARS
+    ]
+    bars.append(replace(exporter_cases.RISK_STAGE_BARS[0], day="20261209", minute="1002"))
+    exporter_cases.rewrite_strategy_leaf(report_world, bars)
+    exported = exporter_cases._document(
+        report_world,
+        execution_config=exporter_cases.write_execution_config(
+            tmp_path / "execution.yaml"
+        ),
+        stop_rules_config=exporter_cases.write_stop_rules(
+            tmp_path / "rules.yaml", exporter_cases.STOP_RULE
+        ),
+    )
+    _write(document, exported)
+    body = _get(client)
+    assert body["available"] is True
+    # JSON distinguishes the exporter's integer, fractional and string forms.
+    assert json.dumps(body["document"], sort_keys=True) == json.dumps(
+        exported, sort_keys=True
+    )
 
 
 def test_a_traded_day_keeps_its_counts_rules_and_fallback_flag(
@@ -781,6 +826,9 @@ def test_the_tenant_totals_reach_the_body(client: TestClient, document: Path) ->
         "pnl_krw": -500,
         "days_clean": 3,
         "days_total": 5,
+        "commission_krw": None,
+        "tax_krw": None,
+        "pnl_after_costs_krw": None,
     }
     # A signal-only tenant has no round trip to sum — null, never zero.
     assert tenants[3]["totals"]["round_trips"] is None

@@ -184,6 +184,104 @@ class DaysDecisions(BaseModel):
     halt: DaysHalt | None = None
 
 
+class DaysCostContract(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    contract: str | None = None
+    commission_rate: str | None = None
+    sell_tax_rate: str | None = None
+    slippage: str | None = None
+    sell_tax_applicable: bool | None = None
+    sources: dict[str, str] | None = None
+    unset: list[str] | None = None
+
+
+class DaysCostAssumptions(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    contracts: list[DaysCostContract] | None = None
+    after_costs_excludes: list[str] | None = None
+
+
+class DaysGenerationRisk(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    days_counted: int | None = None
+    mdd_krw: int | float | None = None
+    worst_day_krw: int | float | None = None
+    max_loss_streak_days: int | None = None
+    basis_note: str | None = None
+
+
+class DaysExitEvaluability(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    bars: int | None = None
+    possible: int | None = None
+    impossible: int | None = None
+    impossible_by_reason: dict[str, int] | None = None
+    unrecorded: int | None = None
+
+
+class DaysRiskStageProof(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    bars: int | None = None
+    by_proof_status: dict[str, int] | None = None
+    without_close_effect: int | None = None
+
+
+class DaysPricePath(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    side: str | None = None
+    decision_bar_id: str | None = None
+    decision_bar_precision: str | None = None
+    decision_price_krw: int | float | None = None
+    sent_price_krw: int | float | None = None
+    fill_price_krw: int | float | None = None
+    decision_to_send_krw: int | float | None = None
+    decision_to_send_bp: int | float | None = None
+    send_to_fill_krw: int | float | None = None
+    send_to_fill_bp: int | float | None = None
+
+
+class DaysFillStates(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    full: int | None = None
+    partial: int | None = None
+    unfilled: int | None = None
+    unknown: int | None = None
+    never_sent: int | None = None
+    attempts_unreadable: int | None = None
+    same_side_retries_estimated: int | None = None
+
+
+class DaysStopFiring(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    rule_id: str | None = None
+    leaf_generation: str | None = None
+    decision_bar_id: str | None = None
+    decision_bar_precision: str | None = None
+    send_started_time: str | None = None
+    send_started_time_precision: str | None = None
+    fill_observed_bar_id: str | None = None
+    fill_observed_bar_precision: str | None = None
+    verdict: str | None = None
+
+
+class DaysStopExecution(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    rule_ids_declared: bool | None = None
+    stop_rule_in_tree: bool | None = None
+    decision_bars_covered: bool | None = None
+    verdict: str | None = None
+    firings: list[DaysStopFiring] | None = None
+
+
 class DaysDay(BaseModel):
     """One tenant's one trading day.
 
@@ -228,6 +326,15 @@ class DaysDay(BaseModel):
     leaf_generation: str | None = None
     leaf_generation_note: str | None = None
     clean: bool | None = None
+    commission_krw: int | float | None = None
+    tax_krw: int | float | None = None
+    pnl_after_costs_krw: int | float | None = None
+    unresolved_waited_ms_max_lower_bound: int | None = None
+    exit_evaluability: DaysExitEvaluability | None = None
+    risk_stage_proof: DaysRiskStageProof | None = None
+    price_paths: list[DaysPricePath] | None = None
+    fill_states: DaysFillStates | None = None
+    stop_execution: DaysStopExecution | None = None
 
 
 class DaysTotals(BaseModel):
@@ -244,6 +351,9 @@ class DaysTotals(BaseModel):
     pnl_krw: int | float | None = None
     days_clean: int | None = None
     days_total: int | None = None
+    commission_krw: int | float | None = None
+    tax_krw: int | float | None = None
+    pnl_after_costs_krw: int | float | None = None
 
 
 class DaysGeneration(BaseModel):
@@ -263,6 +373,7 @@ class DaysGeneration(BaseModel):
     fills: int | None = None
     open_quantity_end: int | float | None = None
     decisions_read: bool | None = None
+    risk: DaysGenerationRisk | None = None
 
 
 class DaysOutsideUnresolved(BaseModel):
@@ -336,6 +447,8 @@ class DaysTenant(BaseModel):
     unmatched_sell_fills: list[DaysStrayFill] | None = None
     days: list[DaysDay] | None = None
     totals: DaysTotals | None = None
+    source: str | None = None
+    cost_contract: str | None = None
 
 
 class TosDaysDocument(BaseModel):
@@ -361,6 +474,7 @@ class TosDaysDocument(BaseModel):
     #: 전»): the figure is gross, and the page may not drop the caveat.
     pnl_basis_note: str | None = None
     tenants: list[DaysTenant] | None = None
+    cost_assumptions: DaysCostAssumptions | None = None
 
 
 class TosDaysResponse(BaseModel):

@@ -93,6 +93,86 @@ export interface TosDaysDecisions {
   halt?: TosDaysHalt | null;
 }
 
+export interface TosDaysCostContract {
+  contract?: string | null;
+  commission_rate?: string | null;
+  sell_tax_rate?: string | null;
+  slippage?: string | null;
+  sell_tax_applicable?: boolean | null;
+  sources?: Record<string, string> | null;
+  unset?: string[] | null;
+}
+
+export interface TosDaysCostAssumptions {
+  contracts?: TosDaysCostContract[] | null;
+  after_costs_excludes?: string[] | null;
+}
+
+export interface TosDaysGenerationRisk {
+  days_counted?: number | null;
+  mdd_krw?: number | null;
+  worst_day_krw?: number | null;
+  max_loss_streak_days?: number | null;
+  basis_note?: string | null;
+}
+
+export interface TosDaysExitEvaluability {
+  bars?: number | null;
+  possible?: number | null;
+  impossible?: number | null;
+  impossible_by_reason?: Record<string, number> | null;
+  unrecorded?: number | null;
+}
+
+export interface TosDaysRiskStageProof {
+  bars?: number | null;
+  by_proof_status?: Record<string, number> | null;
+  without_close_effect?: number | null;
+}
+
+export interface TosDaysPricePath {
+  side?: string | null;
+  decision_bar_id?: string | null;
+  decision_bar_precision?: string | null;
+  decision_price_krw?: number | null;
+  sent_price_krw?: number | null;
+  fill_price_krw?: number | null;
+  decision_to_send_krw?: number | null;
+  decision_to_send_bp?: number | null;
+  send_to_fill_krw?: number | null;
+  send_to_fill_bp?: number | null;
+}
+
+export interface TosDaysFillStates {
+  full?: number | null;
+  partial?: number | null;
+  unfilled?: number | null;
+  unknown?: number | null;
+  never_sent?: number | null;
+  attempts_unreadable?: number | null;
+  same_side_retries_estimated?: number | null;
+}
+
+export interface TosDaysStopFiring {
+  rule_id?: string | null;
+  leaf_generation?: string | null;
+  decision_bar_id?: string | null;
+  decision_bar_precision?: string | null;
+  send_started_time?: string | null;
+  send_started_time_precision?: string | null;
+  fill_observed_bar_id?: string | null;
+  fill_observed_bar_precision?: string | null;
+  verdict?: string | null;
+}
+
+export interface TosDaysStopExecution {
+  rule_ids_declared?: boolean | null;
+  stop_rule_in_tree?: boolean | null;
+  decision_bars_covered?: boolean | null;
+  verdict?: string | null;
+  firings?: TosDaysStopFiring[] | null;
+}
+
 export interface TosDaysDay {
   date?: string | null;
   /** `ok` / `refused` / `not_run` / `running` — which shape the day is. */
@@ -122,6 +202,15 @@ export interface TosDaysDay {
    * it — see this module's header.
    */
   clean?: boolean | null;
+  commission_krw?: number | null;
+  tax_krw?: number | null;
+  pnl_after_costs_krw?: number | null;
+  unresolved_waited_ms_max_lower_bound?: number | null;
+  exit_evaluability?: TosDaysExitEvaluability | null;
+  risk_stage_proof?: TosDaysRiskStageProof | null;
+  price_paths?: TosDaysPricePath[] | null;
+  fill_states?: TosDaysFillStates | null;
+  stop_execution?: TosDaysStopExecution | null;
 }
 
 export interface TosDaysTotals {
@@ -131,6 +220,9 @@ export interface TosDaysTotals {
   /** This tenant's own days with `clean === true`, as the exporter counted them. */
   days_clean?: number | null;
   days_total?: number | null;
+  commission_krw?: number | null;
+  tax_krw?: number | null;
+  pnl_after_costs_krw?: number | null;
 }
 
 /** One leaf generation the exporter found (contract note ⑯). */
@@ -143,6 +235,7 @@ export interface TosDaysGeneration {
   open_quantity_end?: number | null;
   /** False when the generation sits outside the window — fills only. */
   decisions_read?: boolean | null;
+  risk?: TosDaysGenerationRisk | null;
 }
 
 /**
@@ -193,6 +286,8 @@ export interface TosDaysTenant {
   unmatched_sell_fills?: TosDaysStrayFill[] | null;
   days?: TosDaysDay[] | null;
   totals?: TosDaysTotals | null;
+  source?: string | null;
+  cost_contract?: string | null;
 }
 
 export interface TosDaysWindow {
@@ -215,6 +310,7 @@ export interface TosDaysDocument {
   /** The caveat every PnL on the page carries («수수료·세금·슬리피지 전»). */
   pnl_basis_note?: string | null;
   tenants?: TosDaysTenant[] | null;
+  cost_assumptions?: TosDaysCostAssumptions | null;
 }
 
 export interface TosDaysResponse {

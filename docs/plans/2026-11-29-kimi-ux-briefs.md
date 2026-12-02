@@ -216,6 +216,34 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
   화면은 `flat` 이고 ⑤ 와 어긋나지 않는 날에는 **아무것도 그리지 않고**(괜찮은 저녁은 조용하다), 그 밖의
   날은 한 줄 적는다. 갈린 날은 «증거와 브로커 조회가 어긋난다» 로 적고 두 수를 나란히 보인다.
 
+⑱ M4가 더한 비용·위험·집행 키도 같은 `tos-days/1` 계약을 쓴다. 아래 키는 중첩 키까지 모두 생략하거나
+  null로 보낼 수 있다. 옛 문서에 없는 키는 대시보드에서 null이다. 0은 관측하거나 계산한 값이고, 빈 목록은
+  목록을 냈지만 항목이 없다는 뜻이다. 표의 금액·가격·bp는 소수를 허용하는 JSON 수다.
+
+| 위치 | 더한 키와 타입 | 값과 null의 뜻 |
+| --- | --- | --- |
+| 문서 | `cost_assumptions` 객체 | 이 문서를 계산할 때 쓴 비용 가정. null이면 가정 블록이 없다. |
+| cost_assumptions | `contracts` 객체 배열, `after_costs_excludes` 문자열 배열 | 사용한 계약별 가정과 비용 후 손익에서 제외한 항목. |
+| contracts[] | `contract`, `commission_rate`, `sell_tax_rate`, `slippage` 문자열 | 계약 식별자와 십진 문자열로 기록한 율. 율이 null이면 미설정이거나 해당 세금이 적용되지 않는다. |
+| contracts[] | `sell_tax_applicable` 불리언, `sources` 문자열→문자열 맵, `unset` 문자열 배열 | 매도세 적용 여부, 각 율의 설정 출처, 적용 대상 중 미설정인 키. |
+| tenant | `source`, `cost_contract` 문자열 | 전송 방식이 가리키는 체결 출처와 머리의 계약 식별자. 각각 출처 또는 계약을 식별할 수 없으면 null. |
+| generations[] | `risk` 객체 | 해당 세대의 비용 후 일별 손익으로 계산한 위험 통계. |
+| risk | `days_counted`, `max_loss_streak_days` 정수, `mdd_krw`, `worst_day_krw` 금액, `basis_note` 문자열 | 대상 일수, 최장 연속 손실 일수, 최대 낙폭, 최악 일손익, 계산 기준. 대상 일이 없거나 손익을 모르는 날이 끼면 세 통계는 null이다. |
+| days[] 및 totals | `commission_krw`, `tax_krw`, `pnl_after_costs_krw` 금액 | 닫힌 왕복의 수수료·세금·비용 후 손익. 필요한 율이나 손익을 모르면 해당 칸은 null. 날짜값이 하나라도 미상이면 그 칸의 합계도 null이다. |
+| days[] | `unresolved_waited_ms_max_lower_bound` 정수 | 기록된 최대 대기 시간의 하한(ms). 대기 기록이 없으면 null. |
+| days[] | `exit_evaluability` 객체 | 청산 평가 가능 여부. 포지션 사유 행이 없으면 null. |
+| exit_evaluability | `bars`, `possible`, `impossible`, `unrecorded` 정수, `impossible_by_reason` 문자열→정수 맵 | 전체 봉 수와 가능·불가능·미기록 봉 수, 불가능 사유별 봉 수. |
+| days[] | `risk_stage_proof` 객체 | 위험 단계에서 멎은 봉의 보유 증명. 대상 봉이 없으면 null. |
+| risk_stage_proof | `bars`, `without_close_effect` 정수, `by_proof_status` 문자열→정수 맵 | 대상 봉 수, 청산 효과가 없는 봉 수, 증명 상태별 봉 수. |
+| days[] | `price_paths` 객체 배열 | 전송별 가격 경로. 브로커 미접수 주문은 이 목록에서 빠진다. |
+| price_paths[] | `side`, `decision_bar_id`, `decision_bar_precision` 문자열 | 방향, 결정 봉과 정밀도. 대응하는 봉을 모르면 식별자는 null. |
+| price_paths[] | `decision_price_krw`, `sent_price_krw`, `fill_price_krw`, `decision_to_send_krw`, `decision_to_send_bp`, `send_to_fill_krw`, `send_to_fill_bp` 수 | 결정·전송·체결 가격과 두 구간의 차이(불리한 쪽이 양수). 관측하지 못한 가격과 그 가격이 필요한 차이는 null. |
+| days[] | `fill_states` 객체 | 그날의 체결 상태와 재시도 집계. |
+| fill_states | `full`, `partial`, `unfilled`, `unknown`, `never_sent`, `attempts_unreadable`, `same_side_retries_estimated` 정수 | 전량·부분·미체결·결과 미상 전송, 별도로 센 브로커 미접수 주문, 판독 불가 전송, 같은 방향 재시도 추정 건수. |
+| days[] | `stop_execution` 객체 | 그날의 손절 규칙·증거 범위·판정과 개별 발화. |
+| stop_execution | `rule_ids_declared`, `stop_rule_in_tree`, `decision_bars_covered` 불리언, `verdict` 문자열, `firings` 객체 배열 | 규칙 선언 여부, 트리에 규칙이 있는지(판독 불가면 null), 결정 봉 전체가 확인됐는지. 미실행·규칙 부재·증거 부족·여러 세대 또는 합칠 수 없는 발화 결과이면 일별 판정은 null. |
+| firings[] | `rule_id`, `leaf_generation`, `decision_bar_id`, `decision_bar_precision`, `send_started_time`, `send_started_time_precision`, `fill_observed_bar_id`, `fill_observed_bar_precision`, `verdict` 문자열 | 규칙과 세대, 결정 봉·전송 시각·체결 관측 봉과 각각의 정밀도. 관측하지 못한 시각·봉은 null. 미전송·부분 체결처럼 판정을 정할 수 없는 발화도 판정은 null. |
+
 만들 것:
 1. services/dashboard/routes/tos_days.py — GET /api/tos/days. tos_symbols.py 와 같은 방식(경로 설정 · 읽기 ·
    _redact · pydantic 검증 · available/reason). app.py 에 라우터 등록. tests/unit/dashboard/test_tos_days.py.
