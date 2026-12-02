@@ -392,6 +392,7 @@ def _config_file(tmp_path: Path, **overrides: Any) -> Path:
         "trials": {
             "a": {"quantity": 1, "price_offset_pct": 25.0},
             "b": {"enabled": True, "quantity": 2, "price_offset_pct": 5.0},
+            "s": {"enabled": False, "price_offset_pct": 25.0},
         },
     }
     for dotted, value in overrides.items():
@@ -1248,6 +1249,8 @@ def test_the_shipped_config_loads() -> None:
         "flat_check.balance_max_pages",
         "trials.a.quantity",
         "trials.b.enabled",
+        "trials.s.enabled",
+        "trials.s.price_offset_pct",
         "session.window.start",
     ],
 )
@@ -1414,7 +1417,7 @@ def test_the_runner_exists_and_is_executable() -> None:
 
 def test_the_policy_version_is_the_one_the_runner_expects() -> None:
     """The handshake constant. A runner copied out of another tree aborts."""
-    assert probes_stock_cancel.POLICY_VERSION == "p-sc-cancel-shape/1"
+    assert probes_stock_cancel.POLICY_VERSION == "p-sc-cancel-shape/2"
     assert (
         f"EXPECT_POLICY_VERSION={probes_stock_cancel.POLICY_VERSION}"
         in _RUNNER.read_text(encoding="utf-8")
@@ -1701,6 +1704,8 @@ def test_the_transport_yaml_flag_is_on_the_probe_parser() -> None:
     parser = argparse.ArgumentParser()
     probes_stock_cancel.add_stock_cancel_args(parser)
     assert parser.parse_args([]).transport_yaml is None
+    assert parser.parse_args([]).late_window is False
+    assert parser.parse_args(["--late-window", "--trial", "s"]).late_window
     parsed = parser.parse_args(["--transport-yaml", "/tenant/kis_mock_transport.yaml"])
     assert parsed.transport_yaml == "/tenant/kis_mock_transport.yaml"
 
@@ -2005,3 +2010,339 @@ def test_a_token_that_cannot_outlive_the_run_refuses(
         )
     assert broker.calls == [], "the refusal came before the first socket"
     assert auth.issues == 2, "one issue, one forced re-issue, then the refusal"
+
+
+class _SellTrialBroker(_Broker):
+    """The two market orders fill, and the resting sell gets its own cancel row."""
+
+    def __init__(
+        self,
+        *,
+        filled_answer: str = "rejected",
+        branch: str | None = "fixture-branch",
+    ) -> None:
+        super().__init__(cancel_shape="flag", org_no="fixture-branch")
+        self.filled_answer = filled_answer
+        self.branch = branch
+        self._next_odno = 0
+
+    def _odno(self) -> str:
+        self._next_odno += 1
+        return str(self._next_odno)
+
+    def _quote(self) -> dict[str, Any]:
+        return {
+            "rt_cd": "0",
+            "output": {"stck_prpr": "12", "aspr_unit": "2", "stck_mxpr": "14"},
+        }
+
+    def _row(self, **kwargs: Any) -> dict:
+        row = super()._row(**kwargs)
+        row["sll_buy_dvsn_cd_name"] = kwargs["side"]
+        row["cncl_cfrm_qty"] = "0"
+        if self.branch is not None:
+            row["ord_gno_brno"] = self.branch
+        return row
+
+    def _submit(self, body: dict[str, Any], tr_id: str) -> dict[str, Any]:
+        holding = self.holding
+        self.fills = body["ORD_DVSN"] == "01"
+        ack = super()._submit(body, tr_id)
+        if not self.fills and self.rows[-1]["sll_buy_dvsn_cd"] == "01":
+            self.holding = holding
+            self.rows[-1].update(tot_ccld_qty="0", rmn_qty=body["ORD_QTY"])
+        return ack
+
+    def _cancel(self, body: dict[str, Any]) -> dict[str, Any]:
+        original = self._find(body["ORGN_ODNO"])
+        assert original is not None
+        if original["sll_buy_dvsn_cd"] == "01":
+            self.cancel_shape = "separate_row"
+            ack = super()._cancel(body)
+            self.rows[-1].update(
+                sll_buy_dvsn_cd="01", sll_buy_dvsn_cd_name="SELL", cncl_cfrm_qty="1"
+            )
+        elif original["tot_ccld_qty"] == "1":
+            if self.filled_answer == "unknown":
+                return {}
+            if self.filled_answer == "rejected":
+                return {"rt_cd": "1", "msg_cd": "FIXTURE_FILLED", "msg1": "fixture"}
+            original["cncl_yn"] = "Y"
+            ack = {"rt_cd": "0", "msg_cd": "FIXTURE_OK", "msg1": "fixture"}
+        else:
+            ack = super()._cancel(body)
+        output = ack.setdefault("output", {})
+        output.update(
+            CANO="fixture-account",
+            ACNT_PRDT_CD="fixture-product",
+            authorization="fixture-credential",
+            EXTRA_FIELD="fixture-unrequested-value",
+        )
+        return ack
+
+
+def _sell_config(tmp_path: Path, **overrides: Any) -> Path:
+    return _config_file(
+        tmp_path,
+        **{
+            "trials.s.enabled": True,
+            "limits.max_order_calls": 13,
+            "session.window.late_end": "15:30",
+            **overrides,
+        },
+    )
+
+
+def test_sell_trial_records_the_sell_rows_and_caps_its_limit_at_the_daily_high(
+    mock_env: None, install: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broker = install(_SellTrialBroker())
+    run = probe_psc(_args(_sell_config(tmp_path), tmp_path, trial="all"))
+    payload = run.to_dict()
+    trial = payload["measurements"]["trial_s"]
+    assert trial["limit_price_tick"]["wire_value"] == "14"
+    pre = trial["pre_cancel"]["original_row"]["raw"]
+    post = trial["post_cancel_snapshots"][0]
+    orig = post["original_row"]["raw"]
+    child = post["derived_rows"][0]["raw"]
+    assert pre["rmn_qty"] == "1"
+    assert child["orgn_odno"] == orig["odno"] == pre["odno"]
+    assert orig["sll_buy_dvsn_cd"] == child["sll_buy_dvsn_cd"] == "01"
+    assert orig["sll_buy_dvsn_cd_name"] == child["sll_buy_dvsn_cd_name"] == "SELL"
+    assert orig["cncl_yn"] == "N"
+    assert orig["rmn_qty"] == child["rmn_qty"] == "0"
+    assert child["cncl_cfrm_qty"] == "1"
+    assert trial["cancel_shape"]["shape"] == _SHAPE_SEPARATE_ROW
+    response = trial["cancel"]
+    assert {"EXTRA_FIELD", "ODNO", "KRX_FWDG_ORD_ORGNO"} <= set(response["output_keys"])
+    assert response["output"]["ODNO"]
+    assert response["output"]["KRX_FWDG_ORD_ORGNO"] == _ORG_NO
+    assert all(response[field] for field in ("rt_cd", "msg_cd", "msg1"))
+    assert payload["measurements"]["cleanup"]["status"] == _CLEAN_FLAT
+    assert broker.holding == 0
+    assert [c["body"]["ORD_QTY"] for c in broker.order_posts()] == [
+        "1",
+        "2",
+        "1",
+        "1",
+        "1",
+    ]
+    lines = capsys.readouterr().out.splitlines()
+    assert f"PSC_CANCEL_SHAPE={_SHAPE_ORIGINAL_FLAGGED}" in lines
+    assert f"PSC_SELL_CANCEL_SHAPE={_SHAPE_SEPARATE_ROW}" in lines
+    assert "PSC_ORGNO_MATCH=match" in lines
+    blob = str(payload)
+    for forbidden in ("CANO", "ACNT_PRDT_CD", "authorization", "fixture-credential"):
+        assert forbidden not in blob
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected", "changed"),
+    [
+        ("accepted", "accepted", True),
+        ("rejected", "rejected:FIXTURE_FILLED", False),
+        ("unknown", "unknown", False),
+    ],
+)
+def test_cancel_of_filled_records_a_snapshot_even_for_an_unknown_response(
+    mock_env: None,
+    install: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    answer: str,
+    expected: str,
+    changed: bool,
+) -> None:
+    broker = install(_SellTrialBroker(filled_answer=answer))
+    run = probe_psc(_args(_sell_config(tmp_path), tmp_path, trial="s"))
+    proof = run.measurements["trial_s"]["cancel_of_filled"]
+    assert proof["verdict"] == expected
+    assert proof["row_changed"] is changed
+    assert proof["before"]["original_tot_ccld_qty"] == 1
+    assert proof["after"]["original_tot_ccld_qty"] == 1
+    funding_key = proof["before"]["original_row"]["raw"]["odno"]
+    assert [c["body"]["ORGN_ODNO"] for c in broker.cancel_posts()].count(
+        funding_key
+    ) == 1
+    assert f"PSC_CANCEL_OF_FILLED={expected}" in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("branch", "expected"),
+    [("fixture-branch", "match"), ("other-branch", "differ"), (None, "unseen")],
+)
+def test_orgno_comparison_leaves_the_cancel_body_unchanged(
+    mock_env: None,
+    install: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    branch: str | None,
+    expected: str,
+) -> None:
+    broker = install(_SellTrialBroker(branch=branch))
+    run = probe_psc(_args(_config_file(tmp_path), tmp_path, trial="a"))
+    trial = run.measurements["trial_a"]
+    assert trial["pre_cancel"]["original_row"]["raw"].get("ord_gno_brno") == branch
+    assert trial["krx_fwdg_ord_orgno"] == "fixture-branch"
+    pair = run.measurements["orgno_comparisons"][trial["odno_key"]]
+    assert pair["KRX_FWDG_ORD_ORGNO"] == "fixture-branch"
+    assert pair["ord_gno_brno"] == ([] if branch is None else [branch])
+    assert pair["verdict"] == expected
+    assert broker.cancel_posts()[0]["body"]["KRX_FWDG_ORD_ORGNO"] == "fixture-branch"
+    assert f"PSC_ORGNO_MATCH={expected}" in capsys.readouterr().out.splitlines()
+
+
+def test_missing_holding_stops_before_either_trial_cancel_and_cleanup_flattens(
+    mock_env: None,
+    install: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = install(_SellTrialBroker())
+    cleanup = probes_stock_cancel._cleanup
+    balance = broker._balance
+
+    def hidden_balance(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        status, payload = balance(params)
+        for row in payload["output1"]:
+            row["hldg_qty"] = "0"
+        return status, payload
+
+    def reveal_for_cleanup(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert len(broker.order_posts()) == 1
+        monkeypatch.setattr(broker, "_balance", balance)
+        return cleanup(*args, **kwargs)
+
+    monkeypatch.setattr(broker, "_balance", hidden_balance)
+    monkeypatch.setattr(probes_stock_cancel, "_cleanup", reveal_for_cleanup)
+    run = probe_psc(_args(_sell_config(tmp_path), tmp_path, trial="s"))
+    assert broker.cancel_posts() == []
+    assert broker.holding == 0
+    assert run.measurements["cleanup"]["sell_back"]["qty"] == 1
+    assert "PSC_STOP=holding_not_confirmed" in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("flag", "end", "admit"),
+    [
+        (False, "15:30", False),
+        (True, None, False),
+        (True, "15:31", False),
+        (True, "15:30", True),
+    ],
+)
+def test_the_late_window_requires_both_flag_and_valid_config(
+    mock_env: None,
+    install: Any,
+    tmp_path: Path,
+    flag: bool,
+    end: str | None,
+    admit: bool,
+) -> None:
+    broker = install(_SellTrialBroker(), now=_IN_WINDOW.replace(hour=15, minute=25))
+    cfg = _config_file(tmp_path, **({"session.window.late_end": end} if end else {}))
+    args = _args(cfg, tmp_path, trial="a", late_window=flag)
+    if admit:
+        probe_psc(args)
+        assert broker.cancel_posts()
+    else:
+        with pytest.raises(ProbeError):
+            probe_psc(args)
+        assert not broker.calls
+
+
+def test_an_underfunded_sell_trial_sends_nothing(
+    mock_env: None,
+    install: Any,
+    tmp_path: Path,
+) -> None:
+    broker = install(_SellTrialBroker())
+    args = _args(
+        _sell_config(tmp_path, **{"limits.max_order_calls": 11}), tmp_path, trial="all"
+    )
+    with pytest.raises(ProbeError, match="max_order_calls"):
+        probe_psc(args)
+    assert not broker.calls
+
+
+@pytest.mark.parametrize("sell_state", ["filled", "live", "unknown"])
+def test_cleanup_holds_back_the_share_already_committed_to_a_sell(
+    mock_env: None,
+    install: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sell_state: str,
+) -> None:
+    from requests.exceptions import Timeout
+
+    broker = install(_SellTrialBroker())
+    submit, cancel = broker._submit, broker._cancel
+
+    def sell_without_release(body: dict[str, Any], tr_id: str) -> dict[str, Any]:
+        ack = submit(body, tr_id)
+        row = broker.rows[-1]
+        if row["sll_buy_dvsn_cd"] == "01" and body["ORD_DVSN"] == "00":
+            if sell_state == "unknown":
+                raise Timeout("fixture lost the sell acknowledgement")
+            if sell_state == "filled":
+                row.update(tot_ccld_qty="1", rmn_qty="0")
+            # The balance still shows one share after the limit sell.
+            assert broker.holding == 1
+        return ack
+
+    def reject_sell_cancel(body: dict[str, Any]) -> dict[str, Any]:
+        original = broker._find(body["ORGN_ODNO"])
+        assert original is not None
+        if original["sll_buy_dvsn_cd"] == "01":
+            return {
+                "rt_cd": "1",
+                "msg_cd": "FIXTURE_NO_CANCEL",
+                "msg1": "fixture",
+                "output": {
+                    "ODNO": "9",
+                    "KRX_FWDG_ORD_ORGNO": "fixture-branch",
+                    "CANO": "fixture-private",
+                    "ACNT_PRDT_CD": "fixture-product",
+                    "authorization": "fixture-secret",
+                    "EXTRA_FIELD": "fixture-extra",
+                },
+            }
+        return cancel(body)
+
+    monkeypatch.setattr(broker, "_submit", sell_without_release)
+    monkeypatch.setattr(broker, "_cancel", reject_sell_cancel)
+    run = probe_psc(_args(_sell_config(tmp_path), tmp_path, trial="s"))
+    cleanup = run.measurements["cleanup"]
+    assert broker.holding == 1
+    assert cleanup["own_filled_qty"]["available_to_flatten"] == 0
+    assert cleanup["sell_back"] is None
+    assert [call["body"]["ORD_DVSN"] for call in broker.order_posts()] == ["01", "00"]
+    if sell_state == "live":
+        retries = [
+            obs["cancel"]
+            for obs in run.observations
+            if obs.get("cancel", {}).get("label", "").startswith("cleanup-cancel-")
+        ]
+        assert len(retries) == len(cleanup["cancels"]) == 2
+        for response in retries:
+            assert response["rt_cd"] == "1"
+            assert response["msg_cd"] == "FIXTURE_NO_CANCEL"
+            assert response["msg1"] == "fixture"
+            assert set(response["output_keys"]) == {
+                "ODNO",
+                "KRX_FWDG_ORD_ORGNO",
+                "EXTRA_FIELD",
+            }
+            assert response["output"] == {
+                "ODNO": "9",
+                "KRX_FWDG_ORD_ORGNO": "fixture-branch",
+            }
+            for forbidden in (
+                "CANO",
+                "ACNT_PRDT_CD",
+                "authorization",
+                "fixture-secret",
+                "fixture-extra",
+            ):
+                assert forbidden not in str(response)

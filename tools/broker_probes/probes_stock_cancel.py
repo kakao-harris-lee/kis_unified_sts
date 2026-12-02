@@ -6,7 +6,7 @@ import argparse
 import math
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from datetime import time as clock_time
@@ -17,6 +17,8 @@ from typing import Any
 import yaml
 
 from tools.broker_probes.common import (
+    _ACCOUNT_KEYS,
+    _SECRET_KEYS,
     STATUS_RATE_LIMITED,
     STATUS_TRANSIENT,
     ProbeError,
@@ -30,6 +32,7 @@ from tools.broker_probes.common import (
     transport_transient_types,
 )
 from tools.broker_probes.probes_order import (
+    _STOCK_PRICE_PATH,
     KST,
     MockTradingClient,
     Placed,
@@ -39,6 +42,7 @@ from tools.broker_probes.probes_order import (
     _odno_encoding,
     _setup,
     _stock_holding_qty,
+    _stock_tick,
     build_stock_cancel_body,
     odno_key,
     snap_to_tick,
@@ -70,7 +74,7 @@ DEFAULT_CONFIG_PATH = (
     _REPO_ROOT / "config" / "broker_probes" / "stock_cancel_probe.yaml"
 )
 
-POLICY_VERSION = "p-sc-cancel-shape/1"
+POLICY_VERSION = "p-sc-cancel-shape/2"
 
 SCHEMA_VERSION = 1
 
@@ -194,10 +198,11 @@ class Config:
     flat_check: FlatCheck
     trial_a: TrialLimits
     trial_b: TrialLimits
+    trial_s: TrialLimits
 
     @property
     def enabled_trials(self) -> int:
-        return 1 + (1 if self.trial_b.enabled else 0)
+        return 1 + self.trial_b.enabled + self.trial_s.enabled
 
     @property
     def max_run_duration_s(self) -> float:
@@ -214,7 +219,8 @@ class Config:
             - datetime.combine(date.min, self.session.start)
         ).total_seconds()
         tail = (
-            self.enabled_trials * self.observation.cancel_window_s
+            (self.enabled_trials + self.trial_s.enabled)
+            * self.observation.cancel_window_s
             + self.limits.cleanup.cancel_attempts * self.limits.cleanup.retry_s
         )
         return window + tail
@@ -225,7 +231,7 @@ class Config:
         total = self.trial_a.quantity + (
             self.trial_b.quantity if self.trial_b.enabled else 0
         )
-        return math.ceil(total / self.limits.max_quantity)
+        return math.ceil((total + self.trial_s.enabled) / self.limits.max_quantity)
 
     def describe(self) -> dict[str, Any]:
         """The effective limits, for the artifact."""
@@ -260,6 +266,11 @@ class Config:
                 "a": {
                     "quantity": self.trial_a.quantity,
                     "price_offset_pct": self.trial_a.price_offset_pct,
+                },
+                "s": {
+                    "enabled": self.trial_s.enabled,
+                    "quantity": self.trial_s.quantity,
+                    "price_offset_pct": self.trial_s.price_offset_pct,
                 },
                 "b": {
                     "enabled": self.trial_b.enabled,
@@ -312,7 +323,7 @@ def _req_hhmm(block: Any, key: str, where: str) -> clock_time:
         raise ProbeError(f"{where}.{key}={raw!r} is not HH:MM") from exc
 
 
-def load_config(path: Path | str | None = None) -> Config:
+def load_config(path: Path | str | None = None, *, late_window: bool = False) -> Config:
     """Read and validate the P-SC limits."""
     target = Path(path) if path else DEFAULT_CONFIG_PATH
     target = target.expanduser()
@@ -363,6 +374,17 @@ def load_config(path: Path | str | None = None) -> Config:
             "a window that does not advance admits nothing and would read as a "
             "permanent refusal rather than a configuration error"
         )
+
+    if end > clock_time(15, 30):
+        raise ProbeError("session.window.end must be <= 15:30")
+    if "late_end" in window_block or late_window:
+        late_end = _req_hhmm(window_block, "late_end", "session.window")
+        if not end < late_end <= clock_time(15, 30):
+            raise ProbeError(
+                "session.window.late_end must extend the window and be <= 15:30"
+            )
+        if late_window:
+            end = late_end
 
     limits_block = _require(data, "limits", "P-SC config")
     cleanup_block = _require(limits_block, "cleanup", "limits")
@@ -415,16 +437,24 @@ def load_config(path: Path | str | None = None) -> Config:
         quantity=_req_int(b_block, "quantity", "trials.b"),
         price_offset_pct=_req_float(b_block, "price_offset_pct", "trials.b"),
     )
-    for name, trial in (("a", trial_a), ("b", trial_b)):
+    s_block = _require(trials_block, "s", "trials")
+    sell_enabled = _require(s_block, "enabled", "trials.s")
+    if not isinstance(sell_enabled, bool):
+        raise ProbeError("trials.s.enabled must be a boolean")
+    trial_s = TrialLimits(
+        enabled=sell_enabled,
+        quantity=1,
+        price_offset_pct=_req_float(s_block, "price_offset_pct", "trials.s"),
+    )
+    for name, trial in (("a", trial_a), ("b", trial_b), ("s", trial_s)):
         if trial.quantity > limits.max_quantity:
             raise ProbeError(
                 f"trials.{name}.quantity={trial.quantity} exceeds "
                 f"limits.max_quantity={limits.max_quantity}"
             )
-        if trial.price_offset_pct >= 100.0:
+        if not 0 < trial.price_offset_pct < 100.0:
             raise ProbeError(
-                f"trials.{name}.price_offset_pct={trial.price_offset_pct} would put a "
-                "resting BUY at or below zero"
+                f"trials.{name}.price_offset_pct must be between zero and 100"
             )
 
     cfg = Config(
@@ -440,16 +470,15 @@ def load_config(path: Path | str | None = None) -> Config:
         flat_check=flat_check,
         trial_a=trial_a,
         trial_b=trial_b,
+        trial_s=trial_s,
     )
-    floor = cfg.flatten_reserve + 2 * cfg.enabled_trials
+    trial_calls = 2 + 2 * trial_b.enabled + 4 * trial_s.enabled
+    cleanup_cancels = limits.cleanup.cancel_attempts if trial_s.enabled else 0
+    floor = trial_calls + cfg.flatten_reserve + cleanup_cancels
     if limits.max_order_calls < floor:
         raise ProbeError(
             f"limits.max_order_calls={limits.max_order_calls} is below the "
-            f"minimum {floor} this configuration needs: 2 calls (submit + cancel) "
-            f"for each of {cfg.enabled_trials} enabled trial(s) plus "
-            f"{cfg.flatten_reserve} reserved flatten call(s) "
-            f"(ceil(total trial quantity / limits.max_quantity)). A budget that "
-            "cannot fund the flatten ends the run holding shares it bought"
+            f"minimum {floor} for enabled trials and cleanup reserves"
         )
     return cfg
 
@@ -674,6 +703,36 @@ class OrderBudget:
 _VerboseGet = Callable[..., tuple[int, dict[str, Any], str, float]]
 
 
+def _public_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in fields.items()
+        if key.lower() not in _ACCOUNT_KEYS and key.lower() not in _SECRET_KEYS
+    }
+
+
+def _record_query_orgnos(run: ProbeRun, rows: list[dict[str, Any]]) -> None:
+    comparisons = run.measurements.get("orgno_comparisons", {})
+    for row in rows:
+        try:
+            key = odno_key(row.get("odno"))
+        except ProbeError:
+            continue
+        pair = comparisons.get(key)
+        branch = row.get("ord_gno_brno")
+        if pair is None or not str(branch or "").strip():
+            continue
+        if branch not in pair["ord_gno_brno"]:
+            pair["ord_gno_brno"].append(branch)
+        accepted = pair["KRX_FWDG_ORD_ORGNO"]
+        if str(accepted or "").strip():
+            pair["verdict"] = (
+                "match"
+                if all(v == accepted for v in pair["ord_gno_brno"])
+                else "differ"
+            )
+
+
 def _classified(
     call: _VerboseGet, /, *args: Any, **kwargs: Any
 ) -> tuple[str | None, int, dict[str, Any], str]:
@@ -708,7 +767,7 @@ def read_holding(client: MockTradingClient, symbol: str, cfg: Config) -> dict[st
                 "status": _unhealthy_status(kind),
                 "qty": None,
                 "evidence": call_evidence(
-                    status_kind=kind, http_status=http_status, parsed=parsed, text=text
+                    status_kind=kind, http_status=http_status, parsed=parsed, text=""
                 ),
             }
         if rt_cd_of(parsed) != "0":
@@ -719,7 +778,7 @@ def read_holding(client: MockTradingClient, symbol: str, cfg: Config) -> dict[st
                     status_kind=_READ_REFUSED,
                     http_status=http_status,
                     parsed=parsed,
-                    text=text,
+                    text="",
                 ),
             }
         rows = parsed.get("output1")
@@ -803,7 +862,7 @@ def read_order_rows(
                 "rows": rows,
                 "rows_returned": page_counts,
                 "evidence": call_evidence(
-                    status_kind=kind, http_status=http_status, parsed=parsed, text=text
+                    status_kind=kind, http_status=http_status, parsed=parsed, text=""
                 ),
             }
         if rt_cd_of(parsed) != "0":
@@ -815,11 +874,13 @@ def read_order_rows(
                     status_kind=_READ_REFUSED,
                     http_status=http_status,
                     parsed=parsed,
-                    text=text,
+                    text="",
                 ),
             }
         page = parsed.get("output1")
         page = page if isinstance(page, list) else []
+        page = [_public_fields(row) for row in page]
+        _record_query_orgnos(client.run, page)
         rows.extend(page)
         page_counts.append(len(page))
         next_fk = str(parsed.get("ctx_area_fk100") or "").strip()
@@ -904,6 +965,9 @@ def _cancel_row_summary(
         "ord_qty": _ccld_int(row, "ord_qty"),
         "tot_ccld_qty": _ccld_int(row, "tot_ccld_qty"),
         "rmn_qty": _ccld_int(row, "rmn_qty"),
+        "sll_buy_dvsn_cd": row.get("sll_buy_dvsn_cd"),
+        "sll_buy_dvsn_cd_name": row.get("sll_buy_dvsn_cd_name"),
+        "cncl_cfrm_qty": row.get("cncl_cfrm_qty"),
         "cncl_yn": row.get("cncl_yn"),
         "cancel_confirmed_qty": cancel_confirmed_qty(row),
         "still_working": row_has_working_quantity(row, cancel_parents=cancel_parents),
@@ -1164,7 +1228,7 @@ def _submit(
     try:
         quantity = int(body["ORD_QTY"])
     except (KeyError, TypeError, ValueError) as exc:
-        raise ProbeError(f"order body has no readable ORD_QTY: {body!r}") from exc
+        raise ProbeError("order body has no readable ORD_QTY") from exc
     if quantity > max_quantity:
         raise SafetyViolation(
             f"refusing to send {label!r}: ORD_QTY={quantity} exceeds "
@@ -1172,7 +1236,11 @@ def _submit(
             "the P-SC config and say why"
         )
     budget.spend(label, from_reserve=from_reserve)
-    record: dict[str, Any] = {"label": label, "side": side, "body": dict(body)}
+    record: dict[str, Any] = {
+        "label": label,
+        "side": side,
+        "body": _public_fields(body),
+    }
     try:
         placed, status, parsed, text, ms = client.submit_stock_verbose(body, side=side)
     except SharedPaceUnavailable:
@@ -1192,13 +1260,13 @@ def _submit(
         "msg_cd": parsed.get("msg_cd"),
         "msg1": parsed.get("msg1"),
         "elapsed_ms": round(ms, 1),
-        "output": parsed.get("output"),
+        "output": _public_fields(parsed.get("output") or {}),
     }
     if kind is not None:
         record |= {
             "outcome": _STOP_RATE_LIMITED,
             "evidence": call_evidence(
-                status_kind=kind, http_status=status, parsed=parsed, text=text
+                status_kind=kind, http_status=status, parsed=parsed, text=""
             ),
         }
         run.observe(submit=record)
@@ -1207,7 +1275,7 @@ def _submit(
         record |= {
             "outcome": _STOP_REJECTED,
             "evidence": call_evidence(
-                status_kind=_STOP_REJECTED, http_status=status, parsed=parsed, text=text
+                status_kind=_STOP_REJECTED, http_status=status, parsed=parsed, text=""
             ),
         }
         run.observe(submit=record)
@@ -1216,6 +1284,13 @@ def _submit(
         "outcome": _STOP_NONE,
         "odno_encoding": _odno_encoding(placed.odno),
         "krx_fwdg_ord_orgno": placed.krx_fwdg_ord_orgno,
+    }
+    run.measurements.setdefault("orgno_comparisons", {})[placed.key] = {
+        "label": label,
+        "odno": placed.odno,
+        "KRX_FWDG_ORD_ORGNO": record["output"].get("KRX_FWDG_ORD_ORGNO"),
+        "ord_gno_brno": [],
+        "verdict": "unseen",
     }
     run.observe(submit=record)
     return placed, _STOP_NONE, record
@@ -1231,7 +1306,15 @@ def _cancel(
     label: str,
 ) -> tuple[str, dict[str, Any], float]:
     """One cancel POST. Returns ``(stop_reason, record, ack_monotonic)``."""
-    record: dict[str, Any] = {"label": label, "remaining_qty_sent": remaining_qty}
+    record: dict[str, Any] = {
+        "label": label,
+        "remaining_qty_sent": remaining_qty,
+        "rt_cd": None,
+        "msg_cd": None,
+        "msg1": None,
+        "output_keys": [],
+        "output": {"ODNO": None, "KRX_FWDG_ORD_ORGNO": None},
+    }
     try:
         body_preview = client.stock_cancel_body(
             orgn_odno=placed.odno,
@@ -1262,26 +1345,30 @@ def _cancel(
         record |= {
             "outcome": _STOP_ORDER_STATE_UNKNOWN,
             "transport_excerpt": transport_excerpt(exc),
-            "request_body": body_preview,
+            "request_body": _public_fields(body_preview),
         }
         run.observe(cancel=record)
         return _STOP_ORDER_STATE_UNKNOWN, record, time.monotonic()
     ack_at = client.last_send_instant()
+    output = parsed.get("output")
+    output = _public_fields(output) if isinstance(output, dict) else {}
     kind = classify_answer(status, parsed, text)
     record |= {
-        "request_body": body,
+        "request_body": _public_fields(body),
         "http_status": status,
         "rt_cd": rt_cd_of(parsed),
         "msg_cd": parsed.get("msg_cd"),
         "msg1": parsed.get("msg1"),
         "elapsed_ms": round(ms, 1),
-        "output": parsed.get("output"),
+        "output_keys": sorted(output),
+        "output": {k: output.get(k) for k in ("ODNO", "KRX_FWDG_ORD_ORGNO")},
+        "response_at_kst": _now().isoformat(),
     }
     if kind is not None:
         record |= {
             "outcome": _STOP_RATE_LIMITED,
             "evidence": call_evidence(
-                status_kind=kind, http_status=status, parsed=parsed, text=text
+                status_kind=kind, http_status=status, parsed=parsed, text=""
             ),
         }
         run.observe(cancel=record)
@@ -1290,10 +1377,26 @@ def _cancel(
     record["outcome"] = _STOP_NONE if accepted else _STOP_REJECTED
     if not accepted:
         record["evidence"] = call_evidence(
-            status_kind=_STOP_REJECTED, http_status=status, parsed=parsed, text=text
+            status_kind=_STOP_REJECTED, http_status=status, parsed=parsed, text=""
         )
     run.observe(cancel=record)
     return record["outcome"], record, ack_at
+
+
+def _poll_offsets(cfg: Config, t0: float) -> Iterator[int]:
+    """Yield the initial read and bounded follow-ups on the observation cadence."""
+    yield 0
+    interval = max(cfg.observation.poll_interval_s, cfg.limits.pace_s)
+    index = 1
+    while time.monotonic() - t0 < cfg.observation.cancel_window_s:
+        offset = index * interval
+        if offset > cfg.observation.cancel_window_s:
+            break
+        delay = t0 + offset - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        yield index
+        index += 1
 
 
 def _observe_window(
@@ -1305,44 +1408,28 @@ def _observe_window(
     t0: float,
 ) -> list[dict[str, Any]]:
     """Snapshot the order surface at t+0 and then until the window closes."""
-    interval = max(cfg.observation.poll_interval_s, cfg.limits.pace_s)
-    snapshots = [
+    return [
         _snapshot(
             client,
             symbol,
             cfg,
-            label="t+0",
+            label=f"poll{index}" if index else "t+0",
             original_key=original_key,
             t0_monotonic=t0,
         )
+        for index in _poll_offsets(cfg, t0)
     ]
-    index = 1
-    while time.monotonic() - t0 < cfg.observation.cancel_window_s:
-        target = t0 + index * interval
-        now = time.monotonic()
-        if target > now:
-            if target - t0 > cfg.observation.cancel_window_s:
-                break
-            time.sleep(target - now)
-        snapshots.append(
-            _snapshot(
-                client,
-                symbol,
-                cfg,
-                label=f"poll{index}",
-                original_key=original_key,
-                t0_monotonic=t0,
-            )
-        )
-        index += 1
-    return snapshots
 
 
 _SIDE_BUY = "02"
 
 
 def _own_filled_qty(
-    client: MockTradingClient, symbol: str, cfg: Config, keys: set[str]
+    client: MockTradingClient,
+    symbol: str,
+    cfg: Config,
+    keys: set[str],
+    sell_order: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """How much THIS run's own BUY orders are recorded as having filled."""
     read = read_order_rows(client, symbol, cfg, walk=False)
@@ -1358,10 +1445,17 @@ def _own_filled_qty(
         }
     total = 0
     rows = 0
+    # SAFETY: a live, filled or unaccounted-for trial S sell can consume its share before the cleanup sell reaches the book.
+    sell_committed = int(sell_order is not None)
+    sell_rows = []
+    parents = cancel_parent_odnos(read.get("rows") or [])
     for row in read.get("rows") or []:
         try:
             key = odno_key(row.get("odno"))
         except ProbeError:
+            continue
+        if sell_order is not None and key == sell_order.get("key"):
+            sell_rows.append(row)
             continue
         if key not in keys:
             continue
@@ -1369,9 +1463,20 @@ def _own_filled_qty(
             continue
         rows += 1
         total += _ccld_int(row, "tot_ccld_qty") or 0
+    if len(sell_rows) == 1:
+        row = sell_rows[0]
+        if (
+            str(row.get("sll_buy_dvsn_cd", "")).strip() == "01"
+            and _ccld_int(row, "ord_qty") == 1
+            and _ccld_int(row, "tot_ccld_qty") == 0
+            and not row_has_working_quantity(row, cancel_parents=parents)
+        ):
+            sell_committed = 0
     return {
         "readable": True,
         "qty": total,
+        "sell_committed_qty": sell_committed,
+        "available_to_flatten": max(0, total - sell_committed),
         "own_rows_matched": rows,
         "read_status": read.get("status"),
     }
@@ -1385,6 +1490,7 @@ def _cleanup(
     *,
     symbol: str,
     placed: list[Placed],
+    sell_order: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Cancel this run's own resting orders, sell back what they filled, verify flat."""
     record: dict[str, Any] = {"cancels": [], "sell_back": None}
@@ -1469,7 +1575,7 @@ def _cleanup(
     own_filled: dict[str, Any] = {"readable": False, "qty": 0}
     holding: dict[str, Any] = {}
     try:
-        own_filled = _own_filled_qty(client, symbol, cfg, keys)
+        own_filled = _own_filled_qty(client, symbol, cfg, keys, sell_order)
         record["own_filled_qty"] = own_filled
         holding = read_holding(client, symbol, cfg)
         record["holding_after_cancels"] = holding
@@ -1480,7 +1586,7 @@ def _cleanup(
         held = holding.get("qty")
         sell_qty = 0
         if holding.get("status") == _READ_OK and isinstance(held, int) and held > 0:
-            sell_qty = min(held, own_filled["qty"] if own_filled["readable"] else 0)
+            sell_qty = min(held, own_filled.get("available_to_flatten", 0))
         if sell_qty > 0:
             record["sell_back"] = _flatten(
                 client, run, budget, cfg, symbol=symbol, qty=sell_qty
@@ -1592,6 +1698,40 @@ def _buy_price(
     return snap_to_tick(raw, tick, side="BUY", marketable=marketable), last, tick
 
 
+def _sell_price(
+    client: MockTradingClient, symbol: str, offset_pct: float
+) -> tuple[TickPrice, float, float]:
+    """Use the same quotation for the last price, tick and daily upper limit."""
+    quote = client.quote_call(
+        _STOCK_PRICE_PATH,
+        "FHKST01010100",
+        {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol},
+    )
+    out = quote.get("output")
+    if rt_cd_of(quote) != "0" or not isinstance(out, dict):
+        raise ProbeError("trial S needs an answered stock quote")
+    try:
+        last = float(out["stck_prpr"])
+        upper = float(out["stck_mxpr"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ProbeError("trial S needs a last price and daily upper limit") from exc
+    if not (math.isfinite(upper) and 0 < last < upper):
+        raise ProbeError(
+            "trial S has no resting sell price above the last price and within the upper limit"
+        )
+    tick = _stock_tick(out, symbol)
+    price = snap_to_tick(
+        last * (1 + offset_pct / 100), tick, side="SELL", marketable=False
+    )
+    if price.value > upper:
+        price = snap_to_tick(upper, tick, side="SELL", marketable=True)
+    if not last < price.value <= upper:
+        raise ProbeError(
+            "trial S has no valid tick between the last price and upper limit"
+        )
+    return price, last, upper
+
+
 def _trial(
     client: MockTradingClient,
     run: ProbeRun,
@@ -1603,12 +1743,19 @@ def _trial(
     trial: TrialLimits,
     marketable: bool,
     placed_out: list[Placed],
+    sell_record: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """One submit → observe → cancel → observe cycle. Returns ``(stop, record)``."""
-    price, last, _tick = _buy_price(
-        client, symbol, trial.price_offset_pct, marketable=marketable
-    )
-    record: dict[str, Any] = {
+    record = {} if sell_record is None else sell_record
+    side = "BUY" if sell_record is None else "SELL"
+    if side == "SELL":
+        price, last, upper = _sell_price(client, symbol, trial.price_offset_pct)
+        record["upper_limit"] = upper
+    else:
+        price, last, _tick = _buy_price(
+            client, symbol, trial.price_offset_pct, marketable=marketable
+        )
+    record |= {
         "trial": name,
         "quantity": trial.quantity,
         "marketable": marketable,
@@ -1616,18 +1763,32 @@ def _trial(
         "limit_price_tick": price.describe(),
     }
     body = client.stock_order_body(symbol, trial.quantity, price, order_type="limit")
-    placed, stop, submit_record = _submit(
-        client,
-        run,
-        budget,
-        body,
-        side="BUY",
-        label=f"{name}-submit",
-        max_quantity=cfg.limits.max_quantity,
-    )
+    if sell_record is not None:
+        record["sell_order"] = {}
+    try:
+        placed, stop, submit_record = _submit(
+            client,
+            run,
+            budget,
+            body,
+            side=side,
+            label=f"{name}-submit",
+            max_quantity=cfg.limits.max_quantity,
+        )
+    except SharedPaceUnavailable:
+        record.pop("sell_order", None)
+        raise
     if placed is None or stop != _STOP_NONE:
+        if (
+            sell_record is not None
+            and stop in (_STOP_REJECTED, _STOP_RATE_LIMITED)
+            and submit_record.get("rt_cd") not in (None, "", "0")
+        ):
+            record.pop("sell_order")
         return stop, record | {"stopped_at": "submit"}
     placed_out.append(placed)
+    if sell_record is not None:
+        record["sell_order"]["key"] = placed.key
     record["odno"] = placed.odno
     record["odno_key"] = placed.key
     record["krx_fwdg_ord_orgno"] = placed.krx_fwdg_ord_orgno
@@ -1696,6 +1857,126 @@ def _trial(
     return _STOP_NONE, record
 
 
+def _sell_trial(
+    client: MockTradingClient,
+    run: ProbeRun,
+    budget: OrderBudget,
+    cfg: Config,
+    *,
+    symbol: str,
+    placed_out: list[Placed],
+    record: dict[str, Any],
+) -> str:
+    """Fund one resting sell, measure cancel-of-filled, then observe the sell cancel."""
+    trial = cfg.trial_s
+    body = client.stock_order_body(symbol, trial.quantity, order_type="market")
+    buy, stop, funding = _submit(
+        client,
+        run,
+        budget,
+        body,
+        side="BUY",
+        label="trial_s-funding-buy",
+        max_quantity=cfg.limits.max_quantity,
+    )
+    record["funding"] = funding
+    if buy is None:
+        record["stopped_at"] = "funding_submit"
+        return stop
+    placed_out.append(buy)
+    holding_polls: list[dict[str, Any]] = []
+    record["holding_polls"] = holding_polls
+    for _index in _poll_offsets(cfg, buy.sent_at_monotonic):
+        holding = read_holding(client, symbol, cfg)
+        holding_polls.append(holding)
+        if holding["status"] != _READ_OK:
+            record["stopped_at"] = "holding_read"
+            return (
+                _STOP_RATE_LIMITED
+                if holding["status"] == _READ_RATE_LIMITED
+                else _STOP_QUERY_UNANSWERED
+            )
+        if holding["qty"] != 1:
+            continue
+        pre = _snapshot(
+            client,
+            symbol,
+            cfg,
+            label="filled-buy-before-cancel",
+            original_key=buy.key,
+            t0_monotonic=buy.sent_at_monotonic,
+        )
+        record["funding_snapshot"] = pre
+        if pre["read_status"] not in _READ_ANSWERED:
+            record["stopped_at"] = "funding_inquiry"
+            return (
+                _STOP_RATE_LIMITED
+                if pre["read_status"] == _READ_RATE_LIMITED
+                else _STOP_QUERY_UNANSWERED
+            )
+        row = (pre["original_row"] or {}).get("raw", {})
+        if (
+            row.get("sll_buy_dvsn_cd") == _SIDE_BUY
+            and _ccld_int(row, "ord_qty") == 1
+            and pre["original_tot_ccld_qty"] == 1
+            and pre["original_rmn_qty"] == 0
+        ):
+            break
+    else:
+        record["stopped_at"] = "holding_or_full_fill_not_seen"
+        return "holding_not_confirmed"
+
+    measured = {"verdict": "unknown", "before": pre, "row_changed": None}
+    record["cancel_of_filled"] = measured
+    stop, cancel, ack_at = _cancel(
+        client, run, budget, buy, remaining_qty=1, label="trial_s-cancel-of-filled"
+    )
+    measured["cancel"] = cancel
+    if stop == _STOP_CANCEL_NOT_SENDABLE:
+        return stop
+    if stop == _STOP_NONE:
+        measured["verdict"] = "accepted"
+    elif (
+        stop == _STOP_REJECTED
+        and cancel.get("http_status") == 200
+        and cancel.get("rt_cd") not in ("", None, "0")
+        and str(cancel.get("msg_cd") or "").strip()
+    ):
+        measured["verdict"] = f"rejected:{cancel['msg_cd']}"
+    post = _snapshot(
+        client,
+        symbol,
+        cfg,
+        label="filled-buy-after-cancel",
+        original_key=buy.key,
+        t0_monotonic=ack_at,
+    )
+    measured["after"] = post
+    if post["original_row"] is not None:
+        measured["row_changed"] = row != post["original_row"]["raw"]
+    if measured["verdict"] == "unknown":
+        record["stopped_at"] = "cancel_of_filled"
+        return _STOP_ORDER_STATE_UNKNOWN if stop == _STOP_REJECTED else stop
+    if post["read_status"] not in _READ_ANSWERED or post["original_tot_ccld_qty"] != 1:
+        record["stopped_at"] = "filled_buy_recheck"
+        return _STOP_QUERY_UNANSWERED
+
+    stop, sell = _trial(
+        client,
+        run,
+        budget,
+        cfg,
+        symbol=symbol,
+        name="trial_s",
+        trial=trial,
+        marketable=False,
+        placed_out=placed_out,
+        sell_record=record,
+    )
+    record.update(sell)
+    return stop
+
+
 def _classify_partial(
     filled: int | None, ordered: int, read_status: str | None
 ) -> dict[str, Any]:
@@ -1723,11 +2004,21 @@ def _classify_partial(
     }
 
 
-def _print_lines(stop: str, shape: str, flat: str) -> None:
-    """The three anchored lines the runner template reads. Exactly one of each."""
+def _print_lines(
+    stop: str,
+    shape: str,
+    flat: str,
+    orgno: str = "unseen",
+    sell_shape: str = _SHAPE_UNDETERMINED,
+    filled: str = "unknown",
+) -> None:
+    """Emit each runner summary exactly once."""
     print(f"{_STOP_PREFIX}{stop}")
     print(f"{_SHAPE_PREFIX}{shape}")
     print(f"{_FLAT_PREFIX}{flat}")
+    print(f"PSC_ORGNO_MATCH={orgno}")
+    print(f"PSC_SELL_CANCEL_SHAPE={sell_shape}")
+    print(f"PSC_CANCEL_OF_FILLED={filled}")
 
 
 def _flat_token(cleanup: dict[str, Any]) -> str:
@@ -1743,7 +2034,7 @@ def _why_skip_b(cfg: Config, selector: str, stop: str) -> str | None:
     """Why trial B must not run, or ``None`` when it may. One reader, three reasons."""
     if not cfg.trial_b.enabled:
         return "trials.b.enabled is false in the P-SC config"
-    if selector not in ("both", "b"):
+    if selector not in ("both", "b", "all"):
         return f"--trial {selector}"
     if stop != _STOP_NONE:
         return (
@@ -1763,15 +2054,18 @@ def _dry_run(run: ProbeRun, args: argparse.Namespace, cfg: Config) -> None:
                 "broker-reported 호가단위; there is no literal price anywhere"
             ),
             "symbol": args.symbol,
+            "trial_s_quantity": cfg.trial_s.quantity if cfg.trial_s.enabled else None,
             "trial_a_quantity": cfg.trial_a.quantity,
             "trial_b_quantity": cfg.trial_b.quantity if cfg.trial_b.enabled else None,
         },
-        dry_run_cancel_body=build_stock_cancel_body(
-            cano,
-            acnt,
-            orgn_odno="<ODNO from the accept response>",
-            krx_fwdg_ord_orgno="<KRX_FWDG_ORD_ORGNO from the accept response>",
-            remaining_qty=cfg.trial_a.quantity,
+        dry_run_cancel_body=_public_fields(
+            build_stock_cancel_body(
+                cano,
+                acnt,
+                orgn_odno="<ODNO from the accept response>",
+                krx_fwdg_ord_orgno="<KRX_FWDG_ORD_ORGNO from the accept response>",
+                remaining_qty=cfg.trial_a.quantity,
+            )
         ),
     )
     _print_lines(_STOP_DRY_RUN, _SHAPE_UNDETERMINED, "unknown")
@@ -1873,7 +2167,9 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
     if not str(args.symbol or "").strip():
         raise ProbeError("P-SC needs --symbol (e.g. 005930); there is no default")
 
-    cfg = load_config(getattr(args, "config", None))
+    cfg = load_config(
+        getattr(args, "config", None), late_window=getattr(args, "late_window", False)
+    )
     env_record = assert_mock_only_env()
     args.pace_s = cfg.limits.pace_s
     session_record = assert_session_window(cfg, _now()) if args.confirm else None
@@ -1904,6 +2200,7 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
     placed: list[Placed] = []
     stop = _STOP_NONE
     shapes: list[str] = []
+    record_s: dict[str, Any] = {}
     cleanup: dict[str, Any] = {}
     # SAFETY: 공유 슬롯을 잃은 것(SharedPaceUnavailable)은 «아무것도 보내지 않았다» 다 — 여기 없으면 주문이 접수된 뒤 그 예외가 그대로 튀어나가 분류되지 않은 중단이 되고, 운영자는 어떤 호출이 나갔는지 모른 채 계좌를 떠안는다
     abortable: tuple[type[BaseException], ...] = (
@@ -1913,7 +2210,7 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
     )
     try:
         run.measure("flat_start", assert_flat_start(client, args.symbol, cfg))
-        if args.trial in ("both", "a"):
+        if args.trial in ("both", "a", "all"):
             stop, record_a = _trial(
                 client,
                 run,
@@ -1949,6 +2246,27 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
                 shapes.append(record_b["cancel_shape"]["shape"])
         else:
             run.skip("trial B", skip_b)
+
+        if args.trial not in ("s", "all") or not cfg.trial_s.enabled:
+            run.skip(
+                "trial S",
+                f"--trial {args.trial}, trials.s.enabled={cfg.trial_s.enabled}",
+            )
+        elif stop != _STOP_NONE:
+            run.skip("trial S", f"previous trial stopped with {stop}")
+        else:
+            run.measure("trial_s", record_s)
+            if placed:
+                record_s["flat_start"] = assert_flat_start(client, args.symbol, cfg)
+            stop = _sell_trial(
+                client,
+                run,
+                budget,
+                cfg,
+                symbol=args.symbol,
+                placed_out=placed,
+                record=record_s,
+            )
     except SafetyViolation:
         raise
     except abortable as exc:
@@ -1968,7 +2286,15 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
             },
         )
     finally:
-        cleanup = _cleanup(client, run, budget, cfg, symbol=args.symbol, placed=placed)
+        cleanup = _cleanup(
+            client,
+            run,
+            budget,
+            cfg,
+            symbol=args.symbol,
+            placed=placed,
+            sell_order=record_s.get("sell_order"),
+        )
         run.measure("cleanup", cleanup)
         run.measure("order_call_budget", budget.describe())
         shape = shapes[0] if shapes else _SHAPE_UNDETERMINED
@@ -1983,7 +2309,21 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
                     ),
                 },
             )
-        _print_lines(stop, shape, _flat_token(cleanup))
+        comparisons = run.measurements.get("orgno_comparisons", {})
+        verdicts = {pair["verdict"] for pair in comparisons.values()}
+        orgno = (
+            "differ"
+            if "differ" in verdicts
+            else "match" if "match" in verdicts else "unseen"
+        )
+        _print_lines(
+            stop,
+            shape,
+            _flat_token(cleanup),
+            orgno,
+            record_s.get("cancel_shape", {}).get("shape", _SHAPE_UNDETERMINED),
+            record_s.get("cancel_of_filled", {}).get("verdict", "unknown"),
+        )
         client.close()
     return run
 
@@ -2002,13 +2342,17 @@ def add_stock_cancel_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--trial",
-        choices=("both", "a", "b"),
-        default="both",
+        choices=("all", "both", "a", "b", "s"),
+        default="all",
         help=(
-            "Which trials to run. 'a' is the resting-order cancel, 'b' the "
-            "partial-fill attempt. Trial B also needs trials.b.enabled in the "
-            "config; this flag can only narrow, never widen."
+            "Select enabled trials: all (A/B/S), both (A/B), or a single trial. "
+            "S buys one share to measure filled-buy and resting-sell cancellation."
         ),
+    )
+    parser.add_argument(
+        "--late-window",
+        action="store_true",
+        help="Use the configured session.window.late_end (at most 15:30 KST).",
     )
     parser.add_argument(
         "--transport-yaml",

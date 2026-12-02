@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # P-SC runner TEMPLATE — tracked on purpose, instance values from the environment.
 #
-# P-SC measures ONE thing (#948 step 1): what shape a cancel takes on the stock
+# P-SC measures cancel responses and the shape a cancel takes on the stock
 # 모의투자 query surface — a `cncl_yn` flag on the original row, a separate row
 # whose `orgn_odno` points at it, or both. It places 모의 stock orders. Real
 # orders: 0, structurally (assert_mock_host + assert_mock_trading_tr on every
@@ -9,7 +9,7 @@
 #
 # What is DIFFERENT from run_p8.sh / run_p_ca.sh, and why this file is short:
 #
-#   * **No trial series.** One slot, one probe invocation. P-SC's two trials are
+#   * **No trial series.** One slot, one probe invocation. P-SC's trials are
 #     internal and the probe sequences them itself, because trial B spends a
 #     fill on top of trial A and the decision to continue is a reading of trial
 #     A's own stop — not something a shell loop should re-derive.
@@ -53,7 +53,7 @@ guard_checkout "$SCRIPT_DIR" "${PSC_ALLOW_SHARED_CHECKOUT:-0}" \
 # classifies a lost order POST as order_state_unknown rather than letting the
 # exception escape. An older probe prints none of them and the verdict below
 # would read every run as unclassifiable — loudly, which is the point.
-EXPECT_POLICY_VERSION=p-sc-cancel-shape/1
+EXPECT_POLICY_VERSION=p-sc-cancel-shape/2
 
 # --- 3. instance values (no defaults) --------------------------------------
 
@@ -63,8 +63,8 @@ require_env \
   PSC_NOTE
 
 case "$PSC_TRIAL" in
-both | a | b) ;;
-*) die "PSC_TRIAL must be one of both|a|b (got '$PSC_TRIAL')" ;;
+both | all | a | b | s) ;;
+*) die "PSC_TRIAL must be one of both|all|a|b|s (got '$PSC_TRIAL')" ;;
 esac
 
 # Step 5 appends the probe's whole output to PSC_LOG, so prove the path first.
@@ -161,6 +161,9 @@ fi
 
 STOP=$(printf '%s\n' "$OUT" | sed -n 's/^PSC_STOP=//p' | tail -1)
 SHAPE=$(printf '%s\n' "$OUT" | sed -n 's/^PSC_CANCEL_SHAPE=//p' | tail -1)
+SELL_SHAPE=$(printf '%s\n' "$OUT" | sed -n 's/^PSC_SELL_CANCEL_SHAPE=//p' | tail -1)
+ORGNO_MATCH=$(printf '%s\n' "$OUT" | sed -n 's/^PSC_ORGNO_MATCH=//p' | tail -1)
+FILLED_CANCEL=$(printf '%s\n' "$OUT" | sed -n 's/^PSC_CANCEL_OF_FILLED=//p' | tail -1)
 FLAT=$(printf '%s\n' "$OUT" | sed -n 's/^PSC_FLAT_AT_END=//p' | tail -1)
 
 # A non-zero exit FIRST, and before the token is believed: the probe can print
@@ -172,9 +175,13 @@ if [ "$rc" -ne 0 ]; then
 else
   case "$STOP" in
   none)
-    case "$SHAPE" in
+    TRIAL_SHAPE=$SHAPE
+    if [ "$PSC_TRIAL" = s ]; then
+      TRIAL_SHAPE=$SELL_SHAPE
+    fi
+    case "$TRIAL_SHAPE" in
     ORIGINAL_ROW_FLAGGED | SEPARATE_ROW_WITH_ORGN_ODNO | BOTH)
-      VERDICT="COMPLETE: cancel shape MEASURED as $SHAPE"
+      VERDICT="COMPLETE: cancel shape MEASURED as $TRIAL_SHAPE"
       ;;
     NEITHER_OBSERVED)
       # The surface answered and showed neither. That IS a measurement, and a
@@ -186,18 +193,21 @@ else
       VERDICT="STOP: the query surface did not answer (or every page came back full), so NOTHING was established — this is NOT 'the cancel does not show up'"
       ;;
     *)
-      VERDICT="STOP: PSC_CANCEL_SHAPE=${SHAPE:-<none>}, which this runner cannot classify"
+      VERDICT="STOP: cancel shape=${TRIAL_SHAPE:-<none>}, which this runner cannot classify"
       ;;
     esac
     ;;
+  holding_not_confirmed)
+    VERDICT="STOP: the market buy fill and one-share holding were not both confirmed; inspect trial S and cleanup"
+    ;;
   rejected)
-    VERDICT="STOP: the broker REJECTED a submit or the cancel — read msg_cd/msg1 in the artifact. A rejected CANCEL means trial A's order is still working, which is why no further order was placed"
+    VERDICT="STOP: the broker REJECTED a submit or the cancel — read msg_cd/msg1 in the artifact. Inspect the trial and cleanup for the final order state"
     ;;
   cancel_not_confirmed)
     # The cancel was ACCEPTED and the order was never seen to stop working.
     # The shape measurement may be complete — that is a different question, and
     # the shape= field above carries its answer.
-    VERDICT="STOP: the cancel was accepted but the order was never confirmed to stop working (cancel_confirmed=false) — no further order was placed. The shape verdict above may still be a valid measurement; read measurements.trial_a.cancel_confirmed.reason and check the account"
+    VERDICT="STOP: the cancel was accepted but the order was never confirmed to stop working (cancel_confirmed=false) — no further order was placed. The shape verdict above may still be a valid measurement; read the trial's cancel_confirmed.reason and check the account"
     ;;
   cancel_not_sendable)
     VERDICT="STOP: the accept response carried no KRX_FWDG_ORD_ORGNO (거래소코드), which order_rvsecncl declares [필수] — so NO cancel could be built for this order. An order is resting that this harness cannot cancel: settle it by hand. This is itself a finding about the accept response"
@@ -227,7 +237,7 @@ fi
 
 # Separate fields, never a sum — the run_p8.sh rule. "flat" is its own field
 # because an account left non-flat needs a human whatever the shape verdict was.
-log "VERDICT: $VERDICT | rc=$rc stop=${STOP:-<none>} shape=${SHAPE:-<none>} flat_at_end=${FLAT:-<none>}"
+log "VERDICT: $VERDICT | rc=$rc stop=${STOP:-<none>} shape=${SHAPE:-<none>} sell_shape=${SELL_SHAPE:-<none>} orgno_match=${ORGNO_MATCH:-<none>} cancel_of_filled=${FILLED_CANCEL:-<none>} flat_at_end=${FLAT:-<none>}"
 if [ "$FLAT" != "yes" ]; then
   log "⚠ the account was NOT verified flat (flat_at_end=${FLAT:-<none>}) — read measurements.cleanup (holding_final / orders_final_live) and settle the account by hand BEFORE scheduling P-SC again"
 fi
