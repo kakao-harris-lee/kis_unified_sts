@@ -17,7 +17,7 @@ import json
 import shutil
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -51,10 +51,15 @@ CANARY_SYMBOL = "000003"
 FUTURES_INSTRUMENT = "A00001"
 ACCOUNT = "0000000000"
 PRICE_SCALE = 100
+#: 봉 문서가 가격을 싣는 **발행 이름**. 그 트리의 construction/fields 가 말한다.
+PRICE_FIELD = "close_x100"
 ENTRY_KRW = 100_000
 TARGET_KRW = 101_500
 STOP_KRW = 99_000
 CANARY_EXIT_KRW = 100_500
+#: 진입 봉이 말한 가격. 전송가(``ENTRY_KRW``)보다 낮게 둔 둥근 값이다 — 매수를 그보다
+#: 비싸게 보냈으므로 결정가→전송가 차이가 양수(불리)로 나와야 한다.
+DECISION_KRW = 80_000
 
 REVISION = "a" * 40
 STOP_RULE = "R5-EXIT-STOP-LOSS"
@@ -100,6 +105,18 @@ class Bar:
     unmatched_disposition: str | None = None
     #: 그 행이 베낀 결과의 종류. 적용된 결과와 네 칸이 같으면 **재전달**이라 열지 않는다.
     unmatched_kind: str = "ACK"
+    #: 이 봉 **앞에** 부팅 행(``TIME_SERVICE_STARTUP``)을 둔다 — 장중 재시작.
+    boot: bool = False
+    #: 그 봉의 ``RISK_STATE_OBSERVED`` 가 실은 보유 증명 상태. 없으면 행이 없다.
+    proof: str | None = None
+    #: 그 attempt 의 ``FILL_OBSERVER_OVERDUE`` 가 적은 대기(ms). 없으면 행이 없다.
+    waited_ms: int | None = None
+    #: 그 전송의 ``TRANSPORT_SEND`` 가 적은 시각(``HHMMSS``)과 지연. 없으면 행이 없다.
+    sent_at: str | None = None
+    latency_ms: int | None = None
+    #: 그 attempt 의 ``ACK_UNTRACKABLE`` 사유 — 런타임이 접수를 추적하지 못했다.
+    #: ``perf`` 는 뒤에 추적이 되살아나도 이 사유를 **지우지 않는다**.
+    untrackable: str | None = None
 
 
 def _raw_event_id(instrument: str, day: str, minute: str) -> str:
@@ -143,8 +160,20 @@ def _rows(
         capsule_id = f"capsule-{index}"
         bar_ids.append((snapshot_id, _raw_event_id(instrument, bar.day, bar.minute)))
         ticks.append((index, capsule_id, snapshot_id))
+        if bar.boot:
+            # 이 봉 앞의 재시작. 런타임은 부팅마다 포지션 사유를 PRESENT 에서
+            # 다시 시작하고 **바뀔 때만** 행을 쓴다.
+            entries.append((base - 50, "TIME_SERVICE_STARTUP", {}))
         if bar.absent is not None:
             entries.append((base, "POSITION_CONTEXT_ABSENT", {"reason": bar.absent}))
+        if bar.proof is not None:
+            entries.append(
+                (
+                    base + 10,
+                    "RISK_STATE_OBSERVED",
+                    {"close_effect": {"proof_status": bar.proof}},
+                )
+            )
         entries.append(
             (
                 base + 1,
@@ -195,6 +224,35 @@ def _rows(
                             "knowledge": "ACKNOWLEDGED",
                             "trading_date": bar.day,
                         },
+                    )
+                )
+            if bar.untrackable is not None:
+                entries.append(
+                    (
+                        base + 13,
+                        "FILL_OBSERVER_ACK_UNTRACKABLE",
+                        {"attempt_id": attempt, "reason": bar.untrackable},
+                    )
+                )
+            if bar.sent_at is not None:
+                entries.append(
+                    (
+                        base + 12,
+                        "TRANSPORT_SEND",
+                        {
+                            "attempt_id": attempt,
+                            "sent": True,
+                            "send_started_time": bar.sent_at,
+                            "latency_ms": bar.latency_ms,
+                        },
+                    )
+                )
+            if bar.waited_ms is not None:
+                entries.append(
+                    (
+                        base + 11,
+                        "FILL_OBSERVER_OVERDUE",
+                        {"attempt_id": attempt, "waited_ms": bar.waited_ms},
                     )
                 )
             if bar.reconciled is not None:
@@ -351,6 +409,8 @@ class TreeSpec:
     direction: str = "LONG"
     sessions: dict[str, str] = field(default_factory=dict)
     bars: list[Bar] = field(default_factory=list)
+    #: 그 트리의 전략이 선언하는 규칙 id — «이 트리에 손절이 있나» 를 이것이 말한다.
+    rules: tuple[str, ...] = ()
 
 
 def write_tree(root: Path, spec: TreeSpec) -> Path:
@@ -373,6 +433,26 @@ def write_tree(root: Path, spec: TreeSpec) -> Path:
         '  - name: "THE_ONE"\n'
         "    profile_key:\n"
         f'      environment: "{spec.environment}"\n',
+        encoding="utf-8",
+    )
+    # 그 트리의 전략 — 규칙 id 가 있는 자리다(손절이 이 트리에 있나를 여기서 읽는다).
+    strategies = tree / "strategies"
+    strategies.mkdir()
+    (strategies / f"{spec.tree_id}.strategy.yaml").write_text(
+        "policy:\n  rules:\n"
+        + "".join(
+            f'    - decision: {{rationale: "{rule_id}: 합성 규칙."}}\n'
+            for rule_id in spec.rules
+        ),
+        encoding="utf-8",
+    )
+    # 가격 필드의 **발행 이름과 배수** — 결정가를 봉 문서에서 읽는 데 쓴다.
+    (tree / "construction.yaml").write_text(
+        f'price_field_key: "{PRICE_FIELD}"\n', encoding="utf-8"
+    )
+    (tree / "fields.yaml").write_text(
+        "publish:\n"
+        f"  - {{field: close, as: {PRICE_FIELD}, scale: {{mult: {PRICE_SCALE}}}}}\n",
         encoding="utf-8",
     )
     (tree / dr.CALENDAR_FILE).write_text(
@@ -452,8 +532,12 @@ def write_bars_document(
     instrument: str,
     bars: list[Bar],
     rules: dict[str, str],
+    prices: dict[str, int] | None = None,
 ) -> Path:
-    """내보낸 봉 문서 — 규칙 id 가 있는 유일한 기록(증거에는 없다)."""
+    """내보낸 봉 문서 — 규칙 id 와 봉의 가격이 있는 유일한 기록(증거에는 없다).
+
+    ``prices`` 는 그 봉의 가격(원)이고, 문서에는 발행 배수를 곱한 정수로 실린다.
+    """
     path = bars_dir / export_bars.BARS_SUBDIR / f"{session_name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -464,6 +548,11 @@ def write_bars_document(
                     {
                         "raw_event_id": _raw_event_id(instrument, bar.day, bar.minute),
                         "decision_rule_id": rules.get(bar.minute),
+                        "fields": (
+                            {}
+                            if (prices or {}).get(bar.minute) is None
+                            else {PRICE_FIELD: (prices or {})[bar.minute] * PRICE_SCALE}
+                        ),
                     }
                     for bar in bars
                 ],
@@ -573,18 +662,22 @@ def world(tmp_path: Path) -> World:
         market="stock",
         symbol=STRATEGY_SYMBOL,
         environment="MOCK_VTS",
+        rules=(ENTRY_RULE, TARGET_RULE, STOP_RULE),
     )
+    # 카나리아와 선물 트리는 출하 트리와 같이 **손절 규칙이 없다**.
     canary = TreeSpec(
         tree_id=f"cp3-setup-d-stock-{CANARY_SYMBOL}",
         market="stock",
         symbol=CANARY_SYMBOL,
         environment="MOCK_VTS",
+        rules=(ENTRY_RULE, TARGET_RULE),
     )
     futures = TreeSpec(
         tree_id="cp3-setup-d-long",
         market="futures",
         symbol=None,
         environment="SYNTHETIC",
+        rules=(ENTRY_RULE, TARGET_RULE),
     )
     for spec in (strategy, canary, futures):
         write_tree(trees, spec)
@@ -642,6 +735,8 @@ def world(tmp_path: Path) -> World:
         STRATEGY_SYMBOL,
         [bar for bar in STRATEGY_BARS if bar.day == "20261203"],
         {"0900": ENTRY_RULE, "1000": TARGET_RULE},
+        # 진입 봉의 가격은 전송가보다 **낮다** — 결정가→전송가 차이가 양수(불리)다.
+        {"0900": DECISION_KRW, "1000": TARGET_KRW},
     )
     write_bars_document(
         bars_dir,
@@ -649,6 +744,7 @@ def world(tmp_path: Path) -> World:
         STRATEGY_SYMBOL,
         [bar for bar in STRATEGY_BARS if bar.day == "20261204"],
         {"0900": ENTRY_RULE, "1000": STOP_RULE},
+        {"0900": ENTRY_KRW, "1000": STOP_KRW},
     )
 
     roles = tmp_path / "TENANTS.yaml"
@@ -730,9 +826,11 @@ def test_every_contract_key_is_present(world: World) -> None:
         "window",
         "revision",
         "pnl_basis_note",
+        "cost_assumptions",
         "tenants",
     }
     assert set(document["revision"]) == {"sha", "pinned", "unreadable_sessions"}
+    assert set(document["cost_assumptions"]) == {"contracts", "after_costs_excludes"}
     tenant = _tenant(document, STRATEGY_TREE)
     assert set(tenant) == {
         "tenant",
@@ -740,6 +838,8 @@ def test_every_contract_key_is_present(world: World) -> None:
         "label",
         "role",
         "transport",
+        "source",
+        "cost_contract",
         "error",
         "generations",
         "unresolved_outside_days",
@@ -761,13 +861,31 @@ def test_every_contract_key_is_present(world: World) -> None:
         "fills",
         "open_quantity_end",
         "decisions_read",
+        "risk",
+    }
+    assert set(tenant["generations"][0]["risk"]) == {
+        "days_counted",
+        "mdd_krw",
+        "worst_day_krw",
+        "max_loss_streak_days",
+        "basis_note",
     }
     assert set(tenant["totals"]) == {
         "round_trips",
         "wins",
         "pnl_krw",
+        "commission_krw",
+        "tax_krw",
+        "pnl_after_costs_krw",
         "days_clean",
         "days_total",
+    }
+    assert set(_day(tenant, "2026-12-03")["stop_execution"]) == {
+        "rule_ids_declared",
+        "stop_rule_in_tree",
+        "decision_bars_covered",
+        "verdict",
+        "firings",
     }
     assert set(_day(tenant, "2026-12-03")) == {
         "date",
@@ -779,11 +897,20 @@ def test_every_contract_key_is_present(world: World) -> None:
         "wins",
         "pnl_krw",
         "pnl_has_limit_price_fallback",
+        "commission_krw",
+        "tax_krw",
+        "pnl_after_costs_krw",
         "exits_by_rule",
+        "price_paths",
+        "fill_states",
+        "stop_execution",
         "holding_at_close",
         "end_check",
         "unresolved",
+        "unresolved_waited_ms_max_lower_bound",
         "position_absent",
+        "exit_evaluability",
+        "risk_stage_proof",
         "decisions",
         "leaf_generation",
         "leaf_generation_note",
@@ -1162,8 +1289,11 @@ def test_the_totals_row_shows_the_holding_and_the_unresolved_count(
         if line.startswith("합계")
     ]
     strategy = [cells for cells in lines if cells[1] == "깨끗" and cells[2] == "3/5"]
-    # 합계 · 깨끗 3/5 · 진입 3 · 청산 2 · 왕복 2 · 승 1 · 손익 500 · 보유 1 · 미해결 1
-    assert strategy == [["합계", "깨끗", "3/5", "3", "2", "2", "1", "500", "1", "1"]]
+    # 합계 · 깨끗 3/5 · 진입 3 · 청산 2 · 왕복 2 · 승 1 · 손익 500 · 비용 후 모름
+    # (이 세계의 종목은 계약 규격에 없어 율이 미설정이다) · 보유 1 · 미해결 1
+    assert strategy == [
+        ["합계", "깨끗", "3/5", "3", "2", "2", "1", "500", "—", "1", "1"]
+    ]
 
 
 def test_the_table_says_decided_and_sent_for_a_signal_only_tenant(
@@ -1185,7 +1315,8 @@ def test_the_table_shows_the_closing_rules_and_the_unresolved_order(
     assert f"청산 규칙: {TARGET_RULE} 1" in text
     assert f"청산 규칙: {STOP_RULE} 1" in text
     assert "미해결 SELL 1주" in text
-    assert "포지션 값 없음 QUANTITY_UNSETTLED 2봉" in text
+    # M5 의 상태판과 **같은** 문구다 — 두 화면이 다른 말을 하지 않게 그 함수를 쓴다.
+    assert "포지션 값 없음 2(QUANTITY_UNSETTLED 2) → 손절 · 목표 평가 불가" in text
     assert "부팅 거부 — release digest BEHIND" in text
 
 
@@ -2459,3 +2590,1066 @@ def test_m3_a_running_day_is_still_not_judged(world: World) -> None:
     day = _day(_tenant(document, STRATEGY_TREE), "2026-12-07")
     assert day["boot"] == dr.BOOT_RUNNING
     assert day["clean"] is None
+
+
+# --------------------------------------------------------------------------- #
+# R2.1 M4 — 출처 · 비용 · 위험 · 미해결 대기 · 청산 평가
+# --------------------------------------------------------------------------- #
+
+#: 손으로 쓴 둥근 율. 실제 수수료·거래세가 아니다(공개 저장소).
+COMMISSION_RATE = "0.001"
+SELL_TAX_RATE = "0.002"
+
+STOCK_CONTRACT = "synthetic_stock_a"
+CANARY_CONTRACT = "synthetic_stock_b"
+FUTURES_CONTRACT = "synthetic_futures"
+
+_SPEC_BODY = """\
+    multiplier_krw_per_point: 1
+    tick_size_points: 1
+    tick_value_krw: 1
+    commission_rate: {rate}
+    symbol_prefix: "{prefix}"
+"""
+
+
+def write_execution_config(
+    path: Path, *, sell_tax_rate: str | None = SELL_TAX_RATE
+) -> Path:
+    """합성 ``execution.yaml`` — 이 세계의 종목에만 맞는 계약 규격과 비용 가정."""
+    tax = "null" if sell_tax_rate is None else sell_tax_rate
+    path.write_text(
+        "stock_contract_spec:\n"
+        f"  {STOCK_CONTRACT}:\n"
+        + _SPEC_BODY.format(rate=COMMISSION_RATE, prefix=STRATEGY_SYMBOL)
+        + f"  {CANARY_CONTRACT}:\n"
+        + _SPEC_BODY.format(rate=COMMISSION_RATE, prefix=CANARY_SYMBOL)
+        + "futures_contract_spec:\n"
+        f"  {FUTURES_CONTRACT}:\n"
+        + _SPEC_BODY.format(rate=COMMISSION_RATE, prefix=FUTURES_INSTRUMENT)
+        + "cost_assumptions:\n"
+        f"  stock_sell_tax_rate: {tax}\n"
+        "  hypothetical_slippage: null\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _priced(
+    world: World,
+    tmp_path: Path,
+    *,
+    sell_tax_rate: str | None = SELL_TAX_RATE,
+    **kw: Any,
+) -> dict[str, Any]:
+    """율이 설정된 세계의 문서."""
+    config = write_execution_config(
+        tmp_path / "execution.yaml", sell_tax_rate=sell_tax_rate
+    )
+    return _document(world, execution_config=config, **kw)
+
+
+def rewrite_strategy_leaf(world: World, bars: list[Bar]) -> None:
+    """라이브 잎을 그 봉들로 다시 쓴다 — 공유 fixture 의 뜻은 그대로 둔다."""
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, bars)
+
+
+def test_m4_the_source_is_what_the_transport_says(world: World) -> None:
+    """``real`` 은 모의 계좌의 실제 체결, ``synthetic`` 은 합성 전송이다."""
+    document = _document(world)
+    assert [(t["tenant"], t["source"]) for t in document["tenants"]] == [
+        (FUTURES_TREE, dr.SOURCE_SYNTHETIC),
+        (STRATEGY_TREE, dr.SOURCE_REAL),
+        (CANARY_TREE, dr.SOURCE_REAL),
+    ]
+    assert dr.source_of(None) is None
+    assert dr.source_of("SOMETHING_ELSE") is None
+
+
+def test_m4_the_two_sources_do_not_share_a_total(world: World) -> None:
+    """출처가 다른 수치는 한 합계에 들어가지 않는다 — 합계 줄이 출처를 적는다."""
+    document, notes = _build(world)
+    lines = [
+        line
+        for line in dr.render_text(document, notes=notes).splitlines()
+        if line.startswith("전략 합계 ")
+    ]
+    assert len(lines) == 1
+    assert f"KIS_MOCK · {dr.SOURCE_REAL}" in lines[0]
+    # 합성 전송의 tenant 는 신호만이라 전략 합계에 없다. 섞이지 않는다는 뜻이다.
+    assert dr.SOURCE_SYNTHETIC not in lines[0]
+    mixed = dr._strategy_total_lines(
+        {
+            "tenants": [
+                _totals_tenant("a", [True] * 5, pnl_krw=500),
+                _totals_tenant("b", [True] * 5, transport="SYNTHETIC", pnl_krw=700),
+            ]
+        }
+    )
+    assert f"KIS_MOCK · {dr.SOURCE_REAL}" in mixed[0] and "500" in mixed[0]
+    assert f"SYNTHETIC · {dr.SOURCE_SYNTHETIC}" in mixed[1] and "700" in mixed[1]
+
+
+def test_m4_the_head_names_the_rates_their_path_and_the_unset_ones(
+    world: World, tmp_path: Path
+) -> None:
+    """문서 머리의 비용 가정 — 쓰인 율, 그 설정 경로, 그리고 «미설정»."""
+    config = write_execution_config(tmp_path / "execution.yaml", sell_tax_rate=None)
+    document, notes = _build(world, execution_config=config)
+    block = document["cost_assumptions"]
+    stock = next(e for e in block["contracts"] if e["contract"] == STOCK_CONTRACT)
+    assert stock["commission_rate"] == COMMISSION_RATE
+    assert stock["sell_tax_rate"] is None
+    assert stock["slippage"] is None
+    assert stock["sell_tax_applicable"] is True
+    assert stock["unset"] == ["sell_tax_rate", "slippage"]
+    assert (
+        stock["sources"]["sell_tax_rate"]
+        == "config/execution.yaml::cost_assumptions.stock_sell_tax_rate"
+    )
+    futures = next(e for e in block["contracts"] if e["contract"] == FUTURES_CONTRACT)
+    # 선물의 거래세는 «해당 없음» 이다 — 미설정 목록에 넣지 않는다.
+    assert futures["sell_tax_applicable"] is False
+    assert futures["unset"] == ["slippage"]
+    assert block["after_costs_excludes"] == [dr.SLIPPAGE_NOT_APPLIED]
+    text = dr.render_text(document, notes=notes)
+    assert f"비용 가정 {STOCK_CONTRACT}:" in text
+    assert f"거래세 {dr.COST_UNSET} — config/execution.yaml::cost_assumptions" in text
+    assert dr.SLIPPAGE_NOT_APPLIED in text
+    assert _tenant(document, STRATEGY_TREE)["cost_contract"] == STOCK_CONTRACT
+
+
+def test_m4_a_round_trip_day_carries_commission_tax_and_after_costs(
+    world: World, tmp_path: Path
+) -> None:
+    """왕복마다 수수료 =(매수+매도)×편도율 · 세금 = 매도×세율 · 비용 후 = 손익 − 비용."""
+    tenant = _tenant(_priced(world, tmp_path), STRATEGY_TREE)
+    won = _day(tenant, "2026-12-03")
+    assert won["commission_krw"] == 201.5  # (100_000 + 101_500) × 0.001
+    assert won["tax_krw"] == 203  # 101_500 × 0.002
+    assert won["pnl_krw"] == 1_500
+    assert won["pnl_after_costs_krw"] == 1_095.5
+    lost = _day(tenant, "2026-12-04")
+    assert lost["commission_krw"] == 199  # (100_000 + 99_000) × 0.001
+    assert lost["tax_krw"] == 198  # 99_000 × 0.002
+    assert lost["pnl_after_costs_krw"] == -1_397
+    assert tenant["totals"]["commission_krw"] == 400.5
+    assert tenant["totals"]["tax_krw"] == 401
+    assert tenant["totals"]["pnl_after_costs_krw"] == -301.5
+
+
+def test_m4_a_day_that_closed_nothing_has_no_cost_and_that_is_not_unknown(
+    world: World, tmp_path: Path
+) -> None:
+    """왕복이 없는 날의 비용은 0 이다 — «뺄 비용이 없다» 와 «율을 모른다» 는 다르다."""
+    tenant = _tenant(_priced(world, tmp_path), STRATEGY_TREE)
+    quiet = _day(tenant, "2026-12-07")
+    assert (quiet["pnl_krw"], quiet["commission_krw"]) == (0, 0)
+    assert (quiet["tax_krw"], quiet["pnl_after_costs_krw"]) == (0, 0)
+    # 진입만 체결된 날도 닫힌 왕복이 없다.
+    opened = _day(tenant, "2026-12-09")
+    assert (opened["round_trips"], opened["pnl_after_costs_krw"]) == (0, 0)
+
+
+def test_m4_an_unset_rate_leaves_the_cell_null_and_the_gross_untouched(
+    world: World, tmp_path: Path
+) -> None:
+    """세율 미설정: 수수료는 숫자, 세금과 비용 후는 ``null``. 비용 전은 종전과 같다."""
+    tenant = _tenant(_priced(world, tmp_path, sell_tax_rate=None), STRATEGY_TREE)
+    day = _day(tenant, "2026-12-03")
+    assert day["commission_krw"] == 201.5
+    assert day["tax_krw"] is None
+    assert day["pnl_after_costs_krw"] is None
+    assert day["pnl_krw"] == TARGET_KRW - ENTRY_KRW
+    assert tenant["totals"]["pnl_krw"] == (TARGET_KRW - ENTRY_KRW) + (
+        STOP_KRW - ENTRY_KRW
+    )
+    assert tenant["totals"]["pnl_after_costs_krw"] is None
+
+
+def test_m4_without_a_contract_spec_every_cost_cell_is_unset(world: World) -> None:
+    """등록되지 않은 종목은 율을 모른다 — 0 으로 채우지 않는다."""
+    document = _document(world)
+    tenant = _tenant(document, STRATEGY_TREE)
+    assert tenant["cost_contract"] is None
+    assert document["cost_assumptions"]["contracts"] == []
+    day = _day(tenant, "2026-12-03")
+    assert (day["commission_krw"], day["tax_krw"]) == (None, None)
+    assert day["pnl_after_costs_krw"] is None
+    assert day["pnl_krw"] == TARGET_KRW - ENTRY_KRW
+
+
+def test_m4_the_generation_risk_reads_the_after_costs_series(
+    world: World, tmp_path: Path
+) -> None:
+    """세대마다 날짜순 비용 후 손익 열 → MDD · 최악 일일손익 · 연속 손실 일수."""
+    tenant = _tenant(_priced(world, tmp_path), STRATEGY_TREE)
+    (generation,) = tenant["generations"]
+    risk = generation["risk"]
+    # 열 = [+1,095.5(12-03) · −1,397(12-04) · 0(12-07) · 0(12-09)]
+    assert risk["days_counted"] == 4
+    assert risk["worst_day_krw"] == -1_397
+    assert risk["mdd_krw"] == 1_397  # 고점 1,095.5 → −301.5
+    assert risk["max_loss_streak_days"] == 1
+    assert risk["basis_note"] == dr.RISK_BASIS_NOTE
+
+
+def test_m4_risk_is_null_when_a_day_of_the_series_is_unknown(world: World) -> None:
+    """손익을 모르는 날이 끼면 셋 다 ``null`` 이다 — 0 은 «낙폭 없음» 으로 읽힌다."""
+    (generation,) = _tenant(_document(world), FUTURES_TREE)["generations"]
+    assert generation["risk"]["days_counted"] == 1
+    assert generation["risk"]["mdd_krw"] is None
+    assert generation["risk"]["worst_day_krw"] is None
+    assert generation["risk"]["max_loss_streak_days"] is None
+
+
+def test_m4_risk_does_not_cross_a_generation_boundary(
+    world: World, tmp_path: Path
+) -> None:
+    """세대마다 따로 — 새 잎은 빈 장부로 시작하므로 낙폭을 이어 세지 않는다."""
+    regenesis(
+        world,
+        early=[bar for bar in STRATEGY_BARS if bar.day == "20261203"],
+        late=[bar for bar in STRATEGY_BARS if bar.day == "20261204"],
+    )
+    tenant = _tenant(_priced(world, tmp_path), STRATEGY_TREE)
+    early, late = tenant["generations"]
+    # 이긴 날만 가진 세대는 낙폭이 없고, 진 날만 가진 세대가 그 손실을 가진다.
+    assert (early["risk"]["mdd_krw"], early["risk"]["worst_day_krw"]) == (0, 1_095.5)
+    assert (late["risk"]["mdd_krw"], late["risk"]["worst_day_krw"]) == (1_397, -1_397)
+
+
+def test_m4_the_day_carries_the_lower_bound_of_the_unresolved_wait(
+    world: World,
+) -> None:
+    """그날 최대 ``unresolved_waited_ms`` — 키 이름이 하한임을 적는다."""
+    bars = [
+        (
+            replace(bar, waited_ms=4_000)
+            if bar.send == ("a-6", "SELL", TARGET_KRW)
+            else bar
+        )
+        for bar in STRATEGY_BARS
+    ]
+    rewrite_strategy_leaf(world, bars)
+    document, notes = _build(world)
+    tenant = _tenant(document, STRATEGY_TREE)
+    assert _day(tenant, "2026-12-09")["unresolved_waited_ms_max_lower_bound"] == 4_000
+    assert _day(tenant, "2026-12-03")["unresolved_waited_ms_max_lower_bound"] is None
+    assert "미해결 최대 대기 4000ms 이상(하한)" in dr.render_text(document, notes=notes)
+
+
+def test_m4_the_wait_is_read_from_every_attempt_not_only_the_visible_ones(
+    world: World,
+) -> None:
+    """``perf --json`` 은 운영자가 볼 attempt 만 싣는다 — 대기는 전건에서 읽는다."""
+    bars = [
+        (
+            replace(bar, waited_ms=2_500)
+            if bar.send is not None and bar.send[0] == "a-1"
+            else bar
+        )
+        for bar in STRATEGY_BARS
+    ]
+    rewrite_strategy_leaf(world, bars)
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    # a-1 은 전량 체결로 끝난 주문이라 미해결 목록에 없다. 그래도 대기는 읽힌다.
+    day = _day(tenant, "2026-12-03")
+    assert day["unresolved"] == []
+    assert day["unresolved_waited_ms_max_lower_bound"] == 2_500
+
+
+ABSENT_FIRST = "BOUND_REFUSED"
+ABSENT_SECOND = "QUANTITY_UNSETTLED"
+
+TWO_BOOT_BARS = [
+    # 첫 부팅: 포지션 값이 없다.
+    Bar("20261203", "0900", absent=ABSENT_FIRST),
+    # 장중 재시작 뒤 포지션이 보인다 — 사유는 **바뀔 때만** 기록되므로 행이 없다.
+    Bar("20261203", "0901", boot=True),
+    Bar("20261203", "0902"),
+    # 또 한 번 재시작하고, 이번에는 그 봉에서 다시 값이 없어진다.
+    Bar("20261203", "0903", boot=True, absent=ABSENT_SECOND),
+]
+
+
+def test_m4_a_restart_does_not_hand_the_previous_boots_reason_to_the_next_bar(
+    world: World,
+) -> None:
+    """하루에 부팅 둘 — 앞 부팅의 사유를 물려주면 평가된 봉이 «평가 불가» 로 적힌다.
+
+    양방향으로 고정한다: 부재 → (재시작) → 가능, 그리고 가능 → (재시작) → 부재.
+    #1241 의 3: 색인이 부팅 경계에서 초기화하지 않아 뒤 봉이 앞 부팅의 사유를
+    물려받았다.
+    """
+    rewrite_strategy_leaf(world, TWO_BOOT_BARS)
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
+    assert day["exit_evaluability"] == {
+        "bars": 4,
+        "possible": 2,
+        "impossible": 2,
+        "impossible_by_reason": {ABSENT_FIRST: 1, ABSENT_SECOND: 1},
+        "unrecorded": 0,
+    }
+    # 같은 수를 기존 키도 말한다 — 앞 부팅의 사유가 세 봉으로 불어나지 않는다.
+    assert day["position_absent"] == [
+        {"reason": ABSENT_FIRST, "bars": 1},
+        {"reason": ABSENT_SECOND, "bars": 1},
+    ]
+    text = dr.render_text(document, notes=notes)
+    assert f"포지션 값 없음 2({ABSENT_FIRST} 1 · {ABSENT_SECOND} 1)" in text
+
+
+def test_m4_a_day_without_an_absence_row_says_nothing_rather_than_possible(
+    world: World,
+) -> None:
+    """사유 행이 0 인 날은 «이름공간을 끔» 과 «내내 PRESENT» 둘 다다 — 수를 내지 않는다."""
+    rewrite_strategy_leaf(world, [Bar("20261203", "0900"), Bar("20261203", "0901")])
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
+    assert day["exit_evaluability"] is None
+    assert day["position_absent"] == []
+    assert day["risk_stage_proof"] is None
+
+
+PROOF_STATUS = "PROOF_ABSENT"
+
+RISK_STAGE_BARS = [
+    Bar(
+        "20261203",
+        "0900",
+        PROPOSAL_OUTCOME,
+        halt="STAGE_UNKNOWN",
+        halt_step="AGGREGATE_RISK_DECISION",
+        proof=PROOF_STATUS,
+    ),
+    Bar(
+        "20261203",
+        "0901",
+        PROPOSAL_OUTCOME,
+        halt="STAGE_UNKNOWN",
+        halt_step="AGGREGATE_RISK_DECISION",
+    ),
+]
+
+
+def test_m4_a_bar_halted_at_the_risk_stage_carries_its_holding_proof(
+    world: World,
+) -> None:
+    """``STAGE_UNKNOWN`` 옆에 그 봉의 보유 증명 상태 — 증거에 없으면 그렇게 적는다."""
+    rewrite_strategy_leaf(world, RISK_STAGE_BARS)
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
+    assert day["risk_stage_proof"] == {
+        "bars": 2,
+        "by_proof_status": {PROOF_STATUS: 1, sb.NOT_IN_EVIDENCE: 1},
+        "without_close_effect": 0,
+    }
+    text = dr.render_text(document, notes=notes)
+    assert f"위험 단계 STAGE_UNKNOWN 2봉 · 보유 증명 {PROOF_STATUS} 1" in text
+
+
+def test_m4_the_same_input_twice_is_byte_identical(
+    world: World, tmp_path: Path
+) -> None:
+    """같은 잎 입력으로 두 번 만든 문서는 바이트가 같다(생성 시각만 뺀다)."""
+    config = write_execution_config(tmp_path / "execution.yaml")
+    first = _document(world, execution_config=config)
+    second = _document(world, execution_config=config)
+    for document in (first, second):
+        document.pop("generated_at")
+    assert json.dumps(first, ensure_ascii=False, sort_keys=True) == json.dumps(
+        second, ensure_ascii=False, sort_keys=True
+    )
+
+
+# --------------------------------------------------------------------------- #
+# R2.1 M4 — 가격 차이 · 체결 상태 · 손절 집행 (M6 의 순수 함수로)
+# --------------------------------------------------------------------------- #
+
+
+def _paths(day: dict[str, Any], side: str) -> dict[str, Any]:
+    (found,) = [path for path in day["price_paths"] if path["side"] == side]
+    return found
+
+
+def test_m4_the_price_path_is_adverse_positive_from_decision_to_send_to_fill(
+    world: World,
+) -> None:
+    """결정가 → 전송가 → 체결가, **불리한 쪽이 양수**(원과 bp 둘 다)."""
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    buy = _paths(_day(tenant, "2026-12-03"), "BUY")
+    assert buy["decision_bar_id"].endswith("20261203T090000+0900")
+    assert buy["decision_bar_precision"] == dr.PRECISION_BAR
+    assert (buy["decision_price_krw"], buy["sent_price_krw"]) == (
+        DECISION_KRW,
+        ENTRY_KRW,
+    )
+    # 결정 봉보다 20,000원 비싸게 매수를 보냈다 — 불리하므로 양수, 2,500bp.
+    assert buy["decision_to_send_krw"] == ENTRY_KRW - DECISION_KRW
+    assert buy["decision_to_send_bp"] == 2_500
+    # 지정가 그대로 체결됐다.
+    assert (buy["fill_price_krw"], buy["send_to_fill_krw"]) == (ENTRY_KRW, 0)
+    sell = _paths(_day(tenant, "2026-12-03"), "SELL")
+    assert (sell["decision_to_send_krw"], sell["send_to_fill_bp"]) == (0, 0)
+
+
+def test_m4_a_bar_the_document_does_not_price_leaves_the_decision_leg_null(
+    world: World,
+) -> None:
+    """봉 문서가 없거나 그 봉의 가격이 없으면 결정가 쪽 두 칸만 ``null`` 이다."""
+    # 12-09 는 봉 문서를 내보내지 않은 날이다.
+    buy = _paths(_day(_tenant(_document(world), STRATEGY_TREE), "2026-12-09"), "BUY")
+    assert buy["decision_price_krw"] is None
+    assert (buy["decision_to_send_krw"], buy["decision_to_send_bp"]) == (None, None)
+    # 전송가 → 체결가는 증거만으로 알 수 있으므로 그대로 난다.
+    assert buy["send_to_fill_krw"] == 0
+
+
+def test_m4_an_unobserved_fill_price_does_not_fall_back_to_the_limit(
+    world: World,
+) -> None:
+    """체결가를 관측하지 못한 주문의 전송가→체결가는 0 이 아니라 ``null`` 이다."""
+    sell = _paths(_day(_tenant(_document(world), STRATEGY_TREE), "2026-12-09"), "SELL")
+    assert sell["fill_price_krw"] is None
+    assert (sell["send_to_fill_krw"], sell["send_to_fill_bp"]) == (None, None)
+
+
+def test_m4_the_fill_states_count_the_days_sends(world: World) -> None:
+    """전량 · 부분 · 미체결 · 모름의 건수. 미해결 주문은 0 이 아니라 «모름» 이다."""
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    assert _day(tenant, "2026-12-03")["fill_states"] == {
+        "full": 2,
+        "partial": 0,
+        "unfilled": 0,
+        "unknown": 0,
+        "never_sent": 0,
+        "attempts_unreadable": 0,
+        "same_side_retries_estimated": 0,
+    }
+    # 12-09 는 진입만 체결되고 청산 주문의 결과를 모르는 날이다.
+    assert _day(tenant, "2026-12-09")["fill_states"]["unknown"] == 1
+    assert _day(tenant, "2026-12-09")["fill_states"]["unfilled"] == 0
+
+
+#: 브로커가 **받은** 뒤 체결 없이 끝난 결과 종류(``perf.NON_FILL_TERMINAL_KINDS``).
+REJECTED = "REJECT"
+
+RETRY_BARS = [
+    # 접수된 뒤 체결 없이 끝난 매수 — 체결 0 이고 브로커는 이것을 받았다.
+    Bar(
+        "20261203",
+        "0900",
+        PROPOSAL_OUTCOME,
+        send=("r-1", "BUY", ENTRY_KRW),
+        ack="r-ack-1",
+        egress_kind=REJECTED,
+    ),
+    # 같은 날 같은 방향의 새 전송. 재지정 사건은 증거에 없으므로 **추정**이다.
+    Bar(
+        "20261203",
+        "0901",
+        PROPOSAL_OUTCOME,
+        send=("r-2", "BUY", ENTRY_KRW),
+        ack="r-ack-2",
+        fill_krw=ENTRY_KRW,
+    ),
+]
+
+
+def test_m4_a_same_side_send_after_an_unfilled_one_is_an_estimated_retry(
+    world: World,
+) -> None:
+    """같은 방향 재시도는 추정이다 — 키 이름의 ``estimated`` 가 그것을 말한다."""
+    rewrite_strategy_leaf(world, RETRY_BARS)
+    states = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")["fill_states"]
+    assert states["unfilled"] == 1
+    assert states["full"] == 1
+    assert states["never_sent"] == 0
+    assert states["same_side_retries_estimated"] == 1
+
+
+def write_stop_rules(path: Path, *rule_ids: str) -> Path:
+    """«이 규칙 id 는 손절이다» 를 선언하는 설정. 규칙 이름은 코드에 없다."""
+    path.write_text(
+        f"{dr.STOP_RULE_IDS_KEY}:\n"
+        + "".join(f'  - "{rule_id}"\n' for rule_id in rule_ids),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_m4_without_a_declared_stop_rule_the_verdict_is_null_not_unobserved(
+    world: World, tmp_path: Path
+) -> None:
+    """손절 규칙 id 선언이 없으면 발화를 가릴 수 없다 — «발화 없음» 이 아니라 ``null``."""
+    empty = tmp_path / "no-stop-rules.yaml"
+    empty.write_text("schema: tos-bars-explain/1\n", encoding="utf-8")
+    block = _day(
+        _tenant(_document(world, stop_rules_config=empty), STRATEGY_TREE), "2026-12-04"
+    )["stop_execution"]
+    assert block == {
+        "rule_ids_declared": False,
+        # 어느 id 가 손절인지 모르면 트리를 가릴 수도 없다.
+        "stop_rule_in_tree": None,
+        "decision_bars_covered": True,
+        "verdict": None,
+        "firings": [],
+    }
+
+
+def test_m4_a_declared_stop_that_never_fired_is_unobserved(
+    world: World, tmp_path: Path
+) -> None:
+    """선언은 있고 그날 발화가 없으면 게이트 문서의 ``UNOBSERVED`` 다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _day(
+        _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE), "2026-12-03"
+    )["stop_execution"]
+    assert block["rule_ids_declared"] is True
+    assert block["verdict"] == "UNOBSERVED"
+    assert block["firings"] == []
+
+
+def test_m4_a_stop_that_fired_and_filled_is_observed_with_its_three_times(
+    world: World, tmp_path: Path
+) -> None:
+    """결정 봉(1분) · 전송 시각(초) · 체결을 관측한 봉(1분)과 ``OBSERVED``."""
+    rewrite_strategy_leaf(
+        world,
+        [
+            (
+                replace(bar, sent_at="100005", latency_ms=42)
+                if bar.send == ("a-4", "SELL", STOP_KRW)
+                else bar
+            )
+            for bar in STRATEGY_BARS
+        ],
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _day(
+        _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE), "2026-12-04"
+    )["stop_execution"]
+    assert block["verdict"] == "OBSERVED"
+    (firing,) = block["firings"]
+    assert firing["rule_id"] == STOP_RULE
+    assert firing["decision_bar_id"].endswith("20261204T100000+0900")
+    assert firing["decision_bar_precision"] == dr.PRECISION_BAR
+    assert firing["send_started_time"] == "100005"
+    assert firing["send_started_time_precision"] == dr.PRECISION_SECOND
+    assert firing["fill_observed_bar_id"].endswith("20261204T100000+0900")
+    assert firing["fill_observed_bar_precision"] == dr.PRECISION_BAR
+    assert firing["verdict"] == "OBSERVED"
+
+
+def test_m4_a_stop_that_fired_without_a_send_carries_no_invented_value(
+    world: World, tmp_path: Path
+) -> None:
+    """게이트 문서가 정하지 않은 경우(발화했으나 전송 없음)는 ``null`` 로 둔다."""
+    rewrite_strategy_leaf(
+        world,
+        [
+            # 12-04 의 손절 봉에서 주문이 나가지 않았다 — 결정만 있다.
+            Bar("20261204", "0900", PROPOSAL_OUTCOME),
+            Bar("20261204", "1000", PROPOSAL_OUTCOME),
+        ],
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _day(
+        _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE), "2026-12-04"
+    )["stop_execution"]
+    (firing,) = block["firings"]
+    assert firing["verdict"] is None
+    assert firing["send_started_time"] is None
+    assert firing["fill_observed_bar_id"] is None
+    assert block["verdict"] is None
+
+
+def test_m4_the_execution_blocks_are_byte_identical_twice(
+    world: World, tmp_path: Path
+) -> None:
+    """같은 입력이면 가격 차이 · 체결 상태 · 손절 집행도 바이트가 같다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    runs = []
+    for _ in range(2):
+        tenant = _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE)
+        runs.append(
+            json.dumps(
+                [
+                    {
+                        key: day[key]
+                        for key in ("price_paths", "fill_states", "stop_execution")
+                    }
+                    for day in tenant["days"]
+                ],
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+    assert runs[0] == runs[1]
+
+
+def test_m4_the_table_says_the_price_gap_the_fill_states_and_the_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """표에도 같은 말이 난다 — 차이가 0 인 전송은 줄을 늘리지 않는다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document, notes = _build(world, stop_rules_config=config)
+    text = dr.render_text(document, notes=notes)
+    assert "2026-12-03 가격 차이 BUY · 결정→전송 +20,000(+2,500.0bp)" in text
+    assert "2026-12-09 체결 상태 전량 1 · 모름 1" in text
+    assert "2026-12-04 손절 집행 OBSERVED — 결정 봉 " in text
+    assert "· 규칙 R5-EXIT-STOP-LOSS" in text
+    # 지정가 그대로 체결된 전송은 가격 차이 줄이 나지 않는다.
+    assert "2026-12-04 가격 차이" not in text
+
+
+# --------------------------------------------------------------------------- #
+# M4 리뷰 대응 — 손절 판정의 두 HIGH, 빈 선언, 재지정, 미접수
+# --------------------------------------------------------------------------- #
+
+UNTRACKABLE_REASON = "trading_date_unknown"
+
+
+def _stop_block(world: World, config: Path, date: str) -> dict[str, Any]:
+    tenant = _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE)
+    return _day(tenant, date)["stop_execution"]
+
+
+def _stop_bars(**kwargs: Any) -> list[Bar]:
+    """12-04 의 손절 봉 하나 — 진입은 그 앞 봉에서 체결된다."""
+    return [
+        Bar(
+            "20261204",
+            "0900",
+            PROPOSAL_OUTCOME,
+            send=("s-1", "BUY", ENTRY_KRW),
+            ack="s-ack-1",
+            fill_krw=ENTRY_KRW,
+        ),
+        Bar("20261204", "1000", PROPOSAL_OUTCOME, **kwargs),
+    ]
+
+
+def test_m4_an_untrackable_ack_that_later_filled_is_observed_not_query_failed(
+    world: World, tmp_path: Path
+) -> None:
+    """ACK 미추적 사유는 추적이 되살아나도 지워지지 않는다 — 체결을 봤으면 OBSERVED 다."""
+    rewrite_strategy_leaf(
+        world,
+        _stop_bars(
+            send=("s-2", "SELL", STOP_KRW),
+            ack="s-ack-2",
+            untrackable=UNTRACKABLE_REASON,
+            fill_krw=STOP_KRW,
+        ),
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert block["verdict"] == "OBSERVED"
+    assert block["firings"][0]["verdict"] == "OBSERVED"
+
+
+def test_m4_an_untrackable_ack_that_is_still_unresolved_is_query_failed(
+    world: World, tmp_path: Path
+) -> None:
+    """추적하지 못한 채 미해결로 남은 손절은 ``QUERY_FAILED`` 다 — 결과를 모른다."""
+    rewrite_strategy_leaf(
+        world,
+        _stop_bars(
+            send=("s-2", "SELL", STOP_KRW),
+            ack="s-ack-2",
+            untrackable=UNTRACKABLE_REASON,
+        ),
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    assert _stop_block(world, config, "2026-12-04")["verdict"] == "QUERY_FAILED"
+
+
+def test_m4_a_bars_document_that_misses_the_day_is_unknown_not_unobserved(
+    world: World, tmp_path: Path
+) -> None:
+    """봉 문서가 그 날의 결정 봉을 담지 않으면 «발화 없음» 이 아니라 모름(``null``)이다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    # 12-09 는 봉 문서를 내보내지 않은 날이다(세션은 돌았고 결정도 있다).
+    missing = _stop_block(world, config, "2026-12-09")
+    assert missing["rule_ids_declared"] is True
+    assert missing["decision_bars_covered"] is False
+    assert missing["verdict"] is None
+    assert missing["firings"] == []
+    # 내보내기 루트가 아예 없는 경우도 같다.
+    document, notes = _build(world, bars_dir=None, stop_rules_config=config)
+    nowhere = _day(_tenant(document, STRATEGY_TREE), "2026-12-04")["stop_execution"]
+    assert (nowhere["decision_bars_covered"], nowhere["verdict"]) == (False, None)
+    # 표에도 「발화 없음」이 아니라 모름으로 난다.
+    assert "손절 집행 모름 — 그 날의 결정 봉을 가릴 수 없다" in dr.render_text(
+        document, notes=notes
+    )
+
+
+def test_m4_a_complete_document_with_no_stop_is_unobserved(
+    world: World, tmp_path: Path
+) -> None:
+    """그 날의 결정 봉이 전부 담긴 문서에 손절이 없으면 ``UNOBSERVED`` 다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-03")
+    assert block["decision_bars_covered"] is True
+    assert block["verdict"] == "UNOBSERVED"
+
+
+def test_m4_an_empty_stop_rule_list_reads_as_undeclared(
+    world: World, tmp_path: Path
+) -> None:
+    """빈 목록도 «어느 규칙이 손절인지 모른다» 다 — ``UNOBSERVED`` 로 적지 않는다."""
+    empty = tmp_path / "empty-stop-rules.yaml"
+    empty.write_text(f"{dr.STOP_RULE_IDS_KEY}: []\n", encoding="utf-8")
+    assert dr.load_stop_rule_ids(empty) == frozenset()
+    block = _stop_block(world, empty, "2026-12-04")
+    assert block["rule_ids_declared"] is False
+    assert block["verdict"] is None
+
+
+def _resent_stop(second: dict[str, Any]) -> list[Bar]:
+    """같은 날 손절이 두 번 발화한 잎 — 앞의 것은 접수된 뒤 체결 없이 끝났다."""
+    return [
+        *_stop_bars(
+            send=("s-2", "SELL", STOP_KRW),
+            ack="s-ack-2",
+            egress_kind=REJECTED,
+        ),
+        Bar("20261204", "1001", PROPOSAL_OUTCOME, **second),
+    ]
+
+
+def test_m4_a_resent_stop_that_finally_filled_is_observed_for_the_day(
+    world: World, tmp_path: Path
+) -> None:
+    """게이트 문서의 UNFILLED 는 «그날 닫히지 않음» 이다 — 마지막에 닫혔으면 OBSERVED."""
+    rewrite_strategy_leaf(
+        world,
+        _resent_stop(
+            {
+                "send": ("s-3", "SELL", STOP_KRW),
+                "ack": "s-ack-3",
+                "fill_krw": STOP_KRW,
+            }
+        ),
+    )
+    write_bars_document(
+        world.bars_dir,
+        f"stock-{STRATEGY_SYMBOL}-r1-20261204",
+        STRATEGY_SYMBOL,
+        _resent_stop({}),
+        {"0900": ENTRY_RULE, "1000": STOP_RULE, "1001": STOP_RULE},
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [firing["verdict"] for firing in block["firings"]] == [
+        "UNFILLED",
+        "OBSERVED",
+    ]
+    assert block["verdict"] == "OBSERVED"
+    assert {firing["leaf_generation"] for firing in block["firings"]} == {
+        dr.LIVE_GENERATION
+    }
+
+
+def test_m4_a_stop_that_never_closed_that_day_is_unfilled(
+    world: World, tmp_path: Path
+) -> None:
+    """두 번 다 체결되지 않았으면 그 날의 판정은 ``UNFILLED`` 다."""
+    rewrite_strategy_leaf(
+        world,
+        _resent_stop(
+            {
+                "send": ("s-3", "SELL", STOP_KRW),
+                "ack": "s-ack-3",
+                "egress_kind": REJECTED,
+            }
+        ),
+    )
+    write_bars_document(
+        world.bars_dir,
+        f"stock-{STRATEGY_SYMBOL}-r1-20261204",
+        STRATEGY_SYMBOL,
+        _resent_stop({}),
+        {"0900": ENTRY_RULE, "1000": STOP_RULE, "1001": STOP_RULE},
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [firing["verdict"] for firing in block["firings"]] == [
+        "UNFILLED",
+        "UNFILLED",
+    ]
+    assert block["verdict"] == dr.STOP_UNFILLED
+
+
+def test_m4_a_fill_followed_by_another_firing_makes_no_day_verdict(
+    world: World, tmp_path: Path
+) -> None:
+    """체결 뒤에 또 발화한 날은 게이트 문서에 없는 섞임이다 — 값을 만들지 않는다."""
+    bars = [
+        *_stop_bars(send=("s-2", "SELL", STOP_KRW), ack="s-ack-2", fill_krw=STOP_KRW),
+        Bar(
+            "20261204",
+            "1001",
+            PROPOSAL_OUTCOME,
+            send=("s-3", "SELL", STOP_KRW),
+            ack="s-ack-3",
+            egress_kind=REJECTED,
+        ),
+    ]
+    rewrite_strategy_leaf(world, bars)
+    write_bars_document(
+        world.bars_dir,
+        f"stock-{STRATEGY_SYMBOL}-r1-20261204",
+        STRATEGY_SYMBOL,
+        bars,
+        {"0900": ENTRY_RULE, "1000": STOP_RULE, "1001": STOP_RULE},
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [firing["verdict"] for firing in block["firings"]] == [
+        "OBSERVED",
+        "UNFILLED",
+    ]
+    assert block["verdict"] is None
+
+
+NEVER_SENT_BARS = [
+    # 결과 불명이었다가 «브로커가 받지 않았다» 로 닫힌 매수 — 나가지 않은 주문이다.
+    never_accepted_send("20261203", "0900", "n"),
+    Bar(
+        "20261203",
+        "0901",
+        PROPOSAL_OUTCOME,
+        send=("n-2", "BUY", ENTRY_KRW),
+        ack="n-ack",
+        fill_krw=ENTRY_KRW,
+    ),
+]
+
+
+def test_m4_an_order_the_broker_never_received_is_not_an_unfilled_send(
+    world: World,
+) -> None:
+    """미접수는 «미체결 전송» 이 아니다 — 넷에서 빼고 ``never_sent`` 로 센다."""
+    rewrite_strategy_leaf(world, NEVER_SENT_BARS)
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
+    assert day["fill_states"] == {
+        "full": 1,
+        "partial": 0,
+        "unfilled": 0,
+        "unknown": 0,
+        "never_sent": 1,
+        "attempts_unreadable": 0,
+        # 앞 전송이 나가지 않았으므로 뒤의 전송은 재시도가 아니다.
+        "same_side_retries_estimated": 0,
+    }
+    # 집행된 가격이 없는 주문은 가격 차이 줄도 없다.
+    assert [path["side"] for path in day["price_paths"]] == ["BUY"]
+
+
+def test_m4_a_retracted_never_sent_verdict_counts_as_a_send(world: World) -> None:
+    """런타임이 그 판정을 되돌린 주문은 브로커에 살아 있을 수 있다 — 전송으로 센다."""
+    rewrite_strategy_leaf(
+        world,
+        [
+            never_accepted_send("20261203", "0900", "n", late_candidate=True),
+            NEVER_SENT_BARS[1],
+        ],
+    )
+    states = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")["fill_states"]
+    assert states["never_sent"] == 0
+    assert states["unknown"] == 1
+
+
+def test_m4_retries_are_not_counted_across_a_generation_boundary(
+    world: World,
+) -> None:
+    """한 세대의 마지막 전송과 다음 세대의 첫 전송은 이어 세지 않는다 — 다른 장부다."""
+    regenesis(
+        world,
+        early=[RETRY_BARS[0]],
+        late=[replace(RETRY_BARS[1], minute="0905")],
+    )
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
+    assert day["fill_states"]["unfilled"] == 1
+    assert day["fill_states"]["full"] == 1
+    assert day["fill_states"]["same_side_retries_estimated"] == 0
+
+
+def test_m4_a_tenant_without_a_contract_says_why_its_cost_cells_are_empty(
+    world: World, tmp_path: Path
+) -> None:
+    """다른 tenant 는 율을 읽었는데 이 tenant 만 읽지 못한 경우를 줄로 적는다."""
+    config = write_execution_config(tmp_path / "execution.yaml")
+    # 카나리아의 계약 규격만 빼면 그 tenant 의 비용 칸이 비는 이유가 보여야 한다.
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            f'    symbol_prefix: "{CANARY_SYMBOL}"', '    symbol_prefix: "ZZZZZZ"'
+        ),
+        encoding="utf-8",
+    )
+    document, notes = _build(world, execution_config=config)
+    assert _tenant(document, STRATEGY_TREE)["cost_contract"] == STOCK_CONTRACT
+    assert _tenant(document, CANARY_TREE)["cost_contract"] is None
+    lines = dr._tenant_warn_lines(_tenant(document, CANARY_TREE))
+    assert any(dr.COST_CONTRACT_UNRESOLVED in line for line in lines)
+    assert dr.COST_CONTRACT_UNRESOLVED in dr.render_text(document, notes=notes)
+
+
+# --------------------------------------------------------------------------- #
+# M4 리뷰 2회차 — 셀 수 없는 날 · 손절 규칙이 없는 트리 · 세대를 넘은 발화
+# --------------------------------------------------------------------------- #
+
+
+def test_m4_a_day_whose_records_are_missing_cannot_judge_the_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """부팅했는데 그 날의 기록이 어느 세대에도 없으면 발화를 셀 수 없다 — ``null`` 이다.
+
+    봉 문서는 그 날의 손절을 적고 있는데 잎에는 그 날이 없다(잎을 새로 열어 그 전
+    날들이 사라진 날의 모양). «발화 없음» 으로 적으면 닫힌 손절이 UNOBSERVED 다.
+    """
+    rewrite_strategy_leaf(
+        world, [bar for bar in STRATEGY_BARS if bar.day == "20261203"]
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert block["stop_rule_in_tree"] is True
+    assert block["decision_bars_covered"] is False
+    assert block["verdict"] is None
+    assert block["firings"] == []
+
+
+def test_m4_a_leaf_it_cannot_read_cannot_judge_the_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """체결을 읽지 못한 tenant 의 손절 판정은 «발화 없음» 이 아니라 ``null`` 이다."""
+    leaf = world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL
+    (leaf / si.EVIDENCE_FILE_NAME).write_text("not a sqlite file", encoding="utf-8")
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    tenant = _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE)
+    assert tenant["error"] is not None
+    for date in ("2026-12-03", "2026-12-04"):
+        block = _day(tenant, date)["stop_execution"]
+        assert block["decision_bars_covered"] is False
+        assert block["verdict"] is None
+
+
+def test_m4_a_tree_without_a_stop_rule_is_never_unobserved(
+    world: World, tmp_path: Path
+) -> None:
+    """손절 규칙이 없는 트리(카나리아 · 선물)의 날은 «발화 없음» 이 아니다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document, notes = _build(world, stop_rules_config=config)
+    canary = _tenant(document, CANARY_TREE)
+    block = _day(canary, "2026-12-03")["stop_execution"]
+    assert block["rule_ids_declared"] is True
+    assert block["stop_rule_in_tree"] is False
+    assert block["verdict"] is None
+    # 전략 트리는 그 규칙을 선언했으므로 그 날은 판정이 난다.
+    strategy = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")["stop_execution"]
+    assert (strategy["stop_rule_in_tree"], strategy["verdict"]) == (True, "UNOBSERVED")
+    # tenant 줄에 한 번만 적힌다 — 날마다 다섯 줄로 늘리지 않는다.
+    text = dr.render_text(document, notes=notes)
+    assert text.count(dr.STOP_RULE_ABSENT) == 2  # 카나리아와 선물
+    assert dr.STOP_RULE_UNKNOWN not in text
+
+
+def test_m4_a_tree_whose_rules_cannot_be_read_is_unknown_not_absent(
+    world: World, tmp_path: Path
+) -> None:
+    """트리의 전략을 읽지 못하면 «손절 없음» 이 아니라 모름이다 — 둘은 다른 말이다."""
+    shutil.rmtree(world.trees / STRATEGY_TREE / "strategies")
+    assert dr.tree_rule_ids(world.trees / STRATEGY_TREE) is None
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document, notes = _build(world, stop_rules_config=config)
+    block = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")["stop_execution"]
+    assert block["stop_rule_in_tree"] is None
+    assert block["verdict"] is None
+    assert dr.STOP_RULE_UNKNOWN in dr.render_text(document, notes=notes)
+
+
+def test_m4_a_day_the_tenant_did_not_run_cannot_judge_the_stop(
+    world: World, tmp_path: Path
+) -> None:
+    """세션이 아예 돌지 않은 날은 «발화 없음» 이 아니다 — 돌지 않았다."""
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    # 카나리아는 12-04 에 세션이 없다. 손절 규칙이 있는 전략 트리로 본다.
+    document = _document(world, stop_rules_config=config)
+    quiet = _day(_tenant(document, STRATEGY_TREE), "2026-12-07")
+    assert quiet["boot"] == dr.BOOT_OK
+    assert quiet["stop_execution"]["verdict"] is None  # 봉 문서가 없는 날이다
+    tenant = _tenant(_document(world, stop_rules_config=config), CANARY_TREE)
+    not_run = _day(tenant, "2026-12-04")
+    assert not_run["boot"] == dr.BOOT_NOT_RUN
+    assert not_run["stop_execution"]["verdict"] is None
+
+
+def test_m4_firings_in_two_generations_on_one_day_make_no_day_verdict(
+    world: World, tmp_path: Path
+) -> None:
+    """한 날에 두 세대가 발화하면 접지 않는다 — 새 잎은 이전 세대의 주문을 모른다."""
+    early = [
+        *_stop_bars(
+            send=("s-2", "SELL", STOP_KRW), ack="s-ack-2", egress_kind=REJECTED
+        ),
+    ]
+    late = [
+        Bar(
+            "20261204",
+            "1001",
+            PROPOSAL_OUTCOME,
+            send=("s-3", "SELL", STOP_KRW),
+            ack="s-ack-3",
+            fill_krw=STOP_KRW,
+        ),
+    ]
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(
+        parent / "archive" / f"{STRATEGY_SYMBOL}.{ARCHIVE_TAG}", STRATEGY_SYMBOL, early
+    )
+    write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, late)
+    write_bars_document(
+        world.bars_dir,
+        f"stock-{STRATEGY_SYMBOL}-r1-20261204",
+        STRATEGY_SYMBOL,
+        [*early, *late],
+        {"0900": ENTRY_RULE, "1000": STOP_RULE, "1001": STOP_RULE},
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [
+        (firing["leaf_generation"], firing["verdict"]) for firing in block["firings"]
+    ] == [(ARCHIVE_TAG, "UNFILLED"), (dr.LIVE_GENERATION, "OBSERVED")]
+    # 세대가 둘이면 접을 수 없다 — 발화마다의 판정은 그대로 읽힌다.
+    assert block["verdict"] is None
+
+
+def test_m4_a_stop_bar_the_evidence_does_not_have_is_not_no_firing(
+    world: World, tmp_path: Path
+) -> None:
+    """봉 문서가 손절이라고 적은 봉이 그 날의 기록에 없으면 셀 수 없다 — ``null`` 이다.
+
+    그 날의 다른 봉은 문서에 있으므로 「문서가 그 봉을 안 담았다」 쪽 검사로는
+    걸리지 않는다. 반대 방향(문서에는 있고 기록에는 없다)을 따로 본다.
+    """
+    kept = _stop_bars()[0]
+    rewrite_strategy_leaf(world, [kept])
+    write_bars_document(
+        world.bars_dir,
+        f"stock-{STRATEGY_SYMBOL}-r1-20261204",
+        STRATEGY_SYMBOL,
+        [kept, Bar("20261204", "1000", PROPOSAL_OUTCOME)],
+        {"0900": ENTRY_RULE, "1000": STOP_RULE},
+    )
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert block["decision_bars_covered"] is False
+    assert block["verdict"] is None
+    assert block["firings"] == []
