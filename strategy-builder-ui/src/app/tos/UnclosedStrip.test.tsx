@@ -172,6 +172,129 @@ describe('UnclosedStrip', () => {
     ).toBeInTheDocument();
   });
 
+  it('shows only the stop warning while symbols are on their first load', () => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: {
+          verdict: 'UNFILLED',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+    ]));
+    render(
+      <UnclosedStrip
+        read={readOf(null, { ageSeconds: null, state: 'loading' })}
+        days={days}
+      />,
+    );
+    expect(screen.getByText('손절 집행 경고')).toBeInTheDocument();
+    expect(screen.queryByText('안 닫힌 것 확인 불가')).not.toBeInTheDocument();
+    expect(screen.getByText('손절 집행 경고').parentElement).not.toHaveClass('mt-2');
+  });
+
+  it.each(['error', 'missing'] as const)(
+    'shows the stop warning and the symbols read warning together for %s',
+    (state) => {
+      const days = daysReadOf(stopDocument([
+        cleanDay('2026-12-09', {
+          stop_execution: {
+            verdict: 'QUERY_FAILED',
+            firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+          },
+        }),
+      ]));
+      render(
+        <UnclosedStrip read={readOf(null, { ageSeconds: null, state })} days={days} />,
+      );
+      expect(screen.getByText('안 닫힌 것 확인 불가')).toBeInTheDocument();
+      expect(screen.getByText('손절 집행 경고')).toBeInTheDocument();
+      expect(screen.getByText('손절 집행 경고').parentElement).toHaveClass('mt-2');
+    },
+  );
+
+  it('adds a stop warning only for the tenant whose latest finished day has one', () => {
+    const document = stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: {
+          verdict: 'NOT_SENT',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+    ], 'cp3-stop-warning');
+    document.tenants = [
+      ...(document.tenants ?? []),
+      strategyTenant({ tenant: 'cp3-stop-quiet', days: [cleanDay('2026-12-09')] }),
+    ];
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([settledFlat('005930')]))}
+        days={daysReadOf(document)}
+      />,
+    );
+    expect(screen.getAllByText('손절 집행 경고')).toHaveLength(1);
+    expect(
+      screen.getByText('cp3-stop-warning · 2026-12-09 · 미전송 · 발화 규칙 R5-EXIT-STOP-LOSS'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/cp3-stop-quiet/)).not.toBeInTheDocument();
+  });
+
+  it('words an empty firings list as rule unknown', () => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: { verdict: 'PARTIAL', firings: [] },
+      }),
+    ]));
+    render(
+      <UnclosedStrip read={readOf(documentOf([settledFlat('005930')]))} days={days} />,
+    );
+    expect(
+      screen.getByText('cp3-stop-test · 2026-12-09 · 부분 체결 · 발화 규칙 모름'),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps another tenant’s warning when only one tenant has a later calendar row', () => {
+    const document = stopDocument([
+      cleanDay('2026-12-09', {
+        stop_execution: {
+          verdict: 'UNFILLED',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+    ], 'cp3-stop-warning');
+    document.tenants = [
+      ...(document.tenants ?? []),
+      strategyTenant({ tenant: 'cp3-later-only', days: [cleanDay('2026-12-12')] }),
+    ];
+    render(
+      <UnclosedStrip
+        read={readOf(documentOf([settledFlat('005930')]))}
+        days={daysReadOf(document)}
+      />,
+    );
+    expect(
+      screen.getByText('cp3-stop-warning · 2026-12-09 · 미체결 · 발화 규칙 R5-EXIT-STOP-LOSS'),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the previous finished day’s warning when the tenant’s latest row is running', () => {
+    const days = daysReadOf(stopDocument([
+      cleanDay('2026-12-08', {
+        stop_execution: {
+          verdict: 'UNFILLED',
+          firings: [{ rule_id: 'R5-EXIT-STOP-LOSS' }],
+        },
+      }),
+      cleanDay('2026-12-09', { boot: 'running', clean: null }),
+    ]));
+    render(
+      <UnclosedStrip read={readOf(documentOf([settledFlat('005930')]))} days={days} />,
+    );
+    expect(
+      screen.getByText('cp3-stop-test · 2026-12-08 · 미체결 · 발화 규칙 R5-EXIT-STOP-LOSS'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/2026-12-09/)).not.toBeInTheDocument();
+  });
+
   it.each(['OBSERVED', 'UNOBSERVED', null, 'SOMETHING_NEW', 'missing'] as const)(
     'adds no stop warning for %s',
     (verdict) => {

@@ -13,6 +13,7 @@ import { quantityLabel } from '@/lib/dashboard/tosMoney';
 import {
   isWarningStopVerdict,
   stopVerdictLabel,
+  type TosDaysDay,
   type TosDaysDocument,
 } from '@/lib/dashboard/tosDays';
 import { ageLabel } from './marks';
@@ -56,20 +57,13 @@ interface StopWarning {
 }
 
 function latestStopWarnings(document: TosDaysDocument | null | undefined): StopWarning[] {
-  const dates = (document?.tenants ?? []).flatMap((tenant) =>
-    (tenant.days ?? [])
-      .map((day) => day.date)
-      .filter((date): date is string => date != null),
-  );
-  const latest = dates.reduce<string | null>(
-    (current, date) => (current == null || date > current ? date : current),
-    null,
-  );
-  if (latest == null) return [];
-
   return (document?.tenants ?? []).flatMap((tenant, index) => {
-    const stop = tenant.days?.find((day) => day.date === latest)?.stop_execution;
-    if (!stop || !isWarningStopVerdict(stop.verdict)) return [];
+    const latest = (tenant.days ?? []).reduce<TosDaysDay | null>((current, day) => {
+      if (day.date == null || (day.boot !== 'ok' && day.boot !== 'refused')) return current;
+      return current?.date == null || day.date > current.date ? day : current;
+    }, null);
+    const stop = latest?.stop_execution;
+    if (!latest || latest.date == null || !stop || !isWarningStopVerdict(stop.verdict)) return [];
     const ruleIds = [
       ...new Set(
         (stop.firings ?? [])
@@ -80,16 +74,25 @@ function latestStopWarnings(document: TosDaysDocument | null | undefined): StopW
     return [{
       key: `${index}-${tenant.tenant ?? 'unknown'}`,
       tenant: tenant.tenant ?? 'tenant 모름',
-      date: latest,
+      date: latest.date,
       verdict: stopVerdictLabel(stop.verdict),
       ruleIds: ruleIds.length > 0 ? ruleIds.join(' · ') : '모름',
     }];
   });
 }
 
-function StopWarningLines({ warnings }: { warnings: StopWarning[] }) {
-  return warnings.map((warning) => (
-    <p key={warning.key} className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm">
+function StopWarningLines({
+  warnings,
+  separated = false,
+}: {
+  warnings: StopWarning[];
+  separated?: boolean;
+}) {
+  return warnings.map((warning, index) => (
+    <p
+      key={warning.key}
+      className={`${separated || index > 0 ? 'mt-2 ' : ''}flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm`}
+    >
       <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0" />
       <span className="font-semibold">손절 집행 경고</span>
       <span aria-hidden="true">—</span>
@@ -118,9 +121,11 @@ function StopWarningLines({ warnings }: { warnings: StopWarning[] }) {
  * so in a line of its own. Only the first load is quiet: there is nothing yet
  * to be wrong about.
  *
- * The journal read adds one line per tenant when its latest trading day's stop
- * execution verdict is explicitly unsuccessful. Other verdicts, missing days,
- * and an unread journal add nothing; «판정 없음» is not itself a warning.
+ * The journal read adds one line per tenant when its latest finished day's stop
+ * execution verdict is explicitly unsuccessful. Only `ok` and `refused` rows
+ * count as finished: a later `running` or `not_run` row does not hide the last
+ * completed session's finding. Other verdicts, missing finished days, and an
+ * unread journal add nothing; «판정 없음» is not itself a warning.
  *
  * Each item is an ordinary anchor to that symbol's SymbolsPanel row — a real
  * link, so it works from the keyboard and announces as a link, and the row id
@@ -162,7 +167,7 @@ export default function UnclosedStrip({ read, days }: { read: SymbolsRead; days?
             </span>
           </p>
         )}
-        <StopWarningLines warnings={stopWarnings} />
+        <StopWarningLines warnings={stopWarnings} separated={state !== 'loading'} />
       </div>
     );
   }
@@ -219,7 +224,7 @@ export default function UnclosedStrip({ read, days }: { read: SymbolsRead; days?
           마지막 문서({ageText ?? '기준 시각 알 수 없음'})에는 안 닫힌 것이 없었습니다
         </p>
       ) : null}
-      <StopWarningLines warnings={stopWarnings} />
+      <StopWarningLines warnings={stopWarnings} separated={state === 'error' || items.length > 0} />
     </div>
   );
 }
