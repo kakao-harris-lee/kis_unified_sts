@@ -98,6 +98,19 @@ HANDLING_STARTED_KIND = "EVENT_HANDLING_STARTED"
 #: 모듈을 import 할 수 없어 여기 다시 적는다). 켜지 않은 트리에는 이 행이 아예 없다.
 POSITION_CONTEXT_ABSENT_KIND = "POSITION_CONTEXT_ABSENT"
 POSITION_PRESENT_REASON = "PRESENT"
+#: 청산이 보유 증명 없이 멎는 단계 (``tos/src/tos/engine/vocabulary.py`` 의 단계 이름).
+#: 그 봉은 ``STAGE_UNKNOWN`` 만 보이고 **왜** 는 아래 행에 따로 있다.
+AGGREGATE_RISK_STEP = "AGGREGATE_RISK_DECISION"
+#: 보유 증명 상태를 적는 행과 그 키 — ``tos_runtime/riskstate/service.py::_OBSERVED_KIND``
+#: 와 ``riskstate/close_effect.py::close_effect_audit`` 의 ``proof_status``. 방화벽상 그
+#: 모듈을 import 할 수 없어 여기 다시 적는다. CLOSE 가 아닌 봉의 행에는 이 블록이 없다.
+RISK_STATE_OBSERVED_KIND = "RISK_STATE_OBSERVED"
+CLOSE_EFFECT_KEY = "close_effect"
+PROOF_STATUS_KEY = "proof_status"
+#: 찾을 자리를 찾아봤는데 값이 없을 때 쓰는 칸. 「증명이 없었다」와 「증거가 그 봉을
+#: 적지 않았다」를 한 칸으로 그리면 둘 다 거짓이 된다.
+NOT_IN_EVIDENCE = "증거에 없음"
+EXIT_EVAL_LABEL = "청산 평가"
 AUTHORITY_KINDS: tuple[str, ...] = (
     AUTHORITY_WITNESS_LOST_KIND,
     *STANDING_APPROVAL_KINDS.values(),
@@ -528,6 +541,109 @@ def position_context_absence(
     }
 
 
+def exit_evaluability(
+    records: Iterable[Mapping[str, Any]],
+    absence_rows: Iterable[tuple[int, Mapping[str, Any]]],
+    *,
+    boot_seqs: Sequence[int],
+) -> dict[str, Any] | None:
+    """봉마다 «청산 평가 가능 여부» — 포지션 값이 있으면 가능, 없으면 불가와 그 사유 코드."""
+    # SAFETY: seq 로만 정렬한다 — 기본 정렬은 동률 seq 에서 payload(매핑)를 비교하려 들어 TypeError 로 상태판 전체를 잃는다
+    rows = sorted(
+        ((int(seq), payload) for seq, payload in absence_rows),
+        key=lambda row: row[0],
+    )
+    if not rows:
+        # SAFETY: 사유 행 0 은 «이름공간을 끔» 과 «켰는데 내내 PRESENT» 둘 다이고 증거로 가를 수 없다 — 둘 중 하나로 단정해 수를 내면 한쪽에서 거짓이 되므로 아예 내지 않는다
+        return None
+    possible = unrecorded = 0
+    by_reason: Counter[str] = Counter()
+    # SAFETY: 부팅 경계마다 PRESENT 로 되돌린다 — TickScheduler 는 생성 때 _last_position_reason 을 PRESENT 로 두고(marketfeed/scheduler.py) 사유가 **바뀔 때만** 행을 쓰므로, 재시작 뒤 포지션이 보이는 봉에는 행이 없다. 앞 부팅의 사유를 이어 쓰면 평가된 봉을 「손절 꺼짐」으로, 반대로 앞 부팅의 PRESENT 를 이어 쓰면 꺼진 봉을 「가능」으로 적는다
+    events = sorted(
+        [(int(seq), POSITION_PRESENT_REASON) for seq in boot_seqs]
+        + [(seq, payload.get("reason")) for seq, payload in rows],
+        key=lambda event: event[0],
+    )
+    index = 0
+    standing: str | None = None
+    for seq in sorted(int(record["evidence_seq"]) for record in records):
+        # SAFETY: 그 봉의 결정 행보다 **앞선** 행만 그 봉의 것이다(사유 행은 봉의 EVENT_HANDLING_STARTED 앞에 쓰인다) — 뒤의 행까지 당겨 쓰면 다음 봉에서 바뀐 사유를 이 봉에 적어 「손절이 왜 꺼졌나」를 틀린 사유로 답한다
+        while index < len(events) and events[index][0] < seq:
+            reason = events[index][1]
+            standing = reason if isinstance(reason, str) else None
+            index += 1
+        if standing is None:
+            unrecorded += 1
+        elif standing == POSITION_PRESENT_REASON:
+            possible += 1
+        else:
+            by_reason[standing] += 1
+    impossible = sum(by_reason.values())
+    return {
+        "bars": possible + impossible + unrecorded,
+        "possible": possible,
+        "impossible": impossible,
+        "impossible_by_reason": dict(sorted(by_reason.items())),
+        # 그 봉 앞에 부팅 행도 사유 행도 없는 봉. :func:`store_facts` 가 주는 구간은
+        # 첫 틱의 부팅에서 시작하므로 거기서는 늘 0 이고, 부팅 행을 모르는 직접
+        # 호출에서만 0 이 아니다 — «모름» 을 «가능» 으로 올리지 않기 위한 칸이다.
+        "unrecorded": unrecorded,
+    }
+
+
+def _proof_status(payload: Mapping[str, Any]) -> str | None:
+    """한 ``RISK_STATE_OBSERVED`` 행이 실은 보유 증명 상태, 블록이 없으면 ``None``."""
+    effect = payload.get(CLOSE_EFFECT_KEY)
+    if not isinstance(effect, Mapping):
+        return None
+    status = effect.get(PROOF_STATUS_KEY)
+    return status if isinstance(status, str) else None
+
+
+def risk_stage_proof(
+    records: Sequence[Mapping[str, Any]],
+    risk_rows: Iterable[tuple[int, Mapping[str, Any]]],
+) -> dict[str, Any] | None:
+    """청산이 위험 단계에서 멎은 봉의 **보유 증명 상태**. 그런 봉이 없으면 ``None``."""
+    seqs = sorted(int(record["evidence_seq"]) for record in records)
+    halted = sorted(
+        int(record["evidence_seq"])
+        for record in records
+        if record.get("flow_halt_reason") == STAGE_UNKNOWN_HALT_REASON
+        and record.get("flow_halt_step") == AGGREGATE_RISK_STEP
+    )
+    if not halted:
+        return None
+    rows = sorted(
+        ((int(seq), _proof_status(payload)) for seq, payload in risk_rows),
+        key=lambda row: row[0],
+    )
+    counts: Counter[str] = Counter()
+    without_close = 0
+    for seq in halted:
+        # SAFETY: 증명 행은 그 봉의 결정 행 뒤 · **다음 봉의 결정 행 앞**까지만 그 봉의 것이다 — 상한을 두지 않으면 뒷봉의 PROOF_ACCEPTED 를 이 봉에 적어 「증명이 있었는데 멎었다」는 거짓을 낸다
+        later = [s for s in seqs if s > seq]
+        upper = later[0] if later else None
+        found = [
+            status
+            for row_seq, status in rows
+            if row_seq > seq and (upper is None or row_seq < upper)
+        ]
+        if not found:
+            counts[NOT_IN_EVIDENCE] += 1
+        elif found[-1] is None:
+            # SAFETY: close_effect 는 CLOSE 일 때만 붙는다 — 진입 봉의 정지를 「청산의 보유 증명이 증거에 없다」로 세면 있지도 않은 청산 결손을 운영자에게 보고한다
+            without_close += 1
+        else:
+            counts[found[-1]] += 1
+    return {
+        "bars": len(halted),
+        "by_proof_status": dict(sorted(counts.items())),
+        # 창 안에 행은 있는데 ``close_effect`` 가 없는 봉 — 청산이 아니라 진입의 정지다.
+        "without_close_effect": without_close,
+    }
+
+
 def authority_summary(
     rows: Iterable[tuple[int, str, Mapping[str, Any]]],
     *,
@@ -593,6 +709,7 @@ def read_leaf(data_dir: Path) -> LeafFacts:
                     BAND_OBSERVED_KIND,
                     PASS_OVERRUN_KIND,
                     POSITION_CONTEXT_ABSENT_KIND,
+                    RISK_STATE_OBSERVED_KIND,
                     SEND_SEALED_KIND,
                     *AUTHORITY_KINDS,
                 ),
@@ -729,6 +846,8 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
     band_rows: list[dict[str, Any]] | None
     pass_overrun: dict[str, Any] | None
     position_context: dict[str, Any] | None = None
+    exit_eval: dict[str, Any] | None = None
+    risk_proof: dict[str, Any] | None = None
     if seq_range is None:
         band_rows = None
         pass_overrun = None
@@ -776,6 +895,31 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
             for seq, kind, p in leaf.extra_rows
             if kind == BAND_OBSERVED_KIND and lo <= seq and (hi is None or seq < hi)
         ]
+    day_span = day_seq_span(leaf, ticks)
+    if day_span is not None:
+        day_lo, day_hi = day_span
+        in_day = [
+            row
+            for row in leaf.extra_rows
+            if day_lo <= row[0] and (day_hi is None or row[0] < day_hi)
+        ]
+        exit_eval = exit_evaluability(
+            ticks,
+            (
+                (seq, p)
+                for seq, kind, p in in_day
+                if kind == POSITION_CONTEXT_ABSENT_KIND
+            ),
+            boot_seqs=[
+                boot
+                for boot in leaf.boot_seqs
+                if day_lo <= boot and (day_hi is None or boot < day_hi)
+            ],
+        )
+        risk_proof = risk_stage_proof(
+            ticks,
+            ((seq, p) for seq, kind, p in in_day if kind == RISK_STATE_OBSERVED_KIND),
+        )
     code_digests = sorted(
         {
             d
@@ -815,10 +959,29 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
         "band_observed": band_rows,
         "pass_overrun": pass_overrun,
         "position_context": position_context,
+        # 사유 행이 한 줄이라도 있는 날에만 값이 있다. 0 줄은 «이름공간을 끔» 과
+        # «켰는데 내내 PRESENT» 둘 다여서 가를 수 없으므로 ``null`` 이다.
+        "exit_evaluability": exit_eval,
+        "risk_stage_proof": risk_proof,
         "authority": authority,
         "seq_range": list(seq_range) if seq_range else None,
         "code_digests": code_digests,
     }
+
+
+def day_seq_span(
+    leaf: LeafFacts, ticks: Sequence[Mapping[str, Any]]
+) -> tuple[int, int | None] | None:
+    """그 날의 **모든 부팅**을 덮는 evidence seq 범위 ``[첫 틱의 부팅, 마지막 틱 뒤 첫 부팅)``."""
+    # SAFETY: session_seq_range 와 달리 **다음** 부팅에서 끊지 않는다 — 같은 잎에서 같은 날 두 번 부팅하면(장중 재시작) 그 날의 틱은 두 구간에 걸치는데, 첫 구간에서 끊으면 두 번째 부팅 뒤의 사유 행 · 증명 행이 통째로 빠져 그 봉들을 앞 부팅의 상태로 적는다
+    if not leaf.boot_seqs or not ticks:
+        return None
+    seqs = [int(record["evidence_seq"]) for record in ticks]
+    starts = [boot for boot in leaf.boot_seqs if boot <= min(seqs)]
+    if not starts:
+        return None
+    later = [boot for boot in leaf.boot_seqs if boot > max(seqs)]
+    return starts[-1], (later[0] if later else None)
 
 
 def session_seq_range(
@@ -1643,6 +1806,34 @@ def _fmt_flow_halts(store: Mapping[str, Any], market: str | None) -> str:
     return _fmt_counts(counts)
 
 
+def _fmt_exit_eval(block: Mapping[str, Any]) -> str:
+    """봉마다 «청산 평가 가능 여부» 한 줄 — 사유 코드는 원문 그대로 붙인다."""
+    parts = [f"가능 {block['possible']}"]
+    if block["impossible"]:
+        parts.append(
+            f"포지션 값 없음 {block['impossible']}"
+            f"({_fmt_counts(block['impossible_by_reason'])})"
+            " → 손절 · 목표 평가 불가"
+        )
+    if block["unrecorded"]:
+        parts.append(f"사유 행 없음 {block['unrecorded']}({NOT_IN_EVIDENCE})")
+    return f"{EXIT_EVAL_LABEL}({block['bars']}봉): " + " · ".join(parts)
+
+
+def _fmt_risk_proof(block: Mapping[str, Any]) -> str:
+    """위험 단계에서 멎은 청산 — ``STAGE_UNKNOWN`` 옆에 그 봉의 보유 증명 상태."""
+    parts = []
+    if block["by_proof_status"]:
+        parts.append(f"보유 증명 {_fmt_counts(block['by_proof_status'])}")
+    if block["without_close_effect"]:
+        parts.append(
+            f"청산 아님({CLOSE_EFFECT_KEY} 없음) {block['without_close_effect']}"
+        )
+    return f"위험 단계 {STAGE_UNKNOWN_HALT_REASON} {block['bars']}봉 · " + " · ".join(
+        parts
+    )
+
+
 def _short(value: str | None, n: int = 12) -> str:
     return value[:n] if value else "—"
 
@@ -1725,6 +1916,10 @@ def render_text(board: Mapping[str, Any]) -> str:
                 add("    VENUE_BAND_OBSERVED 0행 (이 트리는 band 를 끔)")
             else:
                 add("    VENUE_BAND_OBSERVED 0행")
+            if st.get("exit_evaluability"):
+                add(f"    {_fmt_exit_eval(st['exit_evaluability'])}")
+            if st.get("risk_stage_proof"):
+                add(f"    {_fmt_risk_proof(st['risk_stage_proof'])}")
             add(f"    {_fmt_overrun(st['pass_overrun'])}")
             add(f"    {_fmt_authority(st['authority'])}")
         else:

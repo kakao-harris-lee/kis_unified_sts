@@ -61,6 +61,12 @@ PROBE_CONFIG_PATH = REPO_ROOT / "config" / "tos_bars_explain.yaml"
 #: 여기 다시 적는다. ``export_bars`` 가 ``tos_bars`` route 와 만나는 방식과 같다.
 _CAPSULE_REF_HEAD = ("capsule", "resolved_values")
 
+#: 포지션 이름공간을 가리키는 모양 — ``[capsule, position, <필드>]``. 커널의
+#: ``tos/src/tos/dsl/position_context.py::POSITION_NAMESPACE`` 와 같은 이름이고,
+#: 방화벽(TOS-FW-R)상 그 모듈을 import 하지 못하므로 여기 다시 적는다. 이 자리를
+#: 읽는 규칙(손절 · 목표)은 포지션 값이 없는 봉에서 **평가 자체가 불가**다.
+_POSITION_REF_HEAD = ("capsule", "position")
+
 #: 설정 바인딩을 가리키는 모양 — ``[config, <키>]``. 그 값은 바 문서의
 #: ``bindings.values`` 에 이미 있으므로 여기서는 이름만 모은다.
 _CONFIG_REF_HEAD = "config"
@@ -138,17 +144,19 @@ def _published(fields_doc: Any) -> dict[str, dict[str, Any]]:
     return published
 
 
-def _refs(operand: Any) -> tuple[list[str], list[str]]:
-    """한 피연산자가 가리키는 ``(필드 발행 이름, 설정 키)``."""
+def _refs(operand: Any) -> tuple[list[str], list[str], list[str]]:
+    """한 피연산자가 가리키는 ``(필드 발행 이름, 설정 키, 포지션 필드)``."""
     ref = operand.get("ref") if isinstance(operand, dict) else None
     if not isinstance(ref, list) or not ref:
-        return [], []
+        return [], [], []
     parts = [str(part) for part in ref]
     if tuple(parts[:2]) == _CAPSULE_REF_HEAD and len(parts) > 2:
-        return [parts[2]], []
+        return [parts[2]], [], []
+    if tuple(parts[:2]) == _POSITION_REF_HEAD and len(parts) > 2:
+        return [], [], [parts[2]]
     if parts[0] == _CONFIG_REF_HEAD and len(parts) > 1:
-        return [], [parts[1]]
-    return [], []
+        return [], [parts[1]], []
+    return [], [], []
 
 
 def _closure(
@@ -211,13 +219,15 @@ def _rule_block(
     rule_id = rule_id_of(rationale if isinstance(rationale, str) else None)
     fields: list[str] = []
     bindings: list[str] = []
+    position_fields: list[str] = []
     for compare in rule.get("all_of") or []:
         if not isinstance(compare, dict):
             continue
         for side in ("left", "right"):
-            found, keys = _refs(compare.get(side))
+            found, keys, held = _refs(compare.get(side))
             fields.extend(found)
             bindings.extend(keys)
+            position_fields.extend(held)
     target = decision.get("target")
     target_rationale = target.get("rationale") if isinstance(target, dict) else None
     return {
@@ -233,6 +243,8 @@ def _rule_block(
         "probe": rule_id is not None and rule_id in probe_rule_ids,
         "fields": list(dict.fromkeys(fields)),
         "bindings": list(dict.fromkeys(bindings)),
+        # SAFETY: 이 목록이 비지 않은 규칙은 포지션 값이 없는 봉에서 평가 자체가 불가다 — 그리지 않으면 운영자가 「선언한 손절이 거짓이었다」를 「관망」으로 읽는다
+        "position_fields": list(dict.fromkeys(position_fields)),
     }
 
 
