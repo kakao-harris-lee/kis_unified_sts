@@ -1979,7 +1979,9 @@ def _boundary_leaf(bars, boots, extra_rows):
                 "raw_event_id": raw_id,
                 "evidence_seq": seq,
                 "outcome_kind": "FLAT",
-                "flow_halt_reason": sb.STAGE_UNKNOWN_HALT_REASON if seq == 110 else None,
+                "flow_halt_reason": (
+                    sb.STAGE_UNKNOWN_HALT_REASON if seq == 110 else None
+                ),
                 "flow_halt_step": sb.AGGREGATE_RISK_STEP if seq == 110 else None,
             }
         )
@@ -2028,7 +2030,11 @@ def test_queued_bar_uses_position_reason_at_enqueue_before_restart(earlier_bars)
         [100, 200],
         [
             (120, sb.POSITION_CONTEXT_ABSENT_KIND, {"reason": "BOUND_REFUSED"}),
-            (130, sb.QUEUED_UNTIL_RECOVERY_KIND, {"instrument": "TEST", "as_of_ms": 300_000}),
+            (
+                130,
+                sb.QUEUED_UNTIL_RECOVERY_KIND,
+                {"instrument": "TEST", "as_of_ms": 300_000},
+            ),
         ],
     )
     st = sb.store_facts(leaf, "20260105", frozenset())
