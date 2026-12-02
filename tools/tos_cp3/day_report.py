@@ -567,6 +567,10 @@ def tree_rule_ids(tree_dir: Path) -> frozenset[str] | None:
     전략 파일을 고르는 것은 :func:`inspect_session._sole_strategy_file`, 규칙 id
     도출은 :func:`bars_explain.rule_id_of` — 둘 다 이미 있는 것을 쓴다(커널의
     ``cp3/strategy.py::_rule_id`` 와 어긋나면 엉뚱한 규칙을 가린다).
+
+    세 자리를 다 모은다 — 커널 ``cp3/strategy.py::_rule_index`` 가 등록하는 자리와
+    같다: 규칙의 ``decision.rationale`` · 그 ``decision.target.rationale`` ·
+    ``policy.default.rationale``. 봉마다 실리는 id 는 그 색인에서 나온다.
     """
     import yaml
 
@@ -578,13 +582,26 @@ def tree_rule_ids(tree_dir: Path) -> frozenset[str] | None:
     if not isinstance(strategy, dict):
         return None
     policy = strategy.get("policy")
-    rules = policy.get("rules") if isinstance(policy, dict) else None
+    if not isinstance(policy, dict):
+        return None
+    rules = policy.get("rules")
     if not isinstance(rules, list):
         return None
-    found: set[str] = set()
+    rationales: list[Any] = []
     for rule in rules:
         decision = rule.get("decision") if isinstance(rule, dict) else None
-        rationale = decision.get("rationale") if isinstance(decision, dict) else None
+        if not isinstance(decision, dict):
+            continue
+        rationales.append(decision.get("rationale"))
+        target = decision.get("target")
+        if isinstance(target, dict):
+            rationales.append(target.get("rationale"))
+    # SAFETY: 기본 결정의 id 를 빠뜨리면 NO_ACTION 봉마다 실리는 그 id 가 「지금 트리에 없는 규칙」으로 보여, 실제로 거래한 날마다 손절 판정이 null 이 된다 — 커널은 보류되지 않은 모든 봉에 rule_index 의 id 를 싣는다
+    default = policy.get("default")
+    if isinstance(default, dict):
+        rationales.append(default.get("rationale"))
+    found: set[str] = set()
+    for rationale in rationales:
         rule_id = bars_explain.rule_id_of(
             rationale if isinstance(rationale, str) else None
         )
@@ -698,6 +715,16 @@ def _booted(session: status_board.TenantSession | None) -> bool:
     if session is None:
         return False
     return session.runner.boot_at is not None and not session.runner.aborts
+
+
+def _bars_ran(session: status_board.TenantSession | None) -> bool:
+    """그 날 **봉이 돌았나** — 러너가 BOOT 까지 갔으면 참이다.
+
+    :func:`_booted` 과 다른 점: 부팅 **뒤** 에 적힌 ABORT 도 봉이 돈 날로 센다.
+    ``run_tenant_session.sh`` 는 producer 가 장중에 멎은 날의 ABORT 를 BOOT 뒤에
+    적는다 — 그것을 「잎을 열지 않았다」로 읽으면 그 날 집행된 손절의 판정이 사라진다.
+    """
+    return session is not None and session.runner.boot_at is not None
 
 
 def _ongoing(
@@ -1837,7 +1864,9 @@ def _stop_execution(
     facts: _BarFacts,
     stop_rule_ids: frozenset[str] | None,
     in_tree: bool | None,
-    ran: bool,
+    tree_rules: frozenset[str] | None,
+    boot: str,
+    bars_ran: bool,
     unknown: bool,
     unreadable: bool,
 ) -> dict[str, Any]:
@@ -1845,13 +1874,16 @@ def _stop_execution(
 
     어느 규칙이 손절인지는 **설정**이 말하고(:func:`load_stop_rule_ids`), 그 규칙이
     이 트리에 있는지는 트리의 전략이, 어느 봉이 그것을 발화했는지는 내보낸 봉
-    문서만 안다. 판정이 ``null`` 인 사유는 다섯이고 서로 다른 뜻이다:
+    문서만 안다. 판정이 ``null`` 인 사유는 서로 다른 뜻이다:
     ``rule_ids_declared`` 거짓(설정에 목록이 없거나 비었다) · ``stop_rule_in_tree``
     가 거짓(이 트리에 손절 규칙이 없다)이나 ``null``(트리의 규칙이나 그 선언을 읽지
     못했다) · ``decision_bars_covered`` 거짓(그 날의 결정 봉을 봉 문서가 다 담지
-    않았다 · 그 날의 기록을 읽지 못했다) · 그 날의 ``boot`` 이 ``not_run``(세션이
-    돌지 않았다) · 발화마다의 ``verdict`` 가 ``null``(전송됐는데 체결 수량을 모르거나,
-    체결은 있고 주문 수량을 몰라 부분·전량을 가를 수 없다) · ``firings`` 가 여러
+    않았다 · 그 날의 기록을 읽지 못했다 · 그 날 뒤에 트리의 규칙이 바뀌었다 · 봉인 행을
+    다 읽지 못한 세대가 그 날의 기록을 갖는다) · 그 날 **봉이 돌지 않았다**(세션이
+    없다 · BOOT 전에 끝났다 — 봉이 돈 뒤 장중에 죽거나 producer 가 멎거나 ``rc`` 가
+    불량한 날은 판정한다) · 그 날이 아직 진행 중이다 · 발화마다의 ``verdict`` 가 ``null``
+    (전송됐는데 체결 수량을 모르거나, 체결은 있고 주문 수량을 몰라 부분·전량을 가를 수
+    없거나, 전송이 있었는지 자체를 모른다) · ``firings`` 가 여러
     세대에 걸치거나 섞인 결과여서 하루로 접을 수 없는 날.
     """
     # SAFETY: 선언이 빈 목록인 것과 없는 것을 「발화 없음」으로 읽지 않는다 — 어느 규칙이 손절인지 모르는 날이 UNOBSERVED 로 보고되면 게이트가 열리지 않는 사실이 열린 것처럼 보인다
@@ -1861,8 +1893,20 @@ def _stop_execution(
     # SAFETY: 그 날의 기록을 읽지 못한 날(잎을 읽지 못했다 · 부팅했는데 어느 세대에도 기록이 없다)을 「결정 봉이 전부 담겼다」로 두면 발화를 셀 수 없는 날이 UNOBSERVED 로 보고된다 — 봉 문서에 손절 봉이 있어도 그 날의 색인에는 없으므로 아무 발화도 세지 못한다
     covered = not (unknown or unreadable)
     day_bars: set[str] = set()
+    # SAFETY: 진행 중인 날의 마지막 결정 봉은 봉인이 아직 오지 않았을 수 있다 — 그 발화를 NOT_SENT 로 적으면 지금 나가는 중인 손절이 「집행이 멎었다」로 보고된다. 그 앞의 봉은 뒤의 결정이 났으므로 봉인이 없는 것이 사실이다
+    pending_bar = (
+        _last_decision_bar(generations, day_key) if boot == BOOT_RUNNING else None
+    )
     for gen in generations:
-        for record in gen.index.records_by_day.get(day_key, []):
+        day_records = gen.index.records_by_day.get(day_key, [])
+        # SAFETY: 봉인 행을 다 읽지 못한 세대(결정 기록은 읽혔고 extra_rows 가 비었다)는 그 날의 전송 유무를 모른다 — 「전송이 없었다」로 읽으면 실제로 전송·체결된 손절이 NOT_SENT 로 보고된다
+        # SAFETY: 그 세대가 **그 날의** 기록을 가질 때만 그 날을 못 센다 — 옛 세대의 결손으로 다른 세대의 날까지 묶으면 멀쩡한 날이 null 이 된다. 결정 기록을 하나도 읽지 못한 세대는 예외다(그 날에 무엇을 했는지 알 수 없다)
+        sends_unknown = gen.leaf.facts.error is not None and (
+            bool(day_records) or not gen.index.records_by_day
+        )
+        if sends_unknown:
+            covered = False
+        for record in day_records:
             bar = str(record["raw_event_id"])
             day_bars.add(bar)
             if bar not in facts.bars:
@@ -1870,9 +1914,23 @@ def _stop_execution(
                 covered = False
                 continue
             rule_id = facts.rules.get(bar)
+            # SAFETY: 지금 트리에 없는 규칙 id 가 그 날 발화했으면 그 날 뒤에 트리가 바뀐 것이다 — 지금의 손절 이름으로 옛 날을 세면 손절이 실제로 닫은 날이 UNOBSERVED 로 보고된다(옛 이름을 설정에 남기면 「이 트리에 손절 규칙이 없다」로도 읽힌다)
+            if (
+                tree_rules is not None
+                and rule_id is not None
+                and rule_id not in tree_rules
+            ):
+                covered = False
             if not declared or rule_id is None or rule_id not in declared_ids:
                 continue
-            firings.append(_stop_firing(gen, bar=bar, rule_id=rule_id))
+            firings.append(
+                _stop_firing(
+                    gen,
+                    bar=bar,
+                    rule_id=rule_id,
+                    send_unknown=sends_unknown or bar == pending_bar,
+                )
+            )
     # SAFETY: 봉 문서가 손절이라고 적은 봉이 그 날의 색인에 없으면 그 발화를 셀 수 없다 — 그래도 「발화 없음」으로 적으면 손절이 닫은 날이 UNOBSERVED 로 보고된다(잎을 새로 열어 그 날의 기록이 사라진 날의 모양)
     if declared and any(
         rule_id in declared_ids and bar not in day_bars
@@ -1887,7 +1945,12 @@ def _stop_execution(
         # 그 날의 결정 봉이 **전부** 봉 문서에 있고 그 날을 셀 수 있나.
         "decision_bars_covered": covered,
         "verdict": _stop_verdict(
-            firings, declared=declared, in_tree=in_tree, ran=ran, covered=covered
+            firings,
+            declared=declared,
+            in_tree=in_tree,
+            bars_ran=bars_ran,
+            running=boot == BOOT_RUNNING,
+            covered=covered,
         ),
         "firings": firings,
     }
@@ -1898,12 +1961,19 @@ def _stop_verdict(
     *,
     declared: bool,
     in_tree: bool | None,
-    ran: bool,
+    bars_ran: bool,
+    running: bool,
     covered: bool,
 ) -> str | None:
-    """그 날 그 tenant 의 ``STOP_EXECUTION`` — 접을 수 없으면 ``null`` 이다."""
-    # SAFETY: 손절 규칙이 없는 트리(카나리아 · 선물)와 돌지 않은 날을 UNOBSERVED 로 적으면 「손절 규칙이 있는데 한 번도 발화하지 않았다」로 읽힌다 — 게이트 문서의 UNOBSERVED 는 그 뜻이다
-    if not declared or in_tree is not True or not ran or not covered:
+    """그 날 그 tenant 의 ``STOP_EXECUTION`` — 접을 수 없으면 ``null`` 이다.
+
+    ``bars_ran`` 은 그 날 **봉이 돌았나**(:func:`_bars_ran` — 러너가 BOOT 까지
+    갔다)다. 부팅 결과가 «거부» 인 날은 두 가지다: BOOT 전에 끝난 날(봉이 돌지
+    않았다)과, 봉이 돈 뒤 장중에 죽거나 producer 가 멎거나 ``rc`` 가 불량해 깨끗하지
+    않은 날. 뒤쪽은 판정한다 — 그 날 실제로 집행된 손절의 판정을 지우지 않는다.
+    """
+    # SAFETY: 손절 규칙이 없는 트리(카나리아 · 선물)와 봉이 돌지 않은 날(세션 없음 · BOOT 전 종료)과 진행 중인 날을 UNOBSERVED 로 적으면 「손절 규칙이 있는데 한 번도 발화하지 않았다」로 읽힌다 — 게이트 문서의 UNOBSERVED 는 그 뜻이다. 진행 중인 날은 뒤에 발화가 더 올 수 있으므로 날 판정만 접지 않고 발화별 판정은 그대로 둔다
+    if not declared or in_tree is not True or not bars_ran or running or not covered:
         return None
     if not firings:
         return execution_stats.stop_execution(
@@ -1925,8 +1995,24 @@ def _stop_verdict(
     return None
 
 
-def _stop_firing(gen: _Generation, *, bar: str, rule_id: str) -> dict[str, Any]:
-    """손절 발화 하나 — 그 봉에서 나간 주문과 그 결과."""
+def _last_decision_bar(generations: Sequence[_Generation], day_key: str) -> str | None:
+    """그 날 **마지막** 결정 기록의 봉 — 봉인을 아직 기다릴 수 있는 봉은 이것뿐이다."""
+    last: str | None = None
+    for gen in generations:
+        for record in gen.index.records_by_day.get(day_key, []):
+            last = str(record["raw_event_id"])
+    return last
+
+
+def _stop_firing(
+    gen: _Generation, *, bar: str, rule_id: str, send_unknown: bool
+) -> dict[str, Any]:
+    """손절 발화 하나 — 그 봉에서 나간 주문과 그 결과.
+
+    ``send_unknown`` 은 «이 봉의 전송이 있었는지 알 수 없다» 다(봉인 행을 다 읽지 못한
+    세대 · 진행 중인 날의 마지막 봉). 봉인을 **읽었으면** 전송은 사실이므로 그 발화의
+    판정은 그대로다 — 모르는 것은 봉인이 없는 경우뿐이다.
+    """
     attempt = gen.sends_by_bar.get(bar)
     fill = (
         None
@@ -1945,18 +2031,23 @@ def _stop_firing(gen: _Generation, *, bar: str, rule_id: str) -> dict[str, Any]:
             None if fill is None else gen.index.bar_of_seq(fill.seq)
         ),
         "fill_observed_bar_precision": PRECISION_BAR,
-        "verdict": execution_stats.stop_execution(
-            stop_fired=True,
-            # SAFETY: 런타임이 «브로커가 받지 않았다» 로 닫은 주문을 전송됐다고 적으면 판정이 UNFILLED(집행 실패)가 되어, 나가지도 않은 손절을 「나갔는데 안 채워졌다」로 읽는다
-            sent=attempt is not None and not _never_received(attempt),
-            ordered_qty=ordered,
-            filled_qty=filled,
-            # SAFETY: ACK 미추적 사유는 뒤에 날짜 복구로 추적이 되살아나도 지워지지 않는다(perf 는 그 행을 그대로 들고 있다) — 그 사유만 보고 QUERY_FAILED 를 적으면 **체결까지 관측된** 손절이 「결과를 모른다」로 보고된다
-            query_failed=(
-                attempt is not None
-                and attempt["status"] == perf.STATUS_UNRESOLVED
-                and attempt["ack_untrackable_reason"] is not None
-            ),
+        # SAFETY: 봉인이 없는 것이 「나가지 않았다」인지 「아직 모른다」인지 가른다 — 모르는 것을 NOT_SENT 로 적으면 집행이 멎지 않은 손절이 멎은 것으로 보고된다
+        "verdict": (
+            None
+            if attempt is None and send_unknown
+            else execution_stats.stop_execution(
+                stop_fired=True,
+                # SAFETY: 런타임이 «브로커가 받지 않았다» 로 닫은 주문을 전송됐다고 적으면 판정이 UNFILLED(집행 실패)가 되어, 나가지도 않은 손절을 「나갔는데 안 채워졌다」로 읽는다
+                sent=attempt is not None and not _never_received(attempt),
+                ordered_qty=ordered,
+                filled_qty=filled,
+                # SAFETY: ACK 미추적 사유는 뒤에 날짜 복구로 추적이 되살아나도 지워지지 않는다(perf 는 그 행을 그대로 들고 있다) — 그 사유만 보고 QUERY_FAILED 를 적으면 **체결까지 관측된** 손절이 「결과를 모른다」로 보고된다
+                query_failed=(
+                    attempt is not None
+                    and attempt["status"] == perf.STATUS_UNRESOLVED
+                    and attempt["ack_untrackable_reason"] is not None
+                ),
+            )
         ),
     }
 
@@ -2281,10 +2372,12 @@ def tenant_block(
     stop_rule_ids = load_stop_rule_ids(stop_rules_config)
     # 선언된 손절 규칙이 **이 트리에** 있나. 트리의 규칙을 읽지 못하면 ``None``
     # 이고, 그때 그 날의 손절 판정은 «발화 없음» 이 아니라 모름이다.
-    in_tree = tree_rule_ids(tree_dir)
+    tree_rules = tree_rule_ids(tree_dir)
     # SAFETY: 선언이 비었을 때 「이 트리에 손절이 없다」로 단정하지 않는다 — 어느 id 가 손절인지 모르는 채로 트리를 가릴 수는 없다
     stop_in_tree = (
-        None if in_tree is None or not stop_rule_ids else bool(in_tree & stop_rule_ids)
+        None
+        if tree_rules is None or not stop_rule_ids
+        else bool(tree_rules & stop_rule_ids)
     )
 
     day_blocks: list[dict[str, Any]] = []
@@ -2378,7 +2471,9 @@ def tenant_block(
                     facts=bar_facts,
                     stop_rule_ids=stop_rule_ids,
                     in_tree=stop_in_tree,
-                    ran=boot != BOOT_NOT_RUN,
+                    tree_rules=tree_rules,
+                    boot=boot,
+                    bars_ran=_bars_ran(session),
                     unknown=unknown,
                     unreadable=unreadable is not None,
                 ),
@@ -2747,7 +2842,8 @@ def _execution_lines(day: dict[str, Any]) -> list[str]:
     ):
         lines.append(
             "손절 집행 모름 — 그 날의 결정 봉을 가릴 수 없다"
-            "(봉 문서가 다 담지 않았다 · 그 날의 기록을 읽지 못했다)"
+            "(봉 문서가 다 담지 않았다 · 그 날의 기록을 읽지 못했다"
+            " · 그 날 뒤에 트리의 규칙이 바뀌었다 · 봉인 행을 다 읽지 못했다)"
         )
     return lines
 
