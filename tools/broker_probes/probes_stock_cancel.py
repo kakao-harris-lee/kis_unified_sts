@@ -2453,6 +2453,9 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
             if placed:
                 try:
                     record_s["flat_start"] = assert_flat_start(client, args.symbol, cfg)
+                except SafetyViolation:
+                    # SAFETY: 인터록 위반은 건너뛰기로 바꾸지 않는다 — SafetyViolation 은 ProbeError 의 하위라 아래 절이 삼킨다
+                    raise
                 except ProbeError as exc:
                     # SAFETY: 시행 B 가 체결·미결 행을 남겼으면 시행 S 는 **건너뛴다**(주문 0건) — 여기서 거부를 그대로 올리면 probe_error 로 끝나 「운행이 깨졌다」로 읽히고, 건너뛴 이유도 정리 상태도 남지 않는다
                     not_flat = str(exc)
