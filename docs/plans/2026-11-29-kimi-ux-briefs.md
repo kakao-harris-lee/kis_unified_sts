@@ -241,8 +241,8 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 | days[] | `fill_states` 객체 | 그날의 체결 상태와 재시도 집계. |
 | fill_states | `full`, `partial`, `unfilled`, `unknown`, `never_sent`, `attempts_unreadable`, `same_side_retries_estimated` 정수 | 전량·부분·미체결·결과 미상 전송, 별도로 센 브로커 미접수 주문, 판독 불가 전송, 같은 방향 재시도 추정 건수. |
 | days[] | `stop_execution` 객체 | 그날의 손절 규칙·증거 범위·판정과 개별 발화. |
-| stop_execution | `rule_ids_declared`, `stop_rule_in_tree`, `decision_bars_covered` 불리언, `verdict` 문자열, `firings` 객체 배열 | 규칙 선언 여부, 트리에 규칙이 있는지(판독 불가면 null), 결정 봉 전체가 확인됐는지. 미실행·규칙 부재·증거 부족·여러 세대 또는 합칠 수 없는 발화 결과이면 일별 판정은 null. |
-| firings[] | `rule_id`, `leaf_generation`, `decision_bar_id`, `decision_bar_precision`, `send_started_time`, `send_started_time_precision`, `fill_observed_bar_id`, `fill_observed_bar_precision`, `verdict` 문자열 | 규칙과 세대, 결정 봉·전송 시각·체결 관측 봉과 각각의 정밀도. 관측하지 못한 시각·봉은 null. 미전송·부분 체결처럼 판정을 정할 수 없는 발화도 판정은 null. |
+| stop_execution | `rule_ids_declared`, `stop_rule_in_tree`, `decision_bars_covered` 불리언, `verdict` 문자열, `firings` 객체 배열 | 규칙 선언 여부, 트리에 규칙이 있는지(판독 불가면 null), 결정 봉 전체가 확인됐는지. 판정값은 여섯 — `UNOBSERVED`(발화 없음) · `OBSERVED`(전량 체결 관측) · `UNFILLED`(그날 닫히지 않음) · `QUERY_FAILED`(결과를 조회하지 못함) · `NOT_SENT`(발화했으나 주문이 나가지 않음) · `PARTIAL`(일부만 체결). 미실행·규칙 부재·증거 부족·여러 세대 또는 합칠 수 없는 발화 결과이면 일별 판정은 null. |
+| firings[] | `rule_id`, `leaf_generation`, `decision_bar_id`, `decision_bar_precision`, `send_started_time`, `send_started_time_precision`, `fill_observed_bar_id`, `fill_observed_bar_precision`, `verdict` 문자열 | 규칙과 세대, 결정 봉·전송 시각·체결 관측 봉과 각각의 정밀도. 관측하지 못한 시각·봉은 null. 판정값은 위의 여섯과 같다. 전송됐는데 체결 수량을 모르거나, 체결은 있고 주문 수량을 몰라 부분·전량을 가를 수 없는 발화만 판정이 null 이다. |
 
 만들 것:
 1. services/dashboard/routes/tos_days.py — GET /api/tos/days. tos_symbols.py 와 같은 방식(경로 설정 · 읽기 ·

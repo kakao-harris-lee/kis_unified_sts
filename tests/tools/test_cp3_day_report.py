@@ -89,6 +89,9 @@ class Bar:
     halt: str | None = None
     halt_step: str = "INDEPENDENT_APPROVAL"
     send: tuple[str, str, int] | None = None
+    #: 그 전송의 주문 수량. 전량 체결은 이 수량만큼 채운다 — 부분 체결을 만들려면
+    #: 이것을 ``partial_qty`` 보다 크게 둔다.
+    qty: int = 1
     ack: str | None = None
     fill_krw: int | None = None
     absent: str | None = None
@@ -201,7 +204,7 @@ def _rows(
                             "attempt_id": attempt,
                             "action": "NEW_ORDER",
                             "outbound_side": side,
-                            "outbound_quantity": "1",
+                            "outbound_quantity": str(bar.qty),
                             "outbound_price": str(price * PRICE_SCALE),
                             "instrument_key": {
                                 "account": ACCOUNT,
@@ -310,7 +313,7 @@ def _rows(
                             "broker_execution_id": bar.ack,
                             "trading_date": bar.day,
                             "kind": "FULL_FILL",
-                            "filled_quantity": "1",
+                            "filled_quantity": str(bar.qty),
                             "remaining_quantity": "0",
                             "reason": "filled",
                             "avg_execution_price": str(bar.fill_krw),
@@ -3144,10 +3147,10 @@ def test_m4_a_stop_that_fired_and_filled_is_observed_with_its_three_times(
     assert firing["verdict"] == "OBSERVED"
 
 
-def test_m4_a_stop_that_fired_without_a_send_carries_no_invented_value(
+def test_m4_a_stop_that_fired_without_a_send_is_not_sent(
     world: World, tmp_path: Path
 ) -> None:
-    """게이트 문서가 정하지 않은 경우(발화했으나 전송 없음)는 ``null`` 로 둔다."""
+    """발화했는데 주문이 나가지 않은 날은 ``NOT_SENT`` 다 — 집행이 멎은 것이 발견이다."""
     rewrite_strategy_leaf(
         world,
         [
@@ -3161,10 +3164,11 @@ def test_m4_a_stop_that_fired_without_a_send_carries_no_invented_value(
         _tenant(_document(world, stop_rules_config=config), STRATEGY_TREE), "2026-12-04"
     )["stop_execution"]
     (firing,) = block["firings"]
-    assert firing["verdict"] is None
+    assert firing["verdict"] == dr.STOP_NOT_SENT
     assert firing["send_started_time"] is None
     assert firing["fill_observed_bar_id"] is None
-    assert block["verdict"] is None
+    # 발화가 하나면 그 판정이 그 날의 판정이다.
+    assert block["verdict"] == dr.STOP_NOT_SENT
 
 
 def test_m4_the_execution_blocks_are_byte_identical_twice(
@@ -3414,6 +3418,106 @@ def test_m4_a_fill_followed_by_another_firing_makes_no_day_verdict(
     assert [firing["verdict"] for firing in block["firings"]] == [
         "OBSERVED",
         "UNFILLED",
+    ]
+    assert block["verdict"] is None
+
+
+def _unfilled_send(attempt: str) -> dict[str, Any]:
+    """접수된 뒤 체결 없이 끝난 전송 — 그 봉의 손절은 ``UNFILLED`` 다."""
+    return {
+        "send": (attempt, "SELL", STOP_KRW),
+        "ack": f"{attempt}-ack",
+        "egress_kind": REJECTED,
+    }
+
+
+def _partial_send(attempt: str) -> dict[str, Any]:
+    """두 주 중 한 주만 관측된 전송 — 그 봉의 손절은 ``PARTIAL`` 이다."""
+    return {
+        "send": (attempt, "SELL", STOP_KRW),
+        "ack": f"{attempt}-ack",
+        "qty": 2,
+        "partial_qty": "1",
+    }
+
+
+def _filled_send(attempt: str) -> dict[str, Any]:
+    """전량 체결까지 관측된 전송 — 그 봉의 손절은 ``OBSERVED`` 다."""
+    return {
+        "send": (attempt, "SELL", STOP_KRW),
+        "ack": f"{attempt}-ack",
+        "fill_krw": STOP_KRW,
+    }
+
+
+def _two_stop_firings(
+    world: World, first: dict[str, Any], second: dict[str, Any]
+) -> None:
+    """12-04 에 손절이 두 번 발화한 잎과, 두 봉을 손절로 적은 그 날의 봉 문서."""
+    bars = [
+        _stop_bars()[0],
+        Bar("20261204", "1000", PROPOSAL_OUTCOME, **first),
+        Bar("20261204", "1001", PROPOSAL_OUTCOME, **second),
+    ]
+    rewrite_strategy_leaf(world, bars)
+    write_bars_document(
+        world.bars_dir,
+        f"stock-{STRATEGY_SYMBOL}-r1-20261204",
+        STRATEGY_SYMBOL,
+        bars,
+        {"0900": ENTRY_RULE, "1000": STOP_RULE, "1001": STOP_RULE},
+    )
+
+
+def test_m10_a_partly_filled_stop_is_partial_not_null(
+    world: World, tmp_path: Path
+) -> None:
+    """부분 체결은 «결과를 모른다» 가 아니다 — 일부만 닫힌 손절을 그렇게 적는다."""
+    rewrite_strategy_leaf(world, _stop_bars(**_partial_send("s-2")))
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [firing["verdict"] for firing in block["firings"]] == [dr.STOP_PARTIAL]
+    assert block["verdict"] == dr.STOP_PARTIAL
+
+
+def test_m10_a_stop_that_did_not_go_out_then_filled_is_observed_for_the_day(
+    world: World, tmp_path: Path
+) -> None:
+    """나가지 않은 발화는 포지션을 닫지 않았다 — 뒤의 발화가 그 날의 결과다."""
+    _two_stop_firings(world, {}, _filled_send("s-3"))
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [firing["verdict"] for firing in block["firings"]] == [
+        dr.STOP_NOT_SENT,
+        "OBSERVED",
+    ]
+    assert block["verdict"] == "OBSERVED"
+
+
+def test_m10_an_unfilled_stop_then_a_partial_one_is_partial_for_the_day(
+    world: World, tmp_path: Path
+) -> None:
+    """앞이 미체결이면 그 날의 결과는 마지막 발화의 것이다 — 그것이 부분 체결이어도."""
+    _two_stop_firings(world, _unfilled_send("s-2"), _partial_send("s-3"))
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [firing["verdict"] for firing in block["firings"]] == [
+        dr.STOP_UNFILLED,
+        dr.STOP_PARTIAL,
+    ]
+    assert block["verdict"] == dr.STOP_PARTIAL
+
+
+def test_m10_a_partial_stop_before_another_firing_makes_no_day_verdict(
+    world: World, tmp_path: Path
+) -> None:
+    """앞의 발화가 일부를 닫았으면 마지막 판정이 그 날을 말하지 않는다 — ``null`` 이다."""
+    _two_stop_firings(world, _partial_send("s-2"), _filled_send("s-3"))
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [firing["verdict"] for firing in block["firings"]] == [
+        dr.STOP_PARTIAL,
+        "OBSERVED",
     ]
     assert block["verdict"] is None
 
