@@ -40,6 +40,7 @@ import {
   type TosSymbolPnl,
   type TosSymbolRow,
 } from '@/lib/dashboard/tosSymbols';
+import { proofStatusPhrase, type TosStatusTenant } from '@/lib/dashboard/tosStatus';
 import { emptyTradesPhrase } from './HypotheticalTrades';
 import { AsOf, AttentionMark, Badge, ageLabel, type Tone } from './marks';
 import NoEntryNote from './NoEntryNote';
@@ -47,6 +48,7 @@ import Term from './Term';
 import config from '@/config/tos-control-plane.json';
 import {
   barsQueryOptions,
+  useStatusDocument,
   isLiveSession,
   type SessionsRead,
   type SymbolsRead,
@@ -395,7 +397,39 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
   );
 }
 
+function ExitStatus({ tenant }: { tenant?: TosStatusTenant }) {
+  const evaluation = tenant?.exit_evaluability;
+  const proof = tenant?.risk_stage_proof;
+  const reasons = Object.entries(evaluation?.impossible_by_reason ?? {});
+  return (
+    <>
+      {evaluation && (evaluation.impossible == null ? (
+        <p className="mt-1 text-xs">청산 평가 불가 봉 수 모름</p>
+      ) : evaluation.impossible > 0 && (
+        <p className="mt-1 text-xs">
+          <AttentionMark>포지션 값 없음 · 손절 · 목표 규칙 평가 불가</AttentionMark>{' '}
+          이 세션에서 {evaluation.impossible}봉 · {reasons.length ? reasons.map(([code, n]) =>
+            `${glossaryLabel(code)} ${n}봉`).join(' · ') : '사유 모름'}
+        </p>
+      ))}
+      {evaluation && evaluation.unrecorded != null && evaluation.unrecorded > 0 && (
+        <p className="mt-1 text-xs">청산 평가 가능 여부를 모르는 봉 {evaluation.unrecorded}개</p>
+      )}
+      {proof && (
+        <p className="mt-1 text-xs">
+          위험 단계 판정 없음 (STAGE_UNKNOWN) {countLabel(proof.bars, '봉')} · 보유 증명{' '}
+          {proof.by_proof_status == null ? '판정 모름' :
+            Object.entries(proof.by_proof_status).map(([code, n]) =>
+              `${proofStatusPhrase(code)} ${n}봉`).join(' · ') || '판정 없음'}
+          {' · 청산 이외의 정지 '}{countLabel(proof.without_close_effect, '봉')}
+        </p>
+      )}
+    </>
+  );
+}
+
 interface CardProps {
+  tenant?: TosStatusTenant;
   entry: TosSessionEntry;
   row: TosSymbolRow | null;
   document: TosBarsDocument | null;
@@ -414,7 +448,7 @@ interface CardProps {
  * after 15:15 the session ends on EOD bars whose entry window is shut, and the
  * card would answer a question nobody asked.
  */
-function TenantCard({ entry, row, document, loading, selected, onSelect }: CardProps) {
+function TenantCard({ tenant, entry, row, document, loading, selected, onSelect }: CardProps) {
   // The same predicate ④ uses, flag first — one answer to «can this tenant
   // trade at all», so a card and its row can never disagree. The session's
   // kind is the fallback only while the per-symbol document has no row for it
@@ -527,6 +561,7 @@ function TenantCard({ entry, row, document, loading, selected, onSelect }: CardP
           </p>
         )}
         <PositionSection document={document} />
+        <ExitStatus tenant={tenant} />
 
         <NoEntryNote
           reason={noEntry}
@@ -592,6 +627,7 @@ function TenantCard({ entry, row, document, loading, selected, onSelect }: CardP
  * phase 2's job, not a reason to show a number this page cannot support.
  */
 export default function TenantCards({ sessions, symbols, selected, onSelect }: TenantCardsProps) {
+  const status = useStatusDocument();
   const groups = groupSessionsByDate(sessions.sessions);
   // The route orders newest day first and grouping preserves that order.
   const today = groups[0]?.sessions ?? [];
@@ -645,6 +681,9 @@ export default function TenantCards({ sessions, symbols, selected, onSelect }: T
             return (
               <TenantCard
                 key={entry.session}
+                tenant={entry.date != null && status.document?.date === entry.date
+                  ? status.document.tenants?.find((tenant) => tenant.name === entry.session)
+                  : undefined}
                 entry={entry}
                 row={rowFor(entry.session)}
                 document={document}

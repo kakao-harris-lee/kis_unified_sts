@@ -49,6 +49,7 @@ import math
 import os
 import re
 import sys
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -98,6 +99,7 @@ HANDLING_STARTED_KIND = "EVENT_HANDLING_STARTED"
 #: 모듈을 import 할 수 없어 여기 다시 적는다). 켜지 않은 트리에는 이 행이 아예 없다.
 POSITION_CONTEXT_ABSENT_KIND = "POSITION_CONTEXT_ABSENT"
 POSITION_PRESENT_REASON = "PRESENT"
+QUEUED_UNTIL_RECOVERY_KIND = "MARKETFEED_QUEUED_UNTIL_RECOVERY"
 #: 청산이 보유 증명 없이 멎는 단계 (``tos/src/tos/engine/vocabulary.py`` 의 단계 이름).
 #: 그 봉은 ``STAGE_UNKNOWN`` 만 보이고 **왜** 는 아래 행에 따로 있다.
 AGGREGATE_RISK_STEP = "AGGREGATE_RISK_DECISION"
@@ -548,6 +550,16 @@ def exit_evaluability(
     boot_seqs: Sequence[int],
 ) -> dict[str, Any] | None:
     """봉마다 «청산 평가 가능 여부» — 포지션 값이 있으면 가능, 없으면 불가와 그 사유 코드."""
+    return _exit_evaluability(
+        (int(record["evidence_seq"]) for record in records), absence_rows, boot_seqs
+    )
+
+
+def _exit_evaluability(
+    sample_seqs: Iterable[int],
+    absence_rows: Iterable[tuple[int, Mapping[str, Any]]],
+    boot_seqs: Sequence[int],
+) -> dict[str, Any] | None:
     # SAFETY: seq 로만 정렬한다 — 기본 정렬은 동률 seq 에서 payload(매핑)를 비교하려 들어 TypeError 로 상태판 전체를 잃는다
     rows = sorted(
         ((int(seq), payload) for seq, payload in absence_rows),
@@ -566,7 +578,7 @@ def exit_evaluability(
     )
     index = 0
     standing: str | None = None
-    for seq in sorted(int(record["evidence_seq"]) for record in records):
+    for seq in sorted(sample_seqs):
         # SAFETY: 그 봉의 결정 행보다 **앞선** 행만 그 봉의 것이다(사유 행은 봉의 EVENT_HANDLING_STARTED 앞에 쓰인다) — 뒤의 행까지 당겨 쓰면 다음 봉에서 바뀐 사유를 이 봉에 적어 「손절이 왜 꺼졌나」를 틀린 사유로 답한다
         while index < len(events) and events[index][0] < seq:
             reason = events[index][1]
@@ -584,9 +596,7 @@ def exit_evaluability(
         "possible": possible,
         "impossible": impossible,
         "impossible_by_reason": dict(sorted(by_reason.items())),
-        # 그 봉 앞에 부팅 행도 사유 행도 없는 봉. :func:`store_facts` 가 주는 구간은
-        # 첫 틱의 부팅에서 시작하므로 거기서는 늘 0 이고, 부팅 행을 모르는 직접
-        # 호출에서만 0 이 아니다 — «모름» 을 «가능» 으로 올리지 않기 위한 칸이다.
+        # 포지션을 실을 때까지 부팅 행도 사유 행도 없는 봉.
         "unrecorded": unrecorded,
     }
 
@@ -605,7 +615,15 @@ def risk_stage_proof(
     risk_rows: Iterable[tuple[int, Mapping[str, Any]]],
 ) -> dict[str, Any] | None:
     """청산이 위험 단계에서 멎은 봉의 **보유 증명 상태**. 그런 봉이 없으면 ``None``."""
-    seqs = sorted(int(record["evidence_seq"]) for record in records)
+    return _risk_stage_proof(records, risk_rows, ())
+
+
+def _risk_stage_proof(
+    records: Sequence[Mapping[str, Any]],
+    risk_rows: Iterable[tuple[int, Mapping[str, Any]]],
+    boot_seqs: Sequence[int],
+) -> dict[str, Any] | None:
+    boundaries = sorted([int(r["evidence_seq"]) for r in records] + list(boot_seqs))
     halted = sorted(
         int(record["evidence_seq"])
         for record in records
@@ -622,8 +640,8 @@ def risk_stage_proof(
     without_close = 0
     for seq in halted:
         # SAFETY: 증명 행은 그 봉의 결정 행 뒤 · **다음 봉의 결정 행 앞**까지만 그 봉의 것이다 — 상한을 두지 않으면 뒷봉의 PROOF_ACCEPTED 를 이 봉에 적어 「증명이 있었는데 멎었다」는 거짓을 낸다
-        later = [s for s in seqs if s > seq]
-        upper = later[0] if later else None
+        index = bisect_right(boundaries, seq)
+        upper = boundaries[index] if index < len(boundaries) else None
         found = [
             status
             for row_seq, status in rows
@@ -709,6 +727,7 @@ def read_leaf(data_dir: Path) -> LeafFacts:
                     BAND_OBSERVED_KIND,
                     PASS_OVERRUN_KIND,
                     POSITION_CONTEXT_ABSENT_KIND,
+                    QUEUED_UNTIL_RECOVERY_KIND,
                     RISK_STATE_OBSERVED_KIND,
                     SEND_SEALED_KIND,
                     *AUTHORITY_KINDS,
@@ -865,11 +884,6 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
             if lo <= row[0] and (hi is None or row[0] < hi)
         ]
         sends = [seq for seq, kind, _ in in_segment if kind == SEND_SEALED_KIND]
-        position_context = position_context_absence(
-            (seq, p)
-            for seq, kind, p in in_segment
-            if kind == POSITION_CONTEXT_ABSENT_KIND
-        )
         authority = authority_summary(
             (row for row in in_segment if row[1] in AUTHORITY_KINDS),
             first_tick_seq=(
@@ -903,22 +917,54 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
             for row in leaf.extra_rows
             if day_lo <= row[0] and (day_hi is None or row[0] < day_hi)
         ]
-        exit_eval = exit_evaluability(
-            ticks,
+        # SAFETY: 대기열에서 재생된 봉의 포지션은 결정 때가 아니라 enqueue 전에 고정된다.
+        queued = {
+            (p["instrument"], p["as_of_ms"]): seq
+            for seq, kind, p in leaf.extra_rows
+            if kind == QUEUED_UNTIL_RECOVERY_KIND
+            and isinstance(p.get("instrument"), str)
+            and isinstance(p.get("as_of_ms"), int)
+        }
+        queued_by_snapshot = {
+            snap.snapshot_id: queued[(snap.instrument, snap.as_of_ms)]
+            for snap in day_snaps
+            if (snap.instrument, snap.as_of_ms) in queued
+        }
+        sample_seqs = []
+        for tick in ticks:
+            decision_seq = int(tick["evidence_seq"])
+            queued_seq = queued_by_snapshot.get(tick["snapshot_id"], decision_seq)
+            sample_seqs.append(min(decision_seq, queued_seq))
+        earliest = min(sample_seqs)
+        eval_lo = max((b for b in leaf.boot_seqs if b <= earliest), default=-1)
+        exit_eval = _exit_evaluability(
+            sample_seqs,
             (
                 (seq, p)
-                for seq, kind, p in in_day
+                for seq, kind, p in leaf.extra_rows
                 if kind == POSITION_CONTEXT_ABSENT_KIND
+                and eval_lo <= seq
+                and (day_hi is None or seq < day_hi)
             ),
-            boot_seqs=[
-                boot
-                for boot in leaf.boot_seqs
-                if day_lo <= boot and (day_hi is None or boot < day_hi)
-            ],
+            leaf.boot_seqs,
         )
-        risk_proof = risk_stage_proof(
+        risk_proof = _risk_stage_proof(
             ticks,
             ((seq, p) for seq, kind, p in in_day if kind == RISK_STATE_OBSERVED_KIND),
+            leaf.boot_seqs,
+        )
+    position_span = day_span or seq_range
+    if position_span is not None:
+        lo, hi = position_span
+        latest_boot = max(
+            b for b in leaf.boot_seqs if lo <= b and (hi is None or b < hi)
+        )
+        position_context = position_context_absence(
+            (seq, p)
+            for seq, kind, p in leaf.extra_rows
+            if kind == POSITION_CONTEXT_ABSENT_KIND
+            and latest_boot <= seq
+            and (hi is None or seq < hi)
         )
     code_digests = sorted(
         {
@@ -972,7 +1018,7 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
 def day_seq_span(
     leaf: LeafFacts, ticks: Sequence[Mapping[str, Any]]
 ) -> tuple[int, int | None] | None:
-    """그 날의 **모든 부팅**을 덮는 evidence seq 범위 ``[첫 틱의 부팅, 마지막 틱 뒤 첫 부팅)``."""
+    """그 날의 첫 틱 부팅부터 마지막 틱 뒤 첫 부팅 또는 다음 날짜 결정 행 전까지."""
     # SAFETY: session_seq_range 와 달리 **다음** 부팅에서 끊지 않는다 — 같은 잎에서 같은 날 두 번 부팅하면(장중 재시작) 그 날의 틱은 두 구간에 걸치는데, 첫 구간에서 끊으면 두 번째 부팅 뒤의 사유 행 · 증명 행이 통째로 빠져 그 봉들을 앞 부팅의 상태로 적는다
     if not leaf.boot_seqs or not ticks:
         return None
@@ -980,8 +1026,17 @@ def day_seq_span(
     starts = [boot for boot in leaf.boot_seqs if boot <= min(seqs)]
     if not starts:
         return None
-    later = [boot for boot in leaf.boot_seqs if boot > max(seqs)]
-    return starts[-1], (later[0] if later else None)
+    last = max(seqs)
+    upper = min((boot for boot in leaf.boot_seqs if boot > last), default=None)
+    day = si.session_day_of(str(ticks[-1].get("raw_event_id", "")))
+    if day is not None:
+        for record in leaf.records or ():
+            seq = int(record["evidence_seq"])
+            if seq > last and (upper is None or seq < upper):
+                other_day = si.session_day_of(str(record.get("raw_event_id", "")))
+                if other_day is not None and other_day > day:
+                    upper = seq
+    return starts[-1], upper
 
 
 def session_seq_range(
