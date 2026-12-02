@@ -368,7 +368,10 @@ export function proofStatusPhrase(code: string): string {
     DIRECTION_ERROR: '보유 방향 조회 오류',
     ENTRY_BOUND_UNPROVEN: '진입 기록으로 남은 수량을 증명하지 못함',
     DIRECTION_UNAVAILABLE: '보유 방향 확인 불가',
-    QUANTITY_EXCEEDS_HELD: '청산 수량이 확인된 보유 한도를 초과',
+    // The bound is `tightest_cap(held_quantity, bound.remaining)`
+    // (`tos_runtime/riskstate/service.py::_broker_close_effect`), so naming the
+    // broker holding alone sent an operator to check the wrong number.
+    QUANTITY_EXCEEDS_HELD: '청산 수량이 보유 · 남은 진입 중 작은 한도를 초과',
     QUANTITY_EXCEEDS_ENTRY: '청산 수량이 남은 진입 수량을 초과',
     QUANTITY_UNKNOWN: '청산 수량 확인 불가',
     '증거에 없음': '해당 봉의 위험 단계 기록을 찾지 못함',

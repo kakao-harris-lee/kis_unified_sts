@@ -511,4 +511,70 @@ describe('비용 후 가상 손익', () => {
     mount();
     expect(screen.queryByText(/비용 후/)).not.toBeInTheDocument();
   });
+
+  // The futures branch of `tools/tos_cp3/costs.py::load_cost_assumptions`
+  // leaves `sell_tax_rate` null and writes «해당 없음» as its source. Only the
+  // source tells that apart from a rate the operator has yet to fill in.
+  it.each<[Record<string, string> | undefined, string]>([
+    [{ sell_tax_rate: '해당 없음' }, '해당 없음'],
+    [{ sell_tax_rate: 'config/execution.yaml::cost_assumptions.stock_sell_tax_rate' }, '미설정'],
+    [undefined, '미설정'],
+  ])('separates «no sell tax at all» from «rate not set» (%o)', (sources, expected) => {
+    const document = futuresBarsDocument();
+    const block = document.hypothetical_pnl!;
+    block.cost_assumptions = { commission_rate: '0.00003', sell_tax_rate: null, slippage: null, sources };
+    mount({ document });
+    const group = within(screen.getByRole('group', { name: '가상 거래' }));
+    expect(group.getByText(/비용 후 계산 가정/)).toHaveTextContent(
+      `수수료율 0.00003 · 매도 세율 ${expected} · 슬리피지 미설정`,
+    );
+  });
+
+  it('never reads 0원 보합 on a session with no countable trade', () => {
+    const document = futuresBarsDocument();
+    document.hypothetical_pnl = {
+      ...document.hypothetical_pnl,
+      trades: [],
+      totals: { trades: 0, wins: 0, points: null, hypothetical_pnl_krw: null, forced_closes: 0 },
+      skipped_decisions: [],
+      unpriced_decisions: [],
+      cost_assumptions: { commission_rate: '0.00003', sell_tax_rate: null, slippage: null },
+      after_costs_excludes: ['SLIPPAGE_UNSET'],
+      // What the producer sums for a day that traded nothing — 0, not null.
+      hypothetical_pnl_after_costs_krw: '0',
+    };
+    mount({ document });
+    const group = within(screen.getByRole('group', { name: '가상 거래' }));
+    const total = group.getByText('비용 후 가상 손익 합계');
+    expect(total).toHaveTextContent('진입 없음');
+    expect(total).not.toHaveTextContent('0원');
+    // Both total lines say the same thing; neither invents a figure.
+    expect(group.getAllByText('진입 없음')).toHaveLength(2);
+    expect(group.queryByText('0원')).not.toBeInTheDocument();
+  });
+
+  it('repeats the holding caveat on the after-costs total', () => {
+    const document = futuresBarsDocument();
+    document.hypothetical_pnl = {
+      ...document.hypothetical_pnl,
+      session_ended: false,
+      cost_assumptions: { commission_rate: '0.00003', sell_tax_rate: null, slippage: null },
+      hypothetical_pnl_after_costs_krw: '146000',
+      open_position: {
+        entry_time_kst: '09:14',
+        entry_rule_id: 'R1-ENTRY-LONG',
+        entry_price_points: '735.64',
+        as_of_time_kst: '15:45',
+        as_of_price_points: '738.58',
+        points: '2.94',
+        unrealized_pnl_krw: '147000',
+        basis: 'OPEN_MARKED_TO_LAST_BAR',
+      },
+    };
+    mount({ document });
+    const group = within(screen.getByRole('group', { name: '가상 거래' }));
+    expect(group.getByText('비용 후 가상 손익 합계')).toHaveTextContent('+146,000원');
+    // Once under the gross total, once under the after-costs one.
+    expect(group.getAllByText(/보유 중인 건은 합계에 없습니다/)).toHaveLength(2);
+  });
 });

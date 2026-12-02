@@ -571,4 +571,26 @@ describe('청산 평가와 보유 증명', () => {
       expect(card('주식 005930')).not.toHaveTextContent(/규칙 평가 불가|보유 증명/);
     },
   );
+
+  it('carries nothing from a board that describes a different day', async () => {
+    // The board is one day's cumulative counts. Dated 11-24 against an 11-25
+    // session, its numbers would describe a day the card is not showing.
+    statusBoard(
+      [
+        {
+          name: 'stock-r1-20261125',
+          exit_evaluability: { possible: 10, impossible: 2, impossible_by_reason: { QUANTITY_UNSETTLED: 2 } },
+          risk_stage_proof: {
+            bars: 2, by_proof_status: { PROOF_UNAVAILABLE: 1 }, without_close_effect: 0,
+          },
+        },
+      ],
+      '2026-11-24',
+    );
+    mount();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const stock = card('주식 005930');
+    expect(stock).not.toHaveTextContent(/규칙 평가 불가|보유 증명/);
+    expect(stock).not.toHaveTextContent('이 세션에서 2봉');
+  });
 });

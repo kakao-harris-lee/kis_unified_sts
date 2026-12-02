@@ -39,6 +39,15 @@ function Money({ krw }: { krw: string | null | undefined }) {
   );
 }
 
+/**
+ * What the producer writes in `cost_assumptions.sources.sell_tax_rate` when the
+ * contract has no sell tax to begin with — the futures branch of
+ * `tools/tos_cp3/costs.py::load_cost_assumptions`, which leaves the rate null.
+ * A null rate with THIS source is «해당 없음»; printing «미설정» there would read
+ * as a config the operator forgot to fill and send them looking for it.
+ */
+const NO_SELL_TAX_SOURCE = '해당 없음';
+
 function AfterCosts({ amount, excludes }: {
   amount: string | null | undefined;
   excludes: string[] | null | undefined;
@@ -113,6 +122,11 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
   const assumptions = block?.assumptions ?? [];
   const excluded = excludedDecisionCount(block);
   const open = block?.open_position ?? null;
+  // «합계» and «비용 후 합계» read ONE answer to «was there a countable trade»,
+  // so they can never disagree. Without this the after-costs line printed the
+  // producer's 0 as «0원 보합» under a total line that said «진입 없음».
+  const noCountedTrades =
+    trades.length === 0 || totals?.trades === 0 || totals?.hypothetical_pnl_krw == null;
 
   // Reasons, counted — «엔진 판단이 아님 1 · 시험 진입 3» says more than «4건».
   const byReason = new Map<string, number>();
@@ -157,7 +171,9 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
       {showCosts && (
         <p className="text-xs text-slate-600 dark:text-slate-300">
           비용 후 계산 가정 (거래대금 대비 비율) · 수수료율 {costs?.commission_rate ?? '미설정'}
-          {' · 매도 세율 '}{costs?.sell_tax_rate ?? '미설정'}
+          {' · 매도 세율 '}
+          {costs?.sell_tax_rate ??
+            (costs?.sources?.sell_tax_rate === NO_SELL_TAX_SOURCE ? NO_SELL_TAX_SOURCE : '미설정')}
           {' · 슬리피지 '}{costs?.slippage ?? '미설정'}
         </p>
       )}
@@ -257,7 +273,7 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
 
       <p className="flex flex-wrap items-baseline gap-x-3 text-sm">
         <span className="text-slate-500 dark:text-slate-400">합계</span>
-        {totals?.trades === 0 || totals?.hypothetical_pnl_krw == null ? (
+        {noCountedTrades ? (
           <span className="font-medium">{emptyTradesPhrase(excluded, open != null)}</span>
         ) : (
           <>
@@ -275,7 +291,16 @@ export default function HypotheticalTrades({ document }: { document: TosBarsDocu
       {showCosts && (
         <p className="flex flex-wrap items-baseline gap-x-3 text-sm">
           비용 후 가상 손익 합계
-          <AfterCosts amount={block?.hypothetical_pnl_after_costs_krw} excludes={block?.after_costs_excludes} />
+          {noCountedTrades ? (
+            <span className="font-medium">{emptyTradesPhrase(excluded, open != null)}</span>
+          ) : (
+            <AfterCosts amount={block?.hypothetical_pnl_after_costs_krw} excludes={block?.after_costs_excludes} />
+          )}
+          {open && (
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              보유 중인 건은 합계에 없습니다
+            </span>
+          )}
         </p>
       )}
 
