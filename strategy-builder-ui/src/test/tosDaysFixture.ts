@@ -1,4 +1,5 @@
 import type {
+  TosDaysCostAssumptions,
   TosDaysDay,
   TosDaysDocument,
   TosDaysEndCheck,
@@ -472,6 +473,26 @@ export function daysDocument(overrides: Partial<TosDaysDocument> = {}): TosDaysD
       signalOnlyLong(),
       signalOnlyShort(),
     ],
+    ...overrides,
+  };
+}
+
+export function costAssumptions(
+  overrides: Partial<TosDaysCostAssumptions> = {},
+): TosDaysCostAssumptions {
+  return {
+    contracts: [
+      {
+        contract: 'KOSPI200_MINI',
+        commission_rate: '0.001',
+        sell_tax_rate: null,
+        slippage: '0.002',
+        sell_tax_applicable: true,
+        sources: {},
+        unset: ['sell_tax_rate'],
+      },
+    ],
+    after_costs_excludes: ['미해결 주문', '보유 수량 평가 손익'],
     ...overrides,
   };
 }
