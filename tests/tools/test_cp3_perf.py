@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,73 @@ def _fill(
         row["avg_execution_price"] = str(executed_krw)
         row["executed_amount"] = str(executed_krw * quantity)
     return row
+
+
+def _transport_send(
+    attempt: str,
+    *,
+    started_time: str | None = "091530",
+    latency_ms: Any = 212,
+    kind: str = "ACK",
+    status: int | None = 200,
+    sent: bool | None = None,
+) -> dict[str, Any]:
+    """하나의 ``TRANSPORT_SEND`` — KIS_MOCK 전송 어댑터만 적는 행
+    (``tos/runtime/src/tos_runtime/transport/kis_mock/adapter.py`` ``_finish``).
+
+    ``sent`` 키는 ``_finish`` 가 적지 않는다 — 페이서가 거절한 행에만
+    ``_pacing_refused`` 의 extra 로 ``False`` 가 실린다. 그래서 기본은 «키 없음» 이다.
+    """
+    row = {
+        "attempt_id": attempt,
+        "seal_digest": f"seal-{attempt}",
+        "kind": kind,
+        "status": status,
+        "latency_ms": latency_ms,
+        "trading_date": "20261117",
+        "send_started_time": started_time,
+    }
+    if sent is not None:
+        row["sent"] = sent
+    return row
+
+
+def _partial(
+    attempt: str,
+    odno: str,
+    date: str,
+    *,
+    filled: int,
+    remaining: int,
+    avg_krw: int | None = None,
+    amount_krw: int | None = None,
+) -> dict[str, Any]:
+    """하나의 ``FILL_OBSERVED`` 부분 체결 — 수량·금액은 **그때까지의 누계**다
+    (``filled_quantity``=``tot_ccld_qty`` · ``executed_amount``=``tot_ccld_amt``).
+    """
+    return {
+        "attempt_id": attempt,
+        "broker_execution_id": odno,
+        "trading_date": date,
+        "kind": "PARTIAL_FILL",
+        "filled_quantity": str(filled),
+        "remaining_quantity": str(remaining),
+        "reason": "partially_filled",
+        "avg_execution_price": None if avg_krw is None else str(avg_krw),
+        "executed_amount": None if amount_krw is None else str(amount_krw),
+    }
+
+
+def _overdue(attempt: str, odno: str, date: str, waited_ms: Any) -> dict[str, Any]:
+    """하나의 ``FILL_OBSERVER_OVERDUE``
+    (``tos/runtime/src/tos_runtime/posttrade/fill_observer.py`` ``_check_overdue``).
+    """
+    return {
+        "attempt_id": attempt,
+        "broker_execution_id": odno,
+        "trading_date": date,
+        "waited_ms": waited_ms,
+    }
 
 
 def _write_leaf(leaf: Path, rows: list[tuple[str, dict[str, Any]]]) -> Path:
@@ -868,6 +936,345 @@ def test_an_unreadable_leaf_is_named_and_exits_one(tmp_path: Path) -> None:
 
     assert code == 1
     assert "user_version=99" in text
+
+
+def test_every_attempt_carries_the_four_added_keys(round_trip_leaf: Path) -> None:
+    """전송 행·부분 체결·미해결 행이 없는 잎에서도 네 키가 빠지지 않는다(null · [])."""
+    attempts = perf.read_leaf(round_trip_leaf).attempts
+
+    assert [attempt["attempt_id"] for attempt in attempts] == [
+        "attempt-buy",
+        "attempt-sell",
+    ]
+    for attempt in attempts:
+        assert attempt["send_started_time"] is None
+        assert attempt["send_latency_ms"] is None
+        assert attempt["partial_fills"] == []
+        assert attempt["unresolved_waited_ms"] is None
+
+
+def test_a_kis_mock_send_carries_its_start_time_and_latency(tmp_path: Path) -> None:
+    """전송 시각(초 단위)과 지연은 그 주문의 ``TRANSPORT_SEND`` 행에서 온다."""
+    rows = _round_trip_rows()
+    rows.insert(2, ("TRANSPORT_SEND", _transport_send("attempt-buy")))
+    rows.insert(
+        6,
+        (
+            "TRANSPORT_SEND",
+            _transport_send("attempt-sell", started_time="100412", latency_ms=98),
+        ),
+    )
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    buy, sell = perf.read_leaf(leaf).attempts
+
+    assert (buy["send_started_time"], buy["send_latency_ms"]) == ("091530", 212)
+    assert (sell["send_started_time"], sell["send_latency_ms"]) == ("100412", 98)
+
+
+def test_an_unstamped_send_leaves_both_values_null(tmp_path: Path) -> None:
+    """시계를 읽지 못한 전송(#1127)과 정수가 아닌 지연은 0 이 아니라 null 이다."""
+    rows = _round_trip_rows()
+    rows.insert(
+        2,
+        (
+            "TRANSPORT_SEND",
+            _transport_send("attempt-buy", started_time=None, latency_ms="212"),
+        ),
+    )
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    buy, _sell = perf.read_leaf(leaf).attempts
+
+    assert buy["send_started_time"] is None
+    assert buy["send_latency_ms"] is None
+
+
+def test_the_send_time_and_latency_come_from_the_same_row(tmp_path: Path) -> None:
+    """한 attempt 에 전송 행이 둘이면 두 값은 **마지막 한 행**에서 함께 온다.
+
+    시각을 앞 행(``090000``)에서, 지연을 뒤 행(800ms)에서 가져오면 있지도 않은
+    «090000 에 시작해 800ms 걸린 전송» 이 생긴다.
+    """
+    rows = _round_trip_rows()
+    rows.insert(
+        2,
+        (
+            "TRANSPORT_SEND",
+            _transport_send("attempt-buy", started_time="090000", latency_ms=5),
+        ),
+    )
+    rows.insert(
+        3,
+        (
+            "TRANSPORT_SEND",
+            _transport_send("attempt-buy", started_time=None, latency_ms=800),
+        ),
+    )
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    buy, _sell = perf.read_leaf(leaf).attempts
+
+    assert (buy["send_started_time"], buy["send_latency_ms"]) == (None, 800)
+
+
+def test_a_pacer_refusal_carries_no_send_time_or_latency(tmp_path: Path) -> None:
+    """나가지 않은 전송(``sent`` 가 False)은 «0ms 에 끝난 전송» 으로 보이지 않는다.
+
+    ``_pacing_refused`` 는 ``t0`` 를 바로 직전에 찍으므로 그 행의 ``latency_ms`` 는
+    0 에 가깝다. 아무것도 보내지 않았으니 시각도 지연도 없다.
+    """
+    rows = _round_trip_rows()
+    rows.insert(
+        2,
+        (
+            "TRANSPORT_SEND",
+            {
+                **_transport_send(
+                    "attempt-buy",
+                    latency_ms=0,
+                    kind="REJECT",
+                    status=None,
+                    sent=False,
+                ),
+                "reason": "throttled",
+                "throttle_source": "app_key_pacer",
+            },
+        ),
+    )
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    buy, _sell = perf.read_leaf(leaf).attempts
+
+    assert buy["send_started_time"] is None
+    assert buy["send_latency_ms"] is None
+
+
+def test_a_nonfinite_partial_fill_price_or_amount_is_null(tmp_path: Path) -> None:
+    """``sNaN`` · ``Infinity`` 는 금액·가격이 아니다 — 보고서를 죽이지 않고 null 로 낸다."""
+    rows = [
+        _policy(),
+        ("SEND_SEALED", _seal("attempt-partial", "BUY", 1_000, quantity=2)),
+        ("EGRESS_RESULT_CONSUMED", _ack("attempt-partial", "0000000004", "20261117")),
+        (
+            "FILL_OBSERVED",
+            {
+                **_partial(
+                    "attempt-partial",
+                    "0000000004",
+                    "20261117",
+                    filled=1,
+                    remaining=1,
+                ),
+                "avg_execution_price": "Infinity",
+                "executed_amount": "sNaN",
+            },
+        ),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    (attempt,) = perf.read_leaf(leaf).attempts
+
+    assert attempt["partial_fills"] == [
+        {"quantity": "1", "avg_price": None, "amount": None}
+    ]
+
+
+def test_a_synthetic_leaf_has_no_send_start_time(tmp_path: Path) -> None:
+    """SYNTHETIC 전송은 ``TRANSPORT_SEND`` 를 적지 않는다 — 전송 시각은 null 이다.
+
+    그 행을 적는 곳은 KIS_MOCK 어댑터 하나뿐이고, SYNTHETIC 은 ``send_once`` 가 그
+    자리에서 결과를 돌려주므로 잎에는 ``SEND_SEALED`` 와 ``EGRESS_RESULT_CONSUMED``
+    만 남는다.
+    """
+    rows = [
+        _policy(),
+        ("SEND_SEALED", _seal("attempt-synthetic", "BUY", 1_000)),
+        (
+            "EGRESS_RESULT_CONSUMED",
+            {
+                "attempt_id": "attempt-synthetic",
+                "broker_execution_id": "SYNTH-FULL_FILL",
+                "egress_result_kind": "FULL_FILL",
+                "filled_quantity": "1",
+                "trading_date": "20261117",
+            },
+        ),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    (attempt,) = perf.read_leaf(leaf).attempts
+
+    assert attempt["send_started_time"] is None
+    assert attempt["send_latency_ms"] is None
+
+
+def test_two_partial_fills_keep_their_prices_and_amounts(tmp_path: Path) -> None:
+    """부분 체결 두 번 뒤 전량 체결 — 두 줄이 관측 순서대로 남고 가격·금액을 버리지 않는다.
+
+    세 값은 그 행까지의 **누계**이므로 줄끼리 더하지 않는다. 줄마다 성립하는 관계는
+    평균가 × 수량 = 금액이고, 마지막 전량 체결이 그 주문의 전부다.
+    """
+    rows = [
+        _policy(),
+        ("SEND_SEALED", _seal("attempt-partial", "BUY", 1_000, quantity=3)),
+        ("TRANSPORT_SEND", _transport_send("attempt-partial")),
+        ("EGRESS_RESULT_CONSUMED", _ack("attempt-partial", "0000000001", "20261117")),
+        (
+            "FILL_OBSERVED",
+            _partial(
+                "attempt-partial",
+                "0000000001",
+                "20261117",
+                filled=1,
+                remaining=2,
+                avg_krw=1_000,
+                amount_krw=1_000,
+            ),
+        ),
+        (
+            "FILL_OBSERVED",
+            _partial(
+                "attempt-partial",
+                "0000000001",
+                "20261117",
+                filled=2,
+                remaining=1,
+                avg_krw=1_010,
+                amount_krw=2_020,
+            ),
+        ),
+        (
+            "FILL_OBSERVED",
+            _fill(
+                "attempt-partial",
+                "0000000001",
+                "20261117",
+                quantity=3,
+                executed_krw=1_020,
+            ),
+        ),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    (attempt,) = perf.read_leaf(leaf).attempts
+
+    assert attempt["status"] == perf.STATUS_FILLED
+    assert attempt["partial_filled_quantity"] == "2"
+    assert attempt["partial_fills"] == [
+        {"quantity": "1", "avg_price": "1000", "amount": "1000"},
+        {"quantity": "2", "avg_price": "1010", "amount": "2020"},
+    ]
+    for row in attempt["partial_fills"]:
+        assert Decimal(str(row["avg_price"])) * Decimal(
+            str(row["quantity"])
+        ) == Decimal(str(row["amount"]))
+
+
+def test_a_partial_fill_without_the_price_keys_is_null_not_zero(
+    tmp_path: Path,
+) -> None:
+    """가격 필드가 생기기 전의 부분 체결 행은 수량만 있고 가격·금액이 null 이다."""
+    rows = [
+        _policy(),
+        ("SEND_SEALED", _seal("attempt-partial", "BUY", 1_000, quantity=2)),
+        ("EGRESS_RESULT_CONSUMED", _ack("attempt-partial", "0000000003", "20261117")),
+        (
+            "FILL_OBSERVED",
+            _partial(
+                "attempt-partial", "0000000003", "20261117", filled=1, remaining=1
+            ),
+        ),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    (attempt,) = perf.read_leaf(leaf).attempts
+
+    assert attempt["partial_fills"] == [
+        {"quantity": "1", "avg_price": None, "amount": None}
+    ]
+
+
+def test_the_unresolved_wait_is_the_largest_one_recorded(tmp_path: Path) -> None:
+    """미해결 대기는 그 시도의 ``FILL_OBSERVER_OVERDUE`` 중 가장 큰 값이다(마지막 값이 아니다)."""
+    rows = [
+        _policy(),
+        ("SEND_SEALED", _seal("attempt-open", "BUY", 1_000)),
+        ("TRANSPORT_SEND", _transport_send("attempt-open")),
+        ("EGRESS_RESULT_CONSUMED", _ack("attempt-open", "0000000002", "20261117")),
+        (
+            "FILL_OBSERVER_OVERDUE",
+            _overdue("attempt-open", "0000000002", "20261117", 125_000),
+        ),
+        (
+            "FILL_OBSERVER_OVERDUE",
+            _overdue("attempt-open", "0000000002", "20261117", 61_000),
+        ),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    (attempt,) = perf.read_leaf(leaf).attempts
+    document = json.loads(perf.run(leaf_paths=(str(leaf),), as_json=True)[0])
+    (symbol,) = document["symbols"]
+    (unresolved,) = symbol["unresolved_attempts"]
+
+    assert attempt["status"] == perf.STATUS_UNRESOLVED
+    assert attempt["unresolved_waited_ms"] == 125_000
+    assert unresolved["unresolved_waited_ms"] == 125_000
+    assert unresolved["send_started_time"] == "091530"
+    assert unresolved["send_latency_ms"] == 212
+
+
+def test_an_unparseable_wait_is_null(tmp_path: Path) -> None:
+    """정수가 아닌 ``waited_ms`` 는 0 으로 바뀌지 않는다 — 모른다고 적는다."""
+    rows = [
+        _policy(),
+        ("SEND_SEALED", _seal("attempt-open", "BUY", 1_000)),
+        ("EGRESS_RESULT_CONSUMED", _ack("attempt-open", "0000000002", "20261117")),
+        (
+            "FILL_OBSERVER_OVERDUE",
+            _overdue("attempt-open", "0000000002", "20261117", "61000"),
+        ),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    (attempt,) = perf.read_leaf(leaf).attempts
+
+    assert attempt["unresolved_waited_ms"] is None
+
+
+def test_the_same_leaf_twice_is_byte_identical(tmp_path: Path) -> None:
+    """네 키가 다 찬 잎을 두 번 내보낸 JSON 이 바이트 동일하다."""
+    rows = _round_trip_rows()
+    rows.insert(2, ("TRANSPORT_SEND", _transport_send("attempt-buy")))
+    rows.insert(
+        3,
+        (
+            "FILL_OBSERVED",
+            _partial(
+                "attempt-buy",
+                "0000008082",
+                "20261117",
+                filled=1,
+                remaining=1,
+                avg_krw=1_000,
+                amount_krw=1_000,
+            ),
+        ),
+    )
+    rows.append(
+        (
+            "FILL_OBSERVER_OVERDUE",
+            _overdue("attempt-buy", "0000008082", "20261117", 61_000),
+        )
+    )
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    first, first_code = perf.run(leaf_paths=(str(leaf),), as_json=True)
+    second, second_code = perf.run(leaf_paths=(str(leaf),), as_json=True)
+
+    assert first.encode("utf-8") == second.encode("utf-8")
+    assert (first_code, second_code) == (0, 0)
 
 
 def test_no_leaf_at_all_exits_one(tmp_path: Path) -> None:
