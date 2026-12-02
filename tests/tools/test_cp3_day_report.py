@@ -3855,3 +3855,67 @@ def test_r2_a_refused_boot_cannot_judge_the_stop(world: World, tmp_path: Path) -
     # 봉 문서의 문제가 아니다 — 그 날은 돌지 않았다.
     assert block["decision_bars_covered"] is True
     assert block["verdict"] is None
+
+
+def break_one_band_row(world: World) -> None:
+    """``SqliteEvidenceStore`` 가 쓰지 않는 모양의 행 하나 — perf 는 읽지 않는 종류다.
+
+    결정 기록을 읽은 **뒤** 상태판의 ``_kind_rows`` 가 그 행에서 거부되므로, 그 잎은
+    «체결을 읽지 못했다» 가 아니라 메모만 남고 봉인·전송이 전부 빈다.
+    """
+    leaf = world.cfg.state_dir / f"{STRATEGY_TREE}-data" / STRATEGY_SYMBOL
+    conn = sqlite3.connect(leaf / si.EVIDENCE_FILE_NAME)
+    try:
+        conn.execute(
+            "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                9_000,
+                "segment-1",
+                sb.BAND_OBSERVED_KIND,
+                "ENGINE",
+                None,
+                json.dumps({"masked_keys": []}),
+                "entry-9000",
+                "chain-9000",
+                0,
+                9_000_000,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    facts = sb.read_leaf(leaf)
+    # 그 잎의 결정 기록은 읽혔다 — 비는 것은 봉인 쪽뿐이다.
+    assert facts.error is not None
+    assert facts.records
+    assert facts.extra_rows == []
+
+
+def test_r2_a_partly_read_leaf_cannot_say_a_stop_was_not_sent(
+    world: World, tmp_path: Path
+) -> None:
+    """봉인 행을 다 읽지 못한 세대는 전송 유무를 모른다 — NOT_SENT 를 지어내지 않는다."""
+    break_one_band_row(world)
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    block = _stop_block(world, config, "2026-12-04")
+    assert [firing["verdict"] for firing in block["firings"]] == [None]
+    assert block["decision_bars_covered"] is False
+    assert block["verdict"] is None
+
+
+def test_r2_a_running_days_last_firing_without_a_seal_is_not_yet_not_sent(
+    world: World, tmp_path: Path
+) -> None:
+    """진행 중인 날의 마지막 결정 봉은 봉인을 아직 기다릴 수 있다 — 그 앞의 봉은 아니다."""
+    _two_stop_firings(world, {}, {})
+    _preboot_session(world, "20261204")
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document = _document(world, stop_rules_config=config, today=dt.date(2026, 12, 4))
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-04")
+    assert day["boot"] == dr.BOOT_RUNNING
+    block = day["stop_execution"]
+    assert [firing["verdict"] for firing in block["firings"]] == [
+        dr.STOP_NOT_SENT,
+        None,
+    ]
+    assert block["verdict"] is None
