@@ -1902,6 +1902,7 @@ def test_a_second_boot_on_the_same_day_does_not_carry_the_earlier_absence(
     st = _session(board, "long-20261015")["store"]
     # 그 날의 틱은 두 부팅에 걸친다 — 세션 구간은 둘째 부팅에서 끊기지만 날 구간은 아니다.
     assert st["seq_range"] == [0, SECOND_BOOT_SEQ]
+    assert st["position_context"] is None
     assert st["exit_evaluability"] == {
         "bars": 5,
         "possible": 4,
@@ -1930,9 +1931,16 @@ def test_a_second_boots_absence_is_not_lost_behind_an_earlier_present(
         "impossible_by_reason": {"BOUND_REFUSED": 4},
         "unrecorded": 0,
     }
-    # 같은 가정이 남아 있는 자리: position_context 는 세션 구간만 보므로 둘째 부팅의
-    # 부재 행을 보지 못하고 «서 있는 사유 없음» 이라고 말한다(이 PR 범위 밖, 보고에 적음).
-    assert st["position_context"] is None
+    assert st["position_context"] == {
+        "seq": 40,
+        "reason": "BOUND_REFUSED",
+        "bound_refusal": "WITNESS_UNAVAILABLE",
+        "as_of_ms": 1_793_000_000_000,
+    }
+    assert any(
+        "POSITION_CONTEXT_ABSENT BOUND_REFUSED (WITNESS_UNAVAILABLE) seq 40" in issue
+        for issue in _issues(board, sb.WARN)
+    )
 
 
 def _risk_observed(proof_status: str | None) -> tuple[str, dict]:
@@ -1956,6 +1964,88 @@ def _aggregate_risk_halt() -> tuple[str, dict]:
         "halt_reason": sb.STAGE_UNKNOWN_HALT_REASON,
         "detail": "aggregate risk decision: UNKNOWN",
     }
+
+
+def _boundary_leaf(bars, boots, extra_rows):
+    records = []
+    snapshots = []
+    for minute, (seq, day) in enumerate(bars):
+        raw_id = f"TEST:1m:{day}T10{minute:02d}00+0900"
+        snap = sb.si.Snapshot(str(seq), "TEST", seq * 1000, raw_id)
+        snapshots.append(snap)
+        records.append(
+            {
+                "snapshot_id": snap.snapshot_id,
+                "raw_event_id": raw_id,
+                "evidence_seq": seq,
+                "outcome_kind": "FLAT",
+                "flow_halt_reason": (
+                    sb.STAGE_UNKNOWN_HALT_REASON if seq == 110 else None
+                ),
+                "flow_halt_step": sb.AGGREGATE_RISK_STEP if seq == 110 else None,
+            }
+        )
+    return sb.LeafFacts(
+        records=records,
+        snapshots=tuple(snapshots),
+        boot_seqs=boots,
+        extra_rows=extra_rows,
+    )
+
+
+@pytest.mark.parametrize(
+    ("next_bar", "boots"),
+    [((800, "20260106"), [100]), ((1000, "20260105"), [100, 200])],
+)
+def test_proof_window_closes_at_next_day_or_intervening_boot(next_bar, boots):
+    leaf = _boundary_leaf(
+        [(110, "20260105"), next_bar],
+        boots,
+        [
+            (115, *_risk_observed("PROOF_UNAVAILABLE")),
+            (900, *_risk_observed("PROOF_ACCEPTED")),
+        ],
+    )
+    st = sb.store_facts(leaf, "20260105", frozenset())
+    assert st["risk_stage_proof"]["by_proof_status"] == {"PROOF_UNAVAILABLE": 1}
+
+
+def test_proof_window_stays_open_without_evidence_of_a_boundary():
+    leaf = _boundary_leaf(
+        [(110, "20260105")],
+        [100],
+        [
+            (115, *_risk_observed("PROOF_UNAVAILABLE")),
+            (900, *_risk_observed("PROOF_ACCEPTED")),
+        ],
+    )
+    st = sb.store_facts(leaf, "20260105", frozenset())
+    assert st["risk_stage_proof"]["by_proof_status"] == {"PROOF_ACCEPTED": 1}
+
+
+@pytest.mark.parametrize("earlier_bars", [[], [(140, "20260105")]])
+def test_queued_bar_uses_position_reason_at_enqueue_before_restart(earlier_bars):
+    leaf = _boundary_leaf(
+        earlier_bars + [(300, "20260105"), (400, "20260105")],
+        [100, 200],
+        [
+            (120, sb.POSITION_CONTEXT_ABSENT_KIND, {"reason": "BOUND_REFUSED"}),
+            (
+                130,
+                sb.QUEUED_UNTIL_RECOVERY_KIND,
+                {"instrument": "TEST", "as_of_ms": 300_000},
+            ),
+        ],
+    )
+    st = sb.store_facts(leaf, "20260105", frozenset())
+    assert st["exit_evaluability"] == {
+        "bars": 2 + len(earlier_bars),
+        "possible": 1,
+        "impossible": 1 + len(earlier_bars),
+        "impossible_by_reason": {"BOUND_REFUSED": 1 + len(earlier_bars)},
+        "unrecorded": 0,
+    }
+    assert st["position_context"] is None
 
 
 def test_the_risk_stage_halt_carries_that_bars_held_proof_status(
