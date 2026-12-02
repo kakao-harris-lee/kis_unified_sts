@@ -103,4 +103,4 @@ def test_unset_tax_propagates_to_risk_but_quiet_day_renders_zero(world, tmp_path
         if line.startswith("2026-")
     }
     assert rows["2026-12-07"][7] == "0"
-    assert rows["2026-12-03"][7] != "0"
+    assert rows["2026-12-03"][7] == "—"
