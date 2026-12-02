@@ -7,6 +7,8 @@ import {
   bootLabel,
   cleanDays,
   cleanDaysLabel,
+  costAbsenceLabel,
+  costAbsences,
   costAmountLabel,
   dayNotes,
   exitBreakdown,
@@ -23,6 +25,7 @@ import {
   priceLabel,
   riskCountLabel,
   riskMoneyLabel,
+  riskPnlLabel,
   roleLabel,
   shortSha,
   sideLabel,
@@ -32,6 +35,8 @@ import {
   tenantAlerts,
   transportLabel,
   windowLabel,
+  type CostAbsence,
+  type CostCell,
   type DaysState,
   type TosDaysCostAssumptions,
   type TosDaysDay,
@@ -169,22 +174,47 @@ function AfterCostsExcludes({ assumptions }: { assumptions: TosDaysCostAssumptio
   return note ? <span className="block text-xs font-normal text-slate-500 dark:text-slate-400">{note}</span> : null;
 }
 
-function CostMoney({ value, pnl = false }: { value: number | null | undefined; pnl?: boolean }) {
-  if (value == null) return <span className="font-normal text-slate-500 dark:text-slate-400">미설정</span>;
+/**
+ * One cost figure, or the word for why there is none.
+ *
+ * «미설정» is a claim about the CONFIG — the rate this cell needs is not set —
+ * and it was wrong on every other empty cell: a futures tenant counts no costs
+ * at all (`day_report.py:: _cost_cells(countable=False)`), and so does a day
+ * that did not run or whose record nobody could read. Those read «—», the same
+ * mark the exporter's own text uses, and the futures sell tax reads «해당 없음».
+ */
+function CostMoney({
+  value,
+  absence,
+  pnl = false,
+}: {
+  value: number | null | undefined;
+  absence: CostAbsence;
+  pnl?: boolean;
+}) {
+  if (value == null) {
+    return (
+      <span className="font-normal text-slate-500 dark:text-slate-400">
+        {costAbsenceLabel(absence)}
+      </span>
+    );
+  }
   if (pnl) return <TenantMoney value={value} />;
-  return <span className="tabular-nums">{costAmountLabel(value)}</span>;
+  return <span className="tabular-nums">{costAmountLabel(value, absence)}</span>;
 }
 
 function AfterCostMoney({
   value,
+  absence,
   assumptions,
 }: {
   value: number | null | undefined;
+  absence: CostAbsence;
   assumptions: TosDaysCostAssumptions | null | undefined;
 }) {
   return (
     <span data-after-costs="true" className="block">
-      <CostMoney value={value} pnl />
+      <CostMoney value={value} absence={absence} pnl />
       <AfterCostsExcludes assumptions={assumptions} />
     </span>
   );
@@ -202,15 +232,17 @@ function CostAssumptionsBlock({ assumptions }: { assumptions: TosDaysCostAssumpt
       <h3 className="font-semibold">비용 가정</h3>
       {assumptions.contracts == null && <p className="text-xs text-slate-500 dark:text-slate-400">계약 가정 미설정</p>}
       {(assumptions.contracts ?? []).map((contract, index) => {
-        const taxRate = contract.sell_tax_rate == null && contract.sell_tax_applicable === false
-          ? '적용 안 함'
-          : (contract.sell_tax_rate ?? '미설정');
+        const notApplicable = contract.sell_tax_applicable === false;
+        // «해당 없음» already says the contract has no sell tax, so the trailing
+        // clause is kept for the one shape it adds something to: a rate that is
+        // set on a contract that does not apply it.
+        const taxRate = contract.sell_tax_rate ?? (notApplicable ? '해당 없음' : '미설정');
         return (
           <div key={`${index}-${contract.contract ?? 'unknown'}`} className="min-w-0 break-words">
             <p className="font-medium">{contract.contract ?? '계약 미설정'}</p>
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
               수수료율 {contract.commission_rate ?? '미설정'} · 매도 세율 {taxRate} · 슬리피지 {contract.slippage ?? '미설정'}
-              {contract.sell_tax_applicable === false ? ' · 매도세 적용 안 함' : ''}
+              {notApplicable && contract.sell_tax_rate != null ? ' · 매도세 적용 안 함' : ''}
             </p>
             {(contract.unset?.length ?? 0) > 0 && (
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -244,7 +276,10 @@ function GenerationRisks({
           <div key={`${index}-${generation.tag ?? 'unknown'}`} className="min-w-0 break-words text-xs">
             <p className="font-medium">잎 {generation.tag ?? '세대 모름'} · <Term name="days_counted">대상 일수</Term> {riskCountLabel(risk.days_counted, '일')}</p>
             <p className="mt-1 text-slate-600 dark:text-slate-300">
-              <Term name="MDD" /> {riskMoneyLabel(risk.mdd_krw)} · <Term name="worst_day">최악 일손익</Term> {riskMoneyLabel(risk.worst_day_krw)} · <Term name="max_loss_streak">최장 연속 손실</Term> {riskCountLabel(risk.max_loss_streak_days, '일')}
+              {/* MDD is a depth and the worst day is a PnL: the first carries
+                  no sign (the exporter keeps it non-negative), the second's
+                  sign is the whole fact. */}
+              <Term name="MDD" /> {riskMoneyLabel(risk.mdd_krw)} · <Term name="worst_day">최악 일손익</Term> {riskPnlLabel(risk.worst_day_krw)} · <Term name="max_loss_streak">최장 연속 손실</Term> {riskCountLabel(risk.max_loss_streak_days, '일')}
             </p>
             {risk.basis_note && <p className="mt-1 text-slate-500 dark:text-slate-400">{risk.basis_note}</p>}
           </div>
@@ -302,9 +337,15 @@ function FiringDetail({ firing }: { firing: TosDaysStopFiring }) {
   );
 }
 
-function StopExecutionBlock({ stop }: { stop: TosDaysStopExecution }) {
+function StopExecutionBlock({
+  stop,
+  boot,
+}: {
+  stop: TosDaysStopExecution;
+  boot: string | null | undefined;
+}) {
   const warning = isWarningStopVerdict(stop.verdict);
-  const reason = stopVerdictReason(stop);
+  const reason = stopVerdictReason(stop, boot);
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -380,17 +421,21 @@ function RawObjectDetails({
 
 function hasExecutionDetails(day: TosDaysDay): boolean {
   return day.fill_states != null || day.stop_execution != null || day.price_paths != null ||
-    day.unresolved_waited_ms_max_lower_bound !== undefined || day.exit_evaluability != null || day.risk_stage_proof != null;
+    day.unresolved_waited_ms_max_lower_bound != null || day.exit_evaluability != null || day.risk_stage_proof != null;
 }
 
 function DayExecutionDetails({ day }: { day: TosDaysDay }) {
   return (
     <div className="mt-2 space-y-2 border-t border-slate-200 pt-2 dark:border-slate-700">
-      {day.unresolved_waited_ms_max_lower_bound !== undefined && (
-        <p className="text-xs"><Term name="lower_bound">미해결 최대 대기(하한)</Term> {day.unresolved_waited_ms_max_lower_bound == null ? '모름' : `${day.unresolved_waited_ms_max_lower_bound.toLocaleString('ko-KR')}ms`}</p>
+      {/* A null bound is «그 날 대기 행을 남긴 시도가 없다»
+          (`day_report.py`: `max(waited) if waited else None`), not «모름» — so
+          the line is omitted rather than claiming the wait is unknown. A 0 is a
+          recorded 0ms and still prints. */}
+      {day.unresolved_waited_ms_max_lower_bound != null && (
+        <p className="text-xs"><Term name="lower_bound">미해결 최대 대기(하한)</Term> {day.unresolved_waited_ms_max_lower_bound.toLocaleString('ko-KR')}ms</p>
       )}
       {day.fill_states != null && <FillStatesBlock states={day.fill_states} />}
-      {day.stop_execution != null && <StopExecutionBlock stop={day.stop_execution} />}
+      {day.stop_execution != null && <StopExecutionBlock stop={day.stop_execution} boot={day.boot} />}
       {day.price_paths != null && <PricePathsBlock paths={day.price_paths} />}
       {day.exit_evaluability != null && <RawObjectDetails title="청산 평가 가능 여부" value={day.exit_evaluability} />}
       {day.risk_stage_proof != null && <RawObjectDetails title="위험 단계 보유 증명" value={day.risk_stage_proof} />}
@@ -442,6 +487,7 @@ function DayRow({
   target,
   onSelect,
   assumptions,
+  absences,
   showCosts,
 }: {
   day: TosDaysDay;
@@ -449,6 +495,7 @@ function DayRow({
   target: DaySessionTarget | null;
   onSelect?: (session: string) => void;
   assumptions: TosDaysCostAssumptions | null | undefined;
+  absences: Record<CostCell, CostAbsence>;
   showCosts: boolean;
 }) {
   const warning = isWarningDay(day);
@@ -518,9 +565,9 @@ function DayRow({
         </td>
         {showCosts && (
           <>
-            <td role="cell" data-label="수수료" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><CostMoney value={day.commission_krw} /></td>
-            <td role="cell" data-label="세금" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><CostMoney value={day.tax_krw} /></td>
-            <td role="cell" data-label="비용 후" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><AfterCostMoney value={day.pnl_after_costs_krw} assumptions={assumptions} /></td>
+            <td role="cell" data-label="수수료" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><CostMoney value={day.commission_krw} absence={absences.commission} /></td>
+            <td role="cell" data-label="세금" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><CostMoney value={day.tax_krw} absence={absences.tax} /></td>
+            <td role="cell" data-label="비용 후" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><AfterCostMoney value={day.pnl_after_costs_krw} absence={absences.after_costs} assumptions={assumptions} /></td>
           </>
         )}
         <td
@@ -638,6 +685,7 @@ function DayTable({
   const signalOnly = tenant.role === 'signal_only';
   const totals = tenant.totals;
   const showCosts = hasCostFigures(tenant);
+  const absences = costAbsences([tenant.cost_contract], assumptions);
   return (
     <div className="min-w-0 lg:overflow-x-auto">
       {/* Every role is written out: the cells become `display:block` at phone
@@ -675,6 +723,7 @@ function DayTable({
               target={daySessionTarget(tenant, day, sessions)}
               onSelect={onSelect}
               assumptions={assumptions}
+              absences={absences}
               showCosts={showCosts}
             />
           ))}
@@ -711,9 +760,9 @@ function DayTable({
               </td>
               {showCosts && (
                 <>
-                  <td role="cell" data-label="수수료" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><CostMoney value={totals.commission_krw} /></td>
-                  <td role="cell" data-label="세금" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><CostMoney value={totals.tax_krw} /></td>
-                  <td role="cell" data-label="비용 후" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><AfterCostMoney value={totals.pnl_after_costs_krw} assumptions={assumptions} /></td>
+                  <td role="cell" data-label="수수료" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><CostMoney value={totals.commission_krw} absence={absences.commission} /></td>
+                  <td role="cell" data-label="세금" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><CostMoney value={totals.tax_krw} absence={absences.tax} /></td>
+                  <td role="cell" data-label="비용 후" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><AfterCostMoney value={totals.pnl_after_costs_krw} absence={absences.after_costs} assumptions={assumptions} /></td>
                 </>
               )}
               <td
@@ -765,7 +814,9 @@ function TotalsBlock({ document }: { document: TosDaysDocument }) {
     <div className="space-y-1 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
       <h3 className="text-sm font-semibold">전략 합계</h3>
       <ul className="space-y-1 text-sm">
-        {totals.map((line) => (
+        {totals.map((line) => {
+          const absences = costAbsences(line.cost_contracts, document.cost_assumptions);
+          return (
           <li key={line.transport ?? 'unknown'} className="flex flex-wrap items-baseline gap-x-2">
             <Badge tone="neutral">{transportLabel(line.transport)}</Badge>
             <span className="text-xs text-slate-500 dark:text-slate-400">
@@ -778,9 +829,9 @@ function TotalsBlock({ document }: { document: TosDaysDocument }) {
             <TenantMoney value={line.pnl_krw} />
             {showCosts && (
               <>
-                <span className="text-xs">수수료 <CostMoney value={line.commission_krw} /></span>
-                <span className="text-xs">세금 <CostMoney value={line.tax_krw} /></span>
-                <span className="text-xs">비용 후 <AfterCostMoney value={line.pnl_after_costs_krw} assumptions={document.cost_assumptions} /></span>
+                <span className="text-xs">수수료 <CostMoney value={line.commission_krw} absence={absences.commission} /></span>
+                <span className="text-xs">세금 <CostMoney value={line.tax_krw} absence={absences.tax} /></span>
+                <span className="text-xs">비용 후 <AfterCostMoney value={line.pnl_after_costs_krw} absence={absences.after_costs} assumptions={document.cost_assumptions} /></span>
               </>
             )}
             <span className="text-xs text-slate-500 dark:text-slate-400">
@@ -792,7 +843,8 @@ function TotalsBlock({ document }: { document: TosDaysDocument }) {
               </span>
             )}
           </li>
-        ))}
+          );
+        })}
       </ul>
       <p className="text-xs text-slate-500 dark:text-slate-400">
         카나리아 · 신호만 tenant 는 합계에 넣지 않고, 서로 다른 전송 경로의 손익도 더하지

@@ -253,7 +253,12 @@ export const GLOSSARY: Record<string, GlossaryTerm> = {
   },
   days_counted: {
     label: '대상 일수',
-    meaning: '그 세대의 위험 통계를 계산할 때 실제로 포함한 거래일 수입니다.',
+    // The exporter counts every rendered day of that generation, countable or
+    // not (`day_report.py::_generation_risk`), and `risk_stats.drawdown_stats`
+    // returns all three figures as null when one day's PnL is missing.
+    // «계산에 포함한 날» read as «이 수만큼 쌓인 통계» beside empty statistics.
+    meaning:
+      '구간 안 날짜 수입니다. 셀 수 없는 날도 들어 있고, 그런 날이 하나라도 있으면 MDD·최악 일손익·최장 연속 손실 세 통계가 모두 비어 나옵니다.',
   },
   never_sent: {
     label: '미전송',
@@ -278,6 +283,23 @@ export const GLOSSARY: Record<string, GlossaryTerm> = {
   lower_bound: {
     label: '하한',
     meaning: '기록으로 확실히 말할 수 있는 최소값입니다. 실제 최대 대기 시간은 이 값보다 길 수 있습니다.',
+  },
+  // The kernel's own codes for «증명을 받지 못했다», which the risk-stage proof
+  // block and the after-cost exclusions print raw.
+  PROOF_UNAVAILABLE: {
+    label: '보유 증명을 받지 못함',
+    meaning:
+      '그 봉의 위험 판정이 브로커 보유 증명을 받지 못했습니다. 증명이 없으면 청산 수량을 그 위에 세울 수 없어 그 단계에서 멎습니다.',
+  },
+  ENTRY_BOUND_UNPROVEN: {
+    label: '진입 기록으로 남은 수량을 증명하지 못함',
+    meaning:
+      '남아 있는 진입 기록만으로는 지금 들고 있는 수량을 증명할 수 없었습니다. 청산 수량의 상한을 정하지 못하므로 판정이 멎습니다.',
+  },
+  SLIPPAGE_UNSET: {
+    label: '슬리피지 미설정',
+    meaning:
+      '설정에 슬리피지가 없어 비용 후 손익에서 빼지 못했습니다. 그 수는 수수료(·세금)만 뺀 값입니다.',
   },
   EXECUTION: {
     label: '체결가 기준',

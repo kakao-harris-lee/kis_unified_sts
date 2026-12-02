@@ -8,6 +8,7 @@ import {
   cleanDay,
   costAssumptions,
   daysDocument,
+  notRunDay,
   oneTenantDocument,
   runningDay,
   strategyTenant,
@@ -523,6 +524,7 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
       response({
         document: oneTenantDocument(
           strategyTenant({
+            cost_contract: 'KOSPI200_MINI',
             days: [cleanDay('2026-12-03', { commission_krw: 100, tax_krw: null, pnl_after_costs_krw: null })],
             totals: { commission_krw: 100, tax_krw: null, pnl_after_costs_krw: null },
           }),
@@ -554,6 +556,7 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
       response({
         document: oneTenantDocument(
           strategyTenant({
+            cost_contract: 'STOCK',
             days: [cleanDay('2026-12-03', { commission_krw: 100, tax_krw: 20, pnl_after_costs_krw: 1380 })],
             totals: { commission_krw: 100, tax_krw: 20, pnl_after_costs_krw: 1380 },
           }),
@@ -568,9 +571,93 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
     );
     renderPanel();
     const table = await tableFor(/SK하이닉스/);
-    expect(costCell(dayRow(table, '12-03'), '세금')).toHaveTextContent('+20원');
+    // A commission and a tax are SIZES: «+20원» read as a gain of 20원.
+    expect(costCell(dayRow(table, '12-03'), '수수료')).toHaveTextContent('100원');
+    expect(costCell(dayRow(table, '12-03'), '수수료')).not.toHaveTextContent('+100원');
+    expect(costCell(dayRow(table, '12-03'), '세금')).toHaveTextContent('20원');
+    expect(costCell(dayRow(table, '12-03'), '세금')).not.toHaveTextContent('+20원');
+    // The after-cost figure is a PnL and keeps its sign.
     expect(costCell(dayRow(table, '12-03'), '비용 후')).toHaveTextContent('+1,380원');
     expect(screen.getByText(/매도 세율 0.01/)).toBeInTheDocument();
+  });
+
+  it('never calls a futures tenant’s uncountable costs 미설정 — the tax is 해당 없음', async () => {
+    // The exact failing input: a futures contract whose rates ARE set
+    // (`sell_tax_applicable: false`, empty `unset`), on a tenant whose cost
+    // cells are null because `can_trade` is false — not because of config.
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            cost_contract: 'KOSPI200_MINI_FUT',
+            days: [cleanDay('2026-12-03', { commission_krw: null, tax_krw: null, pnl_after_costs_krw: null })],
+            totals: { commission_krw: null, tax_krw: null, pnl_after_costs_krw: null },
+          }),
+          {
+            cost_assumptions: costAssumptions({
+              contracts: [{
+                contract: 'KOSPI200_MINI_FUT',
+                commission_rate: '0.00003',
+                sell_tax_rate: null,
+                slippage: null,
+                sell_tax_applicable: false,
+                sources: {},
+                unset: [],
+              }],
+            }),
+          },
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    for (const row of ['12-03', '합계'] as const) {
+      expect(costCell(dayRow(table, row), '수수료')).toHaveTextContent('—');
+      expect(costCell(dayRow(table, row), '세금')).toHaveTextContent('해당 없음');
+      expect(costCell(dayRow(table, row), '비용 후')).toHaveTextContent('—');
+      for (const label of ['수수료', '세금', '비용 후'] as const) {
+        expect(costCell(dayRow(table, row), label)).not.toHaveTextContent('미설정');
+      }
+    }
+    // The header block says «해당 없음» once, not twice.
+    const block = screen.getByText('비용 가정').closest('div') as HTMLElement;
+    expect(block).toHaveTextContent('매도 세율 해당 없음');
+    expect(block).not.toHaveTextContent('매도세 적용 안 함');
+  });
+
+  it('draws a not_run day’s empty cost cells as — , not as 미설정', async () => {
+    // Every rate is set; the day simply had no session, so nothing was counted
+    // (`day_report.py::_cost_cells(countable=False)`).
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            cost_contract: 'STOCK',
+            days: [
+              cleanDay('2026-12-03', { commission_krw: 100, tax_krw: 20, pnl_after_costs_krw: 1380 }),
+              {
+                ...notRunDay('2026-12-04'),
+                commission_krw: null,
+                tax_krw: null,
+                pnl_after_costs_krw: null,
+              },
+            ],
+            totals: { commission_krw: 100, tax_krw: 20, pnl_after_costs_krw: 1380 },
+          }),
+          {
+            cost_assumptions: costAssumptions({
+              contracts: [{ contract: 'STOCK', commission_rate: '0.001', sell_tax_rate: '0.01', slippage: '0', sell_tax_applicable: true, unset: [] }],
+            }),
+          },
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    for (const label of ['수수료', '세금', '비용 후'] as const) {
+      expect(costCell(dayRow(table, '12-04'), label)).toHaveTextContent('—');
+      expect(costCell(dayRow(table, '12-04'), label)).not.toHaveTextContent('미설정');
+    }
   });
 
   it('keeps a no-trade day’s measured after-cost zero as 0원, not 미설정', async () => {
@@ -638,9 +725,9 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
                   rule_id: 'R5-EXIT-STOP-LOSS',
                   leaf_generation: 'live',
                   decision_bar_id: '2026-12-03T10:00:00+09:00',
-                  decision_bar_precision: 'BAR',
+                  decision_bar_precision: 'bar_1m',
                   send_started_time: '2026-12-03T10:00:01+09:00',
-                  send_started_time_precision: 'SECOND',
+                  send_started_time_precision: 'second',
                   fill_observed_bar_id: null,
                   fill_observed_bar_precision: null,
                   verdict: 'PARTIAL',
@@ -649,7 +736,7 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
               price_paths: [{
                 side: 'BUY',
                 decision_bar_id: '2026-12-03T10:00:00+09:00',
-                decision_bar_precision: 'BAR',
+                decision_bar_precision: 'bar_1m',
                 decision_price_krw: 100000,
                 sent_price_krw: 100100,
                 fill_price_krw: null,
@@ -675,7 +762,8 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
     expect(details.getAllByText('부분 체결')[0].className).toContain('bg-amber-50');
     const firing = details.getByText('손절 발화 상세 1건').closest('details') as HTMLDetailsElement;
     expect(firing.open).toBe(false);
-    expect(within(firing).getByText('2026-12-03T10:00:00+09:00 · 봉')).toBeInTheDocument();
+    // The exporter's own precision values — `bar_1m` and `second`.
+    expect(within(firing).getByText('2026-12-03T10:00:00+09:00 · 봉(1분)')).toBeInTheDocument();
     expect(within(firing).getByText('2026-12-03T10:00:01+09:00 · 초')).toBeInTheDocument();
     expect(details.getByText('미해결 최대 대기(하한)').closest('p')).toHaveTextContent('1,200ms');
     expect(details.getByRole('table', { name: /불리한 쪽이 양수/ })).toHaveTextContent('100,000원');
@@ -701,6 +789,86 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
     const table = await tableFor(/SK하이닉스/);
     const summary = within(notesUnder(table, '12-03')).getByText('체결 상태 — 모두 0건');
     expect((summary.closest('details') as HTMLDetailsElement).open).toBe(false);
+  });
+
+  it('omits the wait line when no attempt left a wait row, and keeps a recorded 0ms', async () => {
+    // `max(waited) if waited else None` — null is «대기 행을 남긴 시도가 없다»,
+    // not «모름», and «미해결 최대 대기(하한) 모름» read as a lost measurement.
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            days: [
+              cleanDay('2026-12-03', {
+                unresolved_waited_ms_max_lower_bound: null,
+                fill_states: { full: 1 },
+              }),
+              cleanDay('2026-12-04', { unresolved_waited_ms_max_lower_bound: 0 }),
+            ],
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    expect(
+      within(notesUnder(table, '12-03')).queryByText('미해결 최대 대기(하한)'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(notesUnder(table, '12-04')).getByText('미해결 최대 대기(하한)').closest('p'),
+    ).toHaveTextContent('0ms');
+  });
+
+  it('says a stop verdict is missing because the session never ran, not because firings clashed', async () => {
+    // The exact failing input: a `not_run` day whose stop keys all read «fine».
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            days: [{
+              ...notRunDay('2026-12-04'),
+              stop_execution: {
+                rule_ids_declared: true,
+                stop_rule_in_tree: true,
+                decision_bars_covered: true,
+                verdict: null,
+                firings: [],
+              },
+            }],
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const details = within(notesUnder(await tableFor(/SK하이닉스/), '12-04'));
+    expect(details.getByText('세션이 돌지 않음')).toBeInTheDocument();
+    expect(details.queryByText('합칠 수 없는 발화')).not.toBeInTheDocument();
+  });
+
+  it('prints an MDD unsigned and the worst day signed', async () => {
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            generations: [{
+              tag: 'live',
+              risk: {
+                days_counted: 5,
+                mdd_krw: 12000,
+                worst_day_krw: -9000,
+                max_loss_streak_days: 2,
+                basis_note: null,
+              },
+            }],
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const block = (await screen.findByText('세대별 위험 — 비용 후 일별 손익 기준')).closest('div') as HTMLElement;
+    expect(block).toHaveTextContent('12,000원');
+    expect(block).not.toHaveTextContent('+12,000원');
+    expect(block).toHaveTextContent('-9,000원');
   });
 });
 
