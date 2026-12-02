@@ -20,12 +20,23 @@ def test_shipped_assumptions_use_the_contract_commission(block: str) -> None:
         == f"config/execution.yaml::{block}.{name}.commission_rate"
     )
     assert a.slippage is None
-    assert a.sell_tax_rate is None
     amounts = round_trip_costs(Decimal("2"), Decimal("3"), a)
     commission = Decimal("5") * rate
     if block == "stock_contract_spec":
-        assert amounts == {"commission": commission, "tax": None, "total": None}
+        # 운영자 결정 2026-12-02 — 거래세 0.05% + 농특세 0.15%. null 로 돌아가면
+        # 비용 후 손익이 다시 전부 «미설정» 이 되므로 그 값을 여기에 못 박는다.
+        assert a.sell_tax_rate == Decimal("0.0020")
+        # 세금은 출하 설정의 율로 매도 금액에만 붙는다 — 코드가 율을 다시 적지 않는다.
+        tax = Decimal("3") * Decimal(
+            str(config["cost_assumptions"]["stock_sell_tax_rate"])
+        )
+        assert amounts == {
+            "commission": commission,
+            "tax": tax,
+            "total": commission + tax,
+        }
     else:
+        assert a.sell_tax_rate is None
         assert a.sources["sell_tax_rate"] == "해당 없음"
         assert amounts == {
             "commission": commission,
