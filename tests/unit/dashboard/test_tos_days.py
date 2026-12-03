@@ -237,9 +237,7 @@ _VALID_DOCUMENT: dict[str, Any] = {
             "role": "strategy",
             "transport": "SYNTHETIC",
             "error": None,
-            "generations": [
-                _generation("live", "2026-12-03", "2026-12-09", fills=10)
-            ],
+            "generations": [_generation("live", "2026-12-03", "2026-12-09", fills=10)],
             "unresolved_outside_days": [],
             "unattributed_fills": [],
             "unmatched_sell_fills": [],
@@ -504,9 +502,15 @@ def test_a_valid_document_is_served_with_every_tenant(
     assert tenant["generations"][0]["risk"] is None
     day = tenant["days"][0]
     for key in (
-        "commission_krw", "tax_krw", "pnl_after_costs_krw",
-        "unresolved_waited_ms_max_lower_bound", "exit_evaluability", "risk_stage_proof",
-        "price_paths", "fill_states", "stop_execution",
+        "commission_krw",
+        "tax_krw",
+        "pnl_after_costs_krw",
+        "unresolved_waited_ms_max_lower_bound",
+        "exit_evaluability",
+        "risk_stage_proof",
+        "price_paths",
+        "fill_states",
+        "stop_execution",
     ):
         assert day[key] is None
     assert body["age_seconds"] is not None and body["age_seconds"] >= 0
@@ -518,13 +522,18 @@ report_world = exporter_cases.world
 
 
 def test_exported_document_survives_the_route(
-    client: TestClient, document: Path, report_world: exporter_cases.World, tmp_path: Path
+    client: TestClient,
+    document: Path,
+    report_world: exporter_cases.World,
+    tmp_path: Path,
 ) -> None:
     bars = [
         replace(bar, waited_ms=0) if bar.send and bar.ack is None else bar
         for bar in exporter_cases.STRATEGY_BARS
     ]
-    bars.append(replace(exporter_cases.RISK_STAGE_BARS[0], day="20261209", minute="1002"))
+    bars.append(
+        replace(exporter_cases.RISK_STAGE_BARS[0], day="20261209", minute="1002")
+    )
     exporter_cases.rewrite_strategy_leaf(report_world, bars)
     exported = exporter_cases._document(
         report_world,
@@ -708,7 +717,12 @@ def test_a_refused_boot_serves_the_exporters_own_zeros(
     day = _get(client)["document"]["tenants"][0]["days"][4]
     assert day["boot"] == "refused"
     assert day["boot_reason"] == "필드 digest 불일치 — 고정 리비전과 다름"
-    assert (day["entries"], day["exits"], day["round_trips"], day["wins"]) == (0, 0, 0, 0)
+    assert (day["entries"], day["exits"], day["round_trips"], day["wins"]) == (
+        0,
+        0,
+        0,
+        0,
+    )
     assert day["pnl_krw"] == 0
     assert day["holding_at_close"] == 0
     assert day["clean"] is False
@@ -808,7 +822,10 @@ def test_the_items_outside_the_day_rows_reach_the_body(
     # …and the archived-generation items the canary carries stay FALSE, which
     # is what keeps its clean days from being pinned at zero (2차 개정).
     canary = _get(client)["document"]["tenants"][2]
-    assert [item["taints"] for item in canary["unresolved_outside_days"]] == [False, False]
+    assert [item["taints"] for item in canary["unresolved_outside_days"]] == [
+        False,
+        False,
+    ]
     assert [item["generation_state"] for item in canary["unresolved_outside_days"]] == [
         "archived",
         "archived",
@@ -836,7 +853,11 @@ def test_the_unreadable_session_count_reaches_the_body(
 ) -> None:
     """``pinned`` 혼자서는 «리비전을 읽지 못한 세션» 을 말하지 못한다(⑭)."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
-    payload["revision"] = {"sha": "0123abcd4567", "pinned": False, "unreadable_sessions": 2}
+    payload["revision"] = {
+        "sha": "0123abcd4567",
+        "pinned": False,
+        "unreadable_sessions": 2,
+    }
     _write(document, payload)
     assert _get(client)["document"]["revision"] == {
         "sha": "0123abcd4567",
@@ -858,10 +879,67 @@ def test_the_tenant_totals_reach_the_body(client: TestClient, document: Path) ->
         "commission_krw": None,
         "tax_krw": None,
         "pnl_after_costs_krw": None,
+        "days": None,
     }
     # A signal-only tenant has no round trip to sum — null, never zero.
     assert tenants[3]["totals"]["round_trips"] is None
     assert tenants[3]["totals"]["pnl_krw"] is None
+
+
+def test_a_document_before_the_summary_is_served_with_null_summary_fields(
+    client: TestClient, document: Path
+) -> None:
+    assert "strategy_summary" not in _VALID_DOCUMENT
+    _write(document, _VALID_DOCUMENT)
+    body = _get(client)
+    assert body["available"] is True
+    assert body["document"]["strategy_summary"] is None
+    assert all(t["totals"]["days"] is None for t in body["document"]["tenants"])
+
+
+def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
+    client: TestClient, document: Path
+) -> None:
+    summary = {
+        "days": {"clean": 3, "total": 4, "pending": 1},
+        "transports": [
+            {
+                "transport": "KIS_MOCK",
+                "source": "real",
+                "tenants": 2,
+                "round_trips": 7,
+                "wins": 4,
+                "pnl_krw": 12345.5,
+                "commission_krw": None,
+                "tax_krw": None,
+                "pnl_after_costs_krw": None,
+                "cost_contracts": ["kr-stock", None],
+                "days": {"clean": 3, "total": 4, "pending": 1},
+            },
+            {
+                "transport": None,
+                "source": None,
+                "tenants": 1,
+                "round_trips": 0,
+                "wins": 0,
+                "pnl_krw": None,
+                "commission_krw": None,
+                "tax_krw": None,
+                "pnl_after_costs_krw": None,
+                "cost_contracts": [None],
+                "days": {"clean": 0, "total": 0, "pending": 0},
+            },
+        ],
+    }
+    first, *rest = _VALID_DOCUMENT["tenants"]
+    counted = {**first, "totals": {**first["totals"], "days": summary["days"]}}
+    _write(
+        document,
+        {**_VALID_DOCUMENT, "strategy_summary": summary, "tenants": [counted, *rest]},
+    )
+    body = _get(client)["document"]
+    assert body["strategy_summary"] == summary
+    assert body["tenants"][0]["totals"]["days"] == summary["days"]
 
 
 def test_no_host_path_reaches_the_body(client: TestClient, document: Path) -> None:

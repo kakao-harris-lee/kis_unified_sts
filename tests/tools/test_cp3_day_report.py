@@ -837,6 +837,7 @@ def test_every_contract_key_is_present(world: World) -> None:
         "revision",
         "pnl_basis_note",
         "cost_assumptions",
+        "strategy_summary",
         "tenants",
     }
     assert set(document["revision"]) == {"sha", "pinned", "unreadable_sessions"}
@@ -889,6 +890,7 @@ def test_every_contract_key_is_present(world: World) -> None:
         "pnl_after_costs_krw",
         "days_clean",
         "days_total",
+        "days",
     }
     assert set(_day(tenant, "2026-12-03")["stop_execution"]) == {
         "rule_ids_declared",
@@ -1163,6 +1165,8 @@ def _totals_tenant(
     round_trips: int = 0,
     wins: int = 0,
     pnl_krw: int | None = 0,
+    commission_krw: int | None = None,
+    cost_contract: str | None = None,
 ) -> dict[str, Any]:
     """합계 줄만 보는 합성 tenant — ``marks`` 는 ``TOTAL_DAYS`` 날마다의 ``clean``."""
     days = [{"date": date, "clean": clean} for date, clean in zip(TOTAL_DAYS, marks)]
@@ -1170,21 +1174,29 @@ def _totals_tenant(
         "tenant": name,
         "role": role,
         "transport": transport,
+        "cost_contract": cost_contract,
         "days": days,
         "totals": {
             "round_trips": round_trips,
             "wins": wins,
             "pnl_krw": pnl_krw,
+            "commission_krw": commission_krw,
+            "tax_krw": None,
+            "pnl_after_costs_krw": None,
             "days_clean": sum(1 for day in days if day["clean"] is True),
             "days_total": len(days),
         },
     }
 
 
+def _summarized(tenants: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"tenants": tenants, "strategy_summary": dr.strategy_summary(tenants)}
+
+
 def test_the_strategy_total_leaves_out_canary_and_signal_only() -> None:
     """전략 합계는 전략 tenant 만, 그리고 전송별로 따로 더한다."""
-    document = {
-        "tenants": [
+    document = _summarized(
+        [
             _totals_tenant(
                 "a",
                 [True, True, False, False, False],
@@ -1209,7 +1221,7 @@ def test_the_strategy_total_leaves_out_canary_and_signal_only() -> None:
                 pnl_krw=9000,
             ),
         ]
-    }
+    )
     lines = dr._strategy_total_lines(document)
     assert len(lines) == 3
     assert "KIS_MOCK" in lines[0] and "500" in lines[0]
@@ -1219,12 +1231,12 @@ def test_the_strategy_total_leaves_out_canary_and_signal_only() -> None:
 
 def test_the_transport_total_counts_clean_days_by_date_not_by_tenant() -> None:
     """한 전송의 합계는 날짜로 센다 — tenant 2개 × 5일은 «8 / 10» 이 아니라 «3 / 5» 다."""
-    document = {
-        "tenants": [
+    document = _summarized(
+        [
             _totals_tenant("a", [True] * 5),
             _totals_tenant("b", [True, True, True, False, False]),
         ]
-    }
+    )
     lines = dr._strategy_total_lines(document)
     assert "깨끗한 날 3 / 5" in lines[0]
     assert "8 / 10" not in "\n".join(lines)
@@ -1233,27 +1245,27 @@ def test_the_transport_total_counts_clean_days_by_date_not_by_tenant() -> None:
 
 def test_the_transport_total_leaves_a_running_day_out_of_the_denominator() -> None:
     """아직 끝나지 않은 날은 분모에서 빠지고 그만큼 표기가 붙는다."""
-    document = {
-        "tenants": [
+    document = _summarized(
+        [
             _totals_tenant("a", [True, True, True, False, None]),
             _totals_tenant("b", [True, True, True, True, True]),
         ]
-    }
+    )
     lines = dr._strategy_total_lines(document)
     assert "깨끗한 날 3 / 4 (진행 중 1일 제외)" in lines[0]
 
 
 def test_two_transports_do_not_mix_their_clean_days() -> None:
     """전송이 둘이면 서로의 날이 섞이지 않는다 — 줄마다 그 전송의 tenant 만 센다."""
-    document = {
-        "tenants": [
+    document = _summarized(
+        [
             _totals_tenant("a", [True] * 5),
             _totals_tenant("b", [True, True, True, False, False]),
             _totals_tenant(
                 "c", [True, False, False, False, False], transport="SYNTHETIC"
             ),
         ]
-    }
+    )
     lines = dr._strategy_total_lines(document)
     assert "KIS_MOCK" in lines[0] and "깨끗한 날 3 / 5" in lines[0]
     assert "SYNTHETIC" in lines[1] and "깨끗한 날 1 / 5" in lines[1]
@@ -1270,6 +1282,149 @@ def test_the_transport_total_line_agrees_with_the_header(world: World) -> None:
     assert totals
     for line in totals:
         assert f"깨끗한 날 {clean} / {total}" in line
+
+
+def _days(clean: int, total: int, pending: int = 0) -> dict[str, int]:
+    return {"clean": clean, "total": total, "pending": pending}
+
+
+def test_two_strategies_on_the_same_five_days_summarize_to_five_days() -> None:
+    tenants = [
+        _totals_tenant("a", [True] * 5),
+        _totals_tenant("b", [True, True, True, False, False]),
+    ]
+    summary = dr.strategy_summary(tenants)
+    assert summary["days"] == _days(3, 5)
+    assert [t["days"] for t in summary["transports"]] == [_days(3, 5)]
+    assert summary["transports"][0]["tenants"] == 2
+
+
+def test_canary_and_signal_only_tenants_are_not_in_the_summary() -> None:
+    tenants = [
+        _totals_tenant("a", [True] * 5, round_trips=1, wins=1, pnl_krw=100),
+        _totals_tenant(
+            "c", [False] * 5, role=dr.ROLE_CANARY, round_trips=9, pnl_krw=9000
+        ),
+        _totals_tenant(
+            "s", [False] * 5, role=dr.ROLE_SIGNAL_ONLY, transport="SYNTHETIC"
+        ),
+    ]
+    summary = dr.strategy_summary(tenants)
+    assert summary["days"] == _days(5, 5)
+    assert [t["transport"] for t in summary["transports"]] == ["KIS_MOCK"]
+    assert summary["transports"][0]["pnl_krw"] == 100
+
+
+def test_an_unknown_pnl_nulls_only_that_transports_pnl() -> None:
+    tenants = [
+        _totals_tenant("a", [True] * 5, pnl_krw=500),
+        _totals_tenant("b", [True] * 5, pnl_krw=None),
+        _totals_tenant("c", [True] * 5, transport="SYNTHETIC", pnl_krw=700),
+    ]
+    by_transport = {
+        t["transport"]: t for t in dr.strategy_summary(tenants)["transports"]
+    }
+    assert by_transport["KIS_MOCK"]["pnl_krw"] is None
+    assert by_transport["SYNTHETIC"]["pnl_krw"] == 700
+
+
+def test_amounts_are_summed_exactly_and_unset_costs_stay_null() -> None:
+    tenants = [
+        _totals_tenant("a", [True] * 5, pnl_krw=100, commission_krw=1),
+        _totals_tenant("b", [True] * 5, pnl_krw=250, commission_krw=2),
+    ]
+    (entry,) = dr.strategy_summary(tenants)["transports"]
+    assert entry["pnl_krw"] == 350
+    assert entry["commission_krw"] == 3
+    assert entry["tax_krw"] is None
+    assert entry["pnl_after_costs_krw"] is None
+
+
+def test_a_running_day_is_pending_and_out_of_the_summary_denominator() -> None:
+    tenants = [
+        _totals_tenant("a", [True, True, True, False, None]),
+        _totals_tenant("b", [True, True, True, True, True]),
+    ]
+    summary = dr.strategy_summary(tenants)
+    assert summary["days"] == _days(3, 4, 1)
+    assert summary["transports"][0]["days"] == _days(3, 4, 1)
+
+
+def test_transports_are_ordered_by_name_with_an_unknown_transport_last() -> None:
+    tenants = [
+        _totals_tenant("u", [True] * 5, transport=None),
+        _totals_tenant("s", [True] * 5, transport="SYNTHETIC"),
+        _totals_tenant("k", [True] * 5, transport="KIS_MOCK"),
+    ]
+    entries = dr.strategy_summary(tenants)["transports"]
+    assert [e["transport"] for e in entries] == ["KIS_MOCK", "SYNTHETIC", None]
+    assert [e["source"] for e in entries] == [dr.SOURCE_REAL, dr.SOURCE_SYNTHETIC, None]
+    lines = dr._strategy_total_lines(_summarized(tenants[::-1]))
+    assert "전송 모름" in lines[2]
+
+
+def test_cost_contracts_follow_the_tenant_order() -> None:
+    tenants = [
+        _totals_tenant("a", [True] * 5, cost_contract="kr-stock"),
+        _totals_tenant("b", [True] * 5, cost_contract=None),
+    ]
+    (entry,) = dr.strategy_summary(tenants)["transports"]
+    assert entry["cost_contracts"] == ["kr-stock", None]
+
+
+def test_the_summary_is_the_same_for_the_same_tenants() -> None:
+    tenants = [
+        _totals_tenant("a", [True, None, False, True, True], pnl_krw=5),
+        _totals_tenant("b", [True] * 5, transport="SYNTHETIC"),
+    ]
+    assert dr.strategy_summary(tenants) == dr.strategy_summary(tenants)
+
+
+def test_a_tenants_day_counts_are_there_whatever_its_role() -> None:
+    tenants = [
+        _totals_tenant("c", [True, None, False, True, True], role=dr.ROLE_CANARY)
+    ]
+    assert dr.strategy_summary(tenants) == {"days": _days(0, 0), "transports": []}
+    assert dr.count_days(tenants[0]["days"]) == _days(3, 4, 1)
+
+
+def test_the_built_document_carries_the_summary_and_per_tenant_day_counts(
+    world: World,
+) -> None:
+    document, _ = _build(world)
+    assert document["strategy_summary"] == dr.strategy_summary(document["tenants"])
+    for tenant in document["tenants"]:
+        assert tenant["totals"]["days"] == dr.count_days(tenant["days"])
+    strategy = _tenant(document, STRATEGY_TREE)
+    assert strategy["totals"]["days"]["clean"] == strategy["totals"]["days_clean"]
+
+
+def test_the_text_reads_the_summary_instead_of_counting_again() -> None:
+    summary = dr.strategy_summary([_totals_tenant("a", [True] * 5, wins=1)])
+    summary["days"] = _days(1, 2, 3)
+    summary["transports"][0]["days"] = _days(4, 5, 6)
+    document = {
+        "window": {"from": "2026-12-03", "to": "2026-12-09"},
+        "revision": {"sha": None, "pinned": False, "unreadable_sessions": 0},
+        "pnl_basis_note": dr.PNL_BASIS_NOTE,
+        "cost_assumptions": {"contracts": [], "after_costs_excludes": []},
+        "strategy_summary": summary,
+        "tenants": [],
+    }
+    text = dr.render_text(document)
+    assert "깨끗한 날 1 / 2 (진행 중 3일 제외) (전략 tenant 의 날)" in text
+    assert "깨끗한 날 4 / 5 (진행 중 6일 제외)" in text
+
+
+def test_the_tenant_total_row_leaves_a_running_day_out_of_the_denominator(
+    world: World,
+) -> None:
+    _preboot_session(world, "20261207")
+    document, notes = _build(world, today=dt.date(2026, 12, 7))
+    text = dr.render_text(document, notes=notes)
+    section = text.split("[전략] " + STRATEGY_TREE, 1)[1].split("\n\n", 1)[0]
+    row = next(line for line in section.splitlines() if line.startswith("합계"))
+    assert "깨끗 2/4 (진행 중 1일 제외)" in row
 
 
 # --------------------------------------------------------------------------- #
@@ -2691,12 +2846,12 @@ def test_m4_the_two_sources_do_not_share_a_total(world: World) -> None:
     # 합성 전송의 tenant 는 신호만이라 전략 합계에 없다. 섞이지 않는다는 뜻이다.
     assert dr.SOURCE_SYNTHETIC not in lines[0]
     mixed = dr._strategy_total_lines(
-        {
-            "tenants": [
+        _summarized(
+            [
                 _totals_tenant("a", [True] * 5, pnl_krw=500),
                 _totals_tenant("b", [True] * 5, transport="SYNTHETIC", pnl_krw=700),
             ]
-        }
+        )
     )
     assert f"KIS_MOCK · {dr.SOURCE_REAL}" in mixed[0] and "500" in mixed[0]
     assert f"SYNTHETIC · {dr.SOURCE_SYNTHETIC}" in mixed[1] and "700" in mixed[1]

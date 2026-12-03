@@ -337,6 +337,16 @@ class DaysDay(BaseModel):
     stop_execution: DaysStopExecution | None = None
 
 
+class DaysCounts(BaseModel):
+    """Day counts as the exporter's single counter produced them (note ⑲)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    clean: int | None = None
+    total: int | None = None
+    pending: int | None = None
+
+
 class DaysTotals(BaseModel):
     """One tenant's sums over the window, as the exporter computed them.
 
@@ -354,6 +364,7 @@ class DaysTotals(BaseModel):
     commission_krw: int | float | None = None
     tax_krw: int | float | None = None
     pnl_after_costs_krw: int | float | None = None
+    days: DaysCounts | None = None
 
 
 class DaysGeneration(BaseModel):
@@ -451,6 +462,33 @@ class DaysTenant(BaseModel):
     cost_contract: str | None = None
 
 
+class DaysTransportSummary(BaseModel):
+    """One transport's strategy-tenant sums; a null amount means unknown (⑲)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    transport: str | None = None
+    source: str | None = None
+    tenants: int | None = None
+    round_trips: int | None = None
+    wins: int | None = None
+    pnl_krw: int | float | None = None
+    commission_krw: int | float | None = None
+    tax_krw: int | float | None = None
+    pnl_after_costs_krw: int | float | None = None
+    cost_contracts: list[str | None] | None = None
+    days: DaysCounts | None = None
+
+
+class DaysStrategySummary(BaseModel):
+    """The exporter's strategy-tenant summary; the page reads it, never recounts."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    days: DaysCounts | None = None
+    transports: list[DaysTransportSummary] | None = None
+
+
 class TosDaysDocument(BaseModel):
     """Mirrors the exporter's document (the ``tos-days/1`` contract).
 
@@ -475,6 +513,7 @@ class TosDaysDocument(BaseModel):
     pnl_basis_note: str | None = None
     tenants: list[DaysTenant] | None = None
     cost_assumptions: DaysCostAssumptions | None = None
+    strategy_summary: DaysStrategySummary | None = None
 
 
 class TosDaysResponse(BaseModel):
