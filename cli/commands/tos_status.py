@@ -1,7 +1,7 @@
-"""`sts tos` — TOS 운영 조회 명령(읽기 전용).
+"""`sts tos` — TOS 운영 명령: 조회 · 내보내기 · 명시적 쓰기.
 
-본체는 ``tools/tos_cp3/`` 다. 여기는 click 래퍼뿐이다 — 상태판 로직은 CP-3 도구
-(``session_inputs``)를 재사용하므로 그 옆에 둔다.
+갈래는 ``tos_cmd`` 의 도움말이 적는다. 본체는 ``tools/tos_cp3/`` 고 여기는 click
+래퍼뿐이다 — 상태판 로직은 CP-3 도구(``session_inputs``)를 재사용하므로 그 옆에 둔다.
 
 * ``status`` → ``tools/tos_cp3/status_board.py``
 * ``inspect`` → ``tools/tos_cp3/inspect_session.py`` (로드맵
@@ -51,9 +51,29 @@ import click
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _ensure_tools_importable() -> None:
+    """하위 명령의 지연 import 를 위해 저장소 루트를 ``sys.path`` 에 넣는다.
+
+    wheel 은 ``shared`` · ``services`` · ``cli`` 만 싣고 ``tools`` 는 싣지 않는다
+    (``pyproject.toml`` 의 ``[tool.hatch.build.targets.wheel]``). 설치된 ``sts``
+    스크립트는 작업 디렉터리와 무관하게 도므로, 이 한 줄 없이는 명령 본문의
+    ``from tools.tos_cp3 import ...`` 가 ``ModuleNotFoundError: tools`` 로 끝난다.
+    import 는 명령 본문에 그대로 둔다 — 모듈 최상위로 올리면 ``sts --help`` 가
+    CP-3 도구 전부를 로드한다.
+    """
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
+
+
 @click.group("tos")
 def tos_cmd() -> None:
-    """TOS 운영 조회(읽기 전용).
+    """TOS 운영 — 조회 · 내보내기 · 명시적 쓰기.
+
+    \b
+    조회(stdout 만):      status · inspect · perf · day · replay
+    내보내기(JSON 1개를 쓴다): export-status · export-symbols · export-bars · export-days
+    명시적 쓰기:          ingest-bars --write (기본 dry-run — 과거 분봉 저장소)
+                          replay --golden update (커밋된 결정 정답)
 
     \b
     Examples:
@@ -96,8 +116,7 @@ def tos_status(
     생산자 지연)과 상주 paper 세션을 상태 디렉터리에서 읽기만 해서 보여 준다.
     막힘이 하나라도 있으면 종료코드 1.
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import status_board
 
     text, code = status_board.run(
@@ -161,8 +180,7 @@ def tos_inspect(
         sts tos inspect stock-r1-20261110 --from 09:00 --to 10:00
         sts tos inspect stock-r1-20261110 --json
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import inspect_session, status_board
 
     outcome = inspect_session.run(
@@ -263,8 +281,7 @@ def tos_replay(
             --bars-csv tests/fixtures/tos/replay/bars/A05610.csv.gz
         sts tos replay --golden check
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import replay
 
     argv: list[str] = []
@@ -340,8 +357,7 @@ def tos_ingest_bars(
         sts tos ingest-bars --write
         sts tos ingest-bars --since 2026-11-01 --json
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import ingest_session_bars
 
     argv: list[str] = []
@@ -405,8 +421,7 @@ def tos_perf(
         sts tos perf --json
         sts tos perf --leaf ~/.local/state/tos/cp3-setup-d-stock-005930-data/archive/005930.stuck-close-20261119
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import perf, status_board
 
     text, code = perf.run(
@@ -467,8 +482,7 @@ def tos_day(
         sts tos day --from 2026-12-03 --to 2026-12-09
         sts tos day --json
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import day_report, status_board
 
     text, code = day_report.run(
@@ -523,8 +537,7 @@ def tos_export_days(
         sts tos export-days
         sts tos export-days --from 2026-12-03 --to 2026-12-09 --out-dir /tmp/dry-run
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import day_report, status_board
 
     sys.exit(
@@ -570,8 +583,7 @@ def tos_export_bars(
         sts tos export-bars stock-r1-20261110
         sts tos export-bars stock-r1-20261110 --out-dir /tmp/dry-run
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import export_bars
 
     sys.exit(
@@ -627,8 +639,7 @@ def tos_export_symbols(
         sts tos export-symbols
         sts tos export-symbols --date 2026-11-21 --out-dir /tmp/dry-run
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import export_symbols, status_board
 
     sys.exit(
@@ -686,8 +697,7 @@ def tos_export_status(
         sts tos export-status
         sts tos export-status --date 2026-11-25 --out-dir /tmp/dry-run
     """
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    _ensure_tools_importable()
     from tools.tos_cp3 import export_status, status_board
 
     sys.exit(
