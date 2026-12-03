@@ -194,6 +194,21 @@ jobs:
         # config/tos_size_budget.yaml exceptions register — Phase 1 작업 6.
         run: python tools/tos_size_budget.py --check
 
+      # SAFETY: without this step the guard runs nowhere, and a new
+      # tos_runtime YAML loader with no named-TBD check reaches main — an
+      # operator's literal "TBD" is then sealed into a canonical digest as
+      # though it were a real value. That is the kernel round #4 재심 BLOCKER
+      # the guard was written for (a hand-maintained loader list had gone
+      # stale, leaving safety/profile.py, transport/kis_*/config.py and
+      # safety/rearm.py unguarded); the tool and its registry have existed
+      # since 2026-09-18 while no workflow ever invoked them. Candidate
+      # detection is an idiom scan over tos/runtime/src, so it needs only
+      # pyyaml (a direct `tos` dependency, installed above) and never imports
+      # tos — the import firewall stays intact.
+      - name: tos named-TBD placeholder guard
+        # config/tos_named_tbd_guard.yaml exemption register.
+        run: python tools/tos_named_tbd_guard.py --check
+
       # 2026-11-13 (docs/plans/2026-11-13-tos-code-halving-plan.md §S3): four
       # steps stood here — an mdBook v0.5.4 pin, `mdbook build tos-spec`, and
       # before them `tos_completion_status --check` / `tos_contract_check`
