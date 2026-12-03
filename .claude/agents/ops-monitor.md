@@ -21,7 +21,7 @@ CP-3 tenant 세션들, 그리고 읽기 전용 운영자 표면(dashboard + UI)�
 | Docker 스택 | `docker compose ps` — `dashboard`·`strategy-builder-ui`·`caddy`·`redis`·`prometheus` |
 | 웹 표면 | `http://localhost:${DASHBOARD_HOST_PORT:-5081}` · `GET /health` |
 | Redis | `redis-cli -n 1 INFO memory` (DB 1 전용) |
-| Prometheus | `monitoring/prometheus/prometheus.yml`, `alert_rules.yml` |
+| Prometheus | `monitoring/prometheus/prometheus.yml` — 자기 자신만 긁는다. 경보 규칙은 2026-12-03 에 퇴역(삭제된 `trading_*` 메트릭) |
 | 세션 로그 | `~/.local/state/tos/paper-logs/`, `~/.local/state/tos/cp3-*-tenant-daily.cron.log` |
 
 ## cron (배포 호스트, `CRON_TZ=Asia/Seoul`)

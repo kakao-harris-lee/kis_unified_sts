@@ -4,8 +4,9 @@
 # 이 설정은 **플랫폼을 감시하지 않는다.** 살아남은 컴포넌트 중 HTTP 로 메트릭을
 # 내보내는 것이 없어서(대시보드의 `/metrics` 는 레거시 제거 L4 에서 사라졌고
 # `tos/`·`tools/` 에는 exporter 가 없다), 닿는 수집 대상은 Prometheus 자신뿐이다.
-# 그래서 루트 Compose 의 `prometheus` 서비스는 `metrics` 프로파일 뒤에 있다
-# (운영자 결정: docs/plans/2026-11-29-tos-full-loop-trial-plan.md §8 결정 4).
+# 루트 Compose 의 `prometheus` 는 아직 기본 스택에 있다 — 프로파일로 빼는 것은
+# 운영 구간 1(12-03~12-09) 이 끝난 뒤다
+# (docs/plans/2026-11-29-tos-full-loop-trial-plan.md §8 결정 4).
 #
 # 2026-12-03 에 지운 것과 이유:
 #   * `rule_files: alert_rules.yml` — 루트 Compose 가 그 파일을 마운트한 적이
