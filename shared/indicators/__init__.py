@@ -1,67 +1,9 @@
-"""공통 지표 계산기 모듈.
+"""공통 지표 계산기 패키지.
 
-Usage:
-    from shared.indicators import (
-        OrderBookAnalyzer,
-        VolumeAccelerationCalculator,
-        VWAPCalculator,
-    )
-
-    # 호가 불균형
-    ob = OrderBookAnalyzer()
-    imbalance = ob.calculate(bid_prices, ask_prices, bid_volumes, ask_volumes)
+소비자는 필요한 하위 모듈을 직접 import 한다 — 선언형 필드 평가기는
+``shared.indicators.fields``, 지표 엔진은 ``shared.indicators.engine``,
+구형 계산기는 ``shared.indicators.{momentum,orderbook,volume,contracts,resolver}``.
+이 패키지 초기화는 아무것도 import 하지 않는다: 재노출이 ``contracts`` →
+``engine`` 경로로 TA-Lib backend 까지 끌어와 ``.fields`` 만 쓰는 CP-3 생산자도
+그 비용을 냈다.
 """
-
-from shared.indicators.contracts import (
-    IndicatorContract,
-    IndicatorKind,
-    IndicatorRequest,
-    Timeframe,
-)
-from shared.indicators.momentum import (
-    CCICalculator,
-    DivergenceDetector,
-    MACDCalculator,
-    OBVDataFrameCalculator,
-    RSICalculator,
-    StochasticCalculator,
-    TRIXCalculator,
-    calculate_all_momentum,
-)
-from shared.indicators.orderbook import (
-    OrderBookAnalyzer,
-    OrderBookImbalance,
-)
-from shared.indicators.resolver import StreamingIndicatorResolver
-from shared.indicators.volume import (
-    VolumeAcceleration,
-    VolumeAccelerationCalculator,
-    VWAPCalculator,
-    VWAPData,
-)
-
-__all__ = [
-    # OrderBook
-    "OrderBookAnalyzer",
-    "OrderBookImbalance",
-    # Volume
-    "VolumeAccelerationCalculator",
-    "VolumeAcceleration",
-    "VWAPCalculator",
-    "VWAPData",
-    # Momentum
-    "TRIXCalculator",
-    "CCICalculator",
-    "MACDCalculator",
-    "StochasticCalculator",
-    "RSICalculator",
-    "OBVDataFrameCalculator",
-    "DivergenceDetector",
-    "calculate_all_momentum",
-    # Contracts / resolver
-    "IndicatorKind",
-    "Timeframe",
-    "IndicatorRequest",
-    "IndicatorContract",
-    "StreamingIndicatorResolver",
-]
