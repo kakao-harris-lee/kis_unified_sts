@@ -12,6 +12,7 @@ import {
   oneTenantDocument,
   runningDay,
   strategyTenant,
+  transportSummary,
 } from '@/test/tosDaysFixture';
 
 vi.mock('@/lib/dashboard/tosDays', async () => {
@@ -103,11 +104,7 @@ describe('DaysJournal — the K1 acceptance fixture', () => {
     const section = screen.getByRole('region', { name: '거래 일지' });
     expect(await within(section).findByText('고정 리비전 0123abcd')).toBeInTheDocument();
     expect(within(section).getByText('12-03 ~ 12-09')).toBeInTheDocument();
-    // Counted by DATE over the two strategy tenants: 000660 is dirty on 12-08
-    // and 12-09, and a dirty row settles the day. Adding each tenant's own
-    // `days_clean` instead said «8 / 10» for a five-day window.
     expect(within(await headerStrip()).getByText('깨끗한 날 3 / 5')).toBeInTheDocument();
-    expect(within(section).queryByText(/8 \/ 10/)).not.toBeInTheDocument();
   });
 
   it('warns when the window was not pinned to one revision', async () => {
@@ -371,6 +368,127 @@ describe('DaysJournal — the K1 acceptance fixture', () => {
   });
 });
 
+describe('DaysJournal — the summary the document carries', () => {
+  const NO_SUMMARY = '이 문서에는 합계가 없습니다 — 다음 내보내기부터 표시됩니다';
+
+  it('shows the header, transport and tenant-footer counts exactly as the document wrote them', async () => {
+    mocked.mockResolvedValue(response());
+    renderPanel();
+    expect(within(await headerStrip()).getByText('깨끗한 날 3 / 5')).toBeInTheDocument();
+    const block = (await screen.findByText('전략 합계')).closest('div') as HTMLElement;
+    const lines = within(block).getAllByRole('listitem');
+    expect(lines[0]).toHaveTextContent('깨끗한 날 3 / 5');
+    expect(lines[1]).toHaveTextContent('깨끗한 날 5 / 5');
+    const footer = within(dayRow(await tableFor(/SK하이닉스/), '합계'));
+    expect(footer.getByText('깨끗한 날 3 / 5')).toBeInTheDocument();
+  });
+
+  it('shows a summary that disagrees with the tenant rows as given, because the page recounts nothing', async () => {
+    const document = daysDocument({
+      strategy_summary: {
+        days: { clean: 1, total: 2, pending: 7 },
+        transports: [
+          transportSummary({
+            transport: 'KIS_MOCK',
+            tenants: 9,
+            round_trips: 42,
+            wins: 40,
+            pnl_krw: 123456,
+            days: { clean: 1, total: 2, pending: 7 },
+          }),
+        ],
+      },
+    });
+    document.tenants![0].totals = {
+      ...document.tenants![0].totals,
+      days: { clean: 0, total: 6, pending: 0 },
+    };
+    mocked.mockResolvedValue(response({ document }));
+    renderPanel();
+    expect(
+      within(await headerStrip()).getByText('깨끗한 날 1 / 2 (진행 중 7일 제외)'),
+    ).toBeInTheDocument();
+    const block = (await screen.findByText('전략 합계')).closest('div') as HTMLElement;
+    const lines = within(block).getAllByRole('listitem');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toHaveTextContent('전략 tenant 9개');
+    expect(lines[0]).toHaveTextContent('왕복 42 · 승 40');
+    expect(lines[0]).toHaveTextContent('+123,456원');
+    expect(lines[0]).toHaveTextContent('깨끗한 날 1 / 2 (진행 중 7일 제외)');
+    const footer = within(dayRow(await tableFor(/SK하이닉스/), '합계'));
+    expect(footer.getByText('깨끗한 날 0 / 6')).toBeInTheDocument();
+    expect(footer.queryByText('깨끗한 날 3 / 5')).not.toBeInTheDocument();
+  });
+
+  it('says the document has no totals, and invents no count, when the summary is absent', async () => {
+    const document = daysDocument({ strategy_summary: null });
+    for (const tenant of document.tenants!) delete tenant.totals!.days;
+    mocked.mockResolvedValue(response({ document }));
+    renderPanel();
+    const strip = await headerStrip();
+    expect(within(strip).getByText(NO_SUMMARY)).toBeInTheDocument();
+    const block = (await screen.findByText('전략 합계')).closest('div') as HTMLElement;
+    expect(within(block).getByText(NO_SUMMARY)).toBeInTheDocument();
+    expect(within(block).queryAllByRole('listitem')).toHaveLength(0);
+    const region = screen.getByRole('region', { name: '거래 일지' });
+    expect(within(region).queryByText(/깨끗한 날 \d/)).not.toBeInTheDocument();
+    const kis = await tableFor(/SK하이닉스/);
+    expect(within(dayRow(kis, '합계')).queryByText(/깨끗한 날/)).not.toBeInTheDocument();
+    expect(within(kis).getAllByRole('rowheader')).toHaveLength(6);
+  });
+
+  it('keeps the transport lines in the document order, not re-sorted', async () => {
+    const document = daysDocument({
+      strategy_summary: {
+        days: { clean: 3, total: 5, pending: 0 },
+        transports: [
+          transportSummary({ transport: 'SYNTHETIC', source: 'synthetic' }),
+          transportSummary({ transport: 'KIS_MOCK' }),
+        ],
+      },
+    });
+    mocked.mockResolvedValue(response({ document }));
+    renderPanel();
+    const block = (await screen.findByText('전략 합계')).closest('div') as HTMLElement;
+    const lines = within(block).getAllByRole('listitem');
+    expect(lines[0]).toHaveTextContent('합성');
+    expect(lines[1]).toHaveTextContent('KIS 모의');
+  });
+
+  it('keeps the empty-cell reason when a summary cost cell is null', async () => {
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            cost_contract: 'KOSPI200_MINI',
+            days: [cleanDay('2026-12-03', { commission_krw: 100, tax_krw: null, pnl_after_costs_krw: null })],
+            totals: { commission_krw: 100, tax_krw: null, pnl_after_costs_krw: null },
+          }),
+          {
+            cost_assumptions: costAssumptions(),
+            strategy_summary: {
+              days: { clean: 1, total: 1, pending: 0 },
+              transports: [
+                transportSummary({
+                  commission_krw: 100,
+                  cost_contracts: ['KOSPI200_MINI'],
+                  days: { clean: 1, total: 1, pending: 0 },
+                }),
+              ],
+            },
+          },
+        ),
+      }),
+    );
+    renderPanel();
+    const block = (await screen.findByText('전략 합계')).closest('div') as HTMLElement;
+    const line = within(block).getByRole('listitem');
+    expect(line).toHaveTextContent('수수료 100원');
+    expect(line).toHaveTextContent('세금 미설정');
+    expect(line).toHaveTextContent('비용 후 미설정');
+  });
+});
+
 describe('DaysJournal — a day that is not over', () => {
   it('draws «진행 중», counts it nowhere, and calls no holding an overnight one', async () => {
     // The failing input: today's row with `boot: "running"` ·
@@ -387,8 +505,28 @@ describe('DaysJournal — a day that is not over', () => {
               cleanDay('2026-12-08'),
               runningDay('2026-12-09'),
             ],
-            totals: { round_trips: 0, wins: 0, pnl_krw: null, days_clean: 4, days_total: 5 },
+            totals: {
+              round_trips: 0,
+              wins: 0,
+              pnl_krw: null,
+              days_clean: 4,
+              days_total: 5,
+              days: { clean: 4, total: 4, pending: 1 },
+            },
           }),
+          {
+            strategy_summary: {
+              days: { clean: 4, total: 4, pending: 1 },
+              transports: [
+                transportSummary({
+                  round_trips: 0,
+                  wins: 0,
+                  pnl_krw: null,
+                  days: { clean: 4, total: 4, pending: 1 },
+                }),
+              ],
+            },
+          },
         ),
       }),
     );
@@ -408,8 +546,8 @@ describe('DaysJournal — a day that is not over', () => {
     const notes = within(notesUnder(table, '12-09'));
     expect(notes.getByText(/진행 중 · 이 날은 아직 판정하지 않습니다/)).toBeInTheDocument();
     expect(notes.queryByText(/남아 있습니다/)).not.toBeInTheDocument();
-    // The header and this tenant's footer use the same denominator. The raw
-    // document totals still say 4 / 5, which counted the running day as a failure.
+    // The raw `days_clean` / `days_total` still say 4 / 5, which counted the
+    // running day as a failure; the page reads the summary's denominator.
     const label = '깨끗한 날 4 / 4 (진행 중 1일 제외)';
     expect(within(await headerStrip()).getByText(label)).toBeInTheDocument();
     expect(within(dayRow(table, '합계')).getByText(label)).toBeInTheDocument();
@@ -528,7 +666,19 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
             days: [cleanDay('2026-12-03', { commission_krw: 100, tax_krw: null, pnl_after_costs_krw: null })],
             totals: { commission_krw: 100, tax_krw: null, pnl_after_costs_krw: null },
           }),
-          { cost_assumptions: costAssumptions() },
+          {
+            cost_assumptions: costAssumptions(),
+            strategy_summary: {
+              days: { clean: 1, total: 1, pending: 0 },
+              transports: [
+                transportSummary({
+                  commission_krw: 100,
+                  cost_contracts: ['KOSPI200_MINI'],
+                  days: { clean: 1, total: 1, pending: 0 },
+                }),
+              ],
+            },
+          },
         ),
       }),
     );
