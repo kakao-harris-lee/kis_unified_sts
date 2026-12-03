@@ -26,7 +26,13 @@ CHECKOUT_PORT = "5999"
 
 _COPIED = (
     "shared/config/dotenv_guard.py",
-    "shared/config/runtime_defaults.py",
+    # SAFETY: the probe must read the loaded values back through a config
+    # reader that real code uses, not through os.environ alone — an
+    # os.environ-only probe still passes if the loader stops feeding the
+    # readers. shared/config/tls.py is that reader (shared/streaming/client.py
+    # calls build_redis_tls_params) and it is self-contained stdlib, so the
+    # minimal checkout below can hold it.
+    "shared/config/tls.py",
 )
 _PACKAGE_MARKERS = (
     "shared/__init__.py",
@@ -38,10 +44,10 @@ import json
 import os
 
 from shared.config import dotenv_guard
-from shared.config.runtime_defaults import dashboard_host_port_from_env
+from shared.config.tls import build_redis_tls_params
 
 loaded = dotenv_guard.load_project_dotenv()
-dashboard_url = f"http://localhost:{dashboard_host_port_from_env()}"
+tls_params = build_redis_tls_params()
 print(json.dumps({
     "loaded": None if loaded is None else str(loaded),
     "candidates": [str(c) for c in dotenv_guard.project_dotenv_candidates()],
@@ -49,17 +55,31 @@ print(json.dumps({
     "KIS_APP_KEY": os.environ.get("KIS_APP_KEY"),
     "KIS_STOCK_APP_KEY": os.environ.get("KIS_STOCK_APP_KEY"),
     "DASHBOARD_HOST_PORT": os.environ.get("DASHBOARD_HOST_PORT"),
-    "dashboard_url": dashboard_url,
+    "tls_enabled": bool(tls_params.get("ssl", False)),
+    "tls_ca_certs": tls_params.get("ssl_ca_certs"),
 }))
 """
+
+
+def _ca_certs_for(port: str) -> str:
+    """A per-``.env`` CA path, so the reader names which file supplied it."""
+    return f"/nonexistent/redis-ca-{port}.pem"
+
+
+def _env_body(port: str) -> str:
+    """The non-credential half of a ``.env``: what a config reader must see."""
+    return (
+        f"DASHBOARD_HOST_PORT={port}\n"
+        f"REDIS_TLS_ENABLED=true\n"
+        f"REDIS_TLS_CA_CERTS={_ca_certs_for(port)}\n"
+    )
 
 
 def _write_canary_env(path: Path, port: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         f"KIS_APP_KEY={CANARY_APP_KEY}\n"
-        f"KIS_STOCK_APP_KEY={CANARY_APP_KEY}\n"
-        f"DASHBOARD_HOST_PORT={port}\n"
+        f"KIS_STOCK_APP_KEY={CANARY_APP_KEY}\n" + _env_body(port)
     )
 
 
@@ -134,7 +154,8 @@ def test_nested_checkout_never_reads_the_outer_env(tmp_path):
     assert seen["KIS_STOCK_APP_KEY"] is None
     assert seen["DASHBOARD_HOST_PORT"] is None
     assert str(outer / ".env") not in seen["candidates"]
-    assert seen["dashboard_url"] == "http://localhost:5081"
+    assert seen["tls_enabled"] is False
+    assert seen["tls_ca_certs"] is None
 
 
 def test_candidates_are_only_the_checkout_and_the_working_directory(tmp_path):
@@ -158,7 +179,7 @@ def test_checkout_dotenv_still_loads_outside_tests(tmp_path):
     outer = tmp_path / "primary"
     _write_canary_env(outer / ".env", CANARY_PORT)
     checkout = _make_checkout(outer / "worktree")
-    (checkout / ".env").write_text(f"DASHBOARD_HOST_PORT={CHECKOUT_PORT}\n")
+    (checkout / ".env").write_text(_env_body(CHECKOUT_PORT))
     workdir = tmp_path / "elsewhere"
     workdir.mkdir()
 
@@ -166,14 +187,14 @@ def test_checkout_dotenv_still_loads_outside_tests(tmp_path):
 
     assert seen["loaded"] == str(checkout / ".env")
     assert seen["DASHBOARD_HOST_PORT"] == CHECKOUT_PORT
-    assert seen["dashboard_url"] == f"http://localhost:{CHECKOUT_PORT}"
+    assert seen["tls_ca_certs"] == _ca_certs_for(CHECKOUT_PORT)
     assert seen["KIS_APP_KEY"] is None
 
 
 def test_checkout_dotenv_wins_over_the_working_directory(tmp_path):
     """Another project's directory must not supply this project's config."""
     checkout = _make_checkout(tmp_path / "checkout")
-    (checkout / ".env").write_text(f"DASHBOARD_HOST_PORT={CHECKOUT_PORT}\n")
+    (checkout / ".env").write_text(_env_body(CHECKOUT_PORT))
     foreign = tmp_path / "other-project"
     foreign.mkdir()
     _write_canary_env(foreign / ".env", CANARY_PORT)
@@ -181,7 +202,7 @@ def test_checkout_dotenv_wins_over_the_working_directory(tmp_path):
     seen = _run_probe(checkout, cwd=foreign)
 
     assert seen["loaded"] == str(checkout / ".env")
-    assert seen["dashboard_url"] == f"http://localhost:{CHECKOUT_PORT}"
+    assert seen["tls_ca_certs"] == _ca_certs_for(CHECKOUT_PORT)
     assert seen["KIS_APP_KEY"] is None
 
 
@@ -190,12 +211,12 @@ def test_working_directory_dotenv_loads_when_the_checkout_has_none(tmp_path):
     checkout = _make_checkout(tmp_path / "checkout")
     workdir = tmp_path / "workdir"
     workdir.mkdir()
-    (workdir / ".env").write_text(f"DASHBOARD_HOST_PORT={CHECKOUT_PORT}\n")
+    (workdir / ".env").write_text(_env_body(CHECKOUT_PORT))
 
     seen = _run_probe(checkout, cwd=workdir)
 
     assert seen["loaded"] == str(workdir / ".env")
-    assert seen["dashboard_url"] == f"http://localhost:{CHECKOUT_PORT}"
+    assert seen["tls_ca_certs"] == _ca_certs_for(CHECKOUT_PORT)
 
 
 def test_hermetic_flag_disables_every_load(tmp_path):
@@ -210,7 +231,8 @@ def test_hermetic_flag_disables_every_load(tmp_path):
 
     assert seen["loaded"] is None
     assert seen["KIS_APP_KEY"] is None
-    assert seen["dashboard_url"] == "http://localhost:5081"
+    assert seen["tls_enabled"] is False
+    assert seen["tls_ca_certs"] is None
 
 
 def test_session_carries_no_broker_credentials():
