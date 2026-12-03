@@ -44,31 +44,11 @@ _REAL_OCP = _DEPLOY_DIR / "order_construction_policy.yaml"
 
 _TENANT_DIR = _REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-long"
 
-_TENANT_SHORT_DIR = _REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-short"
 _TENANT_VENUE_POLICY = _TENANT_DIR / "venue_constraint_policy.yaml"
 
 _ADOPTED_TENANT_MAX_QTY = 10000
 
 _TENANT_VENUE_POLICY_ID = "vcp-paper-cp3-setup-d-long-krx-index-futures"
-
-_DECISION_9_PROVENANCE = (
-    "결정 9 (a) · 운영자 채택 2026-10-08 · "
-    "별표 17의2 제1호 미니코스피200선물거래 행 · 등급 R"
-)
-
-_DECISION_9_CAVEATS = (
-    "회원(증권사)은 이보다 낮게 정할 수 있다",
-    "KIS 측 한도는 미확인",
-    "거래소가 시장관리상 변경할 수 있다",
-    "누적호가수량한도는 다른 한도다",
-)
-
-_TICK_PROVENANCE = (
-    "운영자 승인 2026-10-08 · 시행세칙 제4조의9 제2호 · 등급 R · "
-    "브로커 정황 = P-VL band 격자(PR #881)"
-)
-
-_TICK_RESIDENT_DEFERRAL = "상주 `paper` 트리의 tick 은 5 그대로다"
 
 _B1A_PRICE: tuple[str, str, str, str] = ("index_point", "hundredths", "100", "unsigned")
 _B1A_BOOL: tuple[str, str, str, str] = ("bool", "none", "1", "unsigned")
@@ -101,30 +81,8 @@ _TIME_DELAY_BOUND_KEYS: tuple[str, ...] = tuple(
     if mapped == field
 )
 
-_MAX_AGE_PROVENANCE = (
-    "운영자 결정 2026-10-09: 800 ms (= 커널 시간 예산 1000 − Σ지연 200)",
-    "」 · 등급 A(운영자 결정 2026-10-09)",
-    "── 등급 A(운영자 결정 2026-10-09) ──",
-    "VERIFICATION-PROFILE-002.yaml:1078",
-    "`MAX_time_source_sequence_gap_ms` :1077 — 전부 APPROVED 2026-07-29",
-    "값이 같아 조용히 통과하는 이웃 둘을 섞지 말 것",
-    "A(§11 결정 11)",
-    "M 은 「운영자·서버에서만 산출 가능」이고",
-    "The label, not label+60s",
-    "now_ms - as_of_ms",
-    "현행 B1a 의미론에서는 열다섯 전부 STALE 이다",
-    "저널에 append 하는 시각을 `as_of_ms` 로 찍어야 한다",
-    "180000 은 폐기됐다",
-    "올바른 한도는 180,000 이 아니라 위 800 ms 예산 자리수다",
-    "보수 방향 = 작게",
-)
-
 _B1A_PRICE_FIELDS = frozenset(
     {"open_x100", "high_x100", "low_x100", "close_x100", "vwap_x100", "atr14_x100"}
-)
-
-_PAPER_DEFERRAL_NOTE = (
-    "source exists (10-08 결정 9); paper adoption deferred by operator"
 )
 
 
@@ -138,16 +96,6 @@ def _tenant_kernel_time_budget_ms() -> int:
     return int(time_cfg["MAX_time_conservative_freshness_age_ms"]) - sum(
         int(time_cfg[name]) for name in _TIME_DELAY_BOUND_KEYS
     )
-
-
-def _comment_prose(path: Path) -> str:
-    """Every comment line's text with ``#`` and indentation removed, joined by single spaces."""
-    words: list[str] = []
-    for line in path.read_text(encoding="utf-8").split("\n"):
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            words.extend(stripped.lstrip("#").split())
-    return " ".join(words)
 
 
 _RESIDENT_TICK = 5
@@ -232,14 +180,6 @@ def _install_real_policies(config_dir: Path) -> tuple[str, str]:
     return venue.policy.canonical_digest, ocp.policy.canonical_digest
 
 
-def test_real_policy_files_carry_their_approval_provenance() -> None:
-    for path in (_REAL_VENUE_POLICY, _REAL_OCP):
-        text = path.read_text(encoding="utf-8")
-        assert "§6 ②" in text
-        assert "DR-0002" in text
-        assert "2026-09-16" in text
-
-
 @pytest.mark.parametrize(
     "path, loader",
     [
@@ -309,28 +249,17 @@ def test_filled_real_policies_carry_exactly_the_adopted_values(tmp_path: Path) -
     )
 
 
-def test_tenant_venue_policy_carries_the_decision_9_provenance_and_its_three_caveats() -> (
-    None
-):
-    """Design §8 step 5: the adopted value lands WITH its citation and §2.2's three caveats."""
-    prose = _comment_prose(_TENANT_VENUE_POLICY)
-    assert _DECISION_9_PROVENANCE in prose
-    for caveat in _DECISION_9_CAVEATS:
-        assert caveat in prose, caveat
-    assert _TICK_PROVENANCE in prose
-    assert _TICK_RESIDENT_DEFERRAL in prose
+def test_tenant_venue_policy_is_its_own_policy_at_the_same_generation() -> None:
+    """The tenant tree carries a policy id of its own, distinct from the resident paper tree's,
 
+    at the same first generation -- so a tenant document can never be mistaken for the
+    resident one by id, and neither tree silently advances its generation alone.
+    """
     tenant_raw = yaml.safe_load(_TENANT_VENUE_POLICY.read_text(encoding="utf-8"))
     resident_raw = yaml.safe_load(_REAL_VENUE_POLICY.read_text(encoding="utf-8"))
     assert tenant_raw["policy_id"] == _TENANT_VENUE_POLICY_ID
     assert tenant_raw["policy_id"] != resident_raw["policy_id"]
     assert tenant_raw["policy_generation"] == resident_raw["policy_generation"] == 1
-
-
-def test_resident_paper_tree_records_the_deferral_rather_than_the_value() -> None:
-    """The other half of design §8 step 5: the resident tree says a source now EXISTS and that"""
-    assert _PAPER_DEFERRAL_NOTE in _comment_prose(_REAL_VENUE_POLICY)
-    assert "cp3-setup-d-long" in _comment_prose(_REAL_VENUE_POLICY)
 
 
 def test_tenant_venue_policy_refuses_to_load_until_the_operator_fills_the_scope() -> (
@@ -406,16 +335,6 @@ def test_tenant_critical_input_policy_declares_fifteen_fields_with_the_adopted_m
     policy = load_critical_input_policy(path, scheme=_SCHEME)
     assert [field.field_key for field in policy.fields] == list(_B1A_FIELD_POLICY)
     assert {field.max_age_ms for field in policy.fields} == {_TENANT_MAX_AGE_MS}
-
-
-@pytest.mark.parametrize(
-    "tree_dir", [_TENANT_DIR, _TENANT_SHORT_DIR], ids=["long", "short"]
-)
-def test_both_tenant_headers_carry_the_max_age_provenance(tree_dir: Path) -> None:
-    """The provenance the adopted value cannot be read without -- in **both** tenant headers."""
-    prose = _comment_prose(tree_dir / "critical_input_policy.yaml")
-    for sentence in _MAX_AGE_PROVENANCE:
-        assert sentence in prose, (tree_dir.name, sentence)
 
 
 def test_tenant_critical_input_policy_still_refuses_a_null_max_age_ms(

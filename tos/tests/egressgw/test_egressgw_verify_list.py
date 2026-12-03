@@ -1,4 +1,4 @@
-"""§4.1 — the RFC-002 §10.8:741-759 verify list and its honest disposition table."""
+"""§4.1 — the send-boundary verify list and its honest disposition partition."""
 
 from __future__ import annotations
 
@@ -23,16 +23,6 @@ from tos.egressgw import (
 
 from ._egressgw_fixtures import happy_context
 
-_DESIGN_TABLE: dict[int, VerifyDisposition] = {
-    1: VerifyDisposition.REALIZED_STRUCTURAL,
-    2: VerifyDisposition.DEFERRED_APPLICABILITY,
-    3: VerifyDisposition.PROVISIONAL_STAND_IN,
-    4: VerifyDisposition.PROVISIONAL_STAND_IN,
-    5: VerifyDisposition.REALIZED_STRUCTURAL,
-    6: VerifyDisposition.REALIZED_STRUCTURAL,
-    7: VerifyDisposition.REALIZED_STRUCTURAL,
-}
-
 
 def _disposition(item: SendVerifyItem) -> VerifyDisposition:
     """The shipped disposition of ``item``."""
@@ -43,12 +33,10 @@ def _disposition(item: SendVerifyItem) -> VerifyDisposition:
     return VerifyDisposition.DEFERRED_APPLICABILITY
 
 
-def test_the_verify_list_is_exactly_seven_items() -> None:
-    """(§10.8:741-759, less the S2-a removals and S2-b folds) Seven, no more and no fewer."""
-    assert len(SEND_VERIFY_ITEMS) == 7
-    assert len(set(SEND_VERIFY_ITEMS)) == 7
+def test_the_verify_list_is_every_unfolded_item_exactly_once() -> None:
+    """The boundary list is every member that was not folded, with no duplicates."""
+    assert len(set(SEND_VERIFY_ITEMS)) == len(SEND_VERIFY_ITEMS)
     assert set(SEND_VERIFY_ITEMS) == set(SendVerifyItem) - FOLDED_VERIFY_ITEMS
-    assert len(FOLDED_VERIFY_ITEMS) == 6
 
 
 def test_a_folded_item_cannot_be_given_a_verdict() -> None:
@@ -60,28 +48,41 @@ def test_a_folded_item_cannot_be_given_a_verdict() -> None:
             _verdict(item, VerifyOutcome.SATISFIED)
 
 
-def test_the_dispositions_partition_the_list_four_two_one() -> None:
-    """(§4.1) 4 Realize + 2 Provisional + 1 Deferred = 7, disjoint and exhaustive."""
-    assert len(REALIZED_ITEMS) == 4
-    assert len(PROVISIONAL_ITEMS) == 2
-    assert len(DEFERRED_ITEMS) == 1
+def test_the_dispositions_partition_the_list() -> None:
+    """(§4.1) Realized ∪ Provisional ∪ Deferred is the whole list, and the three are disjoint."""
     assert set(SEND_VERIFY_ITEMS) == REALIZED_ITEMS | PROVISIONAL_ITEMS | DEFERRED_ITEMS
     assert not (REALIZED_ITEMS & PROVISIONAL_ITEMS)
     assert not (REALIZED_ITEMS & DEFERRED_ITEMS)
     assert not (PROVISIONAL_ITEMS & DEFERRED_ITEMS)
 
 
-@pytest.mark.parametrize("number", sorted(_DESIGN_TABLE))
-def test_each_item_carries_the_design_table_disposition(number: int) -> None:
-    """(§4.1 anti-drift) The shipped disposition equals the ratified table, item by item."""
-    item = SEND_VERIFY_ITEMS[number - 1]
-    assert verify_item_number(item) == number
-    assert _disposition(item) is _DESIGN_TABLE[number]
-
-
 def test_the_deferred_item_is_live_scope() -> None:
     """(§4.1) Live Scope — the one the mesh removal and the S2-b fold left."""
     assert {SendVerifyItem.VALID_LIVE_SCOPE} == DEFERRED_ITEMS
+
+
+def test_each_disposition_holds_exactly_the_items_it_is_shipped_with() -> None:
+    """Which item carries which disposition, by member — not by how many.
+
+    The partition test above proves the three sets tile the list disjointly, which a
+    SWAP between two of them satisfies: move
+    ``ALLOWED_ACCOUNT_INSTRUMENT_ACTION_AND_MAX_QUANTITY`` into ``REALIZED_ITEMS`` and
+    ``VALID_UNUSED_TRANSMISSION_CAPABILITY`` into ``PROVISIONAL_ITEMS`` and the counts
+    stay 4/2/1 and every other egressgw test still passes.
+    """
+    # SAFETY: the disposition is the honesty marker each verify verdict record
+    # carries — calling a PROVISIONAL_STAND_IN item REALIZED_STRUCTURAL claims a
+    # send was structurally verified when it was only stood in for.
+    assert {
+        SendVerifyItem.VALID_UNUSED_TRANSMISSION_CAPABILITY,
+        SendVerifyItem.ORDER_CONSTRUCTION,
+        SendVerifyItem.CURRENTNESS,
+        SendVerifyItem.ACTUAL_OUTBOUND_CONFORMANCE,
+    } == REALIZED_ITEMS
+    assert {
+        SendVerifyItem.ALLOWED_ACCOUNT_INSTRUMENT_ACTION_AND_MAX_QUANTITY,
+        SendVerifyItem.VENUE_SESSION_ACCOUNT_AND_BROKER_CONSTRAINT_GENERATION,
+    } == PROVISIONAL_ITEMS
 
 
 def test_item_numbers_are_derived_from_the_normative_order() -> None:
