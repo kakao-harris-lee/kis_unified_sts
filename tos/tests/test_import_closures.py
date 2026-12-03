@@ -342,7 +342,7 @@ _PINNED_SHAPES: dict[str, tuple[int, int, int, int, int, int]] = {
     "posttrade": (14, 13, 4, 23, 5, 25),
     "rcl": (16, 15, 0, 0, 11, 4),
     "recon": (22, 21, 0, 0, 6, 5),
-    "staterestore": (20, 19, 0, 0, 5, 4),
+    "staterestore": (20, 19, 0, 0, 4, 4),
     "time": (15, 14, 0, 0, 8, 4),
     "venue": (14, 13, 4, 18, 6, 6),
     "workload": (20, 19, 0, 0, 4, 4),

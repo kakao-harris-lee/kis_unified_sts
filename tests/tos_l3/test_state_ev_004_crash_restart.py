@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -13,9 +14,10 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _KERNEL_SRC = _REPO_ROOT / "tos" / "src"
+_KERNEL_TEST_SUPPORT = _REPO_ROOT / "tos" / "tests"
 
 _EVIDENCE_ID = "STATE-EV-004"
-_WORKER_MODULE = "tos.staterestore._l3_worker"
+_WORKER_MODULE = "_l3_worker"
 _COMPONENT = (
     "CompositeState + durable staterestore store + restart reload + "
     "reconstruct_conservative, across a real process boundary"
@@ -189,7 +191,7 @@ def _spawn(mode: str, scenario_id: str, store: Path, cache: Path) -> _Worker:
     """Run one worker process to completion and report what was observed."""
     env = {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "PYTHONPATH": str(_KERNEL_SRC),
+        "PYTHONPATH": os.pathsep.join((str(_KERNEL_SRC), str(_KERNEL_TEST_SUPPORT))),
         "PYTHONHASHSEED": "0",
         "LC_ALL": "C",
     }
