@@ -213,8 +213,13 @@ and `scripts/tos/render_paper_config.py` byte-copies this directory into an
 **off-repo** directory and fills only those slots (design §2; runbook
 `docs/runbooks/tos-paper-boot.md`). Every coordinate slot uses the SAME
 named-TBD token `"TBD"`, and every one of them is refused by its own loader —
-`tos/runtime/tests/compose/test_deploy_approved_values.py` pins each unrendered
-slot by that refusal, key name included.
+`tos/runtime/tests/compose/test_deploy_approved_values.py::test_unrendered_fixtures_refuse_through_their_own_loaders_naming_the_key`
+drives the three loaders and each names its own key. What keeps an individual
+slot a placeholder is the render guard, not a pinned value: a slot whose
+`"TBD"` line is gone no longer matches its `RENDER.yaml` anchor, which
+`tests/unit/scripts/test_render_paper_config.py` (and, for the tenant trees,
+`test_render_tenant_trees.py`) refuses. Measured 2026-12-03 by filling each
+slot with a plausible real value.
 
 > **Correction (2026-09-24, review-797 HIGH-1).** The first cut of this
 > paragraph claimed "the placeholder FORM differs per loader:

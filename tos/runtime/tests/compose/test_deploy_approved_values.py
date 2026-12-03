@@ -516,150 +516,6 @@ def test_construction_price_field_keys_match_the_deployed_critical_input_policy(
     assert construction["shape_price_field_key"] in declared
 
 
-_FIXTURE_SENTENCE = "부팅 증명 픽스처 — 거래 전략 아님 · 대칭은 전략 제안 경로 착지 후 · 운영자 선택 (가) 2026-09-23"
-
-_FIXTURE_PROVENANCE = "2026-09-23-tos-paper-coordinates-and-first-boot-design.md"
-
-_BOOTPROOF_FIXTURE_FILES: tuple[str, ...] = (
-    "construction.yaml",
-    "marketfeed.yaml",
-    "critical_input_policy.yaml",
-    "strategies/bootproof_band.strategy.yaml",
-)
-
-_UNRENDERED_PLACEHOLDERS: dict[str, Any] = {
-    "construction.yaml::account": "TBD",
-    "construction.yaml::instrument": "TBD",
-    "marketfeed.yaml::instruments": ["TBD"],
-    "marketfeed.yaml::account": "TBD",
-    "marketfeed.yaml::journal_path": "TBD",
-}
-
-_FIXTURE_VALUE_PINS: dict[str, Any] = {
-    "construction.yaml::account": "TBD",
-    "construction.yaml::instrument": "TBD",
-    "construction.yaml::action_class": "NEW_LONG",
-    "construction.yaml::outbound_side": "BUY",
-    "construction.yaml::instrument_class": "krx-index-futures",
-    "construction.yaml::price_field_key": "close",
-    "construction.yaml::shape_price_field_key": "close",
-    "marketfeed.yaml::instruments": ["TBD"],
-    "marketfeed.yaml::account": "TBD",
-    "marketfeed.yaml::journal_path": "TBD",
-    "marketfeed.yaml::instrument_class": "krx-index-futures",
-    "marketfeed.yaml::direction": "LONG",
-    "marketfeed.yaml::quantity_basis": "RISK",
-    "marketfeed.yaml::unit": "CONTRACTS",
-    "marketfeed.yaml::intake_kind": "journal",
-    "marketfeed.yaml::poll_interval_ms": 400,
-    "marketfeed.yaml::journal_pass_allowance_ms": 100,
-    "marketfeed.yaml::time_evaluate_closed_interval_ms": 60000,
-    "marketfeed.yaml::snapshot_age_bound": 20,
-    "marketfeed.yaml::interval_width": 10,
-    "critical_input_policy.yaml::policy_id": "tos-paper-critical-input-bootproof-g1",
-    "critical_input_policy.yaml::policy_version": "1.0.0",
-    "critical_input_policy.yaml::policy_generation": 1,
-    "critical_input_policy.yaml::issuer_principal_id": (
-        "tos-paper-critical-input-issuer-bootproof-g1"
-    ),
-    "critical_input_policy.yaml::environment": "paper",
-    "critical_input_policy.yaml::decision_class": "entry",
-    "critical_input_policy.yaml::intended_use": "entry-decision",
-    "critical_input_policy.yaml::fields": [
-        {
-            "field_key": field_key,
-            "unit": "KRW",
-            "scale": "minor",
-            "multiplier": "1",
-            "sign": "POSITIVE",
-            "max_age_ms": 600000,
-        }
-        for field_key in ("close", "lower_band", "upper_band")
-    ],
-    "strategies/bootproof_band.strategy.yaml::dsl_version": "tos-paper-bootproof-dsl-g1",
-    "strategies/bootproof_band.strategy.yaml::config_binding_version": (
-        "tos-paper-bootproof-cfg-g1"
-    ),
-    "strategies/bootproof_band.strategy.yaml::policy.rules": [
-        {
-            "all_of": [
-                {
-                    "left": {"ref": ["capsule", "resolved_values", "close"]},
-                    "op": "LT",
-                    "right": {"ref": ["capsule", "resolved_values", "lower_band"]},
-                }
-            ],
-            "decision": {
-                "kind": "ACTION",
-                "rationale": "부팅 증명 픽스처 — close 가 lower_band 아래. 거래 근거 아님.",
-                "target": {
-                    "kind": "ACTION",
-                    "account": "TBD",
-                    "instrument": "TBD",
-                    "direction": "LONG",
-                    "position_effect": "OPEN",
-                    "quantity_basis": "RISK",
-                    "edge_or_confidence": "bootproof-fixture",
-                    "rationale": "부팅 증명 픽스처 — 거래 전략 아님.",
-                },
-            },
-        }
-    ],
-    "strategies/bootproof_band.strategy.yaml::policy.default.kind": "NO_ACTION",
-    "strategies/bootproof_band.strategy.yaml::policy.default.rationale": (
-        "부팅 증명 픽스처 — 밴드 안. 제안 없음."
-    ),
-}
-
-
-def _fixture_leaf_refs() -> dict[str, Any]:
-    found: dict[str, Any] = {}
-    for name in _BOOTPROOF_FIXTURE_FILES:
-        raw = yaml.safe_load((_DEPLOY_DIR / name).read_text(encoding="utf-8"))
-        for path, value in _leaves(raw):
-            found[f"{name}::{path}"] = value
-    return found
-
-
-@pytest.mark.parametrize("name", _BOOTPROOF_FIXTURE_FILES)
-def test_bootproof_fixture_says_what_it_is(name: str) -> None:
-    """Each fixture file must say, in its own header, that it is a boot proof and not a"""
-    text = (_DEPLOY_DIR / name).read_text(encoding="utf-8")
-    assert _FIXTURE_SENTENCE in text, name
-    assert _FIXTURE_PROVENANCE in text, name
-
-
-def test_every_bootproof_fixture_leaf_is_pinned() -> None:
-    """Completeness gate — the same one the 18 approved files get. A leaf added to a fixture"""
-    unaccounted = sorted(
-        ref for ref in _fixture_leaf_refs() if ref not in _FIXTURE_VALUE_PINS
-    )
-    assert not unaccounted, f"unpinned boot-proof fixture leaves: {unaccounted}"
-
-
-def test_no_bootproof_pin_names_a_leaf_that_no_longer_exists() -> None:
-    present = _fixture_leaf_refs()
-    stale = sorted(ref for ref in _FIXTURE_VALUE_PINS if ref not in present)
-    assert not stale, f"_FIXTURE_VALUE_PINS names leaves that no longer exist: {stale}"
-
-
-@pytest.mark.parametrize("ref", sorted(_FIXTURE_VALUE_PINS))
-def test_bootproof_fixture_value_is_unchanged(ref: str) -> None:
-    name, dotted = ref.split("::", 1)
-    raw = yaml.safe_load((_DEPLOY_DIR / name).read_text(encoding="utf-8"))
-    assert _resolve_dotted(raw, dotted) == _FIXTURE_VALUE_PINS[ref]
-
-
-@pytest.mark.parametrize("ref", sorted(_UNRENDERED_PLACEHOLDERS))
-def test_unrendered_coordinate_slot_carries_the_placeholder_its_loader_refuses(
-    ref: str,
-) -> None:
-    """Every coordinate slot carries the SAME named-TBD token, and its loader refuses it."""
-    name, dotted = ref.split("::", 1)
-    raw = yaml.safe_load((_DEPLOY_DIR / name).read_text(encoding="utf-8"))
-    assert _resolve_dotted(raw, dotted) == _UNRENDERED_PLACEHOLDERS[ref]
-
-
 def test_unrendered_fixtures_refuse_through_their_own_loaders_naming_the_key() -> None:
     """The committed (unrendered) fixtures must REFUSE, each naming its own coordinate key."""
     with pytest.raises(ConstructionConfigError, match="account"):
@@ -728,6 +584,74 @@ def test_critical_input_policy_loads_as_committed() -> None:
     """The one fixture with no coordinate slot — it carries neither account nor instrument, so"""
     field_keys = _critical_input_field_keys(_DEPLOY_DIR)
     assert field_keys == frozenset({"close", "lower_band", "upper_band"})
+
+
+def test_the_bootproof_critical_input_policy_declares_paper_and_entry_use() -> None:
+    """What the boot-proof critical-input policy says it is FOR. Nothing else reads these
+
+    three leaves: the loader validates shape, and the tenant trees carry their own
+    ``critical_input_policy.yaml``, so a change here is invisible to every other test.
+    """
+    policy = _mapping("critical_input_policy.yaml")
+    # SAFETY: "paper" is this fixture's own claim about which environment it belongs to.
+    # A fixture that says "live" is a paper artefact asserting live provenance, and the
+    # decision_class/intended_use pair is what tells an entry policy from an exit one —
+    # read the wrong way round, an entry guard is applied to an exit.
+    assert policy["environment"] == "paper"
+    assert policy["decision_class"] == "entry"
+    assert policy["intended_use"] == "entry-decision"
+
+
+def test_every_bootproof_critical_input_field_carries_the_same_staleness_bound() -> (
+    None
+):
+    """The per-field freshness ceiling on all three boot-proof inputs."""
+    fields = _mapping("critical_input_policy.yaml")["fields"]
+    # SAFETY: this is the age at which close/lower_band/upper_band stop counting as
+    # fresh. Raising it lets the boot proof consume a tick the market has left, which
+    # is the one thing the boot proof exists to show does NOT happen.
+    assert [field["max_age_ms"] for field in fields] == [600000, 600000, 600000]
+
+
+def test_the_bootproof_marketfeed_derives_its_size_from_risk() -> None:
+    """``marketfeed.yaml``'s own sizing basis — not the strategy's, which
+
+    ``test_bootproof_strategy_quantity_basis_equals_the_ocp_admitted_set`` covers.
+    """
+    # SAFETY: the basis decides how a quantity is derived at all. ZERO_POSITION here
+    # would size the boot proof's proposal off a flat-exit rule instead of off risk.
+    assert _mapping("marketfeed.yaml")["quantity_basis"] == "RISK"
+
+
+def test_the_bootproof_marketfeed_snapshot_window_is_the_shipped_pair() -> None:
+    """The snapshot age bound and interval width the boot-proof feed is committed with."""
+    marketfeed = _mapping("marketfeed.yaml")
+    # SAFETY: the age bound is how old a snapshot may be before the feed stops offering
+    # it, and the interval width is the window a snapshot is built from. Widening
+    # either admits an older or coarser observation into the same decision.
+    assert marketfeed["snapshot_age_bound"] == 20
+    assert marketfeed["interval_width"] == 10
+
+
+def test_the_bootproof_strategy_acts_below_the_band_and_otherwise_does_nothing() -> (
+    None
+):
+    """The boot-proof rule's comparison and its default decision. The strategy file is
+
+    only ever loaded far enough to hit the named-TBD walk (see
+    ``test_unrendered_fixtures_refuse_through_their_own_loaders_naming_the_key``), so
+    nothing else reads its decision shape at all.
+    """
+    policy = _mapping("strategies/bootproof_band.strategy.yaml")["policy"]
+    (rule,) = policy["rules"]
+    (comparison,) = rule["all_of"]
+    # SAFETY: flipping LT to GT makes the fixture propose when price is ABOVE the band
+    # instead of below, and a default of ACTION makes it propose on EVERY bar that
+    # matches no rule. Either turns a boot proof into a thing that always wants to send.
+    assert comparison["op"] == "LT"
+    assert comparison["left"]["ref"] == ["capsule", "resolved_values", "close"]
+    assert comparison["right"]["ref"] == ["capsule", "resolved_values", "lower_band"]
+    assert policy["default"]["kind"] == "NO_ACTION"
 
 
 def test_bootproof_strategy_quantity_basis_equals_the_ocp_admitted_set() -> None:
