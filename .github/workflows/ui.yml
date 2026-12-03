@@ -257,8 +257,9 @@ jobs:
   ui-image:
     name: UI image (docker build + /tos smoke)
     runs-on: ubuntu-latest
-    # Backstop. Cold (no gha cache) the build is two `npm ci` runs plus
-    # `next build`, and the smoke waits on a healthcheck whose interval is 30s.
+    # Backstop only. Measured on this job's first run (PR #1292, cold): build
+    # graph ~50s — `npm ci --omit=dev` 15.7s, `npm ci` 11.5s, COPY source 4.2s,
+    # `npm run build` 10.6s, export 17.2s — then the smoke 7s. 216 MiB image.
     timeout-minutes: 25
 
     steps:
@@ -287,11 +288,15 @@ jobs:
           # `--load` cannot import a multi-arch manifest).
           load: true
           tags: kis-strategy-builder-ui:ci
-          # Own cache scope. docker.yml's dashboard build uses a bare
-          # `type=gha`, i.e. the default scope; sharing it would make the two
-          # images evict each other's layers.
-          cache-from: type=gha,scope=ui-image
-          cache-to: type=gha,mode=max,scope=ui-image
+          # NO `cache-from`/`cache-to: type=gha` here, unlike docker.yml's
+          # dashboard build. Measured on this job's first run: the whole build
+          # graph took ~50s, while `exporting to GitHub Actions Cache` (mode=max)
+          # took 148.6s of which 31.8s was just "preparing build cache for
+          # export" — i.e. the cache cost 3x the build it would save, on EVERY
+          # run, and a cold scope (which is exactly the base-image bump this job
+          # exists to catch) pays it in full. Two `npm ci` runs against a
+          # committed lockfile plus a turbopack compile are simply not slow
+          # enough to cache. Revisit if the build graph passes a few minutes.
 
       - name: Smoke the built image (/tos 200, / → /tos)
         run: |
