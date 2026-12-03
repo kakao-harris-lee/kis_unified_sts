@@ -125,8 +125,21 @@ def test_the_live_set_is_byte_and_mtime_identical_afterwards(tmp_path: Path) -> 
 
     _run(tmp_path, live_dir)
 
-    assert _fingerprint(live_dir) == before
-    assert {child.name for child in live_dir.iterdir()} == set(before)
+    after = _fingerprint(live_dir)
+    for name, fingerprint in before.items():
+        # SAFETY: -shm is the transient wal-index every reader rebuilds, mode=ro included.
+        if name.endswith("-shm"):
+            assert name in after, name
+            continue
+        assert after[name] == fingerprint, name
+    born = sorted(set(after) - set(before))
+    # SAFETY: a mode=ro reader births an EMPTY -wal; a non-empty one would be lost data.
+    assert all(name.endswith(("-wal", "-shm")) for name in born), born
+    assert [
+        name
+        for name in born
+        if name.endswith("-wal") and (live_dir / name).stat().st_size != 0
+    ] == []
 
 
 def test_consecutive_runs_take_consecutive_generations(tmp_path: Path) -> None:

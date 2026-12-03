@@ -153,8 +153,10 @@ class BackupSetManifest(BaseModel):
 
 
 def _backup_one_file(source_path: Path, dest_path: Path) -> None:
-    """Byte-consistent online snapshot via ``Connection.backup`` — never a raw file copy (mirrors"""
-    source_conn = sqlite3.connect(str(source_path))
+    """Byte-consistent online snapshot via ``Connection.backup``, source opened READ-ONLY."""
+    source_uri = f"{source_path.resolve().as_uri()}?mode=ro"
+    # SAFETY: never immutable=1 here — it ignores the -wal and omits committed rows.
+    source_conn = sqlite3.connect(source_uri, uri=True)
     try:
         dest_conn = sqlite3.connect(str(dest_path))
         try:
