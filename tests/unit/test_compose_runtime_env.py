@@ -133,8 +133,21 @@ def test_default_stack_is_exactly_the_unprofiled_services():
         "strategy-builder-ui",
         "caddy",
         "redis",
-        "prometheus",
     }
+
+
+def test_prometheus_is_profile_gated():
+    compose = _read_compose()
+    service = compose["services"]["prometheus"]
+
+    # Profile-gated since 2026-12-03: nothing that survived the legacy removal
+    # exports metrics (the dashboard's `/metrics` route went with the legacy
+    # routers in L4), so the only target this can reach is itself. The service
+    # definition stays so a future exporter can turn it back on.
+    assert service["profiles"] == ["metrics"]
+
+    # Still loopback-only when the profile IS enabled — docs/ports.md.
+    assert service["ports"] == ["127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"]
 
 
 def test_cloudflare_tunnel_is_profile_gated_and_publishes_no_host_port():

@@ -1,13 +1,19 @@
 # Deployment Notes
 
-Docker Compose is the canonical runtime surface. The default stack is five
-services — `dashboard`, `strategy-builder-ui`, `caddy`, `redis`, `prometheus` —
-and the only profile left is `test`:
+Docker Compose is the canonical runtime surface. The default stack is four
+services — `dashboard`, `strategy-builder-ui`, `caddy`, `redis` — and the
+remaining profiles are `test`, `tunnel` and `metrics`:
 
 ```bash
 docker compose up -d
 docker compose --profile test run --rm tests
 ```
+
+There is no monitoring in the default stack. `prometheus` moved behind the
+`metrics` profile: nothing surviving exports metrics, so it could only scrape
+itself, and the alert rules it referenced read `trading_*` metrics from the
+deleted legacy runtime. See `docs/ports.md` and
+`monitoring/prometheus/prometheus.yml`.
 
 The trading, news and LLM pipeline services and their profiles went with the
 legacy runtime (`docs/plans/2026-11-07-legacy-removal-plan.md`, L1/L2); they

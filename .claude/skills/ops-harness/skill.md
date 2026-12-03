@@ -30,7 +30,7 @@ description: "운영/장애 오케스트레이터. TOS paper 상주 세션·CP-3
 
 ```bash
 sts tos status                 # 한 장 상태판 — 오늘 무엇이 돌았고 무엇이 막혔나
-docker compose ps              # dashboard · strategy-builder-ui · caddy · redis · prometheus
+docker compose ps              # dashboard · strategy-builder-ui · caddy · redis (prometheus 는 metrics 프로파일)
 curl -fsS http://localhost:${DASHBOARD_HOST_PORT:-5081}/health
 redis-cli -n 1 INFO memory     # DB 1 전용
 free -m; df -h /mnt/c          # 호스트 여유 (available·Swap free·vhdx)

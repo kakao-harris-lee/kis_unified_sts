@@ -29,7 +29,7 @@ compose 프로파일, Dev Container, 그리고 `git clone`만으로 개발/테�
 | 프론트 이미지 | `Dockerfile.strategy_builder_ui` (multi-stage, `--legacy-peer-deps`) |
 | 오케스트레이션 | `docker-compose.yml`, `docker-compose.dev.yml` |
 | 개발 컨테이너 | `.devcontainer/devcontainer.json`, `.devcontainer/docker-compose.yml`, `.devcontainer/post-create.sh` |
-| 기본 스택 | `dashboard` · `strategy-builder-ui` · `caddy` · `redis` · `prometheus` (+ `test` 프로파일의 `tests`·`redis-test`) |
+| 기본 스택 | `dashboard` · `strategy-builder-ui` · `caddy` · `redis` (+ 프로파일: `test` 의 `tests`·`redis-test`, `tunnel` 의 `cloudflared`, `metrics` 의 `prometheus`) |
 | 빌드 컨텍스트 | `.dockerignore` |
 | 온보딩 | `Makefile`, `README.md` Quick Start, `caddy/` |
 

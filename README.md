@@ -106,14 +106,20 @@ The test and Dev Container paths do **not** need (and should not have) a `.env`.
 docker compose up -d
 ```
 
-The default stack is five services: `dashboard`, `strategy-builder-ui`,
-`caddy`, `redis`, `prometheus`. The stock/futures pipeline profiles went with
-the legacy runtime (`docs/plans/2026-11-07-legacy-removal-plan.md`); the only
-remaining profile is `test`:
+The default stack is four services: `dashboard`, `strategy-builder-ui`,
+`caddy`, `redis`. The stock/futures pipeline profiles went with the legacy
+runtime (`docs/plans/2026-11-07-legacy-removal-plan.md`); the remaining
+profiles are `test`, `tunnel` and `metrics`:
 
 ```bash
 docker compose --profile test run --rm tests
 ```
+
+`prometheus` sits behind the `metrics` profile and is **off by default**: no
+surviving component exports metrics (the dashboard's `/metrics` route went with
+the legacy routers in L4), so the only target it can reach is itself. It is kept
+as a profile so a future exporter can turn it back on
+(`docker compose --profile metrics up -d prometheus`).
 
 ### Access URLs
 
