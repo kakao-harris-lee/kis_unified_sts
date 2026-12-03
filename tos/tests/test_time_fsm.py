@@ -43,6 +43,13 @@ def test_exactly_the_named_transitions_are_allowed() -> None:
 
     enumerated, and the allowed ones are exactly the named set — no sampling involved.
     """
+    assert set(HealthState) == {
+        HealthState.UNINITIALIZED,
+        HealthState.SYNCHRONIZING,
+        HealthState.TRUSTED,
+        HealthState.DEGRADED_HOLDOVER,
+        HealthState.UNTRUSTED,
+    }
     allowed = {
         (a, b)
         for a in HealthState
