@@ -3154,7 +3154,7 @@ egress_security:
     _kis:
       measurement: CODE-EVIDENCED (mechanisms) + NEEDS-LIVE-MEASUREMENT (bound)
       note: >-
-        위 3종은 **우리 측 차단**이며 broker 측 하드 펜스가 아니다. 이미 전송된
+        위에서 살아 있는 2종은 **우리 측 차단**이며 broker 측 하드 펜스가 아니다. 이미 전송된
         주문을 broker 에서 차단하는 수단은 알려져 있지 않다. bound_ms 미측정.
   broker_sessions:
     principal_bound: false
@@ -4887,7 +4887,10 @@ egress_security:
     mechanisms:
       - "config-level: futures_live.enabled (config/futures_live.yaml:25 — 현재 false)"
       - "runtime flag: Redis futures:live:suspended"
-      - "kill-switch sentinel file"
+      - "kill-switch sentinel file — RETIRED, no longer a mechanism: its
+         consumers (services/kill_switch, services/order_router) were deleted
+         in the legacy-runtime removal and config/kill_switch.yaml followed.
+         Do not count it as a live fence."
     bound_ms: null
     old_session_acceptance_proof: TBD
     evidence_refs: []
