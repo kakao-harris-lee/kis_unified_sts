@@ -5,7 +5,7 @@ This repository owns the KIS Unified STS runtime ports only.
 | Port | Owner | Purpose | Notes |
 |---:|---|---|---|
 | 5081 | `kis-caddy` | Single KIS web entrypoint | Paper/local host mapping via `DASHBOARD_HOST_PORT=5081`; this maps to Caddy's internal container port `5080`. |
-| 9090 | `kis-prometheus` | Prometheus UI/API | In the default stack. Loopback only (`127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}`); the paper stack sets `PROMETHEUS_HOST_PORT=9091`. It scrapes only itself — no surviving component exports metrics — so this is **not** a platform-monitoring port. Moving the service behind a profile is deferred to after operating window 1 (`docs/plans/2026-11-29-tos-full-loop-trial-plan.md` §8, decision 4). |
+| 9090 | `kis-prometheus` | **Optional**, compose profile `metrics` | Not in the default stack: nothing is published unless that profile is enabled. Loopback only (`127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}`); the paper stack sets `PROMETHEUS_HOST_PORT=9091`. It scrapes only itself — no surviving component exports metrics — so this is **not** a platform-monitoring port. |
 
 Do not use host port 3000 in this repository. Port 3000 belongs to the separate `bid-vector` project on this host.
 
