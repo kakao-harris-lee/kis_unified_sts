@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -26,6 +28,7 @@ from tos_runtime.operations.backup_set import (
     BackupSetRefused,
     DurableSetPaths,
     RestoreRefused,
+    _backup_one_file,
     backup_set,
     manifest_path_for,
     next_generation,
@@ -203,6 +206,88 @@ def test_backup_set_refuses_a_missing_source_file(tmp_path: Path) -> None:
 
     with pytest.raises(BackupSetRefused, match="inbox"):
         backup_set(paths, tmp_path / "backups", generation=1)
+    assert not (live_dir / "inbox.sqlite3").exists()
+
+
+def test_a_source_that_cannot_be_opened_read_only_is_not_created_by_the_copy(
+    tmp_path: Path,
+) -> None:
+    """The read-only open RAISES where the read-write one silently CREATED an empty database"""
+    missing = tmp_path / "live" / "evidence.sqlite3"
+    missing.parent.mkdir()
+
+    with pytest.raises(sqlite3.OperationalError, match="unable to open database file"):
+        _backup_one_file(missing, tmp_path / "copy.sqlite3")
+
+    assert not missing.exists()
+
+
+def test_backup_set_copies_a_source_whose_path_needs_uri_quoting(
+    tmp_path: Path,
+) -> None:
+    """``?``, ``#``, ``%`` and spaces are ``file:`` URI metacharacters — SQLite would read the"""
+    live_dir = tmp_path / "odd ? # % dir"
+    live_dir.mkdir()
+    paths = _build_live_set(live_dir)
+
+    manifest = backup_set(paths, tmp_path / "backups", generation=1)
+
+    entry = manifest.files["evidence"]
+    assert entry is not None
+    assert Path(entry.path).is_file()
+    assert manifest.evidence.event_consumed_count == 2
+    assert manifest.rcl.writer_epoch == 1
+
+
+def _bytes_and_mtime(path: Path) -> tuple[str, int]:
+    """One file's content digest and mtime — what "the live file was not touched" means."""
+    return hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns
+
+
+_WAL_ONLY_TABLE = "committed_only_in_the_wal"
+
+
+def _crashed_live_set(tmp_path: Path) -> DurableSetPaths:
+    """A durable set copied WHILE its writer still held an un-checkpointed ``-wal`` — what a"""
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    _build_live_set(staging)
+    live_dir = tmp_path / "live"
+    writer = sqlite3.connect(str(staging / "evidence.sqlite3"), isolation_level=None)
+    try:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute(f"CREATE TABLE {_WAL_ONLY_TABLE}(n INTEGER)")
+        writer.execute(f"INSERT INTO {_WAL_ONLY_TABLE} VALUES (7)")
+        live_dir.mkdir()
+        for child in sorted(staging.iterdir()):
+            shutil.copy2(child, live_dir / child.name)
+    finally:
+        writer.close()
+    assert (live_dir / "evidence.sqlite3-wal").is_file()
+    return DurableSetPaths.from_data_dir(live_dir)
+
+
+def test_backup_set_leaves_a_leftover_wal_and_its_main_file_untouched(
+    tmp_path: Path,
+) -> None:
+    """A read-write source open checkpoints a dead writer's ``-wal`` INTO the live file and"""
+    paths = _crashed_live_set(tmp_path)
+    wal_path = paths.evidence.with_name(f"{paths.evidence.name}-wal")
+    before = (_bytes_and_mtime(paths.evidence), _bytes_and_mtime(wal_path))
+
+    manifest = backup_set(paths, tmp_path / "backups", generation=1)
+
+    assert paths.evidence.is_file()
+    assert wal_path.is_file()
+    assert (_bytes_and_mtime(paths.evidence), _bytes_and_mtime(wal_path)) == before
+    entry = manifest.files["evidence"]
+    assert entry is not None
+    copied = sqlite3.connect(f"{Path(entry.path).as_uri()}?mode=ro", uri=True)
+    try:
+        rows = copied.execute(f"SELECT n FROM {_WAL_ONLY_TABLE}").fetchall()
+    finally:
+        copied.close()
+    assert rows == [(7,)]
 
 
 def test_backup_set_never_deletes_an_existing_generation_directory(
