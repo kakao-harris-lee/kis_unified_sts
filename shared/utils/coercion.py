@@ -3,13 +3,15 @@
 Read-model publishers and dashboard health helpers read flattened Redis hash
 values (all strings, with ``""`` as the null marker) and must distinguish
 "absent/unparseable" (→ ``None``, feeding ``degraded``/``missing_components``)
-from a real ``0``. These helpers return ``None`` on failure — deliberately
-distinct from :mod:`shared.utils.parsing` (``parse_float``/``parse_int``), which
-return ``0.0``/``0`` and would silently corrupt the degraded-tracking logic.
+from a real ``0``. These helpers therefore return ``None`` on failure and never
+``0.0``/``0``: a 0-defaulting parser makes an absent or unparseable field
+indistinguishable from a real zero, which silently clears the degraded-tracking
+logic and lets a stale read model report healthy. (The 0-defaulting counterpart
+this paragraph used to name, ``shared/utils/parsing.py``, was retired with its
+callers — do not reintroduce its semantics here.)
 
-Stdlib-only (``math``) so the advisory-only hedge lane can import these without
-pulling any order path (``shared.execution``); the import-ban guard in
-``tests/unit/portfolio/test_hedge.py`` pins that.
+Stdlib-only (``math``) so an advisory-only lane can import these without
+pulling any order path (``shared.execution``).
 """
 
 from __future__ import annotations
