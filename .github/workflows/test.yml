@@ -112,13 +112,15 @@ jobs:
   #     with no third bucket to forget.
   #   * path axis   — shard `a` runs exactly `SHARD_A_PATHS`; shard `b` runs
   #     `tests/` with each of those SAME paths passed as `--ignore`. One list,
-  #     read twice, so the two halves cannot drift apart as directories are
-  #     added: a new test directory is in neither list, therefore in shard b.
-  #     A directory that is renamed or deleted makes shard `a` exit 4 with
-  #     "file or directory not found" — loud, not silent.
+  #     read twice, so the two halves cannot drift apart as tests are added: a
+  #     new test file or directory is in neither list, therefore in shard b.
+  #     `SHARD_A_PATHS` entries may be directories or single files (since
+  #     2026-12-03 it is one file) — `--ignore` takes either. A path that is
+  #     renamed or deleted makes shard `a` exit 4 with "file or directory not
+  #     found" — loud, not silent.
   # The balance is by measured time, not file count, and is the only part of
-  # this that is a judgement call; re-tune SHARD_A_PATHS from a run's job
-  # durations if the two halves drift apart.
+  # this that is a judgement call; re-tune SHARD_A_PATHS from the `--durations`
+  # lists the shards print if the two halves drift apart.
   # ===========================================================================
   test-shard:
     name: test (shard ${{ matrix.shard }})
@@ -136,9 +138,11 @@ jobs:
       matrix:
         include:
           # `dist` is per shard and is NOT a style choice — see the measurement
-          # in the step below. Shard a is long-tailed and wants work stealing;
-          # shard b is ~9,900 mostly-sub-second tests, the shape where the
-          # stealing round-trips can cost more than the idling they remove.
+          # in the step below. Shard a IS the long tail (since 2026-12-03 it is
+          # the one deadline-test file that measurement was about) and wants
+          # work stealing; shard b is 4,639 tests whose slowest is 45.3s and
+          # whose mass is sub-second, the shape where the stealing round-trips
+          # can cost more than the idling they remove.
           - shard: a
             dist: worksteal
           - shard: b
@@ -148,37 +152,68 @@ jobs:
       # THE shard boundary. Shard a runs these paths; shard b runs `tests/`
       # with each of them --ignore'd.
       #
-      # Balanced on MEASURED TIME, from a local `--durations=0` profile of this
-      # exact parallel pass (11,416 passed, 1,075s of summed call+setup+teardown
-      # across 34,378 phase records). Balancing on test count would have been
-      # worthless here, and that is the whole reason this is one line and not a
-      # tidy half-the-alphabet split:
+      # ---------------------------------------------------------------------
+      # Re-tuned 2026-12-03 (was `tests/tools`, set 2026-10-22). Numbers below
+      # are from CI, not a local profile: run 47032072828 with
+      # `--durations=0 --durations-min=1.0` on both shards, plus the job
+      # durations of main runs 47025772266 / 47025651599 / 47024041655.
       #
-      #   tests/tools            1,561 tests    637.9s   59.3% of the time
-      #   tests/unit             9,569 tests    366.0s   34.0%
-      #   tests/integration        187 tests     71.0s    6.6%
-      #   everything else           ~30 tests      0.2s    0.0%
+      # Why it had to move: the old balance came from a local profile of
+      # 11,416 tests. L1–L7 then deleted the legacy runtime and the suite fell
+      # to 4,822 collected tests, which took `tests/unit` down with it while
+      # `tests/tools` kept all of the slow work. Measured drift:
       #
-      # i.e. 14% of the tests are 59% of the time, and the 83% of tests under
-      # tests/unit are 34% of it.
+      #              shard a (job/pytest)   shard b (job/pytest)   ratio
+      #   47025772266      401s / 331s           116s /  54s        3.5x
+      #   47025651599      436s / 348s           113s /  51s        3.9x
+      #   47024041655      407s / 336s           161s /  84s        2.5x
+      #   47032072828      399s / 321s           142s /  57s        2.8x
       #
-      # One FILE, tests/tools/test_cp3_bootproof.py, is 558.3s of that 637.9s,
-      # and one test inside it (`test_red_a_sigkilled_runner_still_leaves_the_
-      # child_a_deadline`) is 136.1s on its own — these are deadline/retry
-      # tests that wait on the wall clock rather than burn CPU. So `tests/tools`
-      # alone is one half of the work (637.9s) and everything else is the other
-      # (437.2s) — the closest two-way cut any whole-directory split can make.
+      # Where the time actually is (summed call+setup+teardown of every phase
+      # ≥1s, run 47032072828 — this is what `--durations` now prints):
       #
-      # Checked, not assumed, that the cut is a partition: collecting shard a,
-      # shard b and the unsharded command gave 1,561 + 9,917 = 11,478 tests in
-      # 25 + 711 = 736 files, with 0 files in both, 0 files in neither, and 0
-      # per-file count mismatches.
+      #   tests/tools/test_cp3_bootproof.py      706.4s   51 phases  max 135.6s
+      #   tests/tools/test_strip_prose.py         45.3s    1 phase   max  45.3s
+      #   tests/tools/test_cp3_tenant_daily_cron.py 27.7s 11 phases  max   6.3s
+      #   tests/tools/test_cp3_fields_equivalence.py 17.7s 10 phases max   3.5s
+      #   tests/tools/* (7 more files)            26.9s   14 phases  max   3.4s
+      #   tests/unit/** (6 files, 2,211 tests)    70.0s   32 phases  max   8.7s
       #
-      # Re-tune from the two shards' job durations if they drift apart; the
-      # correctness of the split does not depend on this list being right, only
-      # its usefulness does.
+      # i.e. ONE FILE is 706.4s of the 893.9s the whole parallel pass spends in
+      # ≥1s phases — 79% of it. Its slowest test
+      # (`test_red_a_sigkilled_runner_still_leaves_the_child_a_deadline`) is
+      # 135.6s on its own; these are deadline/retry tests that wait on the wall
+      # clock rather than burn CPU, so no runner gets them over with faster.
+      #
+      # So the split is that file against everything else, and that is the
+      # closest two-way cut that exists here, not a judgement call: LPT-packing
+      # bootproof's own 51 heavy phases onto 4 xdist workers gives bins of
+      # 176/177/176/176s, so a shard holding it cannot finish before ~177s no
+      # matter what else it holds — while everything else in the pass is 187.5s
+      # of heavy phases (≈47s/worker) plus sub-second mass. Moving any file ONTO
+      # bootproof's shard makes the heavier shard heavier; moving bootproof
+      # anywhere makes that shard the 177s one. Balancing on test count would
+      # have been worthless: it reads 183 vs 4,639.
+      #
+      # Checked, not assumed, that the cut is still a partition: collecting
+      # shard a, shard b and the pre-change pair with each shard's exact options
+      # gave 183 + 4,639 = 4,822 node ids, identical as a set to the 2,611 +
+      # 2,211 = 4,822 the old split collected, with 0 ids in both shards.
+      #
+      # NOT the bound any more: `test-serial` is. It ran 624s on 47032072828
+      # (332/447/603s on the three main runs) against shard a's 399s, and its
+      # 32 tests spend 504.5s in ≥1s phases with no worker to spread them over
+      # (`tests/tools/test_cp3_live_producer.py` 421.3s + `_stock.py` 83.2s).
+      # Splitting the parallel pass further would shorten nothing; the next
+      # person to want this workflow faster should read `test-serial`'s
+      # `--durations` list, which is why that job prints one too.
+      #
+      # Re-tune from the two shards' `--durations` lists if they drift apart;
+      # the correctness of the split does not depend on this list being right,
+      # only its usefulness does.
+      # ---------------------------------------------------------------------
       SHARD_A_PATHS: >-
-        tests/tools
+        tests/tools/test_cp3_bootproof.py
 
     services:
       redis:
@@ -250,7 +285,9 @@ jobs:
         # is the xdist-safe method (works inside parallel workers). NOTE the
         # headroom here is thinner than it looks: the slowest single test in
         # this pass, tests/tools/test_cp3_bootproof.py::test_red_a_sigkilled_
-        # runner_still_leaves_the_child_a_deadline, measures 136s.
+        # runner_still_leaves_the_child_a_deadline, measures 135.6s in CI
+        # (run 47032072828) — 44s of headroom, and it is the reason shard a
+        # exists as its own shard.
         #
         # `--durations=0 --durations-min=1.0` prints every test that took ≥1s,
         # from THIS runner. It is the input to the next re-tune of
@@ -277,10 +314,13 @@ jobs:
         #   tests/tools minus bootproof      58s   } could overlap perfectly
         #
         # i.e. `load` was spending 200s idling and `worksteal` recovers nearly
-        # all of it. Shard b keeps `load` on purpose: the one A/B that pointed
-        # the other way was a ~990-test battery of mostly short tests where
-        # worksteal measured SLOWER, and shard b is that shape at ten times the
-        # size. Flag applied where it was measured, not everywhere.
+        # all of it. Since 2026-12-03 shard a is `bootproof alone`, the third
+        # row — the measurement is about exactly the file the shard now holds,
+        # so the flag follows it. Shard b keeps `load` on purpose: the one A/B
+        # that pointed the other way was a ~990-test battery of mostly short
+        # tests where worksteal measured SLOWER, and shard b is still that
+        # shape (4,639 tests, 70s of ≥1s phases out of 187.5s). Flag applied
+        # where it was measured, not everywhere.
         run: |
           set -euo pipefail
           if [ "${{ matrix.shard }}" = "a" ]; then
