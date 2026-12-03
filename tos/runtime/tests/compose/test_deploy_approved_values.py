@@ -357,6 +357,58 @@ def test_the_dsl_evaluation_budget_is_the_shipped_bound() -> None:
     assert _mapping("engine.yaml")["dsl_evaluation_budget_steps"] == 64
 
 
+def test_an_outstanding_send_becomes_unresolved_after_two_seconds() -> None:
+    """``engine/_timeout_tracker.py`` marks a pending send timed out once this much has
+
+    passed since it started (``now_ms - started_at_ms >= max_send_result_wait_ms``).
+    """
+    # SAFETY: raising this leaves a send the broker may already have filled counted as
+    # still in flight for longer, and the scope stays occupied by an attempt whose
+    # result nobody has demanded yet.
+    assert _mapping("time.yaml")["MAX_send_result_wait_ms"] == 2000
+
+
+def test_a_critical_input_is_stale_at_the_consumer_after_one_second() -> None:
+    """``marketfeed/time_projection.py`` passes this as ``maximum_consumer_age_ms`` — the
+
+    ceiling on a critical input's age measured where it is CONSUMED, not where it was
+    produced.
+    """
+    # SAFETY: raising this admits an older critical input as fresh, so a decision is
+    # taken on a price the market has already left.
+    assert _mapping("time.yaml")["MAX_critical_input_consumer_receipt_age_ms"] == 1000
+
+
+def test_the_clock_trust_bounds_are_the_shipped_three() -> None:
+    """The three bounds ``time/service.py`` judges a clock by — disagreement between
+
+    sources, how far ahead of now a timestamp may sit, and how long this process may
+    have been suspended. ``authority/iap.py`` reads the latter two as well.
+    """
+    time_cfg = _mapping("time.yaml")
+    # SAFETY: each of these is a ceiling above which the time owner STOPS trusting the
+    # clock. Raising any of them makes it keep trusting a worse one, and every
+    # freshness and ordering verdict downstream is computed from that clock.
+    assert time_cfg["MAX_time_source_disagreement_ms"] == 50
+    assert time_cfg["MAX_future_timestamp_tolerance_ms"] == 50
+    assert time_cfg["MAX_process_suspension_ms"] == 2000
+
+
+def test_the_capsule_digest_binds_both_the_account_and_the_instrument() -> None:
+    """``compose/_request_digest.py``'s default stand-in digests exactly these
+
+    construction fields (``{name: getattr(construction, name) for name in
+    capsule_terminus_fields}``), so the list IS the digest's preimage.
+    """
+    # SAFETY: dropping "instrument" leaves the synthetic capsule's request digest equal
+    # for two different instruments, so a duplicate check that compares digests stops
+    # telling one instrument's send from another's.
+    assert _mapping("egress_coordinates.yaml")["capsule_terminus_fields"]["value"] == [
+        "account",
+        "instrument",
+    ]
+
+
 def test_time_trading_calendar_version_matches_the_deployed_calendar() -> None:
     """``calendar/owner.py:170-179`` refuses to boot (``SessionCalendarMismatch``) when the"""
     assert (
@@ -384,6 +436,16 @@ def test_required_dimensions_is_the_whole_mandated_floor() -> None:
     assert len(declared) == 9
 
 
+def test_a_claimed_capability_may_be_sent_with_for_half_a_second() -> None:
+    """``currentness/config.py`` reads this key as ``max_claim_to_send_bound_ms`` — the
+
+    window between claiming a transmission capability and actually sending with it.
+    """
+    # SAFETY: raising this lets a capability claimed on facts that have since changed
+    # still carry a send, which is the stale-claim path currentness exists to close.
+    assert _mapping("currentness.yaml")["B_capability_claim_to_send"] == 500
+
+
 def test_monitor_coverage_bounds_use_the_earlier_recommended_values() -> None:
     """Operator 2026-09-23 "추천 값이 있으면 활용". Proposal §6 item 5 called these "상위"""
     bounds = _mapping("monitor_coverage.yaml")["coverage"]["bounds"]
@@ -401,6 +463,21 @@ def test_finality_refuses_while_those_keys_are_undetermined() -> None:
     """The refusal key moved from ``value_date`` to ``source_revision`` when the former was"""
     with pytest.raises(FinalityConfigError, match="source_revision"):
         load_finality_config(_DEPLOY_DIR / "finality.yaml")
+
+
+def test_the_finality_settlement_day_and_overdue_wait_are_the_shipped_pair() -> None:
+    """The two filled finality values the release path reads: the settlement day stamped
+
+    on every finality record (``posttrade/finality.py``) and how long an unproven
+    release waits before ``posttrade/release_consumer.py`` records it overdue.
+    """
+    finality = _mapping("finality.yaml")
+    # SAFETY: a different value_date stamps the wrong settlement day on records the
+    # reconciliation reads back, and raising release_proof_wait_ms delays the overdue
+    # evidence for a capacity release that never proved — the signal that a
+    # reservation is stuck.
+    assert finality["value_date"] == "T+1"
+    assert finality["release_proof_wait_ms"] == 60000
 
 
 def _critical_input_scheme() -> Any:
