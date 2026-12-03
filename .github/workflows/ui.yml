@@ -150,7 +150,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           # Chosen to match Dockerfile.strategy_builder_ui (`FROM node:20-slim`).
-          # Next 16.1.6 requires >= 20.9; node:20-slim is 20.20.
+          # Next 16.4.6 requires >= 20.9 (as 16.1.6 before it); node:20-slim is
+          # 20.20.
           #
           # What a green run does and does not prove. It proves the suite passes
           # on the same MAJOR engine line the image uses, nothing stricter: both
@@ -168,9 +169,13 @@ jobs:
         id: install
         # `npm ci`, NOT the Dockerfile's `npm install --legacy-peer-deps`.
         # Verified on node 20.20.1 / npm 10.8.2 (what node:20-slim ships) against
-        # the committed lockfileVersion-3 package-lock.json: exit 0, 559 packages,
-        # no peer-dep conflict. The Dockerfile's flag predates that lockfile
-        # refresh and is left alone here (changing the image is out of scope).
+        # the then-committed lockfileVersion-3 package-lock.json: exit 0, 559
+        # packages, no peer-dep conflict. The 2026-12-03 security refresh
+        # (next 16.4.6, axios ^1.21.0) was re-verified only on node 24.12.0 /
+        # npm 11.11.0: exit 0, 487 packages, no peer-dep conflict; the node 20
+        # verdict for that lock is this job's own run, not a local measurement.
+        # The Dockerfile's flag predates both refreshes and is left alone here
+        # (changing the image is out of scope).
         # `npm ci` is the stronger choice for CI on purpose: it fails if
         # package.json and package-lock.json have drifted, which `npm install`
         # silently repairs.
