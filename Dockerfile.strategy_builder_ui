@@ -20,14 +20,23 @@
 # else. Standalone stays available if the image ever needs to get smaller than
 # the production tree allows.
 
+# Node 22 ("Jod"), not 20, in all three stages — and .github/workflows/ui.yml's
+# `node-version` moves with it, because a suite that passes on one engine line
+# and an image built on another prove different things. vitest 5.1.2 declares
+# `engines.node: ^22.12.0 || ^24 || >=26`, so node 20 ran the suite with an
+# EBADENGINE warning; node 20 also went end-of-life on 2026-04-30, while 22 is
+# maintained to 2027-04-30 (nodejs/Release schedule.json). glibc `-slim`, never
+# alpine: Next's SWC binary here is `@next/swc-linux-x64-gnu`. The tag floats
+# inside 22.x, same as `node:20-slim` did.
+
 # Stage 1: the production dependency tree that actually ships
-FROM node:20-slim AS prod-deps
+FROM node:22-slim AS prod-deps
 WORKDIR /app
 COPY strategy-builder-ui/package.json strategy-builder-ui/package-lock.json ./
 RUN npm ci --omit=dev
 
 # Stage 2: build
-FROM node:20-slim AS builder
+FROM node:22-slim AS builder
 WORKDIR /app
 
 # Copy the manifest and the lockfile first so the dep install layer is
@@ -58,7 +67,7 @@ ENV NEXT_TELEMETRY_DISABLED=1 \
 RUN npm run build
 
 # Stage 3: runtime
-FROM node:20-slim AS runtime
+FROM node:22-slim AS runtime
 WORKDIR /app
 ARG NEXT_PUBLIC_API_KEY=""
 ENV NODE_ENV=production \
@@ -79,7 +88,7 @@ COPY --chown=node:node --from=builder /app/.next ./.next
 COPY --chown=node:node --from=builder /app/package.json ./package.json
 COPY --chown=node:node --from=builder /app/next.config.ts ./next.config.ts
 
-# Non-root for safety. node:20-slim already ships a `node` user at UID 1000,
+# Non-root for safety. node:22-slim already ships a `node` user at UID 1000,
 # so reuse it instead of creating a duplicate.
 USER node
 
