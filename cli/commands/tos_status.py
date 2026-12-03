@@ -52,14 +52,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _ensure_tools_importable() -> None:
-    """하위 명령의 지연 import 를 위해 저장소 루트를 ``sys.path`` 에 넣는다.
+    """하위 명령이 본문에서 지연 import 하는 ``tools.tos_cp3`` 의 경로를 보장한다.
 
     wheel 은 ``shared`` · ``services`` · ``cli`` 만 싣고 ``tools`` 는 싣지 않는다
-    (``pyproject.toml`` 의 ``[tool.hatch.build.targets.wheel]``). 설치된 ``sts``
-    스크립트는 작업 디렉터리와 무관하게 도므로, 이 한 줄 없이는 명령 본문의
-    ``from tools.tos_cp3 import ...`` 가 ``ModuleNotFoundError: tools`` 로 끝난다.
-    import 는 명령 본문에 그대로 둔다 — 모듈 최상위로 올리면 ``sts --help`` 가
-    CP-3 도구 전부를 로드한다.
+    (``pyproject.toml`` 의 ``[tool.hatch.build.targets.wheel]``). 호스트의 editable
+    설치는 이미 저장소 루트를 ``sys.path`` 에 두므로 여기서는 no-op 이고, 루트가
+    없는 실행에서만 일한다. import 를 명령 본문에 두는 것은 별 이유다 — 모듈
+    최상위로 올리면 ``sts --help`` 가 CP-3 도구 전부를 로드한다.
     """
     if str(_REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(_REPO_ROOT))
