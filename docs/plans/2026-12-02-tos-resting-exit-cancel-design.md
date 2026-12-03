@@ -194,6 +194,23 @@ P-SC 프로브(`tools/broker_probes/probes_order.py::build_stock_cancel_body`)�
   줄 수 있다. **실행은 운영자 승인 뒤**이고(§9 결정 3), 세션 종목 · 세션 창과 겹치지 않게 한다(런북 §7.2).
 - 부분 체결 뒤 취소는 모의에서 만들어 낼 방법이 없다 → 측정하지 않고, 조건 3 이 그 경우를 보내지 않는다.
 
+### 7.1 측정 결과 (2026-12-03, 모의 주식 계좌 · 세션 종목이 아닌 종목 · 각 1회)
+
+명령: `tools/broker_probes/runners/run_p_sc.sh`, `PSC_TRIAL=a`(09:05) 와 `PSC_TRIAL=s`(09:07), 분리 워크트리
+`0bca2e1a`. 둘 다 `rc=0` · `PSC_STOP=none`. 아티팩트 `P-SC-20261203T000539Z.json` · `P-SC-20261203T000717Z.json`
+(호스트 증거 디렉터리, 커밋하지 않는다). 주문성 POST 는 시행 A 2 회, 시행 S 5 회.
+
+| # | 관측 | 설계에 주는 답 |
+| --- | --- | --- |
+| 1 | 취소 접수 응답: HTTP 200 · `rt_cd=0` · `msg_cd=40630000` · `output` 의 키는 `KRX_FWDG_ORD_ORGNO` · `ODNO` 둘뿐(`ORD_TMD` 없음). 접수 응답의 `KRX_FWDG_ORD_ORGNO` 와 그 주문 조회 행의 `ord_gno_brno` 는 매수 · 매도 모두 같았다(`PSC_ORGNO_MATCH=match` 두 번) | C1 은 접수 응답의 값을 그대로 보관하면 된다. C2 의 성공 분류는 `rt_cd=0`, 취소 주문번호는 `output.ODNO` |
+| 2 | 매도 취소의 행 모양은 매수와 같다(`PSC_SELL_CANCEL_SHAPE=SEPARATE_ROW_WITH_ORGN_ODNO`). 원주문 행: `cncl_yn=N` · `tot_ccld_qty=0` · `cncl_cfrm_qty`=주문 수량 · `rmn_qty=0`. 취소 행: 따로 생긴 행, `cncl_yn=Y` · `orgn_odno`=원주문 · side 코드는 원주문과 같은 `01`, 이름만 `매도취소`. 취소 뒤 60초 동안의 스냅샷 13 장에서 변하지 않았다 | 관측자의 `cancelled_unfilled_derived_row` 분기는 side 를 보지 않으므로 그대로 맞을 것으로 읽는다 — **코드를 읽은 판단이고 매도 고정본으로 돌린 테스트는 아직 없다**(C3 의 테스트에 이 모양을 고정본으로 더한다). 멈춤 조건 해당 없음 |
+| 3 | 전량 체결된 주문에 대한 취소: HTTP 200 · `rt_cd=1` · `msg_cd=40330000`(«정정/취소할 수량이 없습니다») · `output` 의 두 키는 빈 값. 그 주문의 조회 행은 전후가 같았다(`row_changed=false`) | C2 는 이 코드를 «취소할 것이 없음» 으로 분류하고 재시도하지 않는다. 해제는 여전히 관측자의 재조회만이 한다(불변식 4) |
+| 4 | 측정하지 않음 — 늦은 창의 시간 예산 문제(#1269)를 고친 뒤 | C4 의 `cancel_window` 상한은 미정으로 남는다 |
+| 5 | **중간 관측**(005930 잎, 읽기 전용, 부팅 +4.5분): 비종결 약정 둘을 안고도 부팅은 거부되지 않았다 — `REPLAY_VERDICT_IDENTICAL` · `RECOVERY_BARRIER` 통과, `REPLAY_DIVERGED` 0. 부팅은 어제의 약정을 해제도 종결도 하지 않았다(오늘 `RCL_RESERVATION_TRANSITION` 0, 날짜 복구 · `FILL_OBSERVER_*` 행 0, 주문성 전송 0). 전날 주문의 재조회 주기는 10분(`prior_day_poll_interval_ms`)이라 **브로커 조회에서 그 주문이 어떻게 보이는지는 아직 관측 전** | 부팅 거부는 걱정에서 뺀다. 날 넘긴 주문을 런타임이 스스로 닫는지는 미정 — 재조회 관측 뒤에 이 줄을 고친다. 어제 종료 점검은 보유 수량만 적고 열린 주문 수는 적지 않았다 |
+
+한계: 종목 하나 · 장 초반 · 각 1회 · 모의 계좌다. 시행 S 의 정리에서 되팔기 직후 잔고 조회가 체결 반영보다 빨라
+`PSC_FLAT_AT_END=no` 가 났고, 뒤의 GET 전용 확인(`mock_flat_check`)은 그 종목을 flat 으로 답했다(#1269 에 기록).
+
 ## 8. 테스트와 적용
 
 **뒤집히는 고정.** R2 의 `test_r2_exit_limit_unfilled.py` 가 고정한 «떠 있는 청산은 끝까지 거부된다» 가
