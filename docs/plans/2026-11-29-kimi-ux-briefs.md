@@ -148,6 +148,8 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 아니고, `null`(기록 없음)이면 아무 영향이 없다. 「평탄」인데 증거의 `holding_at_close` 가 0 이 아니면(또는
 브로커가 주식이 남았다는데 증거가 0 이면) **갈렸다는 것 자체가 발견**이라 그 날도 깨끗한 날이 아니다.
 판정은 여전히 **구간과 무관**하다 — 그 날 세션 디렉터리의 성질이기 때문이다.
+**4차 개정(2026-12-03)** — 일지 합계 단일화(M11)로 문서에 `strategy_summary` 와 tenant `totals.days` 가 **늘었다**(아래 ⑲).
+지워지거나 뜻이 바뀐 키는 없다.
 ① `pnl_krw` 는 `number | null` 이다. `null` 은 ⑴ 체결 가격을 모르는 날(증거에 가격이 없는 체결이 섞인 날),
   ⑵ 실현 손익이라는 것이 **없는 tenant**(전송이 주문에 이르지 않는 `signal_only`), ⑶ 세션이 아예 없는 날
   (`boot: "not_run"` — 아무것도 측정하지 않았다), ⑷ 부팅했는데 어느 세대에도 그 날의 기록이 없는 날(⑪),
@@ -388,5 +390,5 @@ side · held_qty · entry_price · entry_price_basis · unrealized · unrealized
   (K1 의 «계약 주석» ①~⑩ · `sts tos export-days` 가 쓰는 자리는 `<projection>/days/window.json`), 같은 날
   D1 리뷰 대응이 ⑪~⑯ 과 «2026-11-29 개정» 줄을, D1 2차 리뷰 대응이 «2차 개정» 줄(`generation_state` ·
   `taints` · 구간과 무관한 `clean`)을, A4 리뷰 대응이 «3차 개정» 줄과 ⑰(`end_check` — 그 저녁의 브로커
-  조회)를 더했다.
+  조회)를 더했고, 2026-12-03 일지 합계 단일화가 «4차 개정» 줄과 ⑲(`strategy_summary` · `totals.days`)를 더했다.
 - K2 가 «내보내기 쪽에 필요한 것» 을 적어 오면 그 부분(`tools/tos_cp3/export_bars.py`)은 이쪽에서 잇는다.

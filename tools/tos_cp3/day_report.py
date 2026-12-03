@@ -2662,7 +2662,9 @@ def strategy_summary(tenants: Sequence[dict[str, Any]]) -> dict[str, Any]:
     by_transport: dict[str | None, list[dict[str, Any]]] = {}
     for tenant in strategy:
         by_transport.setdefault(tenant["transport"], []).append(tenant)
-    order = sorted(name for name in by_transport if name is not None)
+    order: list[str | None] = [
+        *sorted(name for name in by_transport if name is not None)
+    ]
     if None in by_transport:
         order.append(None)
     return {

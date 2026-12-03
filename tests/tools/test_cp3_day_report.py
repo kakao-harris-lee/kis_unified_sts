@@ -1350,6 +1350,23 @@ def test_a_running_day_is_pending_and_out_of_the_summary_denominator() -> None:
     assert summary["transports"][0]["days"] == _days(3, 4, 1)
 
 
+def test_a_dirty_row_and_a_running_row_on_one_date_make_a_dirty_day() -> None:
+    tenants = [
+        _totals_tenant("a", [False]),
+        _totals_tenant("b", [None]),
+    ]
+    assert dr.strategy_summary(tenants)["days"] == _days(0, 1)
+
+
+def test_two_strategies_on_one_transport_sum_round_trips_and_wins() -> None:
+    tenants = [
+        _totals_tenant("a", [True] * 5, round_trips=1, wins=1),
+        _totals_tenant("b", [True] * 5, round_trips=2, wins=0),
+    ]
+    (entry,) = dr.strategy_summary(tenants)["transports"]
+    assert (entry["round_trips"], entry["wins"]) == (3, 1)
+
+
 def test_transports_are_ordered_by_name_with_an_unknown_transport_last() -> None:
     tenants = [
         _totals_tenant("u", [True] * 5, transport=None),
