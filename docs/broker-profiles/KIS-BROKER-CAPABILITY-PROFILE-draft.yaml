@@ -3144,7 +3144,10 @@ egress_security:
     mechanisms:
       - "config-level: futures_live.enabled (config/futures_live.yaml:25)"
       - "runtime flag: Redis futures:live:suspended (config/futures_live.yaml:30)"
-      - "kill-switch sentinel file (config/kill_switch.yaml:36)"
+      - "kill-switch sentinel file — RETIRED, no longer a mechanism: its
+         consumers (services/kill_switch, services/order_router) were deleted
+         in the legacy-runtime removal and config/kill_switch.yaml followed.
+         Do not count it as a live fence."
     bound_ms: null
     old_session_acceptance_proof: TBD
     evidence_refs: []
