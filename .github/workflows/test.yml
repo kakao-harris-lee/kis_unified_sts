@@ -252,6 +252,15 @@ jobs:
         # this pass, tests/tools/test_cp3_bootproof.py::test_red_a_sigkilled_
         # runner_still_leaves_the_child_a_deadline, measures 136s.
         #
+        # `--durations=0 --durations-min=1.0` prints every test that took ≥1s,
+        # from THIS runner. It is the input to the next re-tune of
+        # SHARD_A_PATHS: the previous balance was set from a local
+        # `--durations=0` profile, which went stale the moment L1–L7 deleted the
+        # legacy runtime (11,478 collected tests -> 4,822) and the two shards
+        # drifted to 3:1 before anyone could see why. Reading the split's input
+        # out of the CI log that the split actually runs in removes that gap.
+        # The `-min` bound keeps it to tens of lines, not 4,822 × 3 phases.
+        #
         # `--cov-report=term-missing` is gone (it was on the old single job):
         # a per-shard terminal report lists everything the OTHER shard covers
         # as missing, which is worse than no report. The xml goes to Codecov,
@@ -292,6 +301,7 @@ jobs:
             --ignore=tests/tos_l3 \
             -n auto --dist ${{ matrix.dist }} -m "not serial" \
             --timeout=180 --timeout-method=thread \
+            --durations=0 --durations-min=1.0 \
             -q --cov=shared --cov=services --cov-report=xml
         env:
           REDIS_URL: redis://localhost:6379/1
@@ -354,6 +364,11 @@ jobs:
         # `serial` test and this pass collects nothing from it either way. It
         # is here so the duplicate cannot come back silently the day one is
         # added — the dedicated job runs that file with no marker filter.
+        #
+        # `--durations` is here for the same reason as on the shards (see there),
+        # and it matters MORE here: this pass, not either shard, is what bounds
+        # the workflow's wall clock as of 2026-12-03, so the next person to
+        # shorten this workflow needs this list and not the shards'.
         run: |
           pytest tests/ \
             --ignore-glob='tests/tools/test_tos_*.py' \
@@ -361,6 +376,7 @@ jobs:
             $GOLDEN_DEDUPE_IGNORE \
             -m serial \
             --timeout=180 --timeout-method=thread \
+            --durations=0 --durations-min=1.0 \
             -q --cov=shared --cov=services --cov-report=xml
         env:
           REDIS_URL: redis://localhost:6379/1
