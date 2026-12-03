@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import lzma
 import tarfile
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,7 @@ from tos_runtime.operations.backup_archive import (
     archive_backup_set,
     verify_archive,
 )
-from tos_runtime.operations.backup_set import backup_set
+from tos_runtime.operations.backup_set import BackupSetManifest, backup_set
 
 from .conftest import FixedKeyProvider
 from .test_backup_set import _build_live_set
@@ -54,6 +55,37 @@ def _archive(
         tmp_path / f"verify{suffix}",
         key_provider=FixedKeyProvider(),
     )
+
+
+def _manifest_members(manifest_path: Path) -> dict[str, Path]:
+    """``member name -> path`` for exactly what the archiver packs: the manifest and its entries."""
+    manifest = BackupSetManifest.model_validate_json(manifest_path.read_text())
+    members = {manifest_path.name: manifest_path}
+    for entry in manifest.files.values():
+        if entry is not None:
+            members[Path(entry.path).name] = Path(entry.path)
+    return members
+
+
+def _pack(
+    manifest_path: Path,
+    archive_path: Path,
+    *,
+    swap: Mapping[str, Path] | None = None,
+    extra: Mapping[str, Path] | None = None,
+) -> Path:
+    """Write a tar.xz holding the MANIFEST's member set, optionally content-swapped or added to."""
+    # SAFETY: pack the MANIFEST's members, never the generation directory's listing — a listing picks up sqlite sidecars (-wal/-shm) wherever the platform keeps them, and such an archive is refused as an unexpected member before it ever reaches the digest check these tests exist to exercise (observed on macOS, 2026-12-03)
+    members = _manifest_members(manifest_path)
+    for name, replacement in (swap or {}).items():
+        assert name in members, f"{name} is not a manifest member"
+        members[name] = replacement
+    members.update(extra or {})
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive_path, mode="w:xz") as archive:
+        for name, source in sorted(members.items()):
+            archive.add(source, arcname=name)
+    return archive_path
 
 
 def test_round_trip_compresses_reads_back_and_verifies(tmp_path: Path) -> None:
@@ -306,24 +338,33 @@ def test_an_archive_whose_content_was_swapped_is_refused_by_the_digest_check(
     store = SqliteEvidenceStore(other_evidence, key_provider=FixedKeyProvider())
     store.append({"n": 99}, kind="EVENT_CONSUMED", record_class="EVENT_CONSUMED")
     store.close()
+    swapped_digest = hashlib.sha256(other_evidence.read_bytes()).hexdigest()
+    manifest = BackupSetManifest.model_validate_json(manifest_path.read_text())
+    recorded = manifest.files["evidence"]
+    assert recorded is not None
+    assert recorded.file_digest != swapped_digest
 
-    archive_dir = tmp_path / "archives"
-    archive_dir.mkdir()
-    archive_path = archive_dir / _ARCHIVE_NAME
-    gen_dir = backups_dir / "gen1"
-    with tarfile.open(archive_path, mode="w:xz") as archive:
-        archive.add(manifest_path, arcname=_MANIFEST_NAME)
-        for child in sorted(gen_dir.iterdir()):
-            source = other_evidence if child.name == "evidence.sqlite3" else child
-            archive.add(source, arcname=child.name)
+    archive_path = _pack(
+        manifest_path,
+        tmp_path / "archives" / _ARCHIVE_NAME,
+        swap={"evidence.sqlite3": other_evidence},
+    )
 
-    with pytest.raises(BackupArchiveRefused, match="digests"):
+    with pytest.raises(BackupArchiveRefused, match="digests") as refusal:
         verify_archive(
             archive_path,
             manifest_path,
             tmp_path / "verify-swapped",
             key_provider=FixedKeyProvider(),
         )
+
+    message = str(refusal.value)
+    assert f"'evidence' digests {swapped_digest}" in message
+    assert f"manifest records {recorded.file_digest}" in message
+    assert "does not hold what it claims to" in message
+    assert "does not account for" not in message
+    backed_up = backups_dir / "gen1" / "evidence.sqlite3"
+    assert hashlib.sha256(backed_up.read_bytes()).hexdigest() == recorded.file_digest
 
 
 def test_an_existing_archive_for_this_generation_is_never_overwritten(
@@ -451,18 +492,15 @@ def test_a_member_that_tries_to_escape_the_verify_dir_cannot(
     """L1: ``extractall(filter="data")`` is what stops a crafted member from writing outside"""
     _live_dir, backups_dir, manifest_path = _prepare(tmp_path)
 
-    archive_dir = tmp_path / "archives"
-    archive_dir.mkdir()
-    archive_path = archive_dir / _ARCHIVE_NAME
     escape_target = tmp_path / "escaped.sqlite3"
-    payload = backups_dir / "gen1" / "rcl.sqlite3"
-    with tarfile.open(archive_path, mode="w:xz") as archive:
-        archive.add(manifest_path, arcname=_MANIFEST_NAME)
-        for child in sorted((backups_dir / "gen1").iterdir()):
-            archive.add(child, arcname=child.name)
-        archive.add(payload, arcname=arcname)
+    archive_path = _pack(
+        manifest_path,
+        tmp_path / "archives" / _ARCHIVE_NAME,
+        extra={arcname: backups_dir / "gen1" / "rcl.sqlite3"},
+    )
 
     verify_dir = tmp_path / f"verify-{label}"
+    # SAFETY: which refusal fires depends on how tarfile normalises the crafted arcname (an absolute name loses its leading slash and lands as an unexpected member instead of tripping the extraction filter), so what is asserted is the refusal plus the absent escape target — never one message
     with pytest.raises(BackupArchiveRefused):
         verify_archive(
             archive_path,
@@ -477,23 +515,41 @@ def test_a_member_that_tries_to_escape_the_verify_dir_cannot(
 
 def test_an_archive_carrying_an_unaccounted_member_is_refused(tmp_path: Path) -> None:
     """L7: the digest loop only proves every EXPECTED member is present and correct, so on its"""
-    _live_dir, backups_dir, manifest_path = _prepare(tmp_path)
+    _live_dir, _backups_dir, manifest_path = _prepare(tmp_path)
 
-    archive_dir = tmp_path / "archives"
-    archive_dir.mkdir()
-    archive_path = archive_dir / _ARCHIVE_NAME
     stowaway = tmp_path / "stowaway.sqlite3"
     stowaway.write_bytes(b"not part of this backup")
-    with tarfile.open(archive_path, mode="w:xz") as archive:
-        archive.add(manifest_path, arcname=_MANIFEST_NAME)
-        for child in sorted((backups_dir / "gen1").iterdir()):
-            archive.add(child, arcname=child.name)
-        archive.add(stowaway, arcname="stowaway.sqlite3")
+    archive_path = _pack(
+        manifest_path,
+        tmp_path / "archives" / _ARCHIVE_NAME,
+        extra={"stowaway.sqlite3": stowaway},
+    )
 
-    with pytest.raises(BackupArchiveRefused, match="does not account for"):
+    with pytest.raises(BackupArchiveRefused, match="does not account for") as refusal:
         verify_archive(
             archive_path,
             manifest_path,
             tmp_path / "verify-stowaway",
             key_provider=FixedKeyProvider(),
         )
+
+    message = str(refusal.value)
+    assert "carries 1 member(s)" in message
+    assert "(stowaway.sqlite3)" in message
+
+
+def test_the_archive_carries_the_manifest_members_not_the_directory_listing(
+    tmp_path: Path,
+) -> None:
+    """A sqlite sidecar left beside a backup copy is not part of the set, so it is not packed."""
+    _live_dir, backups_dir, manifest_path = _prepare(tmp_path)
+    sidecar = backups_dir / "gen1" / "evidence.sqlite3-wal"
+    sidecar.write_bytes(b"a leftover write-ahead log, not a set member")
+
+    verification = _archive(tmp_path, manifest_path)
+
+    with tarfile.open(Path(verification.archive_path), mode="r:xz") as archive:
+        packed = set(archive.getnames())
+    assert packed == set(_manifest_members(manifest_path))
+    assert sidecar.name not in packed
+    assert sidecar.is_file()
