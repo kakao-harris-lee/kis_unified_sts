@@ -41,6 +41,9 @@
   M7(Codex · 상태 · 봉 문서의 새 키를 대시보드 모델 · 화면 타입에), M8(Claude · `inspect` 봉 줄), M4(Claude · 일지).
   지시문은 [물결 2 지시문](2026-12-02-tos-r2-wave2-briefs.md). 외부 에이전트 몫에 대시보드 모델 · 화면 타입이 더해진다.
   그 뒤 M9(Codex · 일지 키를 모델 · 타입 · 계약 원문에)와 M10(Claude · 판정 값 둘) · 세율 설정이 더해졌다(같은 문서 끝).
+- **M11(2026-12-03)**: 일지 합계 단일화 — 생산자가 `strategy_summary` 와 tenant `totals.days` 를 싣고 CLI · 화면이 읽는다.
+  M4 · M9 의 파일을 잇는다(Claude). 계약과 검증은 [실행 계획 §4 · §5](2026-12-03-tos-rfc-alignment-execution-plan.md).
+  이에 앞서 통합 브랜치에 `main` 을 병합한다(`chore/r2-sync-main-1203`).
 
 ## 3. 브랜치와 머지
 
