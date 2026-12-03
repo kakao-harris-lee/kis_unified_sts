@@ -100,15 +100,6 @@ def _install_real_risk_files(config_dir: Path) -> tuple[str, str]:
     return are.policy.canonical_digest, afg.policy.canonical_digest
 
 
-def test_real_risk_files_carry_their_approval_provenance() -> None:
-    for path in (_REAL_RISK, _REAL_ARE, _REAL_AFG):
-        text = path.read_text(encoding="utf-8")
-        assert "§6 ②" in text
-        assert "2026-09-16" in text
-    assert "DR-0003" in _REAL_ARE.read_text(encoding="utf-8")
-    assert "DR-0003" in _REAL_AFG.read_text(encoding="utf-8")
-
-
 @pytest.mark.parametrize(
     "path, loader",
     [

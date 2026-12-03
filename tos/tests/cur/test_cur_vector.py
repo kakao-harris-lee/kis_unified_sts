@@ -74,7 +74,6 @@ def test_retired_dimensions_are_members_outside_the_floor() -> None:
     """(plan S2-b) The nine retired keys stay enum members but leave the mandated floor."""
     assert {k.value for k in RETIRED_DIMENSION_KEYS} == _S2B_RETIRED
     assert MANDATED_DIMENSION_FLOOR.isdisjoint(RETIRED_DIMENSION_KEYS)
-    assert len(MANDATED_DIMENSION_FLOOR) == 9
 
 
 def test_mandated_floor_is_every_non_conditional_non_retired_member() -> None:

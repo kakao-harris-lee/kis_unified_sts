@@ -38,16 +38,18 @@ def test_only_the_seven_transitions_allowed(frm: HealthState, to: HealthState) -
     assert health_transition_allowed(frm, to) is ((frm, to) in _ALLOWED)
 
 
-def test_transition_count_is_seven() -> None:
-    """The FSM has 5 states and 7 directed transitions (§6 134-145)."""
-    assert len(HealthState) == 5
-    allowed = [
+def test_exactly_the_named_transitions_are_allowed() -> None:
+    """The deterministic companion to the property above: every ordered pair of states is
+
+    enumerated, and the allowed ones are exactly the named set — no sampling involved.
+    """
+    allowed = {
         (a, b)
         for a in HealthState
         for b in HealthState
         if health_transition_allowed(a, b)
-    ]
-    assert len(allowed) == 7
+    }
+    assert allowed == _ALLOWED
 
 
 @given(frm=st.integers(0, 100), to=st.integers(0, 100))

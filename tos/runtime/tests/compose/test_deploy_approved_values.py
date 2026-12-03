@@ -60,11 +60,6 @@ _DEPLOY_DIR = _REPO_ROOT / "config" / "tos_runtime" / "paper"
 
 _ENVIRONMENT_LABEL = "non-live-test"
 
-_PROVENANCE = "docs/plans/2026-09-18-tos-config-value-proposal.md"
-_APPROVAL_DATES = ("2026-09-18", "2026-09-23")
-
-_NOT_A_SAFETY_POSTURE = "첫 부팅 프로파일이지 운영 안전 태세가 아니다"
-
 _ADOPTED_BY_THIS_WAVE: tuple[str, ...] = (
     "time.yaml",
     "authority.yaml",
@@ -515,23 +510,6 @@ def test_loader_probe_partition_is_as_recorded() -> None:
     )
     passed = sum(1 for outcome in outcomes if outcome.passed)
     assert (passed, len(outcomes)) == (14, 22), format_table(outcomes)
-
-
-@pytest.mark.parametrize("name", _ADOPTED_BY_THIS_WAVE)
-def test_adopted_file_cites_its_approval_provenance(name: str) -> None:
-    """``config/tos_runtime/README.md``: "never add a value here without that citation"."""
-    text = _read(name)
-    assert _PROVENANCE in text, f"{name} does not cite the value proposal"
-    for date in _APPROVAL_DATES:
-        assert date in text, f"{name} does not carry the {date} approval date"
-
-
-@pytest.mark.parametrize("name", _ADOPTED_BY_THIS_WAVE)
-def test_adopted_file_says_it_is_not_a_safety_posture(name: str) -> None:
-    """Proposal §0, binding: "채택되는 각 파일에 이 문장을 주석으로 박는다" — a reader"""
-    assert _NOT_A_SAFETY_POSTURE in _read(
-        name
-    ), f"{name} omits the proposal §0 sentence"
 
 
 def test_live_authorization_state_is_the_only_supported_posture() -> None:

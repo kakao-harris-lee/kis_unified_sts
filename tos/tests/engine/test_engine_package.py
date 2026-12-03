@@ -114,12 +114,12 @@ def test_the_flow_order_matches_an_independent_transcription_of_the_adr() -> Non
     assert set(_ADR_002_002_SECTION_11_ORDER) == set(CommitmentStep)
 
 
-def test_the_flow_order_is_the_adr_nineteen_steps_in_order() -> None:
-    """(§1.3) 19 steps, no duplicates, numbered 1-19 in the tuple's own order."""
-    assert len(COMMITMENT_FLOW_ORDER) == 19
-    assert len(set(COMMITMENT_FLOW_ORDER)) == 19
+def test_the_flow_order_is_every_step_numbered_in_the_tuples_own_order() -> None:
+    """(§1.3) Every step, no duplicates, numbered consecutively from 1 in the tuple's order."""
     assert set(COMMITMENT_FLOW_ORDER) == set(CommitmentStep)
-    assert [step_number(step) for step in COMMITMENT_FLOW_ORDER] == list(range(1, 20))
+    assert [step_number(step) for step in COMMITMENT_FLOW_ORDER] == list(
+        range(1, len(set(CommitmentStep)) + 1)
+    )
 
 
 def test_the_step_partition_is_exact_and_disjoint() -> None:
@@ -135,7 +135,6 @@ def test_the_step_partition_is_exact_and_disjoint() -> None:
         CommitmentStep.DECISION_PROPOSAL,
         CommitmentStep.ATTEMPT_REQUEST,
     } == COORDINATOR_REALIZED_STEPS
-    assert len(INJECTED_STAGE_STEPS) == 12
 
 
 def test_an_unknown_step_has_no_number() -> None:

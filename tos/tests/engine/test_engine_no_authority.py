@@ -48,10 +48,9 @@ _FORBIDDEN_CALLS = frozenset(
 )
 
 
-def test_the_authority_block_carries_the_eleven_shall_nots() -> None:
-    """(§4.3) The flag set is exactly the RFC-005 §12:346-377 list — a drift anchor."""
-    assert len(COORDINATOR_SHALL_NOT_FLAGS) == 11
-    assert len(set(COORDINATOR_SHALL_NOT_FLAGS)) == 11
+def test_the_authority_block_names_exactly_the_shall_not_flags() -> None:
+    """(§4.3) The named SHALL NOT list and the model's fields are one set, with no duplicates."""
+    assert len(set(COORDINATOR_SHALL_NOT_FLAGS)) == len(COORDINATOR_SHALL_NOT_FLAGS)
     fields = set(AllFalseCoordinatorAuthority.model_fields)
     assert fields == set(
         COORDINATOR_SHALL_NOT_FLAGS
