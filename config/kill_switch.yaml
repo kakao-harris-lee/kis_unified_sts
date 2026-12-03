@@ -48,10 +48,10 @@ kill_switch:
   # separate containers/processes, so a container-local path such as
   # /var/run would never be visible to order_router and this interlock
   # would be dead. docker-compose.yml x-trading-runtime-volumes binds host
-  # ./data/runtime here; recover_positions.py (host-run) derives its
-  # host-side write path from this same value via
-  # shared.config.runtime_defaults.host_path_for_container_runtime_path —
-  # do not hardcode a second literal for the host side.
+  # ./data/runtime here; the host-side writer derived its write path from this
+  # same value rather than hardcoding a second literal. That helper
+  # (shared/config/runtime_defaults.py) was retired with its callers — see git
+  # history if the host/container mapping is ever needed again.
   recovery_sentinel_path: "/app/data/runtime/kis_position_recovery.tripped"
   conditions:
     daily_loss:
