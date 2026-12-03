@@ -222,6 +222,23 @@ def test_a_source_that_cannot_be_opened_read_only_is_not_created_by_the_copy(
     assert not missing.exists()
 
 
+def test_backup_set_copies_a_source_whose_path_needs_uri_quoting(
+    tmp_path: Path,
+) -> None:
+    """``?``, ``#``, ``%`` and spaces are ``file:`` URI metacharacters — SQLite would read the"""
+    live_dir = tmp_path / "odd ? # % dir"
+    live_dir.mkdir()
+    paths = _build_live_set(live_dir)
+
+    manifest = backup_set(paths, tmp_path / "backups", generation=1)
+
+    entry = manifest.files["evidence"]
+    assert entry is not None
+    assert Path(entry.path).is_file()
+    assert manifest.evidence.event_consumed_count == 2
+    assert manifest.rcl.writer_epoch == 1
+
+
 def _bytes_and_mtime(path: Path) -> tuple[str, int]:
     """One file's content digest and mtime — what "the live file was not touched" means."""
     return hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns
