@@ -1,5 +1,7 @@
 """S-4 — the ``python -m`` crash/restart worker (design #39 §5.1 / §5.2)."""
 
+# SAFETY: test support — inside tos/ so the firewall still scans it, outside src/tos so the kernel wheel never ships this os._exit process; moving it back into the package reships it.
+
 from __future__ import annotations
 
 import contextlib
@@ -301,7 +303,7 @@ def run_reader(scenario: CrashScenario, store_path: Path, cache_path: Path) -> i
 
 
 _USAGE = (
-    "usage: python -m tos.staterestore._l3_worker "
+    "usage: python -m _l3_worker "
     "{writer|reader} <scenario-id> <store-path> <cache-path>"
 )
 

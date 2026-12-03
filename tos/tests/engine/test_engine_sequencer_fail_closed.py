@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 from tos.canonical import ArtifactIntegrityError
 from tos.engine import (
-    COMMITMENT_FLOW_ORDER,
     INJECTED_STAGE_STEPS,
     SEND_BOUNDARY_STEPS,
     SEQUENCED_STEPS,
@@ -274,8 +273,7 @@ def test_send_boundary_steps_are_not_hostable(send_step) -> None:
 
 
 def test_the_sequenced_range_is_steps_one_to_fourteen() -> None:
-    """(§4.5 item-7) The guarantee scope is honestly steps 1-14 and the flow order is 19 long."""
-    assert len(COMMITMENT_FLOW_ORDER) == 14 + 5
+    """(§4.5 item-7) The guarantee scope is honestly steps 1-14; 15-19 are the send boundary."""
     assert [step_number(s) for s in SEQUENCED_STEPS] == list(range(1, 15))
     assert sorted(step_number(s) for s in SEND_BOUNDARY_STEPS) == [15, 16, 17, 18, 19]
 

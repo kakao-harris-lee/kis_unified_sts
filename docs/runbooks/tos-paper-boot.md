@@ -895,7 +895,7 @@ stop cron 이 그와 별개로 끝낸다 — 한쪽만 바꾸면 효과가 없�
 - **켜기**: 트리의 `config/tos_runtime/<tree>/finality.yaml` 에 `witness: synthetic_venue_ledger` 한 줄(synthetic 트리 셋만). 아침 러너가 origin/main 새 워크트리로 부팅하므로 **머지한 다음 세션부터 적용**된다. digest 재도출은 필요 없다 — `release.yaml::expected_code_digest` 는 `tos/src`·`tos/runtime/src` 의 `*.py` 만 접고, 부팅 무결성 해시도 `finality.yaml` 을 담지 않는다(#1053 에서 `tos_redigest.py --check` 무변경 확인). 주식 트리(kis-mock)에 넣으면 부팅이 거부된다(의도된 동작).
 - **파일**: 잎 안 `venue_ledger.sqlite3`(0600 · append-only). `evidence.sqlite3`·`rcl.sqlite3` 와 다른 파일이다. 콜드 백업은 이 파일을 **선택 멤버**로 담는다(코드 `operations/backup_set.py`). 옛 manifest 는 이 파일 없이 복원된다.
 - **볼 것**(켠 뒤 첫 체결): `sqlite3 -readonly $L/venue_ledger.sqlite3 "SELECT result_kind,COUNT(*) FROM venue_results GROUP BY 1"`(행은 체결 결과당 하나 · 같은 `broker_execution_id` 재송신은 행을 늘리지 않는다). 진입 체결 뒤 RCL 에 `POSITION_CONSUMED` 가 있어야 하고, 청산 체결 뒤 두 예약이 모두 `RELEASED` 여야 한다. HOLD 사유가 `WITNESS_NOT_INDEPENDENT` 이면 키가 안 먹은 것(옛 증인)이고, `NOT_CORROBORATED` 이면 진짜 불일치(orphan 또는 수량 충돌)다 — 손으로 풀지 말고 보고한다.
-- **되돌림**: 키 줄을 지우는 PR. 배포 가드 `test_venue_ledger_wiring.py::_SHIPPED_TREE_WITNESS` 와 `test_deploy_approved_values.py` 의 고정값도 같이 고친다. 다음 부팅부터 옛 증인으로 돌아가 다시 봉인 쪽(fail-closed)이 된다. 원장 파일은 지우지 않는다(증거다).
+- **되돌림**: 키 줄을 지우는 PR. 배포 가드 `test_venue_ledger_wiring.py::_SHIPPED_TREE_WITNESS` 도 같이 고친다 — 네 트리의 `finality.yaml::witness` 를 양방향으로(있어야 / 없어야) 고정하는 것이 그 가드다. 다음 부팅부터 옛 증인으로 돌아가 다시 봉인 쪽(fail-closed)이 된다. 원장 파일은 지우지 않는다(증거다).
 - **세션일 금지**: 같은 잎에서 키를 켠 채 원장 파일을 지우거나 옮기지 않는다 — 원장 없는 체결 증거는 증인 부재로 HOLD 된다(fail-closed지만 그 scope 는 다시 봉인된다).
 
 ### 7.4 상주 paper cron (설치됨)

@@ -12,7 +12,6 @@ import tos_runtime.evidence.backup  # noqa: F401  # see _SHADOWED_SUBMODULE_NAME
 from pydantic import BaseModel
 from tos.canonical import DigestBoundArtifact
 from tos.canonical._base import FrozenModel
-from tos.staterestore import _l3_worker as k_staterestore_l3_worker
 from tos_runtime import (
     _named_tbd as r_named_tbd,
 )
@@ -237,7 +236,6 @@ _IMPORTED_MODULES: tuple[ModuleType, ...] = (
     r_transport,
     r_venue,
     r_venue_ledger,
-    k_staterestore_l3_worker,
     r_compose_cli_ops,
     r_compose_construction_config,
     r_compose_migrate_paths,
@@ -340,7 +338,7 @@ def _qualified(model_cls: type[BaseModel]) -> str:
 
 def test_every_module_is_imported() -> None:
     """The written-out import list covers the whole source tree."""
-    assert len(_IMPORTED_MODULES) >= 61
+    assert len(_IMPORTED_MODULES) >= 60
     on_disk = _module_names_on_disk()
     unreached = sorted(
         on_disk - _names_reachable_from_the_import_list() - set(_SRC_ROOTS)

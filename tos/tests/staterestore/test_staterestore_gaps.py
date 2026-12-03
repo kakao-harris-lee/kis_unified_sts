@@ -22,6 +22,9 @@ _STATERESTORE_SRC = _REPO_ROOT / "tos" / "src" / "tos" / "staterestore"
 _TOS_INIT = _REPO_ROOT / "tos" / "src" / "tos" / "__init__.py"
 _OUTSIDE_DIR = _REPO_ROOT / "tests" / "tos_l3"
 
+_WORKER_MODULE = "_l3_worker"
+_WORKER_SUPPORT = _REPO_ROOT / "tos" / "tests" / f"{_WORKER_MODULE}.py"
+
 _NON_TRANSMITTING_SENTENCE = "non-transmitting by construction"
 
 _EGRESS_TOKENS = (
@@ -144,9 +147,17 @@ def test_gap_iv_the_outside_orchestration_reaches_the_worker_as_a_module_path() 
     source = (_OUTSIDE_DIR / "test_state_ev_004_crash_restart.py").read_text(
         encoding="utf-8"
     )
-    assert "tos.staterestore._l3_worker" in source, (
+    assert _WORKER_MODULE in source, (
         "the outside suite no longer names the worker module — it may have started "
         "reaching the kernel some other way"
+    )
+    assert _WORKER_SUPPORT.is_file(), (
+        f"the spawn target {_WORKER_SUPPORT} is gone — the outside suite names a "
+        "worker module nothing can run, and `python -m` would fail before measuring"
+    )
+    assert not (_STATERESTORE_SRC / f"{_WORKER_MODULE}.py").exists(), (
+        "the test-only worker is back inside the kernel package, so the production "
+        "wheel ships it again"
     )
 
 

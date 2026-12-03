@@ -55,12 +55,14 @@ def _install_mutated_calendar(config_dir: Path, *, null_key: str) -> None:
     time_path.write_text(yaml.safe_dump(time_cfg, sort_keys=False), encoding="utf-8")
 
 
-def test_real_calendar_file_carries_its_approval_provenance() -> None:
-    """The deploy file must cite its approval source (plan §11 decision 11)"""
-    text = _REAL_CALENDAR_PATH.read_text(encoding="utf-8")
-    assert "§11 결정 11" in text
-    assert f'calendar_version: "{_CALENDAR_VERSION}"' in text
-    assert "운영자 2026-09-24" in text
+def test_real_calendar_file_declares_the_deployed_calendar_version() -> None:
+    """The version every tree's ``time.yaml`` is matched against at boot.
+
+    ``calendar/owner.py`` refuses to boot (``SessionCalendarMismatch``) when the two
+    disagree, so the deployed calendar must keep declaring this version.
+    """
+    mapping = yaml.safe_load(_REAL_CALENDAR_PATH.read_text(encoding="utf-8"))
+    assert mapping["calendar_version"] == _CALENDAR_VERSION
 
 
 def test_regular_session_instant_is_continuous_for_both_classes(

@@ -74,17 +74,63 @@ export const exactPathRoots = new Map<string, ReadonlySet<string>>([
 // grew one, which is the silent widening `exactPathRoots` exists to prevent.
 // The segment is also validated on the other side
 // (services/dashboard/routes/tos_bars.py matches it against a positive
-// pattern), so a traversal attempt fails twice rather than once.
+// pattern), so a traversal attempt fails twice rather than once — and from
+// here on it fails before the pattern is consulted at all, because `*` now
+// stands for one SAFE segment (see isSafePathSegment below, which is where the
+// traversal that matched this pattern on length used to get through).
 export const patternPathRoots = new Map<string, readonly string[]>([
   ["tos", ["tos/sessions/*/bars"]],
 ]);
 
-/** Whether `path` matches `pattern`, with `*` standing for one non-empty segment. */
+// Characters that make a segment something other than one path segment: the two
+// separators, a still-undecoded `%`, and the C0/DEL control range.
+const UNSAFE_SEGMENT_CHARS = /[/\\%\u0000-\u001f\u007f]/;
+
+/**
+ * Whether `segment` is one ordinary path segment, safe to put back into a URL.
+ *
+ * `*` in a pattern stands for one caller-supplied segment, but what the route
+ * handler receives is one *array element*, which is not the same thing. The
+ * upstream URL is built by joining the elements and resolving the result
+ * against `KIS_BUILDER_API_BASE` with `new URL()`, and `new URL()` normalizes
+ * `.` and `..`. So an element that still contains a separator matched the
+ * `tos/sessions` bars pattern on length and then escaped the shape it had just
+ * been matched against — measured on `next start`, Next 16.4.6, which decodes
+ * `%2F` inside a `[...path]` segment and hands it over as one element:
+ *
+ *   GET /api/tos/sessions/..%2F..%2F..%2Fopenapi.json/bars
+ *     -> ["tos", "sessions", "../../../openapi.json", "bars"]
+ *     -> "/api/tos/sessions/../../../openapi.json/bars"
+ *     -> http://<dashboard>/openapi.json/bars, with the server-side key attached
+ *
+ * `..%2F..%2F..%2Fhealth%3F` dropped the trailing `/bars` too (the `?` ends the
+ * path and the handler then overwrites `search`), i.e. an arbitrary GET on the
+ * upstream origin. Next 16.3 changed how an encoded separator in a `[...path]`
+ * segment is decoded, so this does not rely on the framework's behaviour at
+ * all: the dangerous shapes are refused here, before any pattern comparison.
+ *
+ * SAFETY: a segment that reaches the upstream URL must not be able to change
+ * that URL's shape — refuse the separators, the relative segments and any
+ * still-encoded `%` rather than trusting `new URL()` to keep them inert.
+ */
+export function isSafePathSegment(segment: string): boolean {
+  if (segment.length === 0) return false;
+  if (segment === "." || segment === "..") return false;
+  return !UNSAFE_SEGMENT_CHARS.test(segment);
+}
+
+/** Whether every element of `path` is one safe segment, and there is at least one. */
+export function hasOnlySafeSegments(path: readonly string[]): boolean {
+  return path.length > 0 && path.every(isSafePathSegment);
+}
+
+/** Whether `path` matches `pattern`, with `*` standing for one safe segment. */
 export function matchesPathPattern(path: string[], pattern: string): boolean {
+  if (!hasOnlySafeSegments(path)) return false;
   const parts = pattern.split("/");
   if (parts.length !== path.length) return false;
   return parts.every((part, index) =>
-    part === "*" ? path[index].length > 0 : part === path[index],
+    part === "*" ? isSafePathSegment(path[index]) : part === path[index],
   );
 }
 
@@ -110,6 +156,11 @@ export function isDirectPath(path: string[]): boolean {
 }
 
 export function targetPathFor(path: string[]): string | null {
+  // Before anything else, and for every root rather than only the one that
+  // carries a caller-supplied segment: a path containing an unsafe segment is
+  // refused outright, so nothing downstream — the exact allowlist, the pattern
+  // matcher, `directRoots`, the upstream URL — ever sees one.
+  if (!hasOnlySafeSegments(path)) return null;
   const root = path[0];
   if (!root) return null;
   // The allowlist is consulted first, before any per-root handling. Ordering
@@ -132,5 +183,13 @@ export function targetPathFor(path: string[]): string | null {
   if (!isDirectPath(path)) {
     return null;
   }
-  return `/api/${path.join("/")}`;
+  // Built from the segments that passed `hasOnlySafeSegments`, each
+  // percent-encoded so it stays one segment in the resolved URL. The encoding
+  // is a no-op for every path this proxy forwards — the allowlisted literals
+  // and the session ids the dashboard accepts
+  // (`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`) are unreserved characters — and it
+  // keeps a segment that is safe but odd (`?`, `#`, a space) from ending the
+  // path early, which would send the request to a shorter path than the
+  // allowlist authorized.
+  return `/api/${path.map(encodeURIComponent).join("/")}`;
 }
