@@ -1,22 +1,54 @@
 # Strategy Builder UI (Next.js) — production build via multi-stage.
 #
-# Stage 1 installs deps and runs `next build` (turbopack production compile).
-# Stage 2 takes the compiled artifacts only — no source files in runtime —
-# so the container starts fast and runs `next start` instead of `next dev`.
-# Replaces the prior single-stage `next dev` (HMR, dev assets, ~3x RAM) as
-# part of Phase 5c of the Vite → Next.js migration.
+# Stage 1 installs the PRODUCTION dependency tree, stage 2 installs the full
+# tree and runs `next build` (turbopack production compile), stage 3 takes the
+# compiled artifacts plus stage 1's tree — no source files and no dev
+# dependencies in runtime — so the container starts fast and runs `next start`
+# instead of `next dev`. Replaces the prior single-stage `next dev` (HMR, dev
+# assets, ~3x RAM) as part of Phase 5c of the Vite → Next.js migration.
+#
+# Why `next start` with a production-only tree rather than
+# `output: "standalone"`. Both are documented by Next.js. Standalone traces the
+# needed files into `.next/standalone` and ships a minimal `server.js`, but it
+# changes HOW the app is started (`node server.js`, not `next start`), needs
+# `.next/static` and `public/` copied in by hand, and reads `next.config.ts`
+# differently — so compose, the healthcheck and the `start` script would all
+# have to move with it. The production-only tree is the approach the same docs
+# describe for `next start` ("you would need to have all files from your
+# package's `dependencies` installed to run `next start`"), and `next` itself is
+# a production dependency here, so it costs one extra stage and changes nothing
+# else. Standalone stays available if the image ever needs to get smaller than
+# the production tree allows.
 
-# Stage 1: build
+# Stage 1: the production dependency tree that actually ships
+FROM node:20-slim AS prod-deps
+WORKDIR /app
+COPY strategy-builder-ui/package.json strategy-builder-ui/package-lock.json ./
+RUN npm ci --omit=dev
+
+# Stage 2: build
 FROM node:20-slim AS builder
 WORKDIR /app
 
-# Copy manifest first so dep install layer is cacheable across source edits
-COPY strategy-builder-ui/package.json strategy-builder-ui/package-lock.json* strategy-builder-ui/bun.lock* ./
+# Copy the manifest and the lockfile first so the dep install layer is
+# cacheable across source edits. Both are named exactly, with no `*` glob: a
+# missing lockfile must fail the build rather than silently fall back to a
+# resolve-from-scratch install.
+COPY strategy-builder-ui/package.json strategy-builder-ui/package-lock.json ./
 
-# Upstream committed both package-lock.json and bun.lock; use npm to match
-# what we built and tested in Phase 2-4 (#350). --legacy-peer-deps because
-# the upstream tree has some peer ranges that recent npm rejects.
-RUN npm install --legacy-peer-deps
+# `npm ci`, the same command .github/workflows/ui.yml runs, so the image builds
+# the tree CI tested. `npm install --legacy-peer-deps` was here instead, which
+# is not a lockfile replay: it resolves from package.json, silently repairing
+# any drift from the lockfile, and the flag additionally skips peer
+# dependencies. Measured on node:20-slim against the same committed
+# manifest + lockfile: `npm install --legacy-peer-deps` installed 370 packages
+# and left out `@testing-library/dom` (a peer of @testing-library/react 16),
+# while `npm ci` installed 375 including it. Because tsconfig.json covers the
+# test files, that one missing package made `next build` fail type-checking —
+# i.e. this image could not be built at all until this change. The flag is gone
+# with the command: #1279 measured `npm ci` on this lockfile with no peer
+# conflict (exit 0), and ui.yml has run it on every gated PR since.
+RUN npm ci
 
 # Copy the rest of the source and build
 COPY strategy-builder-ui/ .
@@ -25,7 +57,7 @@ ENV NEXT_TELEMETRY_DISABLED=1 \
     NEXT_PUBLIC_API_KEY=${NEXT_PUBLIC_API_KEY}
 RUN npm run build
 
-# Stage 2: runtime
+# Stage 3: runtime
 FROM node:20-slim AS runtime
 WORKDIR /app
 ARG NEXT_PUBLIC_API_KEY=""
@@ -36,12 +68,14 @@ ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0 \
     KIS_BUILDER_API_BASE=http://dashboard:8001
 
-# Bring across the compiled output, node_modules, and the small set of files
-# `next start` reads at runtime (manifest, config). No `public/` here — this
-# upstream import keeps favicon.ico under src/app/ and has no other static
-# assets in public/.
+# Bring across the compiled output, the PRODUCTION dependency tree, and the
+# small set of files `next start` reads at runtime (manifest, config). The
+# builder's own node_modules is not copied: it carries every devDependency
+# (vitest, jsdom, eslint, typescript, tailwind) into the runtime image, where
+# nothing runs them. No `public/` here — this upstream import keeps favicon.ico
+# under src/app/ and has no other static assets in public/.
+COPY --chown=node:node --from=prod-deps /app/node_modules ./node_modules
 COPY --chown=node:node --from=builder /app/.next ./.next
-COPY --chown=node:node --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node --from=builder /app/package.json ./package.json
 COPY --chown=node:node --from=builder /app/next.config.ts ./next.config.ts
 
