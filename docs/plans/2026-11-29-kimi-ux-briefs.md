@@ -69,6 +69,14 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
   "revision": {"sha": "0123abcd4567", "pinned": true,    // sha 는 null 일 수 있다(아래 ③)
                "unreadable_sessions": 0},                // 아래 ⑭
   "pnl_basis_note": "수수료·세금·슬리피지 전",
+  "strategy_summary": {              // 아래 ⑲ — 전략 tenant 만의 합계. 생산자가 한 번 싣는다
+    "days": {"clean": 3, "total": 4, "pending": 1},
+    "transports": [
+      {"transport": "KIS_MOCK", "source": "real", "tenants": 2, "round_trips": 7, "wins": 4,
+       "pnl_krw": 12345, "commission_krw": null, "tax_krw": null, "pnl_after_costs_krw": null,
+       "cost_contracts": ["…"], "days": {"clean": 3, "total": 4, "pending": 1}}
+    ]
+  },
   "tenants": [
     {"tenant": "cp3-setup-d-stock-000660", "symbol": "000660", "label": "SK하이닉스",
      "role": "strategy",            // "strategy" | "canary" | "signal_only"
@@ -101,7 +109,8 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
         "clean": true                   // 아래 ⑫ — true | false | null(판정 보류)
        }
      ],
-     "totals": {"round_trips": 1, "wins": 1, "pnl_krw": 1500, "days_clean": 1, "days_total": 1}
+     "totals": {"round_trips": 1, "wins": 1, "pnl_krw": 1500, "days_clean": 1, "days_total": 1,
+                "days": {"clean": 1, "total": 1, "pending": 0}}   // 아래 ⑲
     }
   ]
 }
@@ -243,6 +252,20 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 | days[] | `stop_execution` 객체 | 그날의 손절 규칙·증거 범위·판정과 개별 발화. |
 | stop_execution | `rule_ids_declared`, `stop_rule_in_tree`, `decision_bars_covered` 불리언, `verdict` 문자열, `firings` 객체 배열 | 규칙 선언 여부, 트리에 규칙이 있는지(판독 불가면 null), 결정 봉 전체가 확인됐는지. 판정값은 여섯 — `UNOBSERVED`(발화 없음) · `OBSERVED`(전량 체결 관측) · `UNFILLED`(그날 닫히지 않음) · `QUERY_FAILED`(결과를 조회하지 못함) · `NOT_SENT`(발화했으나 주문이 나가지 않음) · `PARTIAL`(일부만 체결). 미실행·봉이 돌지 않은 부팅 거부(부팅한 뒤 장중에 죽거나 rc 가 불량한 날은 봉이 돌았으므로 판정한다)·진행 중(세션이 닫히기 전에는 발화별 판정만 읽는다)·규칙 부재·증거 부족(그 날 뒤에 트리의 규칙이 바뀐 경우와, 봉인 행을 다 읽지 못한 세대가 그 날에 있는 경우를 포함한다)·여러 세대 또는 합칠 수 없는 발화 결과이면 일별 판정은 null. |
 | firings[] | `rule_id`, `leaf_generation`, `decision_bar_id`, `decision_bar_precision`, `send_started_time`, `send_started_time_precision`, `fill_observed_bar_id`, `fill_observed_bar_precision`, `verdict` 문자열 | 규칙과 세대, 결정 봉·전송 시각·체결 관측 봉과 각각의 정밀도. 관측하지 못한 시각·봉은 null. 판정값은 위의 여섯과 같다. 전송됐는데 체결 수량을 모르거나, 체결은 있고 주문 수량을 몰라 부분·전량을 가를 수 없거나, 전송이 있었는지 자체를 모르는(봉인 행을 다 읽지 못한 세대 · 진행 중인 날의 마지막 결정 봉) 발화만 판정이 null 이다. |
+
+⑲ **일지 합계 단일화(M11)** — 문서에 `strategy_summary` 와 tenant `totals.days` 가 **늘었다**(둘 다 옛 문서에는
+  없다 — 소비자는 없을 때 null 로 읽는다). 지워지거나 뜻이 바뀐 키는 없다(`days_clean` · `days_total` 그대로).
+  - `totals.days` = `{"clean","total","pending"}` — 그 tenant 하나의 행을 ⑨ 의 규칙으로 센 값이다(역할과 무관 —
+    카나리아 · 신호만에도 있다). `pending` 은 `clean === null` 인 날이고 `total` 에서 빠져 있다.
+  - `strategy_summary` 는 `role == "strategy"` tenant 만의 합계다. `days` 는 **날짜로** 센다(⑨ — tenant 의
+    `days_clean` 을 더하지 않는다). `transports` 는 전송별 한 줄이고 전송 이름 오름차순, 전송이 null 인 묶음은
+    맨 뒤다(`"transport": null` — «전송 모름» 은 화면이 붙이는 말이다). `source` 는 전송이 가리키는 체결 출처다.
+  - `round_trips` · `wins` 는 정수 합이고, `pnl_krw` · `commission_krw` · `tax_krw` · `pnl_after_costs_krw` 는 그
+    묶음 tenant `totals` 값의 합이되 **하나라도 null 이면 그 칸은 null** 이다(아는 것만 더해 0 으로 메우지 않는다).
+    `cost_contracts` 는 그 묶음 tenant 들의 `cost_contract` 를 tenant 순서대로 담는다. `tenants` 는 그 묶음의 수.
+  - 전략 tenant 가 없으면 `days` 는 0 · 0 · 0 이고 `transports` 는 빈 배열이다.
+  - 서로 다른 transport 의 손익은 여전히 더하지 않는다. 화면과 `sts tos day` 텍스트는 이 값을 **읽기만** 하고 다시
+    세지 않는다.
 
 만들 것:
 1. services/dashboard/routes/tos_days.py — GET /api/tos/days. tos_symbols.py 와 같은 방식(경로 설정 · 읽기 ·
