@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -17,49 +15,6 @@ from shared.indicators.reference import (
 )
 
 pytestmark = pytest.mark.unit
-
-_N_BARS = 64
-
-
-def _build_ohlcv() -> dict[str, list[float]]:
-    opens: list[float] = []
-    highs: list[float] = []
-    lows: list[float] = []
-    closes: list[float] = []
-    volumes: list[float] = []
-    for i in range(_N_BARS):
-        close = 100.0 + 0.12 * i + 4.0 * math.sin(i / 4.0) + 1.5 * math.cos(i / 2.3)
-        span = 0.8 + 0.5 * abs(math.sin(i / 3.0))
-        high = close + span
-        low = close - span * (0.7 + 0.3 * abs(math.cos(i / 5.0)))
-        open_ = close - 0.4 * math.sin(i / 2.0)
-        high = max(high, open_, close)
-        low = min(low, open_, close)
-        volume = 2000.0 + 900.0 * abs(math.sin(i / 2.5)) + 15.0 * i
-        opens.append(open_)
-        highs.append(high)
-        lows.append(low)
-        closes.append(close)
-        volumes.append(volume)
-    return {
-        "open": opens,
-        "high": highs,
-        "low": lows,
-        "close": closes,
-        "volume": volumes,
-    }
-
-
-@pytest.fixture(scope="module")
-def ohlcv() -> dict[str, list[float]]:
-    return _build_ohlcv()
-
-
-@pytest.fixture
-def frame(ohlcv: dict[str, list[float]]) -> pd.DataFrame:
-    """Fresh DataFrame per test (calculators mutate the input frame)."""
-    return pd.DataFrame(ohlcv)
-
 
 _RSI_LAST = 47.09914310988074
 _ATR_SMA_LAST = 2.3615510655506173

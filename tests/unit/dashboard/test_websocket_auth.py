@@ -1,52 +1,30 @@
 """Test WebSocket authentication."""
 
-import os
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 
-@pytest.fixture(autouse=True)
-def clean_env():
-    """Clean environment before each test."""
-    env_vars = ["DASHBOARD_DEV_MODE"]
-    old_values = {k: os.environ.get(k) for k in env_vars}
-    yield
-    for k, v in old_values.items():
-        if v is None:
-            os.environ.pop(k, None)
-        else:
-            os.environ[k] = v
-
-
-def test_websocket_requires_auth():
-    """Test that WebSocket connections require authentication when auth is enabled."""
-    pytest.skip(
-        "Flaky in CI: websocket auth middleware behavior can hang in TestClient"
-    )
-    os.environ["DASHBOARD_DEV_MODE"] = "true"
-
+def test_dev_mode_drops_the_auth_middleware(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DASHBOARD_DEV_MODE=true 는 명시한 require_auth=True 까지 눌러 인증을 끈다."""
     from services.dashboard.app import create_app
 
+    monkeypatch.setenv("DASHBOARD_DEV_MODE", "true")
     app = create_app(require_auth=True, api_key="test-api-key")
 
-    middleware_names = [m.cls.__name__ for m in app.user_middleware]
-    assert "APIKeyMiddleware" in middleware_names
+    assert "APIKeyMiddleware" not in [m.cls.__name__ for m in app.user_middleware]
 
 
-def test_websocket_without_auth_middleware():
-    """Test WebSocket works when auth is not required."""
-    pytest.skip(
-        "Flaky in CI: websocket auth middleware behavior can hang in TestClient"
-    )
-    os.environ["DASHBOARD_DEV_MODE"] = "true"
-
+def test_auth_middleware_registered_outside_dev_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """개발 모드가 아니고 키가 있으면 APIKeyMiddleware 가 올라간다."""
     from services.dashboard.app import create_app
 
-    app = create_app(require_auth=False)
+    monkeypatch.delenv("DASHBOARD_DEV_MODE", raising=False)
+    app = create_app(require_auth=True, api_key="test-api-key")
 
-    middleware_names = [m.cls.__name__ for m in app.user_middleware]
-    assert "APIKeyMiddleware" not in middleware_names
+    assert "APIKeyMiddleware" in [m.cls.__name__ for m in app.user_middleware]
 
 
 @pytest.mark.asyncio
