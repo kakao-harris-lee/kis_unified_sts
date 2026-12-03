@@ -18,7 +18,6 @@ from tools.broker_probes import probes_real_order as pro
 from tools.broker_probes.common import (
     ENV_REAL,
     ProbeCredentials,
-    ProbeError,
     ProbeRun,
     SafetyViolation,
     account_fingerprint,
@@ -1238,19 +1237,6 @@ def test_an_artifact_from_the_wrong_probe_refuses(tmp_path: Path) -> None:
         _load(_write_stage1(tmp_path, _stage1_payload(probe_id="P-5")))
 
 
-def test_the_stage1_age_flag_cannot_exceed_the_hard_cap(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, real_env: None
-) -> None:
-    """``--stage1-max-age-s 99999`` must still refuse a 2-hour-old artifact."""
-    old = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
-    path = _write_stage1(tmp_path, _stage1_payload(finished_at_utc=old))
-    monkeypatch.setattr(pro, "http_json", _Recorder())
-
-    run = pro.probe_real_order(_args(stage1_artifact=path, stage1_max_age_s=99_999.0))
-
-    assert run.measurements["verdict"] == pro.ABORT_STAGE1_STALE
-
-
 def _preflight_responses() -> dict[str, Any]:
     return {
         "CTRP6550R": {
@@ -1404,84 +1390,19 @@ def test_a_broker_price_off_the_registered_tick_is_reported_as_a_contradiction()
     assert record["non_multiples"] == ["futs_prpr=350.013"]
 
 
-def test_stage2_dry_run_sends_nothing_and_lists_its_preconditions(
-    monkeypatch: pytest.MonkeyPatch, real_env: None
-) -> None:
-    recorder = _Recorder()
-    monkeypatch.setattr(pro, "http_json", recorder)
-
-    run = pro.probe_real_order(_args(confirm=False, **{pro._CONFIRM_DEST: False}))
-
-    assert recorder.calls == []
-    assert run.mode == "dry-run"
-    required = next(
-        o["live_mode_requires"] for o in run.observations if "live_mode_requires" in o
-    )
-    assert pro.REAL_ORDER_CONFIRM_FLAG in required
-    assert "--stage1-artifact <path to a fresh READY P-R5-PRE artifact>" in required
-
-
-def test_stage2_refuses_live_without_the_long_form_flag_before_any_setup(
-    monkeypatch: pytest.MonkeyPatch, real_env: None
-) -> None:
-    recorder = _Recorder()
-    monkeypatch.setattr(pro, "http_json", recorder)
-
-    with pytest.raises(SafetyViolation):
-        pro.probe_real_order(_args(**{pro._CONFIRM_DEST: False}))
-
-    assert recorder.calls == []
-
-
-def test_stage2_abort_artifact_is_not_measured_and_explains_itself(
-    monkeypatch: pytest.MonkeyPatch, real_env: None
-) -> None:
-    recorder = _Recorder()
-    monkeypatch.setattr(pro, "http_json", recorder)
-
-    run = pro.probe_real_order(_args(stage1_artifact=""))
-
-    payload = run.to_dict(get("P-R5"))
-    assert payload["measurements"]["verdict"] == pro.ABORT_STAGE1_MISSING
-    assert payload["provenance_class"] == "NOT_MEASURED"
-    assert payload["approval_status"] == "UNAPPROVED_CANDIDATE"
-    assert recorder.calls == []
-
-
-def test_stage2_records_the_environment_scope_note(
-    monkeypatch: pytest.MonkeyPatch, real_env: None
-) -> None:
-    monkeypatch.setattr(pro, "http_json", _Recorder())
-
-    run = pro.probe_real_order(_args(stage1_artifact=""))
-
-    scope = run.measurements["scope_and_transfer"]
-    assert scope["environment"] == ENV_REAL
-    assert "both ways" in scope["does_not_transfer_to_mock"]
-
-
-def test_every_exit_path_records_the_scope_note(
+def test_every_preflight_exit_path_records_the_scope_note(
     monkeypatch: pytest.MonkeyPatch,
     preflight_env: _Recorder,
     real_env: None,
     tmp_path: Path,
 ) -> None:
-    """Including the dry runs, which an early ``return`` used to skip."""
-    dry_stage2 = pro.probe_real_order(
-        _args(confirm=False, **{pro._CONFIRM_DEST: False})
-    )
-    abort_stage2 = pro.probe_real_order(_args(stage1_artifact=""))
+    """Including the dry run, which an early ``return`` used to skip."""
     dry_stage1 = pro.probe_real_preflight(_preflight_args(tmp_path, confirm=False))
     ready_stage1 = pro.probe_real_preflight(_preflight_args(tmp_path))
 
-    for run in (dry_stage2, abort_stage2, dry_stage1, ready_stage1):
+    for run in (dry_stage1, ready_stage1):
         assert "scope_and_transfer" in run.measurements, run.mode
         assert run.measurements["scope_and_transfer"]["environment"] == ENV_REAL
-
-
-def test_a_symbol_is_required() -> None:
-    with pytest.raises(ProbeError, match="--symbol is required"):
-        pro.probe_real_order(_args(symbol=""))
 
 
 def test_a_walk_our_cap_ended_leaves_the_total_unestablished(
@@ -1571,12 +1492,12 @@ def test_the_ramp_stops_at_the_first_throttle_and_reports_a_bracket(
     assert "CANCEL class NOT measured" in record["endpoint_class"]
 
 
-def test_the_order_stage_declares_that_it_emits_real_orders() -> None:
+def test_the_order_stage_declares_that_it_is_refused_and_emits_nothing() -> None:
     spec = get("P-R5")
     assert spec.kind == "ORDER"
     assert spec.environment == ENV_REAL
-    assert spec.emits_orders is True
-    assert spec.requires_confirm is True
+    assert spec.emits_orders is False
+    assert spec.requires_confirm is False
     assert spec.risk == "HIGH"
     assert spec.entrypoint == "tools.broker_probes.probes_real_order:probe_real_order"
 
@@ -1598,26 +1519,25 @@ def test_the_real_pair_does_not_inflate_the_ratified_counts() -> None:
     for probe_id in ("P-R5", "P-R5-PRE"):
         assert probe_id not in report["canonical_12"]
         assert probe_id not in report["census_4"]
-    assert "P-R5" in report["order_emitting"]
+    assert "P-R5" not in report["order_emitting"]
     assert "P-R5-PRE" not in report["order_emitting"]
 
 
-def test_p_r5_is_the_only_real_order_emitting_probe() -> None:
-    """If a second one ever appears, this test forces a deliberate decision."""
+def test_no_probe_is_registered_as_emitting_real_orders() -> None:
+    """If one ever appears, this test forces a deliberate decision."""
     real_order_probes = sorted(
         spec.probe_id
         for spec in PROBES.values()
         if spec.emits_orders and spec.environment == ENV_REAL
     )
-    assert real_order_probes == ["P-R5"]
+    assert real_order_probes == []
 
 
-def test_the_order_stage_prerequisites_name_the_live_gate_bypass() -> None:
-    """The runtime's live-mode guard does not cover this probe; say so out loud."""
-    joined = " ".join(get("P-R5").prerequisites)
-    assert "futures_live.yaml" in joined
-    assert "suspend" in joined
-    assert "two order sources" in joined
+def test_the_order_stage_prerequisites_open_with_the_permanent_refusal() -> None:
+    prerequisites = get("P-R5").prerequisites
+    assert prerequisites[0].startswith("PERMANENTLY REFUSED")
+    assert "P-5" in " ".join(prerequisites)
+    assert "--confirm" not in " ".join(prerequisites)
 
 
 def _futures_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
@@ -1682,3 +1602,143 @@ def test_the_real_order_probe_module_calls_the_interlock() -> None:
     """The refusal is reachable from P-R5's own module, not just from common.py."""
     source = Path(pro.__file__).read_text(encoding="utf-8")
     assert source.count("assert_no_live_futures_config()") >= 1
+
+
+def _forbid_every_downstream_step(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config_body: str | None
+) -> list[str]:
+    touched: list[str] = []
+
+    def _bomb(name: str) -> Any:
+        def _call(*_a: Any, **_k: Any) -> Any:
+            touched.append(name)
+            raise AssertionError(f"{name} ran after the unconditional refusal")
+
+        return _call
+
+    monkeypatch.setattr(pro, "resolve_credentials", _bomb("resolve_credentials"))
+    monkeypatch.setattr(pro, "build_auth_config", _bomb("build_auth_config"))
+    monkeypatch.setattr(pro, "http_json", _bomb("http_json"))
+    monkeypatch.setattr(pro, "RealOrderClient", _bomb("RealOrderClient"))
+    monkeypatch.setattr(pro, "warn_shared_token_cache", _bomb("token_cache"))
+    import shared.kis.auth as kis_auth
+
+    monkeypatch.setattr(kis_auth, "KISAuthManager", _bomb("KISAuthManager"))
+    monkeypatch.setattr(common, "_REPO_ROOT", tmp_path)
+    if config_body is not None:
+        config = tmp_path / "config"
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "futures_live.yaml").write_text(config_body, encoding="utf-8")
+    return touched
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+@pytest.mark.parametrize("long_flag", [True, False])
+@pytest.mark.parametrize("with_artifact", [True, False])
+@pytest.mark.parametrize("symbol", [_MINI_SYMBOL, ""])
+def test_the_real_order_probe_refuses_under_every_flag_combination(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    real_env: None,
+    confirm: bool,
+    long_flag: bool,
+    with_artifact: bool,
+    symbol: str,
+) -> None:
+    touched = _forbid_every_downstream_step(monkeypatch, tmp_path, None)
+    artifact = _write_stage1(tmp_path, _stage1_payload()) if with_artifact else ""
+
+    with pytest.raises(SafetyViolation, match="permanently refused"):
+        pro.probe_real_order(
+            _args(
+                confirm=confirm,
+                symbol=symbol,
+                stage1_artifact=artifact,
+                **{pro._CONFIRM_DEST: long_flag},
+            )
+        )
+
+    assert touched == []
+
+
+@pytest.mark.parametrize(
+    "config_body",
+    ["enabled: false\n", "enabled: true\n", None],
+    ids=["off", "on", "absent"],
+)
+def test_the_real_order_refusal_does_not_depend_on_the_live_futures_config(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    real_env: None,
+    config_body: str | None,
+) -> None:
+    touched = _forbid_every_downstream_step(monkeypatch, tmp_path, config_body)
+
+    with pytest.raises(SafetyViolation, match="permanently refused"):
+        pro.probe_real_order(_args())
+
+    assert touched == []
+
+
+def test_the_real_order_refusal_cannot_be_lifted_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, real_env: None
+) -> None:
+    touched = _forbid_every_downstream_step(monkeypatch, tmp_path, "enabled: false\n")
+    for name in ("KIS_REAL_TRADING", "KIS_ALLOW_REAL_ORDERS", "P_R5_ENABLE", "CI"):
+        monkeypatch.setenv(name, "true")
+
+    with pytest.raises(SafetyViolation, match="permanently refused"):
+        pro.probe_real_order(_args())
+
+    assert touched == []
+
+
+def test_the_refusal_names_the_prohibition_its_source_and_the_mock_alternative(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _forbid_every_downstream_step(monkeypatch, tmp_path, None)
+
+    with pytest.raises(SafetyViolation) as excinfo:
+        pro.probe_real_order(_args())
+
+    message = str(excinfo.value)
+    assert "real futures order" in message
+    assert "CLAUDE.md" in message
+    assert "P-5" in message
+
+
+def test_running_p_r5_through_the_cli_exits_non_zero_and_leaves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    real_env: None,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tools.broker_probes import run as probe_run
+
+    touched = _forbid_every_downstream_step(monkeypatch, tmp_path, "enabled: false\n")
+    out_dir = tmp_path / "out"
+    stage1 = _write_stage1(tmp_path, _stage1_payload())
+
+    code = probe_run.main(
+        [
+            "P-R5",
+            "--confirm",
+            pro.REAL_ORDER_CONFIRM_FLAG,
+            "--symbol",
+            _MINI_SYMBOL,
+            "--expect-account-fingerprint",
+            account_fingerprint(_ACCOUNT),
+            "--max-notional-krw",
+            "20000000",
+            "--stage1-artifact",
+            stage1,
+            "--out-dir",
+            str(out_dir),
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 3
+    assert "permanently refused" in captured.err
+    assert touched == []
+    assert not out_dir.exists() or list(out_dir.rglob("*")) == []
