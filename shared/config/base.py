@@ -39,12 +39,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, ClassVar
-
-try:
-    from typing import Self  # Python 3.11+
-except ImportError:
-    from typing import Self  # Python 3.10 backport
+from typing import Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -89,17 +84,15 @@ class ServiceConfigBase(BaseModel):
     """
 
     model_config = ConfigDict(
-        frozen=False,  # Allow mutation for now, subclasses can override
-        extra="ignore",  # Ignore unknown fields from YAML/env
-        validate_assignment=True,  # Validate on field assignment
+        frozen=False,
+        extra="ignore",
+        validate_assignment=True,
     )
 
-    # Class-level configuration (override in subclasses)
     _default_config_file: ClassVar[str | None] = None
     _default_section: ClassVar[str | None] = None
     _env_prefix: ClassVar[str | None] = None
 
-    # Database name validation pattern (alphanumeric + underscore only)
     _DATABASE_NAME_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"^[a-zA-Z0-9_]+$")
 
     @classmethod
@@ -155,9 +148,6 @@ class ServiceConfigBase(BaseModel):
             # Load specific section
             config = MyConfig.from_yaml("services.yaml", section="my_service")
 
-            # Merge multiple sections
-            config = MyConfig.from_yaml("ml/rl.yaml", sections=["env", "reward"])
-
             # Load with env var overrides
             config = MyConfig.from_yaml(
                 "my_service.yaml",
@@ -168,7 +158,6 @@ class ServiceConfigBase(BaseModel):
         if section is not None and sections is not None:
             raise ValueError("Cannot specify both 'section' and 'sections'")
 
-        # Determine config file path
         if path is None:
             path = cls._default_config_file
             if path is None:
@@ -177,9 +166,7 @@ class ServiceConfigBase(BaseModel):
                     "_default_config_file class attribute"
                 )
 
-        # Load YAML via ConfigLoader
-        # For absolute paths, read YAML directly (bypass ConfigLoader path validation
-        # which restricts paths to the config directory).
+        # Absolute paths bypass ConfigLoader's config-directory restriction.
         if os.path.isabs(str(path)):
             import yaml
 
@@ -197,7 +184,6 @@ class ServiceConfigBase(BaseModel):
                 ConfigLoader.set_config_dir(env_config_dir)
             raw_data = ConfigLoader.load(path)
 
-        # Multi-section merge: combine multiple top-level keys
         if sections is not None:
             config_data: dict[str, Any] = {}
             if isinstance(raw_data, dict):
@@ -206,7 +192,6 @@ class ServiceConfigBase(BaseModel):
                     if isinstance(section_data, dict):
                         config_data.update(section_data)
         else:
-            # Single-section extraction
             if section is not None:
                 section_key = section
             elif cls._default_section is not None:
@@ -232,22 +217,18 @@ class ServiceConfigBase(BaseModel):
             else:
                 config_data = raw_data
 
-        # Ensure we have a dict
         if not isinstance(config_data, dict):
             config_data = {}
 
-        # Remove None values so Pydantic field defaults take effect
-        # (e.g. YAML "name: null" should fall back to the field default)
+        # YAML null means "not configured", so Pydantic field defaults still apply.
         config_data = {k: v for k, v in config_data.items() if v is not None}
 
-        # Apply environment variable overrides if requested
         if apply_env_overrides:
             prefix = env_prefix if env_prefix is not None else cls._env_prefix
             if prefix:
                 env_overrides = cls._extract_env_vars(prefix)
                 config_data.update(env_overrides)
 
-        # Create and validate config instance
         return cls(**config_data)
 
     @classmethod
@@ -313,19 +294,13 @@ class ServiceConfigBase(BaseModel):
             - Boolean fields: "true"/"false" (case-insensitive)
             - Numeric fields: parsed as int/float
         """
-        # Determine prefix
         prefix = env_prefix if env_prefix is not None else cls._env_prefix
         if prefix is None:
-            # No prefix - load all model fields from env directly
             prefix = ""
 
-        # Extract env vars matching prefix
         env_data = cls._extract_env_vars(prefix)
-
-        # Apply overrides (take precedence)
         env_data.update(overrides)
 
-        # Create and validate config instance
         return cls(**env_data)
 
     @classmethod
@@ -339,39 +314,28 @@ class ServiceConfigBase(BaseModel):
             Dictionary mapping field names to parsed values
         """
         env_data: dict[str, Any] = {}
-
-        # Get field names from model
         field_names = set(cls.model_fields.keys())
 
-        # Scan environment variables
         for env_key, env_value in os.environ.items():
-            # Check if env var matches prefix
             if not env_key.startswith(prefix):
                 continue
 
-            # Strip prefix and convert to lowercase for field matching
             field_name = env_key[len(prefix) :].lower()
-
-            # Check if this matches a model field
             if field_name not in field_names:
                 continue
 
-            # Get field info for type conversion
             field_info = cls.model_fields[field_name]
             field_type = field_info.annotation
 
-            # Parse value based on type
             try:
                 parsed_value = cls._parse_env_value(env_value, field_type)
-                # Skip None values so Pydantic field defaults take effect
-                # (empty string env var → None → use field default)
                 if parsed_value is not None:
                     env_data[field_name] = parsed_value
             except (ValueError, TypeError) as e:
                 logger.warning(
                     f"Failed to parse {env_key}={env_value} as {field_type}: {e}"
                 )
-                # Use raw string value as fallback
+                # Preserve invalid input so Pydantic rejects it during construction.
                 env_data[field_name] = env_value
 
         return env_data
@@ -390,31 +354,25 @@ class ServiceConfigBase(BaseModel):
         Raises:
             ValueError: If parsing fails
         """
-        # Handle None/optional types
+        # Empty environment values fall back to Pydantic field defaults.
         if value == "":
             return None
 
-        # Get the actual type (unwrap Optional, etc.)
         actual_type = field_type
         if hasattr(field_type, "__origin__"):
-            # Handle Optional[X] -> X
             if field_type.__origin__ is type(None) or str(field_type).startswith(
                 "typing.Union"
             ):
                 args = getattr(field_type, "__args__", ())
-                # Get first non-None type
                 actual_type = next((t for t in args if t is not type(None)), str)
 
-        # Type-specific parsing
         if actual_type is bool or str(actual_type) == "<class 'bool'>":
-            # The shared truthy set, not a fourth copy of it (#847).
             return value.lower() in TRUTHY_VALUES
         elif actual_type is int or str(actual_type) == "<class 'int'>":
             return int(value)
         elif actual_type is float or str(actual_type) == "<class 'float'>":
             return float(value)
         else:
-            # Default to string
             return value
 
     @classmethod

@@ -18,11 +18,6 @@ from shared.streaming.message import StreamMessage
 logger = logging.getLogger(__name__)
 
 
-def _get_correlation_id() -> str:
-    """현재 correlation ID 반환 (없으면 새로 생성)"""
-    return str(uuid.uuid4())[:8]
-
-
 class StreamPublisher:
     """Stream에 데이터 발행
 
@@ -65,17 +60,15 @@ class StreamPublisher:
         """
         processed = {}
 
-        # Tracing 메타데이터 추가
         if parent_message:
             processed["_corr_id"] = parent_message.correlation_id
             processed["_parent_id"] = parent_message.id
         else:
-            processed["_corr_id"] = correlation_id or _get_correlation_id()
+            processed["_corr_id"] = correlation_id or str(uuid.uuid4())[:8]
             processed["_parent_id"] = ""
 
         processed["_ts"] = str(time.time())
 
-        # 딕셔너리/리스트는 JSON으로 변환
         for k, v in data.items():
             if isinstance(v, (dict, list)):
                 processed[f"{k}_json"] = json.dumps(v)

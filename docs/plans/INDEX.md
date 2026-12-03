@@ -59,6 +59,7 @@
 
 | Plan | Status |
 |---|---|
+| [2026-12-03-operational-valid-code-realignment-plan.md](2026-12-03-operational-valid-code-realignment-plan.md) | **승인 대기 — 실운영 유효 코드 중심 재편.** 기준선 재현 후 백업·복원과 보안 수정을 우선한다. 미사용 코드·중복·시험 경로는 독립적으로 정리하고, 이후 읽기 전용 replay/perf 조회를 확장한다. 줄 수보다 실제 위험 증거와 사용자 작업 완료를 게이트로 삼는다. |
 | [2026-11-30-tos-risk-first-realignment-plan.md](2026-11-30-tos-risk-first-realignment-plan.md) | **현행 — 구간 1 뒤의 순서.** 신규 전략·예측·자율주문을 동결하고 운영 구간 1 만 마친 뒤 측정 → 청산 안전 → 계좌 위험 → 독립 표본 연구(R0~R5). `ORDER_PATH` 와 `STRATEGY_ALPHA` 를 따로 판정한다. Codex 검토 반영(§8). |
 | [2026-12-01-tos-risk-first-gates.md](2026-12-01-tos-risk-first-gates.md) | 재정렬 계획의 게이트 판정 기준 — R1 시작 조건 · Gate 1 의 두 판정 · 손절 증거 · R2.3 필수 입력 · UX Gate · Gate 3·4 사전 고정. |
 | [2026-12-01-tos-r2-measurement-and-failure-design.md](2026-12-01-tos-r2-measurement-and-failure-design.md) | R2.1 · R2.2 설계 — 비용·집행·위험 표의 열과 값의 원천, 실패 시나리오별 기존 테스트와 더할 것, 조사에서 드러난 청산 동작 넷, 운영자 결정 4건, 구현 묶음 6개(Gate 1 뒤). |

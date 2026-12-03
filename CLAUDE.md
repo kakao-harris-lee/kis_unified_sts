@@ -102,14 +102,34 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
   time under the coordinator on the integration branch. No shared-venv installs
   or `git stash` in those lanes.
 
+## Anti-Slop And Reuse
+
+- Reuse before writing: search existing repo modules, the standard library, and
+  declared dependencies first. For non-trivial generic capabilities, compare
+  actively maintained open-source/GitHub libraries through their official docs;
+  check license, maintenance, security, and runtime compatibility. Do not copy
+  library source into the tree or build a bespoke replacement when one fits.
+- Prefer a proven library over custom infrastructure, but do not add a dependency
+  for a trivial standard-library composition. Declare direct dependencies and pin
+  or lock them according to the owning package's conventions. TOS additions still
+  require the design-doc approval and allowlist update in `tos/CLAUDE.md`.
+- For features: write a plan naming reuse candidates, rejected alternatives, and
+  the minimal new surface. Routine fixes, config edits, and docs go straight to work.
+- Delete comments that merely narrate the next statement, commented-out code, and
+  changelog-style commentary. Keep non-obvious business or safety rationale; use
+  the existing `# SAFETY:` convention where `tools/strip_prose.py` applies.
+- Inline unnecessary single-call wrappers. Keep a helper when it names a domain
+  policy, isolates an external boundary, or provides a real test seam. Remove dead
+  imports, variables, unreachable branches, and guards made redundant by types or
+  caller contracts; never remove validation at external-input or trading boundaries.
+- Keep cleanup behavior-preserving and scoped. Do not rewrite protected witnesses,
+  public contracts, or working domain logic merely to make it stylistically cleaner;
+  run the owning package's existing tests and checks after editing.
+
 ## Development Discipline
 
-- For features: research existing libraries (official docs first), inspect repo
-  reuse targets, then write a plan naming reuse, rejected alternatives, and the
-  minimal new surface. Routine fixes, config edits, and docs go straight to work.
 - The session model authors goals, plans, specs, and roadmaps directly; no planner
   pipeline. The operator reviews plans. Codex plan critique is explicit opt-in.
-- Prefer proven tools and existing modules over bespoke parsers/checkers.
 - Preserve essential guard rationale as one `# SAFETY:` line beside the guard,
   naming the wrong outcome it prevents. `tools/strip_prose.py` preserves those
   comments but strips other prose in TOS/tool/test trees; shared/scripts/services/
