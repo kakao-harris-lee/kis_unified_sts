@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import logging
+from urllib.parse import parse_qs
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -54,12 +55,10 @@ class APIKeyMiddleware:
         request = Request(scope)
         path = request.url.path
 
-        # Skip auth for public paths
         if self._is_public_path(path):
             await self.app(scope, receive, send)
             return
 
-        # Check API key
         api_key = request.headers.get(self.header_name)
 
         if not self._validate_api_key(api_key):
@@ -80,9 +79,10 @@ class APIKeyMiddleware:
         WebSocket auth is done via query parameter since headers
         are not always available for WebSocket upgrades.
         """
-        # Parse query params from scope (Request doesn't work for WebSocket)
+        # ASGI WebSocket scopes carry the query string directly, not a Request.
         query_string = scope.get("query_string", b"").decode()
-        api_key = self._parse_query_param(query_string, "api_key")
+        api_keys = parse_qs(query_string).get("api_key")
+        api_key = api_keys[0] if api_keys else None
 
         if not self._validate_api_key(api_key):
             # Fail closed. In some servers/test clients, awaiting receive() can hang
@@ -101,14 +101,6 @@ class APIKeyMiddleware:
 
         await self.app(scope, receive, send)
 
-    def _parse_query_param(self, query_string: str, param_name: str) -> str | None:
-        """Parse a specific query parameter from query string."""
-        from urllib.parse import parse_qs
-
-        params = parse_qs(query_string)
-        values = params.get(param_name)
-        return values[0] if values else None
-
     def _is_public_path(self, path: str) -> bool:
         """Check if path is public (no auth required)."""
         if path in PUBLIC_PATHS:
@@ -122,5 +114,4 @@ class APIKeyMiddleware:
         """
         if not api_key or not self.api_key:
             return False
-        # Timing-safe comparison to prevent timing attacks
         return hmac.compare_digest(api_key.encode(), self.api_key.encode())
