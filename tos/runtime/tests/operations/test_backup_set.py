@@ -10,6 +10,15 @@ from pathlib import Path
 import pytest
 from tos.marketfeed import MarketFeedContextResolver
 from tos.marketfeed.vocabulary import ValueViewDisposition
+from tos.orthostate import (
+    BrokerOrderState,
+    CompositeState,
+    IntentState,
+    KnowledgeState,
+    TransmissionAttemptState,
+)
+from tos.rcl import CapacityState
+from tos.staterestore import reload_conservative
 from tos_runtime.engine.inbox import SqliteEventInbox
 from tos_runtime.evidence.store import SqliteEvidenceStore
 from tos_runtime.marketfeed.store import MARKETFEED_FILE_NAME, SqliteSnapshotStore
@@ -23,6 +32,7 @@ from tos_runtime.operations.backup_set import (
     restore_set,
 )
 from tos_runtime.rcl.log import SqliteCommitLog
+from tos_runtime.recovery.composite_state_writer import CompositeStateWriter
 from tos_runtime.venue_ledger.synthetic import (
     VENUE_LEDGER_FILE_NAME,
     SyntheticVenueLedger,
@@ -38,6 +48,20 @@ pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write
 
 _VENUE_ATTEMPT = "attempt-backup"
 _VENUE_EXECUTION_ID = f"syn-exec:{_VENUE_ATTEMPT}:FULL_FILL"
+
+_COMPOSITE_ATTEMPT = "attempt-composite-backup"
+
+
+def _composite() -> CompositeState:
+    """One fully covered composite, as :mod:`tos_runtime.recovery` writes them."""
+    return CompositeState(
+        intent_identity="proposal-not-the-attempt-id",
+        intent_state=IntentState.ACTIVE,
+        transmission_attempt_state=TransmissionAttemptState.ACK_OBSERVED,
+        broker_order_state=BrokerOrderState.WORKING,
+        knowledge_state=KnowledgeState.CONSISTENT,
+        capacity_state=CapacityState.POSITION_CONSUMED,
+    )
 
 
 def _build_live_set(
@@ -253,6 +277,8 @@ def test_restore_set_round_trips_and_verifies_the_evidence_chain(
         assert getattr(restored.paths, name).is_file()
     assert restored.paths.marketfeed == restore_dir / "marketfeed.sqlite3"
     assert not restored.paths.marketfeed.is_file()
+    assert restored.paths.venue_ledger == restore_dir / VENUE_LEDGER_FILE_NAME
+    assert not restored.paths.venue_ledger.is_file()
 
     reopened = SqliteEvidenceStore(
         restored.paths.evidence, key_provider=FixedKeyProvider()
@@ -485,6 +511,65 @@ def test_a_set_containing_a_venue_ledger_backs_up_restores_and_reopens(
     assert [fill.attempt_id for fill in fills] == [_VENUE_ATTEMPT]
     assert fills[0].broker_execution_id == _VENUE_EXECUTION_ID
     assert fills[0].filled_quantity == Decimal("1")
+
+
+def test_a_set_whose_composite_state_holds_markers_restores_and_reopens(
+    tmp_path: Path,
+) -> None:
+    """The present case for composite_state: restore it, then read it back the way recovery does."""
+    live_dir = tmp_path / "live"
+    live_dir.mkdir()
+    paths = _build_live_set(live_dir)
+    CompositeStateWriter(paths.composite_state)(_COMPOSITE_ATTEMPT, _composite())
+    live_reconstruction = reload_conservative(paths.composite_state, _COMPOSITE_ATTEMPT)
+    backups_dir = tmp_path / "backups"
+
+    manifest = backup_set(paths, backups_dir, generation=1)
+
+    entry = manifest.files["composite_state"]
+    assert entry is not None
+    assert Path(entry.path).is_file()
+
+    restore_dir = tmp_path / "restored"
+    restored = restore_set(
+        manifest_path_for(backups_dir, 1), restore_dir, key_provider=FixedKeyProvider()
+    )
+
+    assert restored.paths.composite_state == restore_dir / "composite_state.sqlite3"
+    reconstruction = reload_conservative(
+        restored.paths.composite_state, _COMPOSITE_ATTEMPT
+    )
+    assert reconstruction.store_complete is True
+    assert reconstruction.filled_dimensions == ()
+    assert reconstruction.pre_restart == live_reconstruction.pre_restart
+
+
+def test_a_set_with_no_composite_state_file_backs_up_and_restores(
+    tmp_path: Path,
+) -> None:
+    """The absent case for composite_state: a tenant that never wrote a marker has no file."""
+    live_dir = tmp_path / "live"
+    live_dir.mkdir()
+    paths = _build_live_set(live_dir)
+    paths.composite_state.unlink()
+    assert not paths.composite_state.is_file()
+    backups_dir = tmp_path / "backups"
+
+    manifest = backup_set(paths, backups_dir, generation=1)
+
+    assert manifest.files["composite_state"] is None
+    assert not (backups_dir / "gen1" / "composite_state.sqlite3").exists()
+
+    restore_dir = tmp_path / "restored"
+    restored = restore_set(
+        manifest_path_for(backups_dir, 1), restore_dir, key_provider=FixedKeyProvider()
+    )
+
+    assert restored.paths.composite_state == restore_dir / "composite_state.sqlite3"
+    assert not restored.paths.composite_state.is_file()
+    assert restored.paths.evidence.is_file()
+    assert restored.paths.rcl.is_file()
+    assert restored.paths.inbox.is_file()
 
 
 def test_restore_set_handles_a_manifest_written_before_the_venue_ledger_joined_the_set(

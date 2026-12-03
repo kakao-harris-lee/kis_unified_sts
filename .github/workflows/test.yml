@@ -63,6 +63,37 @@ on:
     branches: [main]
     paths: *paths
 
+# ===========================================================================
+# golden replay 중복 실행 제거 (docs/plans/2026-12-03-operational-valid-code-
+# realignment-plan.md §2.1).
+#
+# `tests/tools/test_cp3_replay_golden.py` 의 소유자는 전용 job
+# `.github/workflows/tos-firewall.yml::tos-replay-golden` 이고, 그 job 은 경로
+# 게이팅 없이 **모든 pull_request** 와 **main push** 에서 돈다. 이 워크플로의
+# `tests/tools` shard 도 같은 파일을 수집하므로, 둘이 함께 도는 변경에서는 같은
+# 38 개 test ID 가 두 번 실행됐다 — 양쪽 옵션으로 수집한 목록이 ID 단위로 동일
+# 하다(계획 §2.1 측정, 이 PR 에서 재측정).
+#
+# 그래서 아래 두 pytest 호출에서 그 파일만 뺀다. 다만 **전용 job 이 실제로 도는
+# 트리거에서만** 뺀다: 이 워크플로의 push 는 `develop` 에서도 뜨는데
+# `tos-firewall.yml` 의 push 는 `main` 뿐이다.
+# SAFETY: 이 식을 무조건 `--ignore` 로 넓히면 develop push 에서 golden replay 를
+# 아무도 돌리지 않는다 — 결정 회귀(2026-11-12 주식 잎 EngineReplayDiverged 와
+# 같은 모양)가 그 경로에서 조용히 지나간다. 조건이 거짓이면 식은 빈 문자열이
+# 되고 파일은 지금처럼 이 워크플로에서 돈다.
+#
+# 워크플로 레벨에 두는 이유: 아래 `test-shard` 와 `test-serial` 두 job 이 같은
+# 값을 읽는다. 조건을 두 번 적으면 한쪽만 바뀌는 drift 가 난다 — 이 파일이
+# `&paths` 앵커를 쓰는 것과 같은 이유다.
+env:
+  # Folded to ONE line on purpose: every continuation below sits at the same
+  # indent as the first, which is what makes `>-` fold rather than keep the
+  # newlines (a more-indented line in a folded scalar is taken literally).
+  GOLDEN_DEDUPE_IGNORE: >-
+    ${{ (github.event_name == 'pull_request'
+    || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    && '--ignore=tests/tools/test_cp3_replay_golden.py' || '' }}
+
 jobs:
   # ===========================================================================
   # The suite, split three ways across runners (2026-10-22).
@@ -208,6 +239,11 @@ jobs:
         # fixture-only tos PR DOES run this job — and every PR touching both
         # tos/ and non-excluded paths always did.
         #
+        # `$GOLDEN_DEDUPE_IGNORE` is the one file the dedicated
+        # `tos-replay-golden` job owns; it is empty on the one trigger where
+        # that job does not run (push to `develop`) — see the workflow-level
+        # `env` note above for why that emptiness is load-bearing.
+        #
         # --timeout=180 --timeout-method=thread: if any single test exceeds 180s
         # (no legit test runs that long), pytest-timeout dumps all thread stacks
         # and fails — NAMING the hung test instead of stalling the job. `thread`
@@ -251,7 +287,7 @@ jobs:
           echo "shard ${{ matrix.shard }} targets: $TARGETS"
           echo "shard ${{ matrix.shard }} ignores: $SHARD_IGNORES"
           # shellcheck disable=SC2086  # word splitting is the point here
-          pytest $TARGETS $SHARD_IGNORES \
+          pytest $TARGETS $SHARD_IGNORES $GOLDEN_DEDUPE_IGNORE \
             --ignore-glob='tests/tools/test_tos_*.py' \
             --ignore=tests/tos_l3 \
             -n auto --dist ${{ matrix.dist }} -m "not serial" \
@@ -310,11 +346,19 @@ jobs:
         # newly-marked serial test outside the listed directories silently
         # stop running.
         #
-        # The ignores mirror the parallel pass exactly, for the same reasons.
+        # The ignores mirror the parallel pass exactly, for the same reasons —
+        # `$GOLDEN_DEDUPE_IGNORE` included, so the mirror stays a mirror. It
+        # changes nothing today: measured on this commit,
+        # `tests/tools/test_cp3_replay_golden.py` collects the same 38 IDs
+        # under `-m "not serial"` as with no marker filter, so it carries no
+        # `serial` test and this pass collects nothing from it either way. It
+        # is here so the duplicate cannot come back silently the day one is
+        # added — the dedicated job runs that file with no marker filter.
         run: |
           pytest tests/ \
             --ignore-glob='tests/tools/test_tos_*.py' \
             --ignore=tests/tos_l3 \
+            $GOLDEN_DEDUPE_IGNORE \
             -m serial \
             --timeout=180 --timeout-method=thread \
             -q --cov=shared --cov=services --cov-report=xml
