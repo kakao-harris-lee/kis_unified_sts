@@ -1424,8 +1424,7 @@ def _build_budget(args: argparse.Namespace) -> RunBudget:
 
 
 def probe_real_order(args: argparse.Namespace) -> ProbeRun:
-    # SAFETY: removing this refusal re-opens a POST path to the real futures order
-    # endpoint on the real account; the operator decision of 2026-12-04 forbids it.
+    # SAFETY: removing this refusal re-opens real-account futures order POSTs, which CLAUDE.md forbids
     raise SafetyViolation(
         "P-R5 stage 2 is permanently refused: it would submit a real futures order "
         "to the real account, which the non-negotiable rule in the root CLAUDE.md "
@@ -1727,7 +1726,7 @@ def _record_scope(run: ProbeRun) -> None:
 
 
 def add_real_order_args(parser: argparse.ArgumentParser) -> None:
-    """Flags for the two real-money stages."""
+    """Flags for P-R5-PRE; the stage-2 flags are accepted and ignored."""
     parser.allow_abbrev = False
     parser.set_defaults(
         price_offset_pct=DEFAULT_REAL_RESTING_OFFSET_PCT,
@@ -1746,10 +1745,11 @@ def add_real_order_args(parser: argparse.ArgumentParser) -> None:
         "--expect-account-fingerprint",
         default="",
         help=(
-            "REQUIRED. The SHA-256 account fingerprint the probe is authorised "
-            "to trade (12 hex chars, as printed in any prior artifact's "
-            "credentials.account_fingerprint). A mismatch aborts, so a "
-            "mis-wired credential cannot reach an unintended account."
+            "REQUIRED for a P-R5-PRE live GET run. The SHA-256 fingerprint of "
+            "the account the preflight is expected to read (12 hex chars, as "
+            "printed in any prior artifact's credentials.account_fingerprint). "
+            "A mismatch aborts, so a mis-wired credential cannot read an "
+            "unintended account."
         ),
     )
     parser.add_argument(
@@ -1757,9 +1757,7 @@ def add_real_order_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help=(
-            "REQUIRED for live mode, no default. Per-order ceiling in KRW, "
-            "checked against max(touch, resting_price) x "
-            "multiplier_krw_per_point x quantity."
+            "Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it."
         ),
     )
     parser.add_argument(
@@ -1767,9 +1765,7 @@ def add_real_order_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help=(
-            "Ceiling on total TURNOVER across the run. Defaults to "
-            "--max-notional-krw x (samples + ramp attempts). Peak EXPOSURE is "
-            "bounded structurally instead: one order is live at a time."
+            "Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it."
         ),
     )
     parser.add_argument(
@@ -1785,9 +1781,7 @@ def add_real_order_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=1800.0,
         help=(
-            "How stale a stage-1 artifact may be (default 1800 s, hard cap "
-            f"{HARD_MAX_STAGE1_AGE_S:.0f} s). Account state changes; an old "
-            "preflight attests to a state that no longer holds."
+            "Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it."
         ),
     )
     parser.add_argument(
@@ -1816,9 +1810,7 @@ def add_real_order_args(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=3,
         help=(
-            f"Bounded cancel retries (default 3, hard cap "
-            f"{HARD_MAX_CANCEL_RETRIES}). Exhausting them aborts the whole run "
-            "and reports the ODNO."
+            "Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it."
         ),
     )
     parser.add_argument(
@@ -1826,24 +1818,21 @@ def add_real_order_args(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=2,
         help=(
-            f"SUBMIT-class pacing ramp steps (default 2, hard cap "
-            f"{HARD_MAX_RAMP_ATTEMPTS}, 0 disables). Each step is a full guarded "
-            "trial; the ramp stops at the first throttle."
+            "Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it."
         ),
     )
     parser.add_argument(
         "--order-class-ramp-step-s",
         type=float,
         default=0.3,
-        help="How much to tighten the submit interval per ramp step.",
+        help="Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it.",
     )
     parser.add_argument(
         "--order-class-ramp-floor-s",
         type=float,
         default=0.4,
         help=(
-            "Floor on the ramped submit interval. The ramp probes for a throttle "
-            "boundary; it does not try to find the breaking point."
+            "Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it."
         ),
     )
     parser.add_argument(
@@ -1851,11 +1840,10 @@ def add_real_order_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=DEFAULT_PACE_S,
         help=(
-            f"Minimum interval between ANY two broker calls (default "
-            f"{DEFAULT_PACE_S}s), quote/submit/cancel/inquire alike. Same "
-            "measured basis as the mock harness (P-13 bracketed the query class "
-            "at clean 1.0 rps / throttled 2.0 rps); the order class is known to "
-            "be TIGHTER, which is what --order-class-ramp-attempts observes."
+            f"Minimum interval between any two P-R5-PRE GET calls (default "
+            f"{DEFAULT_PACE_S}s). Same measured basis as the mock harness "
+            "(P-13 bracketed the query class at clean 1.0 rps / throttled "
+            "2.0 rps)."
         ),
     )
     parser.add_argument(
@@ -1863,27 +1851,27 @@ def add_real_order_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=200.0,
         help=(
-            "Requested visibility poll interval. Floored by --pace-s; the "
-            "artifact records the EFFECTIVE value."
+            "Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it."
         ),
     )
     parser.add_argument(
         "--visibility-timeout-s",
         type=float,
         default=30.0,
-        help="Give up on a trial after this. Expiry stays CENSORED.",
+        help="Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it.",
     )
     parser.add_argument(
-        "--inter-trial-s", type=float, default=2.0, help="Pause between trials."
+        "--inter-trial-s",
+        type=float,
+        default=2.0,
+        help="Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it.",
     )
     parser.add_argument(
         "--max-pages",
         type=int,
         default=5,
         help=(
-            f"End-of-run continuation walk cap (default 5, hard cap "
-            f"{HARD_MAX_PAGES}). If our cap ends the walk, the total row count "
-            "is recorded as UNESTABLISHED."
+            "Ignored: P-R5 stage 2 is permanently refused and P-R5-PRE does not read it."
         ),
     )
 

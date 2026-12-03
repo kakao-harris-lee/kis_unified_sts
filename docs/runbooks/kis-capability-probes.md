@@ -694,7 +694,7 @@ python -m tools.broker_probes.run P-R5-PRE --symbol <mini 근월물> \
 >
 > | 값 | 좌표 | 어떤 종류의 표면에서 왔는가 |
 > |---|---|---|
-> | `00bcc5b3a87b` | 본 런북 5곳(`:538` §5.6 소싱표 · `:655` 아래 조건 3 · `:733`/`:774` 커맨드 예시 · `:751` 아티팩트 필드) + 실행 아티팩트(`N-16-20260729T132547Z.json:40` 등) + INSTANCE draft(`KIS-BROKER-CAPABILITY-PROFILE-draft.yaml` — REAL_PROD 문서의 N-16 아티팩트 등재 `account_fingerprint` 2곳; 이 파일은 행번호 드리프트가 잦아 필드명으로 인용한다) + 캠페인 README 2026-07-31 Plan A census 4지문(`README.md:475`) | **프로브 실행 산출**(아티팩트 `credentials.account_fingerprint`)과 그 전재 |
+> | `00bcc5b3a87b` | 본 런북 5곳(`:538` §5.6 소싱표 · 2026-12-04 에 지운 §5.7 실행 절차 안의 조건 3 · 커맨드 예시 2곳 · 아티팩트 필드) + 실행 아티팩트(`N-16-20260729T132547Z.json:40` 등) + INSTANCE draft(`KIS-BROKER-CAPABILITY-PROFILE-draft.yaml` — REAL_PROD 문서의 N-16 아티팩트 등재 `account_fingerprint` 2곳; 이 파일은 행번호 드리프트가 잦아 필드명으로 인용한다) + 캠페인 README 2026-07-31 Plan A census 4지문(`README.md:475`) | **프로브 실행 산출**(아티팩트 `credentials.account_fingerprint`)과 그 전재 |
 > | `8304d859b87f` | 캠페인 README `:575`(2026-08-04 운영자 결정 기록, "`.env.real` 배선 일치 2026-08-04 재검증") | **운영자 문언**의 전재 |
 > | `39a004459922` | 캠페인 README `2026-09-11-p02-t3-campaign/README.md:124-125`(2026-09-23 19:13 운영자 키 교체 기록 — **모의 선물** 앱키) | **운영자 문언**의 전재. 2026-10-08 `secret_fingerprint` 로 `.env.mock` 에서 재계산해 일치 확인 |
 > | ⛔ `cf6e5f9480ad` | PR #881 README §4.3 초판(2026-10-08) — **철회됨** | **어떤 키의 지문도 아니다.** dotenv 값의 **단일 인용부호를 벗기지 않은** 즉석 one-liner 가 `'<앱키>'`(38자)를 해시한 산물이다. 올바른 값은 위 `39a004459922`(36자). 교훈: 지문은 **커밋된 `secret_fingerprint`** 로만 만들고, 벡터 테스트로 방법을 고정한다(`test_secret_fingerprint_pins_its_method_with_a_known_vector`) |
@@ -1388,7 +1388,7 @@ python -m tools.broker_probes.run P-BAL --asset stock --env real
 
 ⛔ 표시한 셋은 **더 이상 존재하지 않는다** — 레거시 런타임 제거(2026-11, L1–L7)와 명세 코퍼스
 은퇴(2026-11-13)로 사라졌다(`git log --diff-filter=D`). 본문에서 그 파일을 행 번호로 인용하는
-문단(§5.6 P-BAL 의 동기 · §5.7.6 의 `_normalize_odno`)은 **측정 당시의 기록**이고, 오늘의
+문단(§5.6 P-BAL 의 동기 · 지워진 §5.7.6 이 인용하던 `_normalize_odno`)은 **측정 당시의 기록**이고, 오늘의
 소비자를 설명하지 않는다. 프로브 자체는 그대로 돈다 — 프로브는 그 모듈들을 import 하지 않는다.
 
 | 축약 | 실제 경로 |
