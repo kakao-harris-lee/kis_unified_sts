@@ -93,7 +93,7 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 | 6 | 시크릿·계좌 마스킹 | `redact()` — 아티팩트·로그 전수 | — |
 | 7 | 토큰 캐시 격리 | `results/.token_cache` 기본값 | `--token-cache-dir`로 명시적 변경만 |
 | 8 | P-11 체결은 이중 확인 | `--confirm` **및** `--allow-fill` | — |
-| 9 | **실전 주문(`P-R5`)은 무조건 거부** (2026-12-04) | `probe_real_order()` 첫 문장의 `SafetyViolation` — 자격증명·토큰·HTTP보다 앞, dry-run 포함 | **불가** — 플래그·설정·환경변수 없음 (§5.7) |
+| 9 | **실전 주문(`P-R5`)은 코드가 없고 진입점이 거부** (2026-12-04) | 실전 주문·정정취소 전송 코드는 저장소에서 퇴역했고, `probe_real_order()` 는 첫 문장의 `SafetyViolation` 으로 거부 — 자격증명·토큰·HTTP보다 앞, dry-run 포함 | **불가** — 되살릴 플래그·설정·환경변수 없음 (§5.7) |
 
 강제 5의 allowlist는 **모듈별**이다: `probes_real.py::ALLOWLIST` 4건(N-16·N-18) +
 `probes_balance.py::ALLOWLIST` 3건(P-BAL — 잔고 조회 TR 3종뿐, `/order` 경로 0건) +
@@ -102,7 +102,8 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 (`P-VL` — 선물옵션 시세·주문가능뿐, `/order` 경로 0건). 항목 추가는 상수 편집 =
 리뷰 대상 변경이다.
 네 모듈 중 **`probes_real_order.py` 를 뺀 셋**은 POST/PUT/PATCH/DELETE 경로가
-**존재하지 않으며**, 그 부재가 `tests/tools/test_broker_probes_pvl.py`와
+**존재하지 않으며**(`probes_real_order.py` 는 2026-12-04 에 주문 코드를 퇴역해 지금은
+GET 전용이지만, 그 부재를 AST 로 대조하는 시험은 없다), 그 부재가 `tests/tools/test_broker_probes_pvl.py`와
 `tests/tools/test_broker_probes_balance.py`와
 `tests/tools/test_broker_probes_real_order.py`에서 **모듈 AST 대조로 강제**된다(주석이
 아니라 테스트). **세 파일**은 각각 `probes_venue_limits.py`·`probes_balance.py`·
@@ -110,16 +111,14 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 임포트하면 주문 경로가 그 모듈의 임포트
 그래프에 들어온다.
 
-> **`probes_real_order.py`는 이 규칙의 예외이며, 그래서 별도 모듈이다.**
-> 실전 GET 전용 모듈(`probes_real.py`)의 구조적 속성은 주문 경로의 **부재**다
-> ("There is no POST helper in this module" — 그 파일의 docstring). 실주문 경로를
-> 거기에 넣으면 그 속성이 영구히 사라지므로, 위험한 능력은 **파일명에 드러나는 별도
-> 모듈**로 격리했다. 그 격리가 유지되는지는
-> `test_get_only_real_module_has_no_mutating_http_method_literal` 등이 AST로 지킨다.
-> `probes_real_order.py` 안에서도 1단계(`P-R5-PRE`)는 GET 전용 클라이언트만 쓰고
-> 주문 본문을 **구성조차 하지 않으며**, 그 사실은 주문 본문 빌더를 예외 발생
-> 함수로 치환한 뒤 1단계가 완주하는지로 검증된다
-> (`test_stage1_never_constructs_an_order_body`).
+> **`probes_real_order.py`는 한때 이 규칙의 예외였다.** 실주문 경로를 실전 GET
+> 전용 모듈(`probes_real.py` — "There is no POST helper in this module")에 넣으면
+> 그 속성이 사라지므로 위험한 능력을 별도 모듈로 격리했었다. 2026-12-04 에 그 능력
+> (`RealOrderClient`·주문 본문 빌더·예산 게이트·체결 판정)을 저장소에서 지웠고, 남은
+> `P-R5-PRE` 는 GET 전용 `PreflightClient` 만 쓴다. 격리가 유지되는지는
+> `test_get_only_real_module_has_no_mutating_http_method_literal` 등이 `probes_real.py`
+> 에 대해 AST로 지키고, 패키지 어디에도 실전 선물 주문 TR 키가 없다는 것은
+> `test_no_module_in_the_package_references_the_real_futures_order_tr` 가 지킨다.
 
 > **`P-VL`은 이 AST 규칙을 전건 만족하는 세 번째 모듈이다.** GET 전용이고
 > `probes_order`·`probes_real_order` 를 **임포트하지 않는다**(허용목록 2건,
@@ -660,15 +659,20 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
 
 ### 5.7 P-R5 — 영구 거부 (실행할 수 없다, 2026-12-04, 루트 CLAUDE.md 비협상 규칙)
 
-`P-R5`(실전 계좌 2단계 실주문)는 **어떤 조건에서도 실행되지 않는다.**
+`P-R5`(실전 계좌 2단계 실주문)는 **어떤 조건에서도 실행되지 않으며, 주문 코드는
+2026-12-04 에 퇴역해 저장소에 없다.** 통제는 «코드가 없다 + 진입점이 거부한다» 다.
 `probes_real_order.py::probe_real_order`는 첫 문장에서 `SafetyViolation`을 내며
-(exit 3, 아티팩트 없음), `--confirm`·`--i-understand-this-places-real-orders`·
-`--stage1-artifact`·`config/futures_live.yaml` 값·환경변수 어느 것도 이 거부를
-풀지 못한다. 자격증명 조회·토큰 캐시·HTTP보다 앞서 거부하므로 dry-run도 거부한다.
+(exit 3, 아티팩트 없음), `--confirm`·`config/futures_live.yaml` 값·환경변수 어느 것도
+이 거부를 풀지 못한다. 자격증명 조회·토큰 캐시·HTTP보다 앞서 거부하므로 dry-run도
+거부한다. 옛 2단계 인자(`--i-understand-this-places-real-orders`·`--stage1-artifact`·
+`--max-notional-krw` 등)는 파서에서 지워졌으므로 옛 명령은 거부 메시지 이전에
+argparse 의 «unrecognized arguments»(0 이 아닌 종료 코드)로 끝난다. `probe_real_order`
+함수와 레지스트리의 `P-R5` 항목은 이 id 로 실전 주문 경로를 다시 만들지 못하게 하는
+자리로 남는다.
 
 **왜**: 루트 `CLAUDE.md` 비협상 규칙 — 실전 선물 계좌에는 입금하지 않으며 실전 선물
 주문을 내지 않는다. 1단계의 주문가능금액 0 ABORT는 «입금 대기»가 아니라 **종결 판정**
-이다. 이 규칙은 설정이 아니라 코드이며, 되돌리려면 코드 변경과 운영자 결정이 필요하다.
+이다. 이 규칙은 설정이 아니라 코드 부재이며, 되돌리려면 주문 코드를 새로 써야 하고 그것은 비협상 규칙 위반이다.
 
 **대신**: 주문 접수→조회 가시 지연·submit 클래스 페이싱·페이지 크기는 **모의 `P-5`**
 (및 `P-5b`·`P-13`)의 모의 측정에서 유도한 상한을 쓴다. 실체결이 필요한 측정도 모의
