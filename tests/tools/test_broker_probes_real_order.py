@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -18,7 +18,6 @@ from tools.broker_probes import probes_real_order as pro
 from tools.broker_probes.common import (
     ENV_REAL,
     ProbeCredentials,
-    ProbeRun,
     SafetyViolation,
     account_fingerprint,
     assert_read_only_call,
@@ -83,9 +82,6 @@ class _Recorder:
     def posts(self) -> list[dict[str, Any]]:
         return [c for c in self.calls if c["method"] == "POST"]
 
-    def by_tr(self, tr_id: str) -> list[dict[str, Any]]:
-        return [c for c in self.calls if c["tr_id"] == tr_id]
-
 
 @pytest.fixture
 def creds() -> ProbeCredentials:
@@ -125,23 +121,10 @@ def _args(**overrides: Any) -> argparse.Namespace:
         "token_cache_dir": None,
         "out_dir": None,
         "note": "",
-        pro._CONFIRM_DEST: True,
         "expect_account_fingerprint": account_fingerprint(_ACCOUNT),
-        "max_notional_krw": 20_000_000.0,
-        "max_cumulative_notional_krw": None,
-        "stage1_artifact": "",
-        "stage1_max_age_s": 1800.0,
         "min_touch_distance_pct": pro.DEFAULT_MIN_TOUCH_DISTANCE_PCT,
         "min_session_remaining_s": pro.DEFAULT_MIN_SESSION_REMAINING_S,
-        "cancel_retry_attempts": 2,
-        "order_class_ramp_attempts": 0,
-        "order_class_ramp_step_s": 0.0,
-        "order_class_ramp_floor_s": 0.0,
         "pace_s": 0.0,
-        "poll_ms": 0.0,
-        "visibility_timeout_s": 5.0,
-        "inter_trial_s": 0.0,
-        "max_pages": 1,
     }
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -190,24 +173,6 @@ def _open_session_state() -> dict[str, Any]:
         "seconds_remaining": 20_700.0,
         "window_kst": "08:45-15:45",
     }
-
-
-def _client(
-    creds: ProbeCredentials, budget: pro.RunBudget | None = None
-) -> pro.RealOrderClient:
-    run = ProbeRun(probe_id="P-R5", title="t", mode="live", environment=ENV_REAL)
-    return pro.RealOrderClient(
-        creds,
-        _StubAuth(),
-        run,
-        budget
-        or pro.RunBudget(
-            max_samples=5,
-            max_notional_krw=Decimal(20_000_000),
-            max_cumulative_notional_krw=Decimal(100_000_000),
-        ),
-        pace_s=0.0,
-    )
 
 
 def _module_ast(module: Any) -> ast.Module:
@@ -285,7 +250,7 @@ def test_preflight_allowlist_refuses_post_for_every_entry() -> None:
 
 def test_preflight_allowlist_refuses_an_order_path_even_by_get() -> None:
     """The order endpoint is not on the list, so even a GET to it is refused."""
-    url = f"https://openapi.koreainvestment.com:9443{pro._ORDER_PATH}"
+    url = "https://openapi.koreainvestment.com:9443/uapi/domestic-futureoption/v1/trading/order"
     with pytest.raises(SafetyViolation, match="not on the"):
         assert_read_only_call("GET", url, "TTTO1101U", pro.PREFLIGHT_ALLOWLIST)
 
@@ -314,90 +279,7 @@ def test_mock_host_is_refused_on_the_real_probe() -> None:
 
 
 def test_real_host_is_admitted() -> None:
-    pro.assert_real_host(f"{pro.REAL_BASE_URL}{pro._ORDER_PATH}")
-
-
-def test_mock_trading_tr_is_refused_on_the_real_host() -> None:
-    with pytest.raises(SafetyViolation, match="MOCK"):
-        pro.assert_real_trading_tr("VTTO1101U")
-
-
-def test_empty_trading_tr_is_refused() -> None:
-    with pytest.raises(SafetyViolation, match="empty tr_id"):
-        pro.assert_real_trading_tr("")
-
-
-def test_live_mode_without_the_long_form_flag_refuses() -> None:
-    args = _args(**{pro._CONFIRM_DEST: False})
-    with pytest.raises(SafetyViolation, match="i-understand-this-places-real-orders"):
-        pro.assert_real_order_confirmation(args)
-
-
-def test_live_mode_with_the_long_form_flag_is_admitted() -> None:
-    pro.assert_real_order_confirmation(_args())
-
-
-def test_dry_run_does_not_need_the_long_form_flag() -> None:
-    """Without ``--confirm`` nothing is sent, so nothing needs authorising."""
-    pro.assert_real_order_confirmation(
-        _args(confirm=False, **{pro._CONFIRM_DEST: False})
-    )
-
-
-def test_a_truthy_non_true_confirm_value_is_refused() -> None:
-    """``is True``, not truthiness: a stray string must not arm real orders."""
-    with pytest.raises(SafetyViolation):
-        pro.assert_real_order_confirmation(_args(**{pro._CONFIRM_DEST: "yes"}))
-
-
-def test_the_long_form_flag_cannot_be_abbreviated() -> None:
-    """argparse accepts unambiguous prefixes by default; this probe turns that off."""
-    parser = argparse.ArgumentParser()
-    from tools.broker_probes.common import add_common_args
-
-    add_common_args(parser)
-    pro.add_real_order_args(parser)
-
-    assert parser.allow_abbrev is False
-    with pytest.raises(SystemExit):
-        parser.parse_args(["--i-understand"])
-    parsed = parser.parse_args([pro.REAL_ORDER_CONFIRM_FLAG])
-    assert getattr(parsed, pro._CONFIRM_DEST) is True
-
-
-def test_every_shared_default_the_hard_caps_forbid_is_lowered() -> None:
-    """A default invocation must be runnable, not an instant abort."""
-    parser = argparse.ArgumentParser()
-    from tools.broker_probes.common import add_common_args
-
-    add_common_args(parser)
-    pro.add_real_order_args(parser)
-    defaults = parser.parse_args([])
-
-    assert defaults.samples <= pro.HARD_MAX_SAMPLES
-    assert defaults.samples == pro.DEFAULT_REAL_SAMPLES
-    assert defaults.quantity <= pro.HARD_MAX_QUANTITY
-    assert defaults.order_class_ramp_attempts <= pro.HARD_MAX_RAMP_ATTEMPTS
-    assert defaults.cancel_retry_attempts <= pro.HARD_MAX_CANCEL_RETRIES
-    assert defaults.stage1_max_age_s <= pro.HARD_MAX_STAGE1_AGE_S
-    assert defaults.max_pages <= pro.HARD_MAX_PAGES
-
-
-def test_the_lowered_defaults_survive_budget_construction() -> None:
-    """The complement of the test above, taken through the real code path."""
-    parser = argparse.ArgumentParser()
-    from tools.broker_probes.common import add_common_args
-
-    add_common_args(parser)
-    pro.add_real_order_args(parser)
-    defaults = parser.parse_args(["--max-notional-krw", "20000000"])
-
-    budget = pro._build_budget(defaults)
-
-    assert (
-        budget.max_samples
-        == pro.DEFAULT_REAL_SAMPLES + defaults.order_class_ramp_attempts
-    )
+    pro.assert_real_host(f"{pro.REAL_BASE_URL}{pro._INQUIRE_PATH}")
 
 
 def test_the_parser_lowers_the_resting_offset_default_for_the_real_band() -> None:
@@ -410,17 +292,6 @@ def test_the_parser_lowers_the_resting_offset_default_for_the_real_band() -> Non
 
     assert parser.parse_args([]).price_offset_pct == pro.DEFAULT_REAL_RESTING_OFFSET_PCT
     assert pro.DEFAULT_REAL_RESTING_OFFSET_PCT < 10.0
-
-
-def test_max_notional_has_no_default() -> None:
-    """A defaulted cap is a cap nobody chose."""
-    parser = argparse.ArgumentParser()
-    from tools.broker_probes.common import add_common_args
-
-    add_common_args(parser)
-    pro.add_real_order_args(parser)
-
-    assert parser.parse_args([]).max_notional_krw is None
 
 
 def test_fingerprint_mismatch_refuses(fingerprint: str) -> None:
@@ -755,486 +626,15 @@ def test_the_snap_moves_away_from_the_touch_never_toward_it() -> None:
     assert plan.price.rounding == "floor"
 
 
-def _budget(**overrides: Any) -> pro.RunBudget:
-    kwargs: dict[str, Any] = {
-        "max_samples": 3,
-        "max_notional_krw": Decimal(20_000_000),
-        "max_cumulative_notional_krw": Decimal(40_000_000),
-    }
-    kwargs.update(overrides)
-    return pro.RunBudget(**kwargs)
-
-
-def test_notional_cap_exceeded_refuses() -> None:
-    budget = _budget(max_notional_krw=Decimal(1_000_000))
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        budget.authorize(_plan())
-    assert excinfo.value.verdict == pro.ABORT_NOTIONAL_CAP
-    assert budget.orders_sent == 0
-
-
-def test_cumulative_notional_cap_is_enforced_across_orders() -> None:
-    budget = _budget(max_samples=10, max_cumulative_notional_krw=Decimal(30_000_000))
-    plan = _plan()
-    budget.authorize(plan)
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        budget.authorize(plan)
-    assert excinfo.value.verdict == pro.ABORT_CUMULATIVE_NOTIONAL_CAP
-    assert budget.orders_sent == 1
-
-
-def test_sample_cap_is_enforced() -> None:
-    budget = _budget(max_samples=1, max_cumulative_notional_krw=Decimal(999_000_000))
-    plan = _plan()
-    budget.authorize(plan)
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        budget.authorize(plan)
-    assert excinfo.value.verdict == pro.ABORT_SAMPLE_CAP
-
-
-def test_quantity_above_the_hard_cap_refuses() -> None:
-    budget = _budget()
-    plan = _plan(quantity=pro.HARD_MAX_QUANTITY + 1)
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        budget.authorize(plan)
-    assert excinfo.value.verdict == pro.ABORT_QUANTITY_CAP
-
-
-def test_samples_above_the_hard_cap_refuses() -> None:
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        pro._build_budget(_args(samples=pro.HARD_MAX_SAMPLES + 1))
-    assert excinfo.value.verdict == pro.ABORT_SAMPLE_CAP
-
-
-def test_ramp_attempts_above_the_hard_cap_refuses() -> None:
-    with pytest.raises(pro.RealOrderAbort):
-        pro._build_budget(
-            _args(order_class_ramp_attempts=pro.HARD_MAX_RAMP_ATTEMPTS + 1)
-        )
-
-
-def test_missing_max_notional_refuses() -> None:
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        pro._build_budget(_args(max_notional_krw=None))
-    assert excinfo.value.verdict == pro.ABORT_NOTIONAL_CAP
-
-
-def test_the_default_cumulative_cap_covers_trials_plus_ramp() -> None:
-    budget = pro._build_budget(
-        _args(samples=2, order_class_ramp_attempts=1, max_notional_krw=10.0)
-    )
-    assert budget.max_samples == 3
-    assert budget.max_cumulative_notional_krw == Decimal(30)
-
-
-def test_cumulative_notional_is_documented_as_turnover_not_exposure() -> None:
-    text = _budget().describe()["cumulative_is_turnover_not_exposure"]
-    assert "TURNOVER" in text and "one order is live at a time" in text
-
-
-def test_over_cap_notional_sends_no_order(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder()
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds, _budget(max_notional_krw=Decimal(1)))
-
-    with pytest.raises(pro.RealOrderAbort):
-        client.submit_resting(_plan())
-
-    assert recorder.posts == [], "a capped order must never reach the wire"
-
-
-def test_a_price_that_fails_the_floor_sends_no_order(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    """The send path re-takes the price assertions, so a stale plan cannot slip"""
-    recorder = _Recorder()
-    monkeypatch.setattr(pro, "http_json", recorder)
-    plan = _plan()
-    moved = pro.RestingPlan(
-        symbol=plan.symbol,
-        side=plan.side,
-        quantity=plan.quantity,
-        price=plan.price,
-        touch=333.0,
-        band_low=plan.band_low,
-        band_high=plan.band_high,
-        min_distance_pct=plan.min_distance_pct,
-        multiplier_krw_per_point=plan.multiplier_krw_per_point,
-        notional_krw=plan.notional_krw,
-    )
-    client = _client(creds)
-
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        client.submit_resting(moved)
-
-    assert excinfo.value.verdict == pro.ABORT_PRICE_TOO_CLOSE
-    assert recorder.posts == []
-
-
-def test_an_accepted_order_carries_the_runtime_body_shape_and_the_real_tr(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder(
-        {"TTTO1101U": {"rt_cd": "0", "output": {"ODNO": "0000000762"}}}
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-
-    odno, parsed, status = client.submit_resting(_plan())
-
-    assert (odno, status) == ("0000000762", 200)
-    assert parsed["rt_cd"] == "0"
-    sent = recorder.posts[0]
-    assert sent["tr_id"] == "TTTO1101U"
-    assert sent["url"].endswith(pro._ORDER_PATH)
-    assert sent["body"]["ORD_DVSN_CD"] == "01"
-    assert sent["body"]["SLL_BUY_DVSN_CD"] == "02"
-    assert sent["body"]["UNIT_PRICE"] == _RESTING_WIRE
-    assert sent["body"]["ORD_QTY"] == "1"
-    assert sent["body"]["NMPR_TYPE_CD"] == "01"
-    assert sent["body"]["KRX_NMPR_CNDT_CD"] == "0"
-
-
-def test_a_rejected_order_yields_no_odno(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder({"TTTO1101U": {"rt_cd": "1", "msg1": "호가단위 오류"}})
-    monkeypatch.setattr(pro, "http_json", recorder)
-
-    odno, _parsed, _status = _client(creds).submit_resting(_plan())
-
-    assert odno is None
-
-
-def test_the_order_body_is_the_only_one_in_the_package() -> None:
-    """Grep-level canary: no other module may build a real futures order body."""
+def test_no_module_in_the_package_references_the_real_futures_order_tr() -> None:
+    """Grep-level canary: nothing in the package may send a real futures order."""
     package = Path(pro.__file__).parent
     offenders = []
     for path in sorted(package.glob("*.py")):
-        if path.name == "probes_real_order.py":
-            continue
         source = path.read_text(encoding="utf-8")
         if "futures_order_day_real" in source:
             offenders.append(path.name)
     assert offenders == [], f"a real futures order TR appeared elsewhere: {offenders}"
-
-
-def test_a_full_fill_aborts_the_run() -> None:
-    row = {"odno": "0000000762", "tot_ccld_qty": "1", "qty": "0", "ord_qty": "1"}
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        pro.assert_no_fill(row, context="test")
-    assert excinfo.value.verdict == pro.ABORT_FILL_DETECTED
-
-
-def test_a_partial_fill_aborts_the_run() -> None:
-    row = {"odno": "0000000762", "tot_ccld_qty": "1", "qty": "4", "ord_qty": "5"}
-    state, _record = pro.classify_fill(row)
-    assert state == pro.FILL_PARTIAL_OR_FULL
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        pro.assert_no_fill(row, context="test")
-    assert excinfo.value.verdict == pro.ABORT_FILL_DETECTED
-
-
-def test_an_unreadable_fill_quantity_aborts_rather_than_reading_no_fill() -> None:
-    """'We could not tell' must not resolve to 'it did not fill' on real money."""
-    row = {"odno": "0000000762", "qty": "1", "ord_qty": "1"}
-    state, _record = pro.classify_fill(row)
-    assert state == pro.FILL_UNKNOWN
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        pro.assert_no_fill(row, context="test")
-    assert excinfo.value.verdict == pro.ABORT_FILL_STATE_UNKNOWN
-
-
-def test_an_explicit_zero_fill_is_admitted() -> None:
-    row = {"odno": "0000000762", "tot_ccld_qty": "0", "qty": "1", "ord_qty": "1"}
-    assert pro.classify_fill(row)[0] == pro.FILL_NONE
-    assert pro.assert_no_fill(row, context="test")["tot_ccld_qty"] == 0
-
-
-def test_a_detected_fill_stops_the_trial_loop_before_another_order(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder(
-        {
-            "TTTO1101U": {"rt_cd": "0", "output": {"ODNO": "0000000762"}},
-            "TTTO5201R": {
-                "rt_cd": "0",
-                "output1": [{"odno": "        762", "tot_ccld_qty": "1", "qty": "0"}],
-            },
-        }
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-    args = _args(samples=3)
-    unresolved: list[str] = []
-
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        pro._one_trial(client.run, args, client, _plan(), 0, unresolved)
-
-    assert excinfo.value.verdict == pro.ABORT_FILL_DETECTED
-    assert len(recorder.by_tr("TTTO1101U")) == 1, "no second order after a fill"
-    assert unresolved == ["0000000762"], "the order is left registered for the sweep"
-
-
-def test_a_cancel_failure_aborts_the_run_and_places_no_further_order(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder(
-        {
-            "TTTO1101U": {"rt_cd": "0", "output": {"ODNO": "0000000762"}},
-            "TTTO5201R": {
-                "rt_cd": "0",
-                "output1": [{"odno": "        762", "tot_ccld_qty": "0", "qty": "1"}],
-            },
-            "TTTO1103U": {"rt_cd": "1", "msg1": "초당 거래건수를 초과하였습니다"},
-        }
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-    args = _args(samples=3, cancel_retry_attempts=2)
-    unresolved: list[str] = []
-
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        pro._one_trial(client.run, args, client, _plan(), 0, unresolved)
-
-    assert excinfo.value.verdict == pro.ABORT_CANCEL_FAILED
-    assert "0000000762" in str(excinfo.value)
-    assert "MAY STILL BE RESTING" in str(excinfo.value)
-    assert len(recorder.by_tr("TTTO1103U")) == 2, "retries are bounded by the flag"
-    assert len(recorder.by_tr("TTTO1101U")) == 1, "no order after a failed cancel"
-    assert unresolved == ["0000000762"]
-
-
-def test_cancel_retries_are_capped_by_the_hard_ceiling(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder({"TTTO1103U": {"rt_cd": "1", "msg1": "no"}})
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-    args = _args(cancel_retry_attempts=99)
-
-    with pytest.raises(pro.RealOrderAbort):
-        pro._cancel_and_verify(client.run, args, client, _plan(), "762", 0, [])
-
-    assert len(recorder.by_tr("TTTO1103U")) == pro.HARD_MAX_CANCEL_RETRIES
-
-
-def test_a_successful_cancel_is_verified_and_deregisters_the_order(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder(
-        {
-            "TTTO1103U": {"rt_cd": "0", "msg1": "취소 완료"},
-            "TTTO5201R": {
-                "rt_cd": "0",
-                "output1": [{"odno": "        762", "tot_ccld_qty": "0", "qty": "0"}],
-            },
-        }
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-    unresolved = ["0000000762"]
-
-    pro._cancel_and_verify(
-        client.run, _args(), client, _plan(), "0000000762", 0, unresolved
-    )
-
-    assert unresolved == []
-    assert recorder.by_tr("TTTO1103U")[0]["body"]["ORGN_ODNO"] == "0000000762"
-    assert any("cancel_verified" in o for o in client.run.observations)
-
-
-def test_a_fill_found_during_cancel_verification_aborts(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder(
-        {
-            "TTTO1103U": {"rt_cd": "0"},
-            "TTTO5201R": {
-                "rt_cd": "0",
-                "output1": [{"odno": "        762", "tot_ccld_qty": "1", "qty": "0"}],
-            },
-        }
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        pro._cancel_and_verify(
-            client.run, _args(), client, _plan(), "0000000762", 0, ["0000000762"]
-        )
-
-    assert excinfo.value.verdict == pro.ABORT_FILL_DETECTED
-
-
-def test_the_visibility_measurement_matches_a_space_padded_query_row(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    """Harness defect #3: the accept zero-pads and the row space-pads."""
-    recorder = _Recorder(
-        {
-            "TTTO1101U": {"rt_cd": "0", "output": {"ODNO": "0000000762"}},
-            "TTTO5201R": {
-                "rt_cd": "0",
-                "output1": [{"odno": "        762", "tot_ccld_qty": "0", "qty": "1"}],
-            },
-            "TTTO1103U": {"rt_cd": "0"},
-        }
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-
-    outcome = pro._one_trial(client.run, _args(), client, _plan(), 0, [])
-
-    assert outcome.censored is False
-    assert outcome.latency_ms is not None and outcome.latency_ms >= 0.0
-    assert outcome.polls == 1
-
-
-def test_a_never_visible_order_is_censored_not_dropped(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder(
-        {
-            "TTTO1101U": {"rt_cd": "0", "output": {"ODNO": "0000000762"}},
-            "TTTO5201R": {"rt_cd": "0", "output1": []},
-            "TTTO1103U": {"rt_cd": "0"},
-        }
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-
-    outcome = pro._one_trial(
-        client.run, _args(visibility_timeout_s=0.05), client, _plan(), 0, []
-    )
-
-    assert outcome.censored is True
-    assert outcome.latency_ms is None
-    assert any("CENSORED" in e for e in client.run.errors)
-
-
-def test_a_rejected_submit_stops_the_run_rather_than_retrying(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder({"TTTO1101U": {"rt_cd": "1", "msg1": "호가단위 오류"}})
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        pro._one_trial(client.run, _args(), client, _plan(), 0, [])
-
-    assert excinfo.value.verdict == pro.ABORT_SUBMIT_REJECTED
-    assert len(recorder.by_tr("TTTO1101U")) == 1
-
-
-def _stage1_payload(**overrides: Any) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "artifact_id": "P-R5-PRE-20260731T010000Z",
-        "probe_id": "P-R5-PRE",
-        "mode": "live",
-        "environment": ENV_REAL,
-        "finished_at_utc": datetime.now(UTC).isoformat(),
-        "credentials": {"account_fingerprint": account_fingerprint(_ACCOUNT)},
-        "measurements": {
-            "preflight_verdict": pro.VERDICT_PREFLIGHT_READY,
-            "resting_plan": {"symbol": _MINI_SYMBOL},
-        },
-        "errors": [],
-    }
-    payload.update(overrides)
-    return payload
-
-
-def _write_stage1(tmp_path: Path, payload: dict[str, Any]) -> str:
-    path = tmp_path / "stage1.json"
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return str(path)
-
-
-def _load(path: str, **overrides: Any) -> dict[str, Any]:
-    kwargs: dict[str, Any] = {
-        "max_age_s": 1800.0,
-        "expect_fingerprint": account_fingerprint(_ACCOUNT),
-        "symbol": _MINI_SYMBOL,
-    }
-    kwargs.update(overrides)
-    return pro.load_stage1_artifact(path, **kwargs)
-
-
-def test_a_fresh_ready_artifact_is_accepted(tmp_path: Path) -> None:
-    record = _load(_write_stage1(tmp_path, _stage1_payload()))
-    assert record["preflight_verdict"] == pro.VERDICT_PREFLIGHT_READY
-    assert "re-taken live" in record["revalidation_note"]
-
-
-def test_a_missing_stage1_path_refuses() -> None:
-    """An empty path is refused BY NAME, not by falling into a read failure."""
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        _load("")
-    assert excinfo.value.verdict == pro.ABORT_STAGE1_MISSING
-    assert "--stage1-artifact is required" in str(excinfo.value)
-
-
-def test_an_unreadable_stage1_file_refuses(tmp_path: Path) -> None:
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        _load(str(tmp_path / "absent.json"))
-    assert excinfo.value.verdict == pro.ABORT_STAGE1_MISSING
-
-
-def test_a_stale_stage1_artifact_refuses(tmp_path: Path) -> None:
-    old = (datetime.now(UTC) - timedelta(hours=5)).isoformat()
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        _load(_write_stage1(tmp_path, _stage1_payload(finished_at_utc=old)))
-    assert excinfo.value.verdict == pro.ABORT_STAGE1_STALE
-
-
-def test_an_undatable_stage1_artifact_refuses(tmp_path: Path) -> None:
-    payload = _stage1_payload()
-    payload.pop("finished_at_utc")
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        _load(_write_stage1(tmp_path, payload))
-    assert excinfo.value.verdict == pro.ABORT_STAGE1_STALE
-
-
-def test_a_non_ready_verdict_refuses(tmp_path: Path) -> None:
-    payload = _stage1_payload()
-    payload["measurements"]["preflight_verdict"] = pro.ABORT_POSITION_EXISTS
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        _load(_write_stage1(tmp_path, payload))
-    assert excinfo.value.verdict == pro.ABORT_STAGE1_UNUSABLE
-
-
-def test_a_dry_run_artifact_refuses(tmp_path: Path) -> None:
-    """A dry run observed nothing about the account."""
-    with pytest.raises(pro.RealOrderAbort, match="dry run"):
-        _load(_write_stage1(tmp_path, _stage1_payload(mode="dry-run")))
-
-
-def test_an_artifact_with_errors_refuses(tmp_path: Path) -> None:
-    with pytest.raises(pro.RealOrderAbort, match="recorded errors"):
-        _load(_write_stage1(tmp_path, _stage1_payload(errors=["boom"])))
-
-
-def test_an_artifact_from_another_account_refuses(tmp_path: Path) -> None:
-    payload = _stage1_payload(credentials={"account_fingerprint": "deadbeefcafe"})
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        _load(_write_stage1(tmp_path, payload))
-    assert excinfo.value.verdict == pro.ABORT_STAGE1_UNUSABLE
-
-
-def test_an_artifact_for_another_symbol_refuses(tmp_path: Path) -> None:
-    payload = _stage1_payload()
-    payload["measurements"]["resting_plan"] = {"symbol": _FULL_SYMBOL}
-    with pytest.raises(pro.RealOrderAbort) as excinfo:
-        _load(_write_stage1(tmp_path, payload))
-    assert excinfo.value.verdict == pro.ABORT_STAGE1_UNUSABLE
-
-
-def test_an_artifact_from_the_wrong_probe_refuses(tmp_path: Path) -> None:
-    with pytest.raises(pro.RealOrderAbort, match="probe_id"):
-        _load(_write_stage1(tmp_path, _stage1_payload(probe_id="P-5")))
 
 
 def _preflight_responses() -> dict[str, Any]:
@@ -1280,21 +680,6 @@ def test_stage1_reaches_ready_and_issues_only_gets(
     assert preflight_env.posts == []
     assert {c["method"] for c in preflight_env.calls} == {"GET"}
     assert len(preflight_env.calls) == 5
-
-
-def test_stage1_never_constructs_an_order_body(
-    monkeypatch: pytest.MonkeyPatch, preflight_env: _Recorder, tmp_path: Path
-) -> None:
-    """Replace the order-body builder with a bomb; stage 1 must still complete."""
-
-    def _bomb(**_kwargs: Any) -> dict[str, str]:
-        raise AssertionError("stage 1 built an order body")
-
-    monkeypatch.setattr(pro, "build_real_futures_order_body", _bomb)
-
-    run = pro.probe_real_preflight(_preflight_args(tmp_path))
-
-    assert run.measurements["preflight_verdict"] == pro.VERDICT_PREFLIGHT_READY
 
 
 def test_stage1_records_the_fingerprint_but_never_the_raw_account(
@@ -1403,93 +788,6 @@ def test_every_preflight_exit_path_records_the_scope_note(
     for run in (dry_stage1, ready_stage1):
         assert "scope_and_transfer" in run.measurements, run.mode
         assert run.measurements["scope_and_transfer"]["environment"] == ENV_REAL
-
-
-def test_a_walk_our_cap_ended_leaves_the_total_unestablished(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder(
-        {
-            "TTTO5201R": {
-                "rt_cd": "0",
-                "output1": [{"odno": f"{i}"} for i in range(15)],
-                "ctx_area_fk200": "fk",
-                "ctx_area_nk200": "nk",
-            }
-        }
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-
-    pro._page_size_walk(client.run, _args(max_pages=1), client)
-
-    record = client.run.measurements["real_page_size"]
-    assert record["walk_terminated_by_our_max_pages"] is True
-    assert record["total_rows_established"] is False
-    assert record["page_size_observed"] == 15
-
-
-def test_a_walk_the_broker_ended_establishes_the_total(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder(
-        {"TTTO5201R": {"rt_cd": "0", "output1": [{"odno": "1"}], "ctx_area_nk200": ""}}
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-
-    pro._page_size_walk(client.run, _args(max_pages=3), client)
-
-    record = client.run.measurements["real_page_size"]
-    assert record["walk_terminated_by_our_max_pages"] is False
-    assert record["total_rows_established"] is True
-
-
-def test_a_disabled_ramp_records_an_explicit_skip_not_a_silent_omission(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    monkeypatch.setattr(pro, "http_json", _Recorder())
-    client = _client(creds)
-
-    pro._order_class_ramp(
-        client.run, _args(order_class_ramp_attempts=0), client, _tick(), 50_000, []
-    )
-
-    assert client.run.skips
-    assert "UNESTABLISHED" in client.run.skips[0]["reason"]
-    assert "P-13" in client.run.skips[0]["reason"]
-
-
-def test_the_ramp_stops_at_the_first_throttle_and_reports_a_bracket(
-    monkeypatch: pytest.MonkeyPatch, creds: ProbeCredentials
-) -> None:
-    recorder = _Recorder(
-        {
-            "TTTO1101U": {
-                "rt_cd": "1",
-                "msg_cd": "EGW00201",
-                "msg1": "초당 거래건수를 초과하였습니다",
-            },
-            "FHMIF10000000": _quote_response(),
-        }
-    )
-    monkeypatch.setattr(pro, "http_json", recorder)
-    client = _client(creds)
-
-    pro._order_class_ramp(
-        client.run,
-        _args(order_class_ramp_attempts=3),
-        client,
-        _tick(),
-        50_000,
-        [],
-    )
-
-    record = client.run.measurements["order_class_rate_observation"]
-    assert len(record["steps"]) == 1, "the ramp stops at the first throttle"
-    assert record["throttled_submit_interval_ms"] is not None
-    assert record["candidate_only"] is True
-    assert "CANCEL class NOT measured" in record["endpoint_class"]
 
 
 def test_the_order_stage_declares_that_it_is_refused_and_emits_nothing() -> None:
@@ -1619,7 +917,6 @@ def _forbid_every_downstream_step(
     monkeypatch.setattr(pro, "resolve_credentials", _bomb("resolve_credentials"))
     monkeypatch.setattr(pro, "build_auth_config", _bomb("build_auth_config"))
     monkeypatch.setattr(pro, "http_json", _bomb("http_json"))
-    monkeypatch.setattr(pro, "RealOrderClient", _bomb("RealOrderClient"))
     monkeypatch.setattr(pro, "warn_shared_token_cache", _bomb("token_cache"))
     import shared.kis.auth as kis_auth
 
@@ -1633,30 +930,18 @@ def _forbid_every_downstream_step(
 
 
 @pytest.mark.parametrize("confirm", [True, False])
-@pytest.mark.parametrize("long_flag", [True, False])
-@pytest.mark.parametrize("with_artifact", [True, False])
 @pytest.mark.parametrize("symbol", [_MINI_SYMBOL, ""])
 def test_the_real_order_probe_refuses_under_every_flag_combination(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     real_env: None,
     confirm: bool,
-    long_flag: bool,
-    with_artifact: bool,
     symbol: str,
 ) -> None:
     touched = _forbid_every_downstream_step(monkeypatch, tmp_path, None)
-    artifact = _write_stage1(tmp_path, _stage1_payload()) if with_artifact else ""
 
     with pytest.raises(SafetyViolation, match="permanently refused"):
-        pro.probe_real_order(
-            _args(
-                confirm=confirm,
-                symbol=symbol,
-                stage1_artifact=artifact,
-                **{pro._CONFIRM_DEST: long_flag},
-            )
-        )
+        pro.probe_real_order(_args(confirm=confirm, symbol=symbol))
 
     assert touched == []
 
@@ -1717,21 +1002,15 @@ def test_running_p_r5_through_the_cli_exits_non_zero_and_leaves_nothing(
 
     touched = _forbid_every_downstream_step(monkeypatch, tmp_path, "enabled: false\n")
     out_dir = tmp_path / "out"
-    stage1 = _write_stage1(tmp_path, _stage1_payload())
 
     code = probe_run.main(
         [
             "P-R5",
             "--confirm",
-            pro.REAL_ORDER_CONFIRM_FLAG,
             "--symbol",
             _MINI_SYMBOL,
             "--expect-account-fingerprint",
             account_fingerprint(_ACCOUNT),
-            "--max-notional-krw",
-            "20000000",
-            "--stage1-artifact",
-            stage1,
             "--out-dir",
             str(out_dir),
         ]
@@ -1742,3 +1021,31 @@ def test_running_p_r5_through_the_cli_exits_non_zero_and_leaves_nothing(
     assert "permanently refused" in captured.err
     assert touched == []
     assert not out_dir.exists() or list(out_dir.rglob("*")) == []
+
+
+@pytest.mark.parametrize(
+    "retired_args",
+    [
+        ["--i-understand-this-places-real-orders"],
+        ["--stage1-artifact", "x.json"],
+        ["--max-notional-krw", "20000000"],
+    ],
+    ids=["confirm-flag", "stage1-artifact", "max-notional"],
+)
+def test_the_retired_stage_2_arguments_end_in_an_argparse_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    real_env: None,
+    capsys: pytest.CaptureFixture[str],
+    retired_args: list[str],
+) -> None:
+    from tools.broker_probes import run as probe_run
+
+    touched = _forbid_every_downstream_step(monkeypatch, tmp_path, "enabled: false\n")
+
+    with pytest.raises(SystemExit) as excinfo:
+        probe_run.main(["P-R5", "--confirm", *retired_args])
+
+    assert excinfo.value.code != 0
+    assert "unrecognized arguments" in capsys.readouterr().err
+    assert touched == []

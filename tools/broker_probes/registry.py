@@ -771,8 +771,9 @@ PROBES: dict[str, ProbeSpec] = {
         prerequisites=(
             "PERMANENTLY REFUSED (operator decision 2026-12-04; root CLAUDE.md "
             "non-negotiable rule: never fund the real futures account or emit "
-            "real futures orders). It raises SafetyViolation before credentials, "
-            "token or any HTTP, under every flag, config and environment.",
+            "real futures orders; the order code was retired the same day). It "
+            "raises SafetyViolation before credentials, token or any HTTP, "
+            "under every flag, config and environment.",
             "use mock P-5 and its mock-derived ceiling for order-latency and "
             "page-size bounds; P-R5-PRE remains available as a GET-only read",
         ),
