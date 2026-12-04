@@ -44,7 +44,6 @@ dependencies = [
     # breaking macro/news source tests. Lift the cap once aioresponses ships
     # aiohttp-3.14 support.
     "aiohttp>=3.9,<3.14",
-    "asyncio>=3.4",
 
     # Data Processing
     "numpy>=1.26",

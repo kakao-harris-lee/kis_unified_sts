@@ -28,6 +28,12 @@ test = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tos_runtime"]
+# The runtime half of the same test harness (`calibration_report`, `config`): read only
+# by `tests/backtest/test_calibration_report.py` and the shipped-example sweep's
+# registry, never by the runtime itself. Excluded for the reason recorded beside the
+# kernel's own entry in tos/pyproject.toml (operator decision 2026-12-03).
+# SAFETY: the release pin digests the SOURCE tree (dependency_admission.default_package_roots → installed package roots), which still counts these modules, so a session booted from this WHEEL would measure a tree without them and abort — sessions boot from a source worktree, and that is what makes this exclusion safe.
+exclude = ["src/tos_runtime/backtest"]
 
 # Hatchling requires this opt-in for the in-repo PEP 508 direct reference.
 [tool.hatch.metadata]

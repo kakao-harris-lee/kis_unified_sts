@@ -86,27 +86,22 @@ def create_app(
         require_auth: If True, require API key authentication. If None (default), enables auth if api_key is available.
         api_key: The API key to use for authentication. Reads from DASHBOARD_API_KEY env var if not provided.
     """
-    # Read API key from environment if not provided
     if api_key is None:
         api_key = os.environ.get("DASHBOARD_API_KEY")
 
-    # Check if dev mode is enabled (disables authentication)
     dev_mode = os.environ.get("DASHBOARD_DEV_MODE", "").lower() == "true"
     if dev_mode:
         logger.warning("Dev mode enabled - authentication disabled")
         require_auth = False
     elif require_auth is None:
-        # Honor DASHBOARD_REQUIRE_AUTH env var (documented in .env.example)
         env_require = os.environ.get("DASHBOARD_REQUIRE_AUTH", "").lower()
         if env_require == "true":
             require_auth = True
         elif env_require == "false":
             require_auth = False
         else:
-            # Fallback: enable auth if API key is available
             require_auth = bool(api_key)
 
-    # Warn if auth is required but no API key is configured
     if require_auth and not api_key:
         logger.critical(
             "DASHBOARD_REQUIRE_AUTH=true but DASHBOARD_API_KEY is not set. "
@@ -121,11 +116,9 @@ def create_app(
         openapi_tags=OPENAPI_TAGS,
     )
 
-    # Load CORS configuration (never uses wildcard origins)
     api_config = load_api_config()
     cors_config = get_cors_config(api_config)
 
-    # CORS middleware - secure configuration without wildcard origins
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_config["allow_origins"],
@@ -134,13 +127,11 @@ def create_app(
         allow_headers=cors_config["allow_headers"],
     )
 
-    # API key authentication middleware
     if require_auth and api_key:
         from services.dashboard.middleware.auth import APIKeyMiddleware
 
         app.add_middleware(APIKeyMiddleware, api_key=api_key)
 
-    # Register routes
     _register_routes(app)
 
     return app

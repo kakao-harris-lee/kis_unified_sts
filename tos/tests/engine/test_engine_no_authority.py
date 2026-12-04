@@ -48,10 +48,29 @@ _FORBIDDEN_CALLS = frozenset(
 )
 
 
-def test_the_authority_block_carries_the_eleven_shall_nots() -> None:
-    """(§4.3) The flag set is exactly the RFC-005 §12:346-377 list — a drift anchor."""
-    assert len(COORDINATOR_SHALL_NOT_FLAGS) == 11
-    assert len(set(COORDINATOR_SHALL_NOT_FLAGS)) == 11
+def test_the_authority_block_names_exactly_the_shall_not_flags() -> None:
+    """(§4.3) The named SHALL NOT list and the model's fields are one set, with no duplicates.
+
+    The flag NAMES are pinned, not their number: dropping one from the tuple drops it
+    from ``AllFalseCoordinatorAuthority`` too, so the set equality below stays true and
+    the Coordinator silently gains the authority that flag denied it.
+    """
+    # SAFETY: each name is a thing the Execution Coordinator must never do; a name
+    # that disappears from this set is an authority nobody is forcing to false.
+    assert set(COORDINATOR_SHALL_NOT_FLAGS) == {
+        "originates_approves_or_widens_authority",
+        "mutates_risk_capacity_ledger",
+        "constructs_broker_command",
+        "issues_or_reuses_transmission_capability",
+        "bypasses_currentness",
+        "treats_timeout_as_rejection",
+        "creates_aggregate_exposure_via_retry",
+        "exceeds_action_flow_budget",
+        "asserts_venue_or_session_state",
+        "self_classifies_protective",
+        "treats_tca_as_authority",
+    }
+    assert len(set(COORDINATOR_SHALL_NOT_FLAGS)) == len(COORDINATOR_SHALL_NOT_FLAGS)
     fields = set(AllFalseCoordinatorAuthority.model_fields)
     assert fields == set(
         COORDINATOR_SHALL_NOT_FLAGS

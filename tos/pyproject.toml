@@ -37,6 +37,16 @@ test = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tos"]
+# `tos.backtest` is the event-backtest TEST HARNESS: no production consumer in this
+# repo (verified 2026-12-03 — zero imports from `tos/src` outside it, `tos/runtime/src`,
+# `tools/`, `cli/`, `services/`, `shared/`; no CLI dispatch, no entry point), but it
+# drives the fail-closed, slice and paper↔backtest digest-parity evidence, so it stays
+# in the SOURCE tree where both test trees import it. Operator decision 2026-12-03:
+# drop it from the distribution here rather than move it — any new top-level harness
+# package name is TOS-FW-A under the default-deny firewall (measured: 350 violations),
+# so a directory move needs a design §3.2/§6.1 revision first.
+# SAFETY: the release pin digests the SOURCE tree (dependency_admission.default_package_roots → installed package roots), which still counts these modules, so a session booted from this WHEEL would measure a tree without them and abort — sessions boot from a source worktree, and that is what makes this exclusion safe.
+exclude = ["src/tos/backtest"]
 
 # Isolate `pytest tos/tests` from the repo-root pytest config. Because this
 # file carries a [tool.pytest.ini_options] table, pytest resolves the rootdir

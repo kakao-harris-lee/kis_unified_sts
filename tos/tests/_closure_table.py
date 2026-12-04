@@ -674,7 +674,7 @@ POLICIES["recon"] = _policy(
 POLICIES["staterestore"] = _policy(
     name="staterestore",
     child_imports=names(
-        "tos.staterestore tos.staterestore._l3_worker tos.staterestore._wal "
+        "tos.staterestore tos.staterestore._wal "
         "tos.staterestore.reload tos.staterestore.store"
     ),
     canary_imports=names("tos.staterestore"),

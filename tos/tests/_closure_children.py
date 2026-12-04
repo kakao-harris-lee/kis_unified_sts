@@ -347,7 +347,6 @@ def import_recon_root() -> None:
 def import_staterestore() -> None:
     """Import every module the ``staterestore`` closure canary measures."""
     import tos.staterestore  # noqa: F401
-    import tos.staterestore._l3_worker  # noqa: F401
     import tos.staterestore._wal  # noqa: F401
     import tos.staterestore.reload  # noqa: F401
     import tos.staterestore.store  # noqa: F401

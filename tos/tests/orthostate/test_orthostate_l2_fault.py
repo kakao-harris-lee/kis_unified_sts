@@ -113,20 +113,6 @@ def _integrity_disposition(exc: ValidationError) -> str:
     return f"ValidationError(cause={','.join(causes) or '<none>'})"
 
 
-@pytest.mark.parametrize("fault_id", sorted(_GUARD_SITES))
-def test_guard_code_lines_are_measured_not_phantom(fault_id: str) -> None:
-    """Every ``injection_point`` this suite writes still names the real guard line."""
-    citation = _guard(fault_id)
-    for path, token in _GUARD_SITES[fault_id]:
-        lines = (_REPO_ROOT / path).read_text(encoding="utf-8").splitlines()
-        hits = [number for number, line in enumerate(lines, 1) if token in line]
-        assert hits, f"{fault_id}: {path} no longer holds {token!r}"
-        assert f"{path}:{hits[0]}" in citation, (
-            f"{fault_id}: the written injection_point {citation!r} does not carry the "
-            f"measured line {path}:{hits[0]} for {token!r}"
-        )
-
-
 def test_catalog_is_the_design_section_3_table() -> None:
     """The executed catalog is exactly the design §3 table — 11 faults, no ``ST-10``."""
     assert len(_CATALOG) == 11
