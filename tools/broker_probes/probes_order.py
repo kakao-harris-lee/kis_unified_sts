@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from tools.broker_probes.common import (
     ProbeError,
     ProbeRun,
     Retries,
+    SafetyViolation,
     assert_mock_host,
     assert_mock_trading_tr,
     assert_no_live_futures_config,
@@ -1251,6 +1253,9 @@ def _stock_ccld_walk(
             what=f"{symbol} daily-ccld orders",
             max_pages=budget,
         )
+    except SafetyViolation:
+        # SAFETY: 인터록 위반은 읽기 실패로 바꾸지 않는다 — SafetyViolation 은 ProbeError 의 하위라 아래 절이 삼키고, 그러면 exit 3 이 「못 읽었다」로 둔갑한다
+        raise
     except (ccld.BalanceUnreadable, *ccld.broker_transport_errors()) as exc:
         evidence["outcome"] = _CCLD_WALK_INCOMPLETE
         evidence["pages_requested"] = len(requested)
@@ -1273,6 +1278,9 @@ def _stock_ccld_page(
             _STOCK_DAILY_CCLD_TR_MOCK,
             params=_stock_ccld_params(client, symbol, _today_kst()),
         )
+    except SafetyViolation:
+        # SAFETY: 아래 절이 ProbeError 를 삼키므로 그 하위인 인터록 위반도 「답을 못 받았다」가 되어 폴링이 조용히 계속된다
+        raise
     except ccld.broker_transport_errors() as exc:
         return [], {"answered": False, "not_answered_because": transport_excerpt(exc)}
     kind = classify_answer(status, parsed, text)
@@ -1296,6 +1304,21 @@ def _stock_ccld_page(
         "more_pending": ccld.header_value(headers, "tr_cont")
         in ccld.TR_CONT_MORE_CODES,
     }
+
+
+def _comparable_key(placed: Placed) -> str | None:
+    """``placed``'s ODNO as a row key, or ``None`` when it is not comparable at all.
+
+    An accept whose ODNO cannot be canonicalised leaves an unanswerable question,
+    not a failure: the caller must still cancel what it placed and close its client.
+    """
+    try:
+        return placed.key
+    except SafetyViolation:
+        # SAFETY: 인터록 위반은 「비교 불가」로 적지 않는다 — ProbeError 하위라 아래 절이 삼키면 거부가 조용한 UNDETERMINED 가 된다
+        raise
+    except ProbeError:
+        return None
 
 
 def _stock_row_present(rows: list[dict[str, Any]], key: str) -> bool:
@@ -1327,6 +1350,8 @@ def _stock_order_still_live(
 
 _CLEANUP_NOT_SENDABLE = "CANCEL_NOT_SENDABLE"
 
+_CLEANUP_SAFETY_REFUSED = "CANCEL_REFUSED_BY_SAFETY_GATE"
+
 _CLEANUP_STOCK_LIVENESS_NOTE = (
     "The stock arm's liveness lookup runs on 주식일별주문체결조회, and cleanup "
     "consumes it fail-OPEN: a surface that under-reports a working order silences "
@@ -1356,11 +1381,7 @@ def _cancel_stock_one(
     liveness: dict[str, Any] = {}
     throttled = False
     result: dict[str, Any] = {}
-    try:
-        # SAFETY: 비교 불가한 ODNO 로 ProbeError 가 여기서 튀면 finally 의 남은 취소와 client.close() 를 건너뛰어 쉬는 주문이 호가창에 남는다
-        key: str | None = placed.key
-    except ProbeError:
-        key = None
+    key = _comparable_key(placed)
     for attempt in range(1, _CLEANUP_ATTEMPTS + 1):
         try:
             status, result, text, _ms, _body = client.cancel_stock_verbose(
@@ -1368,6 +1389,9 @@ def _cancel_stock_one(
                 krx_fwdg_ord_orgno=placed.krx_fwdg_ord_orgno,
                 remaining_qty=qty,
             )
+        except SafetyViolation:
+            # SAFETY: 인터록 위반을 「보낼 수 없는 취소」로 적으면 소프트 에러로 끝나 exit 0 이 된다 — 거부는 그대로 올리고 남은 정리는 호출자의 finally 가 한다
+            raise
         except ProbeError as exc:
             run.observe(
                 cleanup_cancel=placed.odno,
@@ -1461,6 +1485,7 @@ def _cleanup_stock(
     for item in placed:
         if item.odno and item.odno not in pending:
             pending[item.odno] = item
+    refused: SafetyViolation | None = None
     for odno, item in pending.items():
         try:
             dispositions[odno] = _cancel_stock_one(
@@ -1472,6 +1497,14 @@ def _cleanup_stock(
                 max_pages=max_pages,
                 phase="cleanup",
             )
+        except SafetyViolation as exc:
+            # SAFETY: 인터록 위반을 여기서 삼키면 exit 3 이 소프트 에러가 된다 — 남은 주문은 계속 취소하고(그 호출은 막힌 것이 아닐 수 있다) 루프가 끝난 뒤 올린다
+            dispositions[odno] = _CLEANUP_SAFETY_REFUSED
+            run.error(
+                f"CLEANUP REFUSED BY A SAFETY GATE for {odno}: {exc} — it may still "
+                "be resting. Cancel it by hand."
+            )
+            refused = refused or exc
         except Exception as exc:  # noqa: BLE001 - one order must not skip the rest
             # SAFETY: 한 주문의 실패가 루프를 끝내면 그 뒤의 쉬는 주문들이 취소 시도조차 없이 호가창에 남는다
             dispositions[odno] = _CLEANUP_EXCEPTION
@@ -1481,6 +1514,8 @@ def _cleanup_stock(
             )
     run.measure("cleanup_liveness_note", _CLEANUP_STOCK_LIVENESS_NOTE)
     run.measure("cleanup_dispositions", dispositions)
+    if refused is not None:
+        raise refused
     return dispositions
 
 
@@ -1801,11 +1836,17 @@ def load_min_price_offset_pct(path: Path | None = None) -> float:
         ) from exc
     block = raw.get("resting_buy") if isinstance(raw, dict) else None
     value = block.get("min_price_offset_pct") if isinstance(block, dict) else None
-    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+    # SAFETY: .nan 은 어떤 비교에도 False 를 내므로 하한으로 두면 아래의 «오프셋 < 하한» 검사가 모든 오프셋을 통과시킨다 — 체결되는 지정가가 조용히 나간다
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
         raise ProbeError(
             f"{_P5_STOCK_CONFIG_REL}::resting_buy.min_price_offset_pct must be a "
-            f"positive number (got {value!r}). There is no code default — the floor "
-            "lives beside the value it bounds."
+            f"positive finite number (got {value!r}). There is no code default — "
+            "the floor lives beside the value it bounds."
         )
     return float(value)
 
@@ -1813,7 +1854,16 @@ def load_min_price_offset_pct(path: Path | None = None) -> float:
 def _require_resting_offset(args: argparse.Namespace) -> float:
     """Refuse a stock offset that would place a fillable BUY. Nothing is sent."""
     floor_pct = load_min_price_offset_pct()
-    if float(args.price_offset_pct) < floor_pct:
+    offset = float(args.price_offset_pct)
+    # SAFETY: nan < floor 은 False 라 하한 검사를 그대로 통과한다 — 뒤의 가격 계산도 nan 이 되어 호가단위 스냅까지 흘러간다
+    if not math.isfinite(offset):
+        raise ProbeError(
+            f"--price-offset-pct {args.price_offset_pct} is not a finite number, so "
+            "no resting price can be derived from it and no comparison against the "
+            f"{_P5_STOCK_CONFIG_REL}::resting_buy.min_price_offset_pct floor means "
+            "anything. Nothing was sent."
+        )
+    if offset < floor_pct:
         raise ProbeError(
             f"--price-offset-pct {args.price_offset_pct} is below the {floor_pct} "
             f"floor {_P5_STOCK_CONFIG_REL}::resting_buy.min_price_offset_pct sets "
@@ -1919,6 +1969,9 @@ def _probe_p5_stock(
                 placed, status, raw, _text, _ms = client.submit_stock_verbose(
                     body, side="BUY"
                 )
+            except SafetyViolation:
+                # SAFETY: 인터록 거부는 「보냈는지 모른다」가 아니라 「보내지 않았다」다 — ProbeError 하위라 아래 절이 삼키면 exit 3 이 exit 0 의 소프트 에러가 되고, 쉬는 주문이 있다고 거짓 경고한다
+                raise
             except ccld.broker_transport_errors() as exc:
                 run.error(
                     f"trial {trial}: the stock order POST got no answer "
@@ -2054,10 +2107,7 @@ def _poll_for_stock_row(
     deadline = time.monotonic() + args.visibility_timeout_s
     page_reads: list[dict[str, Any]] = []
     polls = 0
-    try:
-        key: str | None = placed.key
-    except ProbeError:
-        key = None
+    key = _comparable_key(placed)
     while time.monotonic() < deadline:
         polls += 1
         rows, evidence = _stock_ccld_page(client, args.symbol)
@@ -2081,10 +2131,7 @@ def _record_stock_censor(
     polls: int,
 ) -> None:
     """Classify and record a trial whose row the polled page never showed. Never dropped."""
-    try:
-        key: str | None = placed.key
-    except ProbeError:
-        key = None
+    key = _comparable_key(placed)
     rows, walk = _stock_ccld_walk(client, args.symbol, max_pages=args.max_pages)
     if key is not None and _stock_row_present(rows, key):
         reason = _P5_STOCK_CENSOR_FULL_WALK_ONLY

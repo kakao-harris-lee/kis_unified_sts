@@ -11,7 +11,7 @@ import pytest
 
 from tests.support.probe_auth import install_stub_auth
 from tools.broker_probes import probes_order
-from tools.broker_probes.common import ProbeError
+from tools.broker_probes.common import ProbeError, ProbeRun, SafetyViolation
 from tools.broker_probes.probes_order import (
     _CCLD_WALK_COMPLETE,
     _CCLD_WALK_INCOMPLETE,
@@ -138,7 +138,11 @@ def _install_stock_recorder(
     accept_orgno: str = _ACCEPT_ORGNO,
     accept_odno: str = _ACCEPT_ODNO,
     accept_rt_cd: str = "0",
-    submit_raises: bool = False,
+    quote_exc: BaseException | None = None,
+    submit_exc: BaseException | None = None,
+    cancel_exc: BaseException | None = None,
+    cancel_exc_on: int | None = None,
+    ccld_exc: BaseException | None = None,
 ) -> list[dict[str, Any]]:
     """Serve a stock quote, order accepts, 주식일별주문체결조회 pages and cancels.
 
@@ -198,7 +202,7 @@ def _install_stock_recorder(
         if "trading/inquire-daily-ccld" not in url:  # pragma: no cover - test bug
             raise AssertionError(f"unexpected header-reading URL: {url}")
         if ccld_raises_after is not None and reads["newest_page"] >= ccld_raises_after:
-            raise RuntimeError("inquiry blew up mid-trial")
+            raise ccld_exc or RuntimeError("inquiry blew up mid-trial")
         payload, tr_cont = _ccld_payload(params or {})
         return 200, payload, 1.0, "{}", ({"tr_cont": tr_cont} if tr_cont else {})
 
@@ -223,6 +227,8 @@ def _install_stock_recorder(
             }
         )
         if "quotations/inquire-price" in url:
+            if quote_exc is not None:
+                raise quote_exc
             payload: dict[str, Any] = {
                 "rt_cd": "0",
                 "output": {
@@ -232,14 +238,16 @@ def _install_stock_recorder(
             }
         elif "trading/order-rvsecncl" in url:
             reads["cancels"] += 1
+            if cancel_exc is not None and reads["cancels"] == cancel_exc_on:
+                raise cancel_exc
             payload = (
                 {"rt_cd": "0", "output": {"ODNO": "0000008687"}}
                 if cancel_ok
                 else {"rt_cd": "1", "msg1": "취소할 수량이 없습니다", "output": {}}
             )
         elif "trading/order-cash" in url:
-            if submit_raises:
-                raise probes_order.ProbeError("the order POST got no answer")
+            if submit_exc is not None:
+                raise submit_exc
             output = {"ODNO": accept_odno, "KRX_FWDG_ORD_ORGNO": accept_orgno}
             payload = {"rt_cd": accept_rt_cd, "msg1": "정상처리", "output": output}
         else:  # pragma: no cover - an unexpected path is a test bug, not a pass
@@ -511,20 +519,26 @@ def test_the_set_ends_on_the_header_even_when_a_continuation_key_is_present(
     assert _of_kind(calls, "ccld")[-1]["params"]["CTX_AREA_NK100"] == ""
 
 
+@pytest.mark.parametrize(("pages_per_read", "more_pending"), [(1, False), (4, True)])
 def test_the_poll_records_the_brokers_own_more_pending_answer(
-    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+    monkeypatch: pytest.MonkeyPatch,
+    stock_env: None,
+    unpaced_clock: None,
+    pages_per_read: int,
+    more_pending: bool,
 ) -> None:
     """«page 1 was the whole set» must be the broker's statement, not ours."""
-    _install_stock_recorder(monkeypatch, visible_after_polls=10**9, pages_per_read=4)
+    _install_stock_recorder(
+        monkeypatch, visible_after_polls=3, pages_per_read=pages_per_read
+    )
 
-    run = probe_p5(_args(visibility_timeout_s=0.05, max_pages=2))
+    run = probe_p5(_args(max_pages=6))
 
-    reads = [o for o in run.observations if o.get("censored")]
-    assert reads  # the trial was censored, so its page reads are on the observation
-    page_reads = [o for o in run.observations if "page_reads" in o]
-    assert not page_reads  # a censored trial records polls, not a sample row
-    first = run.measurements[_P5_SURFACE_KEY]
-    assert "tr_cont" in first["end_of_set_rule"]
+    sample = [o for o in run.observations if "page_reads" in o][0]
+    reads = sample["page_reads"]
+    assert [r["poll"] for r in reads] == [1, 2]
+    assert [r["more_pending"] for r in reads] == [more_pending, more_pending]
+    assert all(r["answered"] is True for r in reads)
 
 
 def test_a_row_only_the_full_walk_finds_is_censored_not_timed(
@@ -643,7 +657,9 @@ def test_a_submit_that_got_no_answer_says_an_order_may_be_resting(
     monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
 ) -> None:
     """An unanswered POST is not a non-send; its ODNO is unknown and uncancellable."""
-    _install_stock_recorder(monkeypatch, submit_raises=True)
+    _install_stock_recorder(
+        monkeypatch, submit_exc=ProbeError("the order POST got no answer")
+    )
 
     run = probe_p5(_args(samples=2))
 
@@ -687,6 +703,119 @@ def test_an_offset_that_would_not_rest_is_refused_before_anything_is_sent(
         probe_p5(_args(price_offset_pct=offset))
 
 
+def _spy_close(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every ``client.close()``; a probe that raises must still close."""
+    closed: list[str] = []
+    original = probes_order.MockTradingClient.close
+
+    def close(self: Any) -> None:
+        closed.append("closed")
+        original(self)
+
+    monkeypatch.setattr(probes_order.MockTradingClient, "close", close)
+    return closed
+
+
+def test_a_safety_gate_refusal_on_submit_is_not_reported_as_a_lost_order(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """An interlock refusal sent nothing; calling it «may be RESTING» inverts it."""
+    _install_stock_recorder(
+        monkeypatch, submit_exc=SafetyViolation("non-mock host refused")
+    )
+    closed = _spy_close(monkeypatch)
+    ProbeRun.reset_salvage()
+
+    with pytest.raises(SafetyViolation, match="non-mock host refused"):
+        probe_p5(_args(samples=2))
+
+    assert closed == ["closed"]
+    run = ProbeRun.salvage("P-5")
+    assert run is not None
+    assert not [e for e in run.errors if "RESTING" in e or "may be LIVE" in e]
+
+
+@pytest.mark.parametrize("surface", ["quote", "submit", "inquiry", "cancel"])
+def test_a_safety_gate_refusal_at_any_surface_reaches_the_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    stock_env: None,
+    unpaced_clock: None,
+    surface: str,
+) -> None:
+    """No ``except`` in the stock arm may turn an interlock refusal into a soft error.
+
+    `SafetyViolation` subclasses `ProbeError`, so every clause that catches the
+    parent — and the two that catch `Exception` — would otherwise swallow it and
+    exit 0 on a run the gates refused.
+    """
+    refusal = SafetyViolation(f"{surface} gate refused this call")
+    _install_stock_recorder(
+        monkeypatch,
+        visible_after_polls=10**9 if surface == "inquiry" else 1,
+        quote_exc=refusal if surface == "quote" else None,
+        submit_exc=refusal if surface == "submit" else None,
+        ccld_raises_after=1 if surface == "inquiry" else None,
+        ccld_exc=refusal if surface == "inquiry" else None,
+        cancel_exc=refusal if surface == "cancel" else None,
+        cancel_exc_on=1 if surface == "cancel" else None,
+    )
+    closed = _spy_close(monkeypatch)
+
+    with pytest.raises(SafetyViolation, match=f"{surface} gate refused"):
+        probe_p5(_args(samples=2))
+
+    assert closed == ["closed"]
+
+
+def test_a_safety_gate_refusal_on_a_trial_cancel_cleans_up_then_propagates(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """The refusal must reach exit 3, but not before the resting order is cancelled."""
+    calls = _install_stock_recorder(
+        monkeypatch,
+        cancel_exc=SafetyViolation("cancel host refused"),
+        cancel_exc_on=1,
+    )
+    closed = _spy_close(monkeypatch)
+
+    with pytest.raises(SafetyViolation, match="cancel host refused"):
+        probe_p5(_args(samples=2))
+
+    cancels = _of_kind(calls, "cancel")
+    assert len(cancels) == 2  # the refused trial cancel, then the cleanup's retry
+    assert cancels[1]["body"]["ORGN_ODNO"] == _ACCEPT_ODNO
+    assert closed == ["closed"]
+
+
+def test_a_safety_gate_refusal_during_cleanup_still_cancels_the_rest(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """One refused cancel must not strand the other orders this probe placed."""
+    calls = _install_stock_recorder(
+        monkeypatch,
+        cancel_exc=SafetyViolation("cancel host refused"),
+        cancel_exc_on=1,
+    )
+    run, client = probes_order._setup(probes_order.get("P-5"), _args())
+    assert client is not None
+    resting = [
+        probes_order.Placed("0000008686", 0.0, {}, _ACCEPT_ORGNO),
+        probes_order.Placed("0000008688", 0.0, {}, _ACCEPT_ORGNO),
+    ]
+
+    with pytest.raises(SafetyViolation, match="cancel host refused"):
+        probes_order._cleanup_stock(
+            client, run, resting, 1, symbol=_SYMBOL, max_pages=2
+        )
+
+    cancelled = [c["body"]["ORGN_ODNO"] for c in _of_kind(calls, "cancel")]
+    assert "0000008688" in cancelled
+    dispositions = run.measurements["cleanup_dispositions"]
+    assert dispositions["0000008686"] == probes_order._CLEANUP_SAFETY_REFUSED
+    assert dispositions["0000008688"] == _CLEANUP_CANCELLED
+    client.close()
+
+
 def test_the_offset_floor_comes_from_config_not_from_code(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -700,8 +829,31 @@ def test_the_offset_floor_comes_from_config_not_from_code(
 
     empty = tmp_path / "empty.yaml"
     empty.write_text("resting_buy: {}\n", encoding="utf-8")
-    with pytest.raises(ProbeError, match="positive number"):
+    with pytest.raises(ProbeError, match="positive finite number"):
         load_min_price_offset_pct(empty)
+
+
+@pytest.mark.parametrize("literal", [".nan", ".inf", "-.inf"])
+def test_a_non_finite_floor_is_refused(tmp_path: Any, literal: str) -> None:
+    """NaN compares false against everything, so it would wave every offset through."""
+    target = tmp_path / "nonfinite.yaml"
+    target.write_text(
+        f"resting_buy:\n  min_price_offset_pct: {literal}\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ProbeError, match="finite"):
+        load_min_price_offset_pct(target)
+
+
+@pytest.mark.parametrize("offset", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_offset_is_refused_before_anything_is_sent(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, offset: float
+) -> None:
+    """``nan < floor`` is False, so NaN would otherwise pass the floor check."""
+    _refuse_all_transport(monkeypatch)
+
+    with pytest.raises(ProbeError, match="finite"):
+        probe_p5(_args(price_offset_pct=offset))
 
 
 def test_the_sent_limit_price_is_below_the_quoted_last_price(
