@@ -92,6 +92,7 @@ def test_a_safety_refusal_after_the_probe_started_leaves_its_record(
     err = capsys.readouterr().err
     assert "SAFETY VIOLATION — refused: the cancel TR is not a 모의 TR" in err
     assert str(out_dir) in err
+    assert "may still be resting" in err
 
 
 def test_a_precondition_refusal_after_the_probe_started_leaves_its_record(
@@ -117,6 +118,8 @@ def test_a_precondition_refusal_after_the_probe_started_leaves_its_record(
     err = capsys.readouterr().err
     assert "PRECONDITION NOT MET: the open-order query never answered" in err
     assert str(out_dir) in err
+    # SAFETY: dry-run 거부에 «쉬고 있을 수 있다» 가 찍히면 브로커에 닿지 않은 실행이 계좌 점검 사유로 읽힌다
+    assert "resting" not in err.replace(_RESTING, "")
 
 
 @pytest.mark.parametrize(

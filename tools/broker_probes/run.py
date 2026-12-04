@@ -65,19 +65,31 @@ def _report_refused_run(
     if run is None:
         return
     run.error(f"{type(exc).__name__}: {exc}")
+    # SAFETY: 런은 자격증명·인터록 검사 전에 만들어진다 — dry-run 거부에 «주문이 쉬고 있을 수 있다» 고 적으면 브로커에 닿지 않은 실행이 계좌 점검 사유로 읽힌다
+    live = run.mode == "live"
     try:
         path = run.write(spec, resolve_out_dir(args))
     except Exception as write_exc:  # noqa: BLE001 - the refusal outranks the artifact
         print(
             f"  the refused run's record could NOT be written "
-            f"({type(write_exc).__name__}: {write_exc}) — this probe had already "
-            "started, so check the account by hand for a resting order.",
+            f"({type(write_exc).__name__}: {write_exc})"
+            + (
+                " — this was a live run: if it had placed an order, that order "
+                "may still be resting. Check the account by hand."
+                if live
+                else "."
+            ),
             file=sys.stderr,
         )
         return
     print(
-        f"  the refused run's record is at {path} — read its errors: this probe "
-        "had already started, so an order it placed may still be resting.",
+        f"  the refused run's record is at {path} — read its errors"
+        + (
+            ": this was a live run, and if it had placed an order, that order "
+            "may still be resting."
+            if live
+            else "."
+        ),
         file=sys.stderr,
     )
 
