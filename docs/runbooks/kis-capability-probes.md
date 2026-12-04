@@ -163,11 +163,32 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 P-11 전용 인자 2건: `--stock-order-type {market,limit}`(기본 **market**) ·
 `--balance-timeout-s`(기본 **120**, 공유 `--visibility-timeout-s` 30초와 별개).
 
+P-5 의 `--asset stock` 은 **선물 갈래와 다른 조회면**을 잰다 — 주식 지정가 1주를
+걸고 `inquire-daily-ccld`(`VTTC0081R`, CP-3 주식 tenant 가 읽는 그 면)에 행이
+처음 보이기까지의 지연이고, 산출은 `measurements.stock_accept_to_visible_candidate`
+로 따로 적힌다(`B_broker_query_consistency_candidate` 는 선물 갈래 전용 —
+프로파일의 선물 차원에 주식 값을 쓰지 말 것). `--price-offset-pct` 는 **하루
+가격제한폭(±30%) 안**에 머물 값을 줘야 하고(P-SC trial a 와 같은 근거 —
+`config/broker_probes/stock_cancel_probe.yaml`), 아래로는
+`config/broker_probes/p5_stock_visibility.yaml::resting_buy.min_price_offset_pct`
+(현재 **5.0**) 미만이면 프로브가 **아무것도 보내지 않고 거부**한다 — 그보다
+가까운 지정가는 쉬는 주문이 아니라 체결이다. 제한폭을 벗어나면 브로커가 거부하고
+그 시행은 측정 없이 끝난다. 한 시행의 취소가 확인되지 않으면 그 자리에서 **시리즈가
+멎고**(`measurements.series_stopped`) 남은 주문만 정리한다 — `--samples` 를 끝까지
+돌지 않은 run 은 실패가 아니라 그 설계다.
+
+⚠ **주식 tenant 세션이 같은 모의 계좌에서 도는 시간에는 돌리지 말 것** — 이 프로브의
+주문 행이 tenant 의 미확정 송신 판정(`_judge_released`)을 건드린다. `--symbol` 은
+**그 시간에 도는 어떤 tenant 도 거래하지 않는 종목**이어야 한다. 위 표의 `005930`
+예시는 세 주식 tenant 가 쓰는 종목(005930 · 000660 · 005380)에 들어 있으므로, 그
+세션들이 멈춘 뒤에만 그대로 쓸 수 있다(현행 종목은
+`config/tos_stock_tenants/TENANTS.yaml` 에서 확인).
+
 | ID | 차원 | 종류 | 환경 | 명령 | 소요 | 위험 | 주문 발생 |
 |---|---|---|---|---|---|---|---|
 | **P-1** | ORDER_IDENTITY | SPEC_CROSSCHECK | NONE | `python -m tools.broker_probes.run P-1` | ~0 (offline) | LOW | 아니오 |
 | **P-2** | SUBMISSION_IDEMPOTENCY | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-2 --confirm` | ~5 min | HIGH | 예 |
-| **P-5** | OPEN_ORDER_QUERY | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-5 --confirm` | ~20 min at N=100 | HIGH | 예 |
+| **P-5** | OPEN_ORDER_QUERY | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-5 --confirm` (선물) · `python -m tools.broker_probes.run P-5 --asset stock --symbol 005930 --price-offset-pct 25 --confirm` (주식) | ~20 min at N=100 (선물) · ~25 min at N=100 (주식, `--pace-s 2`) | HIGH | 예 |
 | **P-5b** | OPEN_ORDER_QUERY | QUERY | MOCK_VTS | `python -m tools.broker_probes.run P-5b --confirm` | ~2 min | LOW | 아니오 |
 | **P-8** | REPLACE_OR_AMEND | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-8 --confirm` | ~10 min | HIGH | 예 |
 | **P-11** | POSITIONS_BALANCES_MARGIN | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-11 --asset stock --symbol 005930 --confirm --allow-fill` | ~15 min | HIGH | 예 |
@@ -214,7 +235,7 @@ P-11 전용 인자 2건: `--stock-order-type {market,limit}`(기본 **market**) 
 |---|---|
 | P-1 | 클라이언트 주문번호 필드 존부 — 우리가 안 보낸다는 사실은 broker가 안 준다는 증거가 **아니다**. 판정은 N-17 |
 | P-2 | 동일 본문 2회 전송 → ODNO 2개면 dedup 없음. 1개면 창 길이를 **구간**으로 브래킷 |
-| P-5 | 주문 수락(t0) → 조회 가시(t1) 수렴 지연. `B_broker_query_consistency`의 유일한 원천 |
+| P-5 | 주문 수락(t0) → 조회 가시(t1) 수렴 지연. `--asset futures`(기본, `inquire-ccnl`)는 `B_broker_query_consistency`의 유일한 원천이고, `--asset stock`(`inquire-daily-ccld` `VTTC0081R`)은 CP-3 주식 tenant 의 `uncertain_send_settle_ms` 도출용으로 `stock_accept_to_visible_candidate` 에 **따로** 적힌다(DR-0005 §5). 두 값은 서로 다른 조회면이라 교환 불가 |
 | P-5b | 연속조회 키가 실제로 전진하는가 (Q-OOQ-1 — 런타임은 항상 1페이지만 읽는다) |
 | P-8 | `RVSE_CNCL_DVSN_CD="01"` 정정의 신/구 ODNO 관계와 **중첩 구간**(비원자성 = 보호 중첩 위험). 정리 단계에서 **원주문 취소가 `정정/취소할 수량이 없습니다`로 거부되는 것은 실패가 아니라 관측이다** — 정정이 원주문 잔량을 가져갔다는 뜻이며, 폴 해상도(`poll_granularity_ms`)보다 강한 replace 증거로 `original_quantity_consumed_by_amend`에 기록된다. 단, 이 격하의 인가 조건은 **문언이 아니라 구조**이며 3중이다: (i) 조회면이 **`rt_cd=0`으로 긍정 응답** — 이 브로커는 빈 결과를 `rt_cd='7'`+`KIOK0560`으로 표기하므로(`P-BAL-20260731T114344Z`) `output1`만 보면 거부를 "없음"으로 오독한다, (ii) **연속조회 키를 끝까지 걸어 책 전체를 확인** — 같은 면이 `P-5b-20260731T014917Z`에서 15행/page·continuation=true로 실측됐으므로 1페이지 읽기는 16번째 주문을 구조적으로 못 본다(`liveness_evidence.outcome`·`pages_walked` 기록), (iii) **스로틀 거부는 liveness를 조회하지 않고 재시도** — 엔진에 도달하지 않았으므로 주문은 정의상 살아 있다. 셋 중 하나라도 불충족이면 종전대로 `errors`에 남아 `NOT_MEASURED`가 된다. 또한 `original_not_cancellable_after_amend`는 **구조적 사실만** 진술하며 원인을 지목하지 않는다 — 체결도 동일 관측을 만들고 P-8은 체결면을 조회하지 않는다(`amend_consumption_note`) |
 | P-11 | 체결 → 잔고 반영 지연. **주식 전용**(모의는 선물 잔고 미제공 — `client.py:1026` NOTE + 가드 `:1031-1033`). **기본 시장가**(`--stock-order-type market`, `ORD_DVSN=01`) — 지정가는 모의에서 체결되지 않았다(§5.2 주석). 잔고 baseline은 **제출 전**에 읽는다(시장가는 ms 내 체결 → 제출 후 baseline은 자기 체결을 이미 포함, §5.5). 체결 여부는 잔고와 **독립**으로 읽기전용 주식일별주문체결조회(`VTTC0081R`)가 확정하며 `fill_case`는 4상태다. 폴 간격이 `--pace-s`로 하한되므로 산출은 "반영 ≤ 실효 폴 1간격"의 **상한**이지 점추정이 아니다(§8.3) |
