@@ -2799,13 +2799,31 @@ def build_document(
     # 마지막에 문서를 통째로 걸어 경로·계좌를 지운다 — 집계 밖 사유와 부팅 거부 사유는
     # 런타임·러너가 적은 자유 텍스트라 언제든 호스트 경로를 물고 올 수 있고, 이 문서는
     # 대시보드가 그대로 브라우저에 보낸다(``export_symbols`` 의 같은 이유).
+    account_values = redact.account_values_from_env()
+    extra_paths = [str(cfg.state_dir), str(pin_path)]
+    # SAFETY: 묶음의 이름표(전송 · 비용 계약)만 먼저 가려 묶는다 — 가리기 전에 묶으면 가려진 뒤 같아지는 이름이 한 이름의 두 줄로 남고, 가린 문서의 키로 세면 키가 바뀐 문서에서 `KeyError` 로 내보내기가 멎는다
+    labelled = [
+        {
+            **block,
+            **{
+                key: (
+                    None
+                    if block[key] is None
+                    else redact.redact_text(
+                        block[key],
+                        account_values=account_values,
+                        extra_paths=extra_paths,
+                    )
+                )
+                for key in ("transport", "cost_contract")
+            },
+        }
+        for block in tenants
+    ]
+    document["strategy_summary"] = strategy_summary(labelled)
     redacted = redact.redact_mapping(
-        document,
-        account_values=redact.account_values_from_env(),
-        extra_paths=[str(cfg.state_dir), str(pin_path)],
+        document, account_values=account_values, extra_paths=extra_paths
     )
-    # SAFETY: 요약은 가려진 tenant 블록에서 만든다 — 가리기 전에 묶으면 서로 다른 계좌형 전송 이름이 한 이름으로 합쳐진 뒤에도 합계 두 줄로 남는다
-    redacted["strategy_summary"] = strategy_summary(redacted["tenants"])
     return redacted, errors + calendar_notes
 
 

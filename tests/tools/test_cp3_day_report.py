@@ -26,7 +26,7 @@ import yaml
 
 from tools.tos_cp3 import bars_explain as be
 from tools.tos_cp3 import day_report as dr
-from tools.tos_cp3 import export_bars
+from tools.tos_cp3 import export_bars, redact
 from tools.tos_cp3 import session_inputs as si
 from tools.tos_cp3 import status_board as sb
 
@@ -1503,6 +1503,19 @@ def test_the_built_summary_groups_redacted_transport_names_once(
     assert document["strategy_summary"] == dr.strategy_summary(document["tenants"])
     lines = dr._strategy_total_lines(document)
     assert len([line for line in lines if "MOCK-<계좌>" in line]) == 1
+    published = {
+        t["transport"] for t in document["tenants"] if t["role"] == dr.ROLE_STRATEGY
+    }
+    assert published == {entry["transport"]}
+    assert redact.redact_mapping(document) == document
+
+
+def test_a_pin_path_equal_to_a_document_key_does_not_stop_the_summary(
+    world: World,
+) -> None:
+    document, _ = _build(world, env={dr.SESSION_REF_ENV: "tax_krw"})
+    assert document["strategy_summary"]["days"] is not None
+    assert document["strategy_summary"]["transports"]
 
 
 def test_the_text_reads_the_summary_instead_of_counting_again() -> None:

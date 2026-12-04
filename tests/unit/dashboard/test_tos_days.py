@@ -901,12 +901,12 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
     client: TestClient, document: Path
 ) -> None:
     summary = {
-        "days": {"clean": 3, "total": 4, "pending": 1},
+        "days": {"clean": 3, "total": 5, "pending": 0},
         "transports": [
             {
                 "transport": "KIS_MOCK",
                 "source": "real",
-                "tenants": 2,
+                "tenants": 1,
                 "round_trips": 7,
                 "wins": 4,
                 "pnl_krw": 12345.5,
@@ -914,7 +914,7 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
                 "tax_krw": None,
                 "pnl_after_costs_krw": None,
                 "cost_contracts": ["kr-stock", None],
-                "days": {"clean": 3, "total": 4, "pending": 1},
+                "days": {"clean": 3, "total": 5, "pending": 0},
             },
             {
                 "transport": None,
@@ -943,14 +943,14 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
 
 
 def _whole_summary() -> dict[str, Any]:
-    counts = {"clean": 5, "total": 5, "pending": 0}
+    counts = {"clean": 3, "total": 5, "pending": 0}
     return {
         "days": dict(counts),
         "transports": [
             {
                 "transport": "KIS_MOCK",
                 "source": "real",
-                "tenants": 1,
+                "tenants": 2,
                 "round_trips": 2,
                 "wins": 1,
                 "pnl_krw": 10,
@@ -988,7 +988,7 @@ def test_a_whole_summary_is_served(client: TestClient, document: Path) -> None:
     _write(document, _with_summary(_whole_summary()))
     body = _get(client)
     assert body["available"] is True
-    assert body["document"]["strategy_summary"]["days"]["clean"] == 5
+    assert body["document"]["strategy_summary"]["days"]["clean"] == 3
 
 
 @pytest.mark.parametrize("missing", ["days", "transports"])
@@ -1055,6 +1055,137 @@ def test_a_tenant_day_count_that_is_not_whole_is_refused(
     }
     _write(document, {**_VALID_DOCUMENT, "tenants": [broken, *rest]})
     _refused(client)
+
+
+def _one_dirty_day_document(summary_days: dict[str, int]) -> dict[str, Any]:
+    tenant = {
+        **_VALID_DOCUMENT["tenants"][0],
+        "days": [_clean_day("2026-12-03", clean=False)],
+        "totals": None,
+    }
+    summary = {
+        "days": dict(summary_days),
+        "transports": [
+            {
+                **_whole_summary()["transports"][0],
+                "tenants": 1,
+                "days": dict(summary_days),
+            }
+        ],
+    }
+    return {**_VALID_DOCUMENT, "tenants": [tenant], "strategy_summary": summary}
+
+
+def test_a_consistent_summary_that_calls_a_dirty_day_clean_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    _write(document, _one_dirty_day_document({"clean": 5, "total": 5, "pending": 0}))
+    _refused(client)
+
+
+def _contradiction_clean_above_total(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 6, "total": 5, "pending": 0}
+
+
+def _contradiction_more_days_than_exist(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 3, "total": 6, "pending": 0}
+
+
+def _contradiction_pending_beyond_the_days(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 3, "total": 5, "pending": 1}
+
+
+def _contradiction_dirty_days_all_clean(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 5, "total": 5, "pending": 0}
+
+
+def _contradiction_transport_tenants_differ(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["transports"][0]["tenants"] = 1
+
+
+def _contradiction_transport_days_beyond_the_days(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["transports"][0]["days"] = {
+        "clean": 0,
+        "total": 6,
+        "pending": 0,
+    }
+
+
+def _contradiction_tenant_counts_more_days_than_rows(doc: dict[str, Any]) -> None:
+    doc["tenants"][0]["totals"]["days"] = {"clean": 3, "total": 6, "pending": 0}
+
+
+def _contradiction_tenant_calls_dirty_days_clean(doc: dict[str, Any]) -> None:
+    doc["tenants"][0]["totals"]["days"] = {"clean": 5, "total": 5, "pending": 0}
+
+
+@pytest.mark.parametrize(
+    "contradict",
+    [
+        _contradiction_clean_above_total,
+        _contradiction_more_days_than_exist,
+        _contradiction_pending_beyond_the_days,
+        _contradiction_dirty_days_all_clean,
+        _contradiction_transport_tenants_differ,
+        _contradiction_transport_days_beyond_the_days,
+        _contradiction_tenant_counts_more_days_than_rows,
+        _contradiction_tenant_calls_dirty_days_clean,
+    ],
+)
+def test_a_summary_that_contradicts_the_tenant_rows_is_refused_whole(
+    client: TestClient, document: Path, contradict: Any
+) -> None:
+    doc = json.loads(json.dumps(_with_summary(_whole_summary())))
+    doc["tenants"][0]["totals"]["days"] = {"clean": 3, "total": 5, "pending": 0}
+    contradict(doc)
+    _write(document, doc)
+    _refused(client)
+
+
+def _produced(*tenants: dict[str, Any]) -> dict[str, Any]:
+    blocks = [
+        {
+            **tenant,
+            "totals": {
+                **tenant["totals"],
+                "days": exporter_cases.dr.count_days(tenant["days"]),
+            },
+        }
+        for tenant in tenants
+    ]
+    return {
+        **_VALID_DOCUMENT,
+        "tenants": blocks,
+        "strategy_summary": exporter_cases.dr.strategy_summary(blocks),
+    }
+
+
+_PRODUCED_SHAPES: dict[str, Any] = {
+    "a_day_in_progress": lambda t: [t("a", [True, True, True, True, None])],
+    "dirty_and_pending_on_one_day": lambda t: [
+        t("a", [True, True, True, True, False]),
+        t("b", [True, True, True, True, None], transport="SYNTHETIC"),
+    ],
+    "no_strategy_tenant": lambda t: [t("c", [True] * 5, role="canary")],
+    "canary_beside_a_strategy": lambda t: [
+        t("a", [True, False, True, True, True]),
+        t("c", [True] * 5, role="canary"),
+    ],
+    "two_transports": lambda t: [
+        t("a", [True, False, None, True, True]),
+        t("b", [True, True, True, True, None], transport="SYNTHETIC"),
+        t("d", [False] * 5, transport="SYNTHETIC"),
+    ],
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_PRODUCED_SHAPES))
+def test_documents_the_exporter_produces_are_never_refused(
+    client: TestClient, document: Path, shape: str
+) -> None:
+    _write(document, _produced(*_PRODUCED_SHAPES[shape](exporter_cases._totals_tenant)))
+    body = _get(client)
+    assert body["available"] is True, body["reason"]
 
 
 def test_no_host_path_reaches_the_body(client: TestClient, document: Path) -> None:
