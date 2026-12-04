@@ -36,14 +36,11 @@ _DEFAULTS: dict[str, str] = {
     "stock_ats_buy_real": "TTTC0852U",
     "stock_ats_sell_mock": "VTTC0851U",
     "stock_ats_sell_real": "TTTC0851U",
+    # SAFETY: no real-account futures order/cancel TR — no real send from this table.
     # Futures order
     "futures_order_day_mock": "VTTO1101U",
-    "futures_order_day_real": "TTTO1101U",
-    "futures_order_night_real": "STTN1101U",
     # Futures cancel
     "futures_cancel_day_mock": "VTTO1103U",
-    "futures_cancel_day_real": "TTTO1103U",
-    "futures_cancel_night_real": "STTN1103U",
     # Futures inquire
     "futures_inquire_day_mock": "VTTO5201R",
     "futures_inquire_day_real": "TTTO5201R",
@@ -53,7 +50,8 @@ _DEFAULTS: dict[str, str] = {
 
 def _flatten_tr_ids(root: dict) -> dict[str, str]:
     """Map nested ``kis_tr_ids`` block to the flat key namespace used by
-    ``ExecutionConfig`` Field defaults. Unknown keys are silently dropped."""
+    ``ExecutionConfig`` Field defaults. Keys absent from ``_DEFAULTS`` — unknown
+    or removed — are silently dropped."""
     out: dict[str, str] = {}
 
     stock = root.get("stock", {}) or {}
@@ -71,7 +69,7 @@ def _flatten_tr_ids(root: dict) -> dict[str, str]:
             value = op.get(kind)
             if isinstance(value, str) and value:
                 out[f"futures_{op_key}_{kind}"] = value
-    return out
+    return {key: value for key, value in out.items() if key in _DEFAULTS}
 
 
 @lru_cache(maxsize=1)

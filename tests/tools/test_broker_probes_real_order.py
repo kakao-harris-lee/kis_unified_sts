@@ -649,19 +649,16 @@ def test_the_snap_moves_away_from_the_touch_never_toward_it() -> None:
 
 def test_no_module_in_the_package_references_a_real_futures_order_tr() -> None:
     """Grep-level canary: nothing in the package may name a real futures order TR."""
-    from shared.execution.tr_ids import get_tr_ids
-
-    sot = get_tr_ids()
-    forbidden = {
-        key: sot[key]
-        for key in (
-            "futures_order_day_real",
-            "futures_cancel_day_real",
-            "futures_order_night_real",
-            "futures_cancel_night_real",
-        )
-    }
-    needles = [*forbidden, *forbidden.values()]
+    needles = [
+        "futures_order_day_real",
+        "futures_cancel_day_real",
+        "futures_order_night_real",
+        "futures_cancel_night_real",
+        "TTTO1101U",
+        "TTTO1103U",
+        "STTN1101U",
+        "STTN1103U",
+    ]
     package = Path(pro.__file__).parent
     offenders = []
     for path in sorted(package.glob("*.py")):
