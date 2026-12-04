@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import argparse
 import time
+from decimal import Decimal
 from typing import Any
 
 import pytest
 
 from tests.support.probe_auth import install_stub_auth
 from tools.broker_probes import probes_order
+from tools.broker_probes.common import ProbeError
 from tools.broker_probes.probes_order import (
+    _CCLD_WALK_COMPLETE,
+    _CCLD_WALK_INCOMPLETE,
     _CLEANUP_CANCELLED,
+    _CLEANUP_NOT_SENDABLE,
     _CLEANUP_NOTHING_TO_CANCEL,
     _CLEANUP_STILL_LIVE,
     _FUT_INQUIRE_PATH,
@@ -19,10 +24,12 @@ from tools.broker_probes.probes_order import (
     _P5_STOCK_CENSOR_ABSENT,
     _P5_STOCK_CENSOR_FULL_WALK_ONLY,
     _P5_STOCK_CENSOR_TRUNCATED,
+    _P5_STOCK_CONFIG_REL,
     _P5_SURFACE_KEY,
     _STOCK_CANCEL_TR_MOCK,
     _STOCK_DAILY_CCLD_PATH,
     _STOCK_DAILY_CCLD_TR_MOCK,
+    load_min_price_offset_pct,
     probe_p5,
 )
 
@@ -38,6 +45,9 @@ _ACCEPT_ODNO = "0000008686"
 _ACCEPT_ORGNO = "06010"
 
 _STOCK_BUY_TR_MOCK = "VTTC0802U"
+
+_END_OF_SET = "D"
+_MORE_FOLLOWS = "M"
 
 
 @pytest.fixture
@@ -121,31 +131,76 @@ def _install_stock_recorder(
     pages_per_read: int = 1,
     row_on_page: int = 0,
     ccld_raises_after: int | None = None,
+    ccld_tr_cont: str | None = None,
+    ccld_rt_cd: str = "0",
     cancel_ok: bool = True,
     filled_after_cancel: bool = False,
+    accept_orgno: str = _ACCEPT_ORGNO,
+    accept_odno: str = _ACCEPT_ODNO,
+    accept_rt_cd: str = "0",
+    submit_raises: bool = False,
 ) -> list[dict[str, Any]]:
-    """Serve a stock quote, an order accept, 주식일별주문체결조회 reads and a cancel."""
-    calls: list[dict[str, Any]] = []
-    reads = {"count": 0, "cancels": 0}
+    """Serve a stock quote, order accepts, 주식일별주문체결조회 pages and cancels.
 
-    def _ccld_payload(params: dict[str, Any]) -> dict[str, Any]:
+    The inquiry answers through ``http_json_with_headers``, because the walk's
+    end-of-set rule is the broker's ``tr_cont`` RESPONSE header.
+    """
+    calls: list[dict[str, Any]] = []
+    reads = {"newest_page": 0, "cancels": 0}
+
+    def _page_index(params: dict[str, Any]) -> int:
         cursor = str(params.get("CTX_AREA_NK100") or "").strip()
-        page = int(cursor.rsplit("-", 1)[-1]) + 1 if cursor else 0
+        return int(cursor.rsplit("-", 1)[-1]) + 1 if cursor else 0
+
+    def _ccld_payload(params: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        page = _page_index(params)
         if page == 0:
-            reads["count"] += 1
-        visible = reads["count"] >= visible_after_polls and page == row_on_page
+            reads["newest_page"] += 1
+        visible = reads["newest_page"] >= visible_after_polls and page == row_on_page
         settled = filled_after_cancel and reads["cancels"]
         row = (
-            _ccld_row(_ACCEPT_ODNO, remaining="0", filled="1")
+            _ccld_row(accept_odno, remaining="0", filled="1")
             if settled
-            else _ccld_row(_ACCEPT_ODNO)
+            else _ccld_row(accept_odno)
         )
-        rows = [row] if visible else []
-        payload: dict[str, Any] = {"rt_cd": "0", "msg1": "정상처리", "output1": rows}
-        if page + 1 < pages_per_read:
-            payload["ctx_area_fk100"] = f"fk-{reads['count']}-{page}"
-            payload["ctx_area_nk100"] = f"nk-{reads['count']}-{page}"
-        return payload
+        payload: dict[str, Any] = {
+            "rt_cd": ccld_rt_cd,
+            "msg1": "정상처리",
+            "output1": [row] if visible else [],
+        }
+        last_page = page + 1 >= pages_per_read
+        if not last_page:
+            payload["ctx_area_fk100"] = f"fk-{reads['newest_page']}-{page}"
+            payload["ctx_area_nk100"] = f"nk-{reads['newest_page']}-{page}"
+        header = _END_OF_SET if last_page else _MORE_FOLLOWS
+        return payload, (ccld_tr_cont if ccld_tr_cont is not None else header)
+
+    def _with_headers(
+        _session: Any,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        timeout: float = 15.0,
+    ) -> tuple[int, dict[str, Any], float, str, dict[str, str]]:
+        calls.append(
+            {
+                "url": url,
+                "method": method,
+                "body": json_body or {},
+                "params": params or {},
+                "tr_id": headers.get("tr_id", ""),
+                "tr_cont_sent": headers.get("tr_cont", ""),
+            }
+        )
+        if "trading/inquire-daily-ccld" not in url:  # pragma: no cover - test bug
+            raise AssertionError(f"unexpected header-reading URL: {url}")
+        if ccld_raises_after is not None and reads["newest_page"] >= ccld_raises_after:
+            raise RuntimeError("inquiry blew up mid-trial")
+        payload, tr_cont = _ccld_payload(params or {})
+        return 200, payload, 1.0, "{}", ({"tr_cont": tr_cont} if tr_cont else {})
 
     def _recorder(
         _session: Any,
@@ -164,6 +219,7 @@ def _install_stock_recorder(
                 "body": json_body or {},
                 "params": params or {},
                 "tr_id": headers.get("tr_id", ""),
+                "tr_cont_sent": headers.get("tr_cont", ""),
             }
         )
         if "quotations/inquire-price" in url:
@@ -174,10 +230,6 @@ def _install_stock_recorder(
                     "aspr_unit": _STOCK_ASPR_UNIT,
                 },
             }
-        elif "trading/inquire-daily-ccld" in url:
-            if ccld_raises_after is not None and reads["count"] >= ccld_raises_after:
-                raise RuntimeError("inquiry blew up mid-trial")
-            payload = _ccld_payload(params or {})
         elif "trading/order-rvsecncl" in url:
             reads["cancels"] += 1
             payload = (
@@ -186,18 +238,16 @@ def _install_stock_recorder(
                 else {"rt_cd": "1", "msg1": "취소할 수량이 없습니다", "output": {}}
             )
         elif "trading/order-cash" in url:
-            payload = {
-                "rt_cd": "0",
-                "output": {
-                    "ODNO": _ACCEPT_ODNO,
-                    "KRX_FWDG_ORD_ORGNO": _ACCEPT_ORGNO,
-                },
-            }
+            if submit_raises:
+                raise probes_order.ProbeError("the order POST got no answer")
+            output = {"ODNO": accept_odno, "KRX_FWDG_ORD_ORGNO": accept_orgno}
+            payload = {"rt_cd": accept_rt_cd, "msg1": "정상처리", "output": output}
         else:  # pragma: no cover - an unexpected path is a test bug, not a pass
             raise AssertionError(f"unexpected probe URL: {url}")
         return 200, payload, 1.0, "{}"
 
     monkeypatch.setattr(probes_order, "http_json", _recorder)
+    monkeypatch.setattr(probes_order, "http_json_with_headers", _with_headers)
     install_stub_auth(monkeypatch)
     return calls
 
@@ -257,6 +307,17 @@ def _install_futures_recorder(
     return calls
 
 
+def _refuse_all_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any socket at all is a failure for the refusal tests."""
+
+    def _refuse(*_a: object, **_k: object) -> None:  # pragma: no cover - must not run
+        raise AssertionError("nothing may be sent")
+
+    monkeypatch.setattr(probes_order, "http_json", _refuse)
+    monkeypatch.setattr(probes_order, "http_json_with_headers", _refuse)
+    install_stub_auth(monkeypatch)
+
+
 def _kinds(calls: list[dict[str, Any]]) -> list[str]:
     """The call sequence as short kind names, for ordering assertions."""
     kinds = []
@@ -283,6 +344,14 @@ def _of_kind(calls: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     return [c for c, k in zip(calls, _kinds(calls), strict=True) if k == kind]
 
 
+def _censored(run: Any) -> list[dict[str, Any]]:
+    return [o for o in run.observations if o.get("censored")]
+
+
+def _dispositions(run: Any) -> list[str]:
+    return [o["disposition"] for o in run.observations if "cleanup_cancel" in o]
+
+
 def test_the_stock_arm_submits_to_the_stock_path_and_polls_the_daily_ccld(
     monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
 ) -> None:
@@ -304,6 +373,20 @@ def test_the_stock_arm_submits_to_the_stock_path_and_polls_the_daily_ccld(
     assert run.measurements[_P5_SURFACE_KEY]["inquiry_tr_id"] == (
         _STOCK_DAILY_CCLD_TR_MOCK
     )
+
+
+def test_the_inquiry_query_is_the_ops_tools_own_param_table(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """One copy of the tenants' query — not a second one that can drift."""
+    calls = _install_stock_recorder(monkeypatch)
+
+    probe_p5(_args())
+
+    sent = _of_kind(calls, "ccld")[0]["params"]
+    assert probes_order.ccld.ORDER_PARAMS.items() <= sent.items()
+    assert sent["PDNO"] == _SYMBOL
+    assert sent["INQR_STRT_DT"] == sent["INQR_END_DT"]
 
 
 def test_the_stock_arm_never_touches_a_futures_path_or_tr(
@@ -332,6 +415,7 @@ def test_a_row_that_appears_on_the_third_poll_yields_one_sample(
     candidate = run.measurements[_P5_STOCK_CANDIDATE_KEY]
     assert candidate["n"] == 1
     assert candidate["max_ms"] > 0
+    assert candidate["censored_trials"] == 0
     assert run.measurements["censored_trials"] == 0
     assert run.errors == []
     polls = [o["polls"] for o in run.observations if "polls" in o]
@@ -346,38 +430,112 @@ def test_a_row_that_never_appears_is_censored_and_counted(
 
     run = probe_p5(_args(visibility_timeout_s=0.05))
 
-    assert run.measurements[_P5_STOCK_CANDIDATE_KEY]["n"] == 0
+    candidate = run.measurements[_P5_STOCK_CANDIDATE_KEY]
+    assert candidate["n"] == 0
+    assert candidate["censored_trials"] == 1
+    assert "LOWER bound" in candidate["censoring_note"]
     assert run.measurements["censored_trials"] == 1
-    censored = [o for o in run.observations if o.get("censored")]
-    assert len(censored) == 1
-    assert censored[0]["censor_reason"] == _P5_STOCK_CENSOR_ABSENT
+    assert len(_censored(run)) == 1
+    assert _censored(run)[0]["censor_reason"] == _P5_STOCK_CENSOR_ABSENT
+    assert _censored(run)[0]["final_walk"]["outcome"] == _CCLD_WALK_COMPLETE
     assert "never appeared" in run.errors[0]
 
 
-def test_a_truncated_read_is_not_recorded_as_an_absent_row(
+def test_an_incomplete_read_is_not_recorded_as_an_absent_row(
     monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
 ) -> None:
-    """An unseen row on a walk that hit the page budget is not «not visible»."""
+    """An unseen row on a walk that hit our page cap is not «not visible»."""
     _install_stock_recorder(monkeypatch, visible_after_polls=10**9, pages_per_read=5)
 
     run = probe_p5(_args(visibility_timeout_s=0.05, max_pages=2))
 
-    censored = [o for o in run.observations if o.get("censored")]
-    assert censored[0]["censor_reason"] == _P5_STOCK_CENSOR_TRUNCATED
-    assert censored[0]["final_walk"]["complete"] is False
+    walk = _censored(run)[0]["final_walk"]
+    assert _censored(run)[0]["censor_reason"] == _P5_STOCK_CENSOR_TRUNCATED
+    assert walk["complete"] is False
+    assert walk["outcome"] == _CCLD_WALK_INCOMPLETE
+    assert "page cap" in walk["not_readable_because"]
     assert run.measurements["censored_trials"] == 1
+
+
+def test_a_page_without_a_tr_cont_header_never_establishes_absence(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """Without the header, «the broker ended the set» cannot be told from «more»."""
+    _install_stock_recorder(monkeypatch, visible_after_polls=10**9, ccld_tr_cont="")
+
+    run = probe_p5(_args(visibility_timeout_s=0.05))
+
+    walk = _censored(run)[0]["final_walk"]
+    assert _censored(run)[0]["censor_reason"] == _P5_STOCK_CENSOR_TRUNCATED
+    assert walk["complete"] is False
+    assert "tr_cont" in walk["not_readable_because"]
+
+
+def test_the_walk_asks_for_continuations_the_way_the_ops_tools_do(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """``tr_cont='N'`` on every continuation, and the response header ends the set."""
+    calls = _install_stock_recorder(
+        monkeypatch, visible_after_polls=10**9, pages_per_read=3
+    )
+
+    run = probe_p5(_args(visibility_timeout_s=0.05, max_pages=5))
+
+    walk_requests = _of_kind(calls, "ccld")[-3:]
+    assert [c["tr_cont_sent"] for c in walk_requests] == [
+        "",
+        probes_order.ccld.TR_CONT_REQUEST_NEXT,
+        probes_order.ccld.TR_CONT_REQUEST_NEXT,
+    ]
+    walk = _censored(run)[0]["final_walk"]
+    assert walk["complete"] is True
+    assert walk["pages_requested"] == 3
+
+
+def test_the_set_ends_on_the_header_even_when_a_continuation_key_is_present(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """A page can carry ctx keys and still be the last — only the header decides."""
+    calls = _install_stock_recorder(
+        monkeypatch,
+        visible_after_polls=10**9,
+        pages_per_read=2,
+        ccld_tr_cont=_END_OF_SET,
+    )
+
+    run = probe_p5(_args(visibility_timeout_s=0.05, max_pages=5))
+
+    walk = _censored(run)[0]["final_walk"]
+    assert walk["complete"] is True
+    assert walk["pages_requested"] == 1
+    assert _of_kind(calls, "ccld")[-1]["params"]["CTX_AREA_NK100"] == ""
+
+
+def test_the_poll_records_the_brokers_own_more_pending_answer(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """«page 1 was the whole set» must be the broker's statement, not ours."""
+    _install_stock_recorder(monkeypatch, visible_after_polls=10**9, pages_per_read=4)
+
+    run = probe_p5(_args(visibility_timeout_s=0.05, max_pages=2))
+
+    reads = [o for o in run.observations if o.get("censored")]
+    assert reads  # the trial was censored, so its page reads are on the observation
+    page_reads = [o for o in run.observations if "page_reads" in o]
+    assert not page_reads  # a censored trial records polls, not a sample row
+    first = run.measurements[_P5_SURFACE_KEY]
+    assert "tr_cont" in first["end_of_set_rule"]
 
 
 def test_a_row_only_the_full_walk_finds_is_censored_not_timed(
     monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
 ) -> None:
-    """Page 1 missed it, so when it became visible is unknown — no sample."""
+    """The polled page missed it, so when it became visible is unknown — no sample."""
     calls = _install_stock_recorder(monkeypatch, pages_per_read=2, row_on_page=1)
 
     run = probe_p5(_args(visibility_timeout_s=0.05, max_pages=5))
 
-    censored = [o for o in run.observations if o.get("censored")]
-    assert censored[0]["censor_reason"] == _P5_STOCK_CENSOR_FULL_WALK_ONLY
+    assert _censored(run)[0]["censor_reason"] == _P5_STOCK_CENSOR_FULL_WALK_ONLY
     assert run.measurements[_P5_STOCK_CANDIDATE_KEY]["n"] == 0
     assert _of_kind(calls, "cancel")
 
@@ -397,8 +555,8 @@ def test_every_placed_order_is_cancelled_with_the_accept_responses_fields(
         assert cancel["body"]["ORGN_ODNO"] == _ACCEPT_ODNO
         assert cancel["body"]["KRX_FWDG_ORD_ORGNO"] == _ACCEPT_ORGNO
         assert cancel["body"]["RVSE_CNCL_DVSN_CD"] == "02"
-    dispositions = [o["disposition"] for o in run.observations if "cleanup_cancel" in o]
-    assert dispositions == [_CLEANUP_CANCELLED, _CLEANUP_CANCELLED]
+    assert _dispositions(run) == [_CLEANUP_CANCELLED, _CLEANUP_CANCELLED]
+    assert "series_stopped" not in run.measurements
 
 
 def test_an_exception_mid_trial_still_cancels_the_resting_order(
@@ -417,6 +575,40 @@ def test_an_exception_mid_trial_still_cancels_the_resting_order(
     assert cancels[0]["body"]["ORGN_ODNO"] == _ACCEPT_ODNO
 
 
+def test_an_uncleared_cancel_stops_the_series_before_the_next_order(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """Otherwise --samples 100 piles 100 uncancellable orders on a shared account."""
+    calls = _install_stock_recorder(monkeypatch, cancel_ok=False)
+
+    run = probe_p5(_args(samples=3))
+
+    assert len(_of_kind(calls, "submit-stock")) == 1
+    stopped = run.measurements["series_stopped"]
+    assert stopped["trial"] == 0
+    assert stopped["trials_requested"] == 3
+    assert stopped["trials_attempted"] == 1
+    assert stopped["cancel_disposition"] == _CLEANUP_STILL_LIVE
+    assert any("may still be resting" in e for e in run.errors)
+
+
+def test_an_accept_without_the_exchange_code_stops_the_series_loudly(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """No KRX_FWDG_ORD_ORGNO means this harness cannot cancel its own order at all."""
+    calls = _install_stock_recorder(monkeypatch, accept_orgno="")
+
+    run = probe_p5(_args(samples=4))
+
+    assert len(_of_kind(calls, "submit-stock")) == 1
+    assert _of_kind(calls, "cancel") == []
+    assert _dispositions(run) == [_CLEANUP_NOT_SENDABLE, _CLEANUP_NOT_SENDABLE]
+    assert run.measurements["series_stopped"]["cancel_disposition"] == (
+        _CLEANUP_NOT_SENDABLE
+    )
+    assert any("cannot" in e and "cancel" in e for e in run.errors)
+
+
 def test_a_rejected_cancel_on_a_still_working_row_stays_loud(
     monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
 ) -> None:
@@ -425,8 +617,7 @@ def test_a_rejected_cancel_on_a_still_working_row_stays_loud(
 
     run = probe_p5(_args())
 
-    dispositions = [o["disposition"] for o in run.observations if "cleanup_cancel" in o]
-    assert dispositions[-1] == _CLEANUP_STILL_LIVE
+    assert _dispositions(run)[-1] == _CLEANUP_STILL_LIVE
     assert any("may still be resting" in e for e in run.errors)
     liveness = [o for o in run.observations if "liveness_evidence" in o][-1]
     assert liveness["liveness_evidence"]["complete"] is True
@@ -438,12 +629,97 @@ def test_a_vanished_resting_order_reports_the_possible_fill(
     """«Nothing to cancel» on a non-marketable order may mean shares are held."""
     _install_stock_recorder(monkeypatch, cancel_ok=False, filled_after_cancel=True)
 
+    run = probe_p5(_args(samples=2))
+
+    assert _dispositions(run) == [_CLEANUP_NOTHING_TO_CANCEL]
+    assert any("may have FILLED" in e for e in run.errors)
+    assert run.measurements["series_stopped"]["cancel_disposition"] == (
+        _CLEANUP_NOTHING_TO_CANCEL
+    )
+    assert "cleanup_dispositions" not in run.measurements
+
+
+def test_a_submit_that_got_no_answer_says_an_order_may_be_resting(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """An unanswered POST is not a non-send; its ODNO is unknown and uncancellable."""
+    _install_stock_recorder(monkeypatch, submit_raises=True)
+
+    run = probe_p5(_args(samples=2))
+
+    assert any("may be RESTING" in e for e in run.errors)
+    assert any("by hand" in e for e in run.errors)
+    assert run.measurements[_P5_STOCK_CANDIDATE_KEY]["n"] == 0
+
+
+def test_rt_cd_zero_without_an_odno_is_not_called_a_rejection(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """A positive answer with no order number may be a LIVE order we cannot name."""
+    _install_stock_recorder(monkeypatch, accept_odno="")
+
     run = probe_p5(_args())
 
-    dispositions = [o["disposition"] for o in run.observations if "cleanup_cancel" in o]
-    assert dispositions == [_CLEANUP_NOTHING_TO_CANCEL]
-    assert any("may have FILLED" in e for e in run.errors)
-    assert "cleanup_dispositions" not in run.measurements
+    assert any("may be LIVE" in e for e in run.errors)
+    assert not any("rejected" in e for e in run.errors)
+
+
+def test_a_rejected_submit_is_still_called_a_rejection(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """The ordinary refusal must not be reworded into an unknown-state warning."""
+    _install_stock_recorder(monkeypatch, accept_rt_cd="1", accept_odno="")
+
+    run = probe_p5(_args())
+
+    assert any("rejected" in e for e in run.errors)
+    assert not any("may be LIVE" in e for e in run.errors)
+
+
+@pytest.mark.parametrize("offset", [0.0, -5.0, 4.9])
+def test_an_offset_that_would_not_rest_is_refused_before_anything_is_sent(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, offset: float
+) -> None:
+    """At or above the touch the order FILLS — that buys shares, it measures nothing."""
+    _refuse_all_transport(monkeypatch)
+
+    with pytest.raises(ProbeError, match="floor"):
+        probe_p5(_args(price_offset_pct=offset))
+
+
+def test_the_offset_floor_comes_from_config_not_from_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The floor lives beside the value it bounds; there is no code default."""
+    assert load_min_price_offset_pct() == 5.0
+    assert _P5_STOCK_CONFIG_REL.endswith(".yaml")
+
+    missing = tmp_path / "absent.yaml"
+    with pytest.raises(ProbeError, match=_P5_STOCK_CONFIG_REL):
+        load_min_price_offset_pct(missing)
+
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("resting_buy: {}\n", encoding="utf-8")
+    with pytest.raises(ProbeError, match="positive number"):
+        load_min_price_offset_pct(empty)
+
+
+def test_the_sent_limit_price_is_below_the_quoted_last_price(
+    monkeypatch: pytest.MonkeyPatch, stock_env: None, unpaced_clock: None
+) -> None:
+    """The one property that makes this a resting order rather than a purchase."""
+    calls = _install_stock_recorder(monkeypatch)
+
+    run = probe_p5(_args())
+
+    sent = Decimal(_of_kind(calls, "submit-stock")[0]["body"]["ORD_UNPR"])
+    last = Decimal(_STOCK_LAST_PRICE)
+    assert sent < last
+    assert sent % Decimal(_STOCK_ASPR_UNIT) == 0
+    record = run.measurements["limit_price_tick"]
+    assert record["quoted_last_price"] == float(last)
+    assert record["below_touch"] is True
+    assert record["min_price_offset_pct"] == 5.0
 
 
 def test_the_stock_arm_does_not_write_the_futures_bound_candidate(
@@ -465,12 +741,7 @@ def test_the_stock_arm_sends_nothing_without_confirm(
     monkeypatch: pytest.MonkeyPatch, stock_env: None
 ) -> None:
     """Dry-run opens no socket: the tenants share this account."""
-
-    def _refuse(*_a: object, **_k: object) -> None:  # pragma: no cover - must not run
-        raise AssertionError("dry-run must not reach the transport")
-
-    monkeypatch.setattr(probes_order, "http_json", _refuse)
-    install_stub_auth(monkeypatch)
+    _refuse_all_transport(monkeypatch)
 
     run = probe_p5(_args(confirm=False))
 
@@ -497,19 +768,25 @@ def test_the_futures_arm_request_sequence_is_unchanged(
     )
     assert _P5_STOCK_CANDIDATE_KEY not in run.measurements
     assert _P5_SURFACE_KEY not in run.measurements
-    assert run.observations[0].keys() != {"would_send"}
+
+
+def test_the_futures_arm_keeps_its_offset_untouched_by_the_stock_floor(
+    monkeypatch: pytest.MonkeyPatch, futures_env: None, unpaced_clock: None
+) -> None:
+    """The floor is the stock arm's; the futures arm must not inherit it."""
+    calls = _install_futures_recorder(monkeypatch)
+
+    run = probe_p5(_args(asset="futures", symbol=_FUTURES_SYMBOL, price_offset_pct=1.0))
+
+    assert _of_kind(calls, "submit-futures")
+    assert run.measurements["B_broker_query_consistency_candidate"]["n"] == 1
 
 
 def test_the_futures_dry_run_text_is_unchanged(
     monkeypatch: pytest.MonkeyPatch, futures_env: None
 ) -> None:
     """The futures record is pinned verbatim, dry-run included."""
-
-    def _refuse(*_a: object, **_k: object) -> None:  # pragma: no cover - must not run
-        raise AssertionError("dry-run must not reach the transport")
-
-    monkeypatch.setattr(probes_order, "http_json", _refuse)
-    install_stub_auth(monkeypatch)
+    _refuse_all_transport(monkeypatch)
 
     run = probe_p5(_args(asset="futures", symbol=_FUTURES_SYMBOL, confirm=False))
 

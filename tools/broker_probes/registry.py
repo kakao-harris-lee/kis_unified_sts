@@ -302,8 +302,13 @@ PROBES: dict[str, ProbeSpec] = {
             "measurements.stock_accept_to_visible_candidate; never written into the "
             "futures dimension of the capability profile",
             "--asset stock must NOT run while the stock tenant sessions are active "
-            "on the same mock account: the probe's order rows reach the tenants' "
-            "uncertain-send judge",
+            "on the same mock account, and --symbol must be one no running tenant "
+            "trades: the probe's order rows reach the tenants' uncertain-send judge",
+            "--asset stock --price-offset-pct must be at least "
+            "config/broker_probes/p5_stock_visibility.yaml::"
+            "resting_buy.min_price_offset_pct or the probe refuses before sending; "
+            "a trial whose cancel is not confirmed stops the series, so a run may "
+            "report fewer samples than --samples",
         ),
         entrypoint="tools.broker_probes.probes_order:probe_p5",
     ),

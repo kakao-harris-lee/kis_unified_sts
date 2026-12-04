@@ -168,11 +168,21 @@ P-5 의 `--asset stock` 은 **선물 갈래와 다른 조회면**을 잰다 — 
 처음 보이기까지의 지연이고, 산출은 `measurements.stock_accept_to_visible_candidate`
 로 따로 적힌다(`B_broker_query_consistency_candidate` 는 선물 갈래 전용 —
 프로파일의 선물 차원에 주식 값을 쓰지 말 것). `--price-offset-pct` 는 **하루
-가격제한폭(±30%) 안**에 머물 값을 줘야 한다(P-SC trial a 와 같은 근거 —
-`config/broker_probes/stock_cancel_probe.yaml`); 벗어나면 브로커가 거부하고 그
-시행은 측정 없이 끝난다. ⚠ **주식 tenant 세션이 같은 모의 계좌에서 도는 시간에는
-돌리지 말 것** — 이 프로브의 주문 행이 tenant 의 미확정 송신 판정
-(`_judge_released`)을 건드린다.
+가격제한폭(±30%) 안**에 머물 값을 줘야 하고(P-SC trial a 와 같은 근거 —
+`config/broker_probes/stock_cancel_probe.yaml`), 아래로는
+`config/broker_probes/p5_stock_visibility.yaml::resting_buy.min_price_offset_pct`
+(현재 **5.0**) 미만이면 프로브가 **아무것도 보내지 않고 거부**한다 — 그보다
+가까운 지정가는 쉬는 주문이 아니라 체결이다. 제한폭을 벗어나면 브로커가 거부하고
+그 시행은 측정 없이 끝난다. 한 시행의 취소가 확인되지 않으면 그 자리에서 **시리즈가
+멎고**(`measurements.series_stopped`) 남은 주문만 정리한다 — `--samples` 를 끝까지
+돌지 않은 run 은 실패가 아니라 그 설계다.
+
+⚠ **주식 tenant 세션이 같은 모의 계좌에서 도는 시간에는 돌리지 말 것** — 이 프로브의
+주문 행이 tenant 의 미확정 송신 판정(`_judge_released`)을 건드린다. `--symbol` 은
+**그 시간에 도는 어떤 tenant 도 거래하지 않는 종목**이어야 한다. 위 표의 `005930`
+예시는 세 주식 tenant 가 쓰는 종목(005930 · 000660 · 005380)에 들어 있으므로, 그
+세션들이 멈춘 뒤에만 그대로 쓸 수 있다(현행 종목은
+`config/tos_stock_tenants/TENANTS.yaml` 에서 확인).
 
 | ID | 차원 | 종류 | 환경 | 명령 | 소요 | 위험 | 주문 발생 |
 |---|---|---|---|---|---|---|---|
