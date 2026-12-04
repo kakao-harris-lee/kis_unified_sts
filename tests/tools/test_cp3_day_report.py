@@ -1360,11 +1360,58 @@ def test_a_dirty_row_and_a_running_row_on_one_date_make_a_dirty_day() -> None:
 
 def test_two_strategies_on_one_transport_sum_round_trips_and_wins() -> None:
     tenants = [
-        _totals_tenant("a", [True] * 5, round_trips=1, wins=1),
-        _totals_tenant("b", [True] * 5, round_trips=2, wins=0),
+        _totals_tenant("a", [True] * 5, round_trips=2, wins=2),
+        _totals_tenant("b", [True] * 5, round_trips=4, wins=3),
     ]
     (entry,) = dr.strategy_summary(tenants)["transports"]
-    assert (entry["round_trips"], entry["wins"]) == (3, 1)
+    assert (entry["round_trips"], entry["wins"]) == (6, 5)
+
+
+def _with_costs(tenant: dict[str, Any], **cells: int | float | None) -> dict[str, Any]:
+    tenant["totals"].update(cells)
+    return tenant
+
+
+def test_tax_and_after_cost_pnl_are_summed_when_every_tenant_knows_them() -> None:
+    tenants = [
+        _with_costs(
+            _totals_tenant("a", [True] * 5), tax_krw=3, pnl_after_costs_krw=100
+        ),
+        _with_costs(
+            _totals_tenant("b", [True] * 5), tax_krw=4, pnl_after_costs_krw=250
+        ),
+    ]
+    (entry,) = dr.strategy_summary(tenants)["transports"]
+    assert (entry["tax_krw"], entry["pnl_after_costs_krw"]) == (7, 350)
+
+
+def test_a_cell_one_tenant_does_not_know_is_null_without_nulling_the_others() -> None:
+    tenants = [
+        _with_costs(
+            _totals_tenant("a", [True] * 5),
+            commission_krw=10,
+            tax_krw=3,
+            pnl_after_costs_krw=100,
+        ),
+        _with_costs(
+            _totals_tenant("b", [True] * 5),
+            commission_krw=20,
+            tax_krw=None,
+            pnl_after_costs_krw=250,
+        ),
+    ]
+    (entry,) = dr.strategy_summary(tenants)["transports"]
+    assert entry["tax_krw"] is None
+    assert (entry["commission_krw"], entry["pnl_after_costs_krw"]) == (30, 350)
+
+
+def test_fees_are_added_exactly_before_the_one_conversion() -> None:
+    tenants = [
+        _totals_tenant("a", [True] * 5, commission_krw=100.005),
+        _totals_tenant("b", [True] * 5, commission_krw=100.02),
+    ]
+    (entry,) = dr.strategy_summary(tenants)["transports"]
+    assert entry["commission_krw"] == 200.025
 
 
 def test_transports_are_ordered_by_name_with_an_unknown_transport_last() -> None:
@@ -1414,6 +1461,48 @@ def test_the_built_document_carries_the_summary_and_per_tenant_day_counts(
         assert tenant["totals"]["days"] == dr.count_days(tenant["days"])
     strategy = _tenant(document, STRATEGY_TREE)
     assert strategy["totals"]["days"]["clean"] == strategy["totals"]["days_clean"]
+
+
+def test_the_built_summary_groups_redacted_transport_names_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocks = {
+        STRATEGY_TREE: _totals_tenant(
+            "a",
+            [True] * 5,
+            transport="MOCK-1234567890",
+            round_trips=1,
+            wins=1,
+            commission_krw=5,
+        ),
+        CANARY_TREE: _totals_tenant(
+            "b",
+            [True, True, True, False, True],
+            transport="MOCK-2345678901",
+            round_trips=2,
+            wins=1,
+            commission_krw=7,
+        ),
+    }
+
+    def fake_block(*, tenant: Any, **_: Any) -> tuple[dict[str, Any], list[Any]]:
+        block = blocks.get(tenant.tree_id)
+        if block is None:
+            block = _totals_tenant(tenant.tree_id, [True] * 5, role=dr.ROLE_CANARY)
+        return block, []
+
+    monkeypatch.setattr(dr, "tenant_block", fake_block)
+    document, _ = _build(world)
+    (entry,) = document["strategy_summary"]["transports"]
+    assert entry["transport"] == "MOCK-<계좌>"
+    assert entry["source"] is None
+    assert entry["tenants"] == 2
+    assert (entry["round_trips"], entry["wins"]) == (3, 2)
+    assert entry["commission_krw"] == 12
+    assert entry["days"] == _days(4, 5)
+    assert document["strategy_summary"] == dr.strategy_summary(document["tenants"])
+    lines = dr._strategy_total_lines(document)
+    assert len([line for line in lines if "MOCK-<계좌>" in line]) == 1
 
 
 def test_the_text_reads_the_summary_instead_of_counting_again() -> None:

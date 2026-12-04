@@ -2793,7 +2793,7 @@ def build_document(
             ],
             "after_costs_excludes": [SLIPPAGE_NOT_APPLIED],
         },
-        "strategy_summary": strategy_summary(tenants),
+        "strategy_summary": None,
         "tenants": tenants,
     }
     # 마지막에 문서를 통째로 걸어 경로·계좌를 지운다 — 집계 밖 사유와 부팅 거부 사유는
@@ -2804,6 +2804,8 @@ def build_document(
         account_values=redact.account_values_from_env(),
         extra_paths=[str(cfg.state_dir), str(pin_path)],
     )
+    # SAFETY: 요약은 가려진 tenant 블록에서 만든다 — 가리기 전에 묶으면 서로 다른 계좌형 전송 이름이 한 이름으로 합쳐진 뒤에도 합계 두 줄로 남는다
+    redacted["strategy_summary"] = strategy_summary(redacted["tenants"])
     return redacted, errors + calendar_notes
 
 

@@ -45,9 +45,10 @@ import logging
 import os
 import time
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
 from services.dashboard.routes._redact import redact_payload
 
@@ -337,14 +338,18 @@ class DaysDay(BaseModel):
     stop_execution: DaysStopExecution | None = None
 
 
+Count = Annotated[StrictInt, Field(ge=0)]
+StrictAmount = StrictInt | StrictFloat | None
+
+
 class DaysCounts(BaseModel):
     """Day counts as the exporter's single counter produced them (note ⑲)."""
 
     model_config = ConfigDict(extra="ignore")
 
-    clean: int | None = None
-    total: int | None = None
-    pending: int | None = None
+    clean: Count
+    total: Count
+    pending: Count
 
 
 class DaysTotals(BaseModel):
@@ -469,15 +474,15 @@ class DaysTransportSummary(BaseModel):
 
     transport: str | None = None
     source: str | None = None
-    tenants: int | None = None
-    round_trips: int | None = None
-    wins: int | None = None
-    pnl_krw: int | float | None = None
-    commission_krw: int | float | None = None
-    tax_krw: int | float | None = None
-    pnl_after_costs_krw: int | float | None = None
-    cost_contracts: list[str | None] | None = None
-    days: DaysCounts | None = None
+    tenants: Count
+    round_trips: Count
+    wins: Count
+    pnl_krw: StrictAmount
+    commission_krw: StrictAmount
+    tax_krw: StrictAmount
+    pnl_after_costs_krw: StrictAmount
+    cost_contracts: list[str | None]
+    days: DaysCounts
 
 
 class DaysStrategySummary(BaseModel):
@@ -485,8 +490,8 @@ class DaysStrategySummary(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    days: DaysCounts | None = None
-    transports: list[DaysTransportSummary] | None = None
+    days: DaysCounts
+    transports: list[DaysTransportSummary]
 
 
 class TosDaysDocument(BaseModel):

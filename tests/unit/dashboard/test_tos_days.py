@@ -942,6 +942,121 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
     assert body["tenants"][0]["totals"]["days"] == summary["days"]
 
 
+def _whole_summary() -> dict[str, Any]:
+    counts = {"clean": 5, "total": 5, "pending": 0}
+    return {
+        "days": dict(counts),
+        "transports": [
+            {
+                "transport": "KIS_MOCK",
+                "source": "real",
+                "tenants": 1,
+                "round_trips": 2,
+                "wins": 1,
+                "pnl_krw": 10,
+                "commission_krw": 1.5,
+                "tax_krw": None,
+                "pnl_after_costs_krw": None,
+                "cost_contracts": ["kr-stock"],
+                "days": dict(counts),
+            }
+        ],
+    }
+
+
+def _with_summary(summary: object) -> dict[str, Any]:
+    return {**_VALID_DOCUMENT, "strategy_summary": summary}
+
+
+def _refused(client: TestClient) -> None:
+    body = _get(client)
+    assert body["available"] is False
+    assert body["reason"].startswith("schema mismatch")
+
+
+def test_a_partial_summary_with_a_stringly_count_is_refused_whole(
+    client: TestClient, document: Path
+) -> None:
+    _write(
+        document,
+        _with_summary({"days": {"clean": "5", "total": 5, "pending": 0}}),
+    )
+    _refused(client)
+
+
+def test_a_whole_summary_is_served(client: TestClient, document: Path) -> None:
+    _write(document, _with_summary(_whole_summary()))
+    body = _get(client)
+    assert body["available"] is True
+    assert body["document"]["strategy_summary"]["days"]["clean"] == 5
+
+
+@pytest.mark.parametrize("missing", ["days", "transports"])
+def test_a_summary_missing_days_or_transports_is_refused(
+    client: TestClient, document: Path, missing: str
+) -> None:
+    summary = _whole_summary()
+    del summary[missing]
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+@pytest.mark.parametrize("bad", [-1, 5.0, True, "5", None])
+@pytest.mark.parametrize("key", ["clean", "total", "pending"])
+def test_a_summary_day_count_that_is_not_a_non_negative_int_is_refused(
+    client: TestClient, document: Path, key: str, bad: object
+) -> None:
+    summary = _whole_summary()
+    summary["days"][key] = bad
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+@pytest.mark.parametrize("bad", [-1, 2.0, True, "2", None])
+@pytest.mark.parametrize("key", ["tenants", "round_trips", "wins"])
+def test_a_transport_count_that_is_not_a_non_negative_int_is_refused(
+    client: TestClient, document: Path, key: str, bad: object
+) -> None:
+    summary = _whole_summary()
+    summary["transports"][0][key] = bad
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+@pytest.mark.parametrize(
+    "key", ["pnl_krw", "commission_krw", "tax_krw", "pnl_after_costs_krw"]
+)
+def test_a_transport_amount_given_as_a_string_is_refused(
+    client: TestClient, document: Path, key: str
+) -> None:
+    summary = _whole_summary()
+    summary["transports"][0][key] = "12.5"
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+@pytest.mark.parametrize("missing", ["days", "cost_contracts", "tenants", "pnl_krw"])
+def test_a_transport_summary_missing_a_field_is_refused(
+    client: TestClient, document: Path, missing: str
+) -> None:
+    summary = _whole_summary()
+    del summary["transports"][0][missing]
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+def test_a_tenant_day_count_that_is_not_whole_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    first, *rest = _VALID_DOCUMENT["tenants"]
+    broken = {
+        **first,
+        "totals": {**first["totals"], "days": {"clean": "1", "total": 1, "pending": 0}},
+    }
+    _write(document, {**_VALID_DOCUMENT, "tenants": [broken, *rest]})
+    _refused(client)
+
+
 def test_no_host_path_reaches_the_body(client: TestClient, document: Path) -> None:
     """The exporter emits none, and nothing here adds one back."""
     _write(document, _VALID_DOCUMENT)
