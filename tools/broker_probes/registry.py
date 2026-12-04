@@ -705,7 +705,7 @@ PROBES: dict[str, ProbeSpec] = {
     ),
     "P-R5-PRE": _S(
         probe_id="P-R5-PRE",
-        title="REAL preflight for P-R5 — GET-only account/market/instrument gate",
+        title="REAL preflight — GET-only account/market/instrument state (P-R5 stage 2 is permanently refused)",
         source=(
             "real-environment calibration of P-5 — wave-3b D-2 NOT-IN-SCOPE "
             "(config/execution.yaml::futures_fill_check_timeout_seconds must be "
@@ -718,9 +718,10 @@ PROBES: dict[str, ProbeSpec] = {
         bounds_keys=(),
         instance_fields=(),
         statistic=(
-            "categorical verdict: READY_FOR_STAGE_2, or exactly one named "
-            "ABORT_* reason. No numeric bound. An abort is a result and still "
-            "writes an artifact."
+            "categorical verdict: READY_FOR_STAGE_2 (authorises nothing — stage 2 "
+            "is permanently refused), or exactly one named ABORT_* reason, which "
+            "is terminal. No numeric bound. An abort is a result and still writes "
+            "an artifact."
         ),
         risk="MEDIUM",
         duration="5 GET calls (~10 s at --pace-s)",
@@ -738,7 +739,7 @@ PROBES: dict[str, ProbeSpec] = {
     ),
     "P-R5": _S(
         probe_id="P-R5",
-        title="⚠ REAL-MONEY accept→visible latency (+ submit-class pacing, real page size)",
+        title="REFUSED — real-account accept→visible latency (permanently refused, never runs)",
         source=(
             "real-environment calibration of P-5 — wave-3b D-2 NOT-IN-SCOPE "
             "(a mock p50 of 2632.9ms against a 1.0s runtime fill-check timeout "
@@ -764,24 +765,17 @@ PROBES: dict[str, ProbeSpec] = {
             "values do not transfer to MOCK_VTS, nor MOCK_VTS values here."
         ),
         risk="HIGH",
-        duration="~5 min at --samples 3",
-        emits_orders=True,
-        requires_confirm=True,
+        duration="n/a - never runs",
+        emits_orders=False,
+        requires_confirm=False,
         prerequisites=(
-            "⚠ REAL CAPITAL AT RISK — the only such probe in this register. "
-            "Runbook §5.7 is mandatory reading before it is run.",
-            "a fresh P-R5-PRE artifact whose preflight_verdict is "
-            "READY_FOR_STAGE_2, passed via --stage1-artifact; stage 2 re-takes "
-            "its assertions live rather than trusting the file",
-            "--i-understand-this-places-real-orders (no abbreviation accepted) "
-            "AND --confirm AND --expect-account-fingerprint AND "
-            "--max-notional-krw",
-            "live futures trading DISARMED — this probe sits outside the trading "
-            "runtime and therefore bypasses config/futures_live.yaml::enabled "
-            "and the Redis futures:live:suspended flag, so running it while live "
-            "is armed would put two order sources on one account",
-            "smallest registered contract only, asserted from "
-            "config/execution.yaml::futures_contract_spec and never assumed",
+            "PERMANENTLY REFUSED (operator decision 2026-12-04; root CLAUDE.md "
+            "non-negotiable rule: never fund the real futures account or emit "
+            "real futures orders; the order code was retired the same day). It "
+            "raises SafetyViolation before credentials, token or any HTTP, "
+            "under every flag, config and environment.",
+            "use mock P-5 and its mock-derived ceiling for order-latency and "
+            "page-size bounds; P-R5-PRE remains available as a GET-only read",
         ),
         entrypoint="tools.broker_probes.probes_real_order:probe_real_order",
     ),
