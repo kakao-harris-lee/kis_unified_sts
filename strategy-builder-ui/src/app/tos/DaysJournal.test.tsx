@@ -907,7 +907,9 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
     const table = await tableFor(/SK하이닉스/);
     const details = within(notesUnder(table, '12-03'));
     expect(details.getByText('같은 방향 재시도(추정)').closest('li')).toHaveTextContent('2건');
-    expect(details.getByText('미전송').closest('li')).toHaveTextContent('1건');
+    // The CLI journal's word for the same count. «미전송» was false for the
+    // shape of it where an order DID leave and the broker has no record.
+    expect(details.getByText('브로커 미접수').closest('li')).toHaveTextContent('1건');
     expect(details.getAllByText('부분 체결').length).toBeGreaterThanOrEqual(2);
     expect(details.getAllByText('부분 체결')[0].className).toContain('bg-amber-50');
     const firing = details.getByText('손절 발화 상세 1건').closest('details') as HTMLDetailsElement;
@@ -921,6 +923,111 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
     expect(details.getByRole('table', { name: /불리한 쪽이 양수/ })).toHaveTextContent('—');
     expect(details.getByText('impossible_by_reason').parentElement).toHaveTextContent('{"NO_POSITION":1}');
     expect(details.getByText('by_proof_status').parentElement).toHaveTextContent('{"PRESENT":1}');
+  });
+
+  it('shows a broker-flat release as a counted item that is not a fill proof', async () => {
+    // The ledger writes the SAME transition cause for a fill-proven release
+    // (DR-0006 §4-2), so this count is the only thing that tells them apart.
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            days: [
+              cleanDay('2026-12-03', {
+                broker_flat_releases: [{
+                  // The exporter masks the account the runtime puts inside the
+                  // identifier (`resv-{account}-{instrument}-{permit}`).
+                  reservation_id: 'resv-<계좌>-005930-p1',
+                  command_id: 'broker-flat-release-resv-<계좌>-005930-p1',
+                  trading_date: '20261203',
+                  rcl_writer_epoch: 7,
+                  rcl_last_seq: 42,
+                  balance_reads_gap_ms: 600,
+                }],
+              }),
+              cleanDay('2026-12-04', { broker_flat_releases: [] }),
+            ],
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    const details = within(notesUnder(table, '12-03'));
+    // Exact text, so the Term's own span matches and the <summary> that
+    // wraps it (same words plus the count) does not.
+    const block = details.getByText('잔고 평탄으로 예약 해제').closest('details') as HTMLDetailsElement;
+    expect(block).toHaveTextContent('1건');
+    expect(block).toHaveTextContent('체결 증명이 아니다');
+    expect(block).toHaveTextContent('예약 resv-<계좌>-005930-p1 · 명령 broker-flat-release-resv-<계좌>-005930-p1');
+    expect(block).toHaveTextContent('원장 epoch 7 seq 42');
+    expect(block).toHaveTextContent('잔고 두 읽기 간격 600ms');
+    // A day the exporter read and found none on prints nothing at all.
+    expect(within(notesUnder(table, '12-04')).queryByText('잔고 평탄으로 예약 해제')).toBeNull();
+  });
+
+  it('shows a refused release as a stuck reservation, never in the release count', async () => {
+    // The evidence row is written BEFORE the ledger transition, so a refused
+    // attempt is not a release. The page renders the exporter's two keys and
+    // counts neither itself.
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            days: [
+              cleanDay('2026-12-03', {
+                broker_flat_releases: [],
+                broker_flat_release_refusals: [{
+                  reservation_id: 'resv-<계좌>-005930-p1',
+                  command_id: 'broker-flat-release-resv-<계좌>-005930-p1',
+                  trading_date: '20261203',
+                  detail: 'RCL append failed: OSError: disk I/O error',
+                }],
+              }),
+            ],
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    const details = within(notesUnder(table, '12-03'));
+    const block = details.getByText('잔고 평탄 해제를 원장이 거부').closest('details') as HTMLDetailsElement;
+    expect(block).toHaveTextContent('1건');
+    expect(block).toHaveTextContent('예약이 남아 있다');
+    expect(block).toHaveTextContent('사유 RCL append failed: OSError: disk I/O error');
+    // The release block is a different fact and does not appear.
+    expect(details.queryByText('잔고 평탄으로 예약 해제')).toBeNull();
+  });
+
+  it('opens no execution-details row for a day whose only new keys are empty lists', async () => {
+    // Every day of a new document carries `[]` for both keys. An empty list
+    // renders nothing, so it must not be what makes the row appear.
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            days: [{
+              ...cleanDay('2026-12-03'),
+              fill_states: null,
+              stop_execution: null,
+              price_paths: null,
+              unresolved_waited_ms_max_lower_bound: null,
+              exit_evaluability: null,
+              risk_stage_proof: null,
+              broker_flat_releases: [],
+              broker_flat_release_refusals: [],
+            }],
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    // The note/details row is the one whose single cell spans the table. With
+    // nothing to say, that row must not exist at all.
+    const next = dayRow(table, '12-03').nextElementSibling;
+    expect(next?.querySelector('td[colspan]') ?? null).toBeNull();
   });
 
   it('folds an all-zero fill-state day into one closed line', async () => {

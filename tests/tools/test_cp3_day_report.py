@@ -124,6 +124,29 @@ class Bar:
     #: 그 attempt 의 ``ACK_UNTRACKABLE`` 사유 — 런타임이 접수를 추적하지 못했다.
     #: ``perf`` 는 뒤에 추적이 되살아나도 이 사유를 **지우지 않는다**.
     untrackable: str | None = None
+    #: 이 봉 뒤에 적힌 ``BROKER_FLAT_RELEASE`` 의 permit 꼬리표. 전송과 무관하다 —
+    #: 그 행은 attempt 가 아니라 **예약** 하나를 푼 기록이다. 예약 id 는 런타임과 같은
+    #: 모양으로 짓는다(:func:`reservation_id`) — 계좌 번호가 그 안에 들어 있다.
+    flat_release: str | None = None
+    #: 그 해제 행 뒤에 ``RCL_REFUSED`` 를 둔다 — 원장이 거부해 예약이 남은 모양.
+    #: 증거 행은 원장 전이 **앞에** 적히므로 거부돼도 해제 행은 이미 있다.
+    flat_release_refused: bool = False
+    flat_release_detail: str = "disk I/O error"
+
+
+def reservation_id(permit: str, instrument: str = STRATEGY_SYMBOL) -> str:
+    """런타임과 같은 예약 id — ``resv-{계좌}-{종목}-{permit}``.
+
+    출처는 ``tos/runtime/src/tos_runtime/rcl/reservation_identity.py``
+    ``permit_reservation_id`` 다. **계좌 번호가 식별자 안에 들어 있다** — 그래서
+    도구가 그것을 빼는지가 시험할 거리가 된다.
+    """
+    return f"resv-{ACCOUNT}-{instrument}-{permit}"
+
+
+def masked_reservation_id(permit: str, instrument: str = STRATEGY_SYMBOL) -> str:
+    """같은 id 에서 계좌만 자리 표시로 바뀐 모양 — 문서에 실리는 값."""
+    return f"resv-{dr.ACCOUNT_IN_ID_PLACEHOLDER}-{instrument}-{permit}"
 
 
 def _raw_event_id(instrument: str, day: str, minute: str) -> str:
@@ -196,6 +219,44 @@ def _rows(
                     {"halt_reason": bar.halt, "step": bar.halt_step},
                 )
             )
+        if bar.flat_release is not None:
+            # 런타임이 적는 칸 그대로
+            # (``tos_runtime/posttrade/broker_flat_release.py`` ``_release``).
+            resv = reservation_id(bar.flat_release, instrument)
+            entries.append(
+                (
+                    base + 14,
+                    "BROKER_FLAT_RELEASE",
+                    {
+                        "reservation_id": resv,
+                        "account": ACCOUNT,
+                        "instrument": instrument,
+                        "reason": "BROKER_FLAT_RELEASE",
+                        "command_id": f"broker-flat-release-{resv}",
+                        "trading_date": bar.day,
+                        "rcl_writer_epoch": 7,
+                        "rcl_last_seq": base + 13,
+                        "first_balance_read_started_ms": 1_000,
+                        "confirmation_balance_read_started_ms": 1_600,
+                    },
+                )
+            )
+            if bar.flat_release_refused:
+                # ``_release`` 의 실패 분기 — 원장이 받지 않았고 예약은 남아 있다.
+                entries.append(
+                    (
+                        base + 15,
+                        "BROKER_FLAT_RELEASE_HELD",
+                        {
+                            "account": ACCOUNT,
+                            "instrument": instrument,
+                            "verdict": "RCL_REFUSED",
+                            "reservation_id": resv,
+                            "command_id": f"broker-flat-release-{resv}",
+                            "detail": bar.flat_release_detail,
+                        },
+                    )
+                )
         if bar.send is not None:
             attempt, side, price = bar.send
             entries.append(
@@ -920,6 +981,8 @@ def test_every_contract_key_is_present(world: World) -> None:
         "end_check",
         "unresolved",
         "unresolved_waited_ms_max_lower_bound",
+        "broker_flat_releases",
+        "broker_flat_release_refusals",
         "position_absent",
         "exit_evaluability",
         "risk_stage_proof",
@@ -2943,11 +3006,15 @@ def _priced(
     return _document(world, execution_config=config, **kw)
 
 
-def rewrite_strategy_leaf(world: World, bars: list[Bar]) -> None:
+def rewrite_strategy_leaf(
+    world: World,
+    bars: list[Bar],
+    prelude: list[tuple[int, str, dict[str, Any]]] | None = None,
+) -> None:
     """라이브 잎을 그 봉들로 다시 쓴다 — 공유 fixture 의 뜻은 그대로 둔다."""
     parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
     shutil.rmtree(parent / STRATEGY_SYMBOL)
-    write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, bars)
+    write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, bars, prelude)
 
 
 def test_m4_the_source_is_what_the_transport_says(world: World) -> None:
@@ -4438,3 +4505,305 @@ def test_r2_the_reason_line_names_the_unread_seal_rows(
     config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
     document, notes = _build(world, stop_rules_config=config)
     assert "봉인 행을 다 읽지 못했다" in dr.render_text(document, notes=notes)
+
+
+# --------------------------------------------------------------------------- #
+# 잔고 평탄 해제 — 결정 기록 DR-0006
+# (``docs/plans/2026-12-04-tos-reservation-release-amendment.md`` §4 · §6-4)
+# --------------------------------------------------------------------------- #
+
+#: 12-03 에 왕복 하나 · 그 날 예약 하나가 잔고 평탄으로 풀린다. 12-04 · 12-07 은 깨끗한
+#: 왕복만 — 해제는 그 날에만 서야 한다.
+FLAT_RELEASE_BARS = [
+    *round_trip("20261203", "f1"),
+    Bar("20261203", "1100", flat_release="p1"),
+    *round_trip("20261204", "f2"),
+    *round_trip("20261207", "f3"),
+]
+
+#: 같은 날, 원장이 거부해 예약이 남은 모양 — 해제가 아니다.
+REFUSED_RELEASE_BARS = [
+    *round_trip("20261203", "f1"),
+    Bar("20261203", "1100", flat_release="p1", flat_release_refused=True),
+    *round_trip("20261204", "f2"),
+]
+
+
+def test_a_broker_flat_release_stands_on_its_own_day_with_what_the_row_carries(
+    world: World,
+) -> None:
+    """DR-0006 의 사실은 증거 행에만 있다 — 일지가 그 행을 그 날에 보인다.
+
+    원장의 전이 원인은 커널이 받는 유일한 값(``FINAL_QUANTITY_PROOF``)이라, 원장만
+    읽으면 이 해제가 주문별 체결 증명으로 읽힌다.
+    """
+    rewrite_strategy_leaf(world, FLAT_RELEASE_BARS)
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    (release,) = _day(tenant, "2026-12-03")["broker_flat_releases"]
+    assert release == {
+        "reservation_id": masked_reservation_id("p1"),
+        "command_id": f"broker-flat-release-{masked_reservation_id('p1')}",
+        "trading_date": "20261203",
+        "rcl_writer_epoch": 7,
+        "rcl_last_seq": 313,
+        "balance_reads_gap_ms": 600,
+    }
+    # 그 날만이다 — 앞뒤 날은 읽었고 한 건도 없었다.
+    for date in ("2026-12-04", "2026-12-07", "2026-12-09"):
+        assert _day(tenant, date)["broker_flat_releases"] == []
+    assert all(day["broker_flat_release_refusals"] == [] for day in tenant["days"])
+
+
+def test_a_day_without_a_flat_release_carries_the_empty_lists_and_no_line(
+    world: World,
+) -> None:
+    """해제가 없는 날은 키가 **있고** 빈 목록이다 — 줄은 나지 않는다(이웃과 같다)."""
+    document, notes = _build(world)
+    tenant = _tenant(document, STRATEGY_TREE)
+
+    assert all(day["broker_flat_releases"] == [] for day in tenant["days"])
+    assert all(day["broker_flat_release_refusals"] == [] for day in tenant["days"])
+    assert "잔고 평탄" not in dr.render_text(document, notes=notes)
+
+
+def test_the_flat_release_line_is_not_a_fill_nor_a_broker_refusal(
+    world: World,
+) -> None:
+    """체결로 증명된 해제도, «브로커 미접수» 도 아니라고 줄이 적는다."""
+    rewrite_strategy_leaf(world, FLAT_RELEASE_BARS)
+    document, notes = _build(world)
+    text = dr.render_text(document, notes=notes)
+
+    assert "2026-12-03 잔고 평탄으로 예약 해제 1건" in text
+    assert "체결 증명이 아니라 인식된 비거래 변화" in text
+    assert dr.BROKER_FLAT_RELEASE_KIND in text
+    assert f"예약 {masked_reservation_id('p1')}" in text
+
+
+def test_a_flat_release_is_counted_as_neither_a_send_nor_a_fill(world: World) -> None:
+    """해제는 전송도 체결도 아니다 — ``never_sent`` 도, 체결 수도 늘지 않는다."""
+    rewrite_strategy_leaf(world, FLAT_RELEASE_BARS)
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
+
+    assert day["fill_states"] == {
+        "full": 2,
+        "partial": 0,
+        "unfilled": 0,
+        "unknown": 0,
+        "never_sent": 0,
+        "attempts_unreadable": 0,
+        "same_side_retries_estimated": 0,
+    }
+    assert (day["entries"], day["exits"], day["round_trips"]) == (1, 1, 1)
+    assert day["unresolved"] == []
+    # 해제 자체는 사고가 아니다(DR-0006 이 Non-Live 범위에서 받아들인 경로다).
+    assert day["clean"] is True
+
+
+def test_the_identifiers_reach_the_document_without_the_account_number(
+    world: World,
+) -> None:
+    """예약 id 는 ``resv-{계좌}-{종목}-{permit}`` 다 — 계좌는 문서에 들어가지 않는다.
+
+    문서 전체를 걷는 redactor 는 이름표 없는 8자리 계좌를 가리지 못하고(값 규칙은 그
+    과정의 ``*ACCOUNT*`` 환경변수에 기댄다), 그래서 식별자를 읽는 자리에서 뺀다.
+    """
+    rewrite_strategy_leaf(world, FLAT_RELEASE_BARS)
+    document = _document(world)
+
+    assert ACCOUNT in reservation_id("p1")
+    assert ACCOUNT not in json.dumps(document, ensure_ascii=False)
+    assert redact.redact_mapping(document) == document
+
+
+def test_a_release_the_ledger_refused_is_shown_as_a_stuck_reservation(
+    world: World,
+) -> None:
+    """증거 행은 원장 전이 **앞에** 적힌다 — 거부된 시도는 해제가 아니다.
+
+    풀리지 않은 예약은 한도를 물고 있으므로 그 날에 보여야 한다. 해제 건수에는 결코
+    들어가지 않는다.
+    """
+    rewrite_strategy_leaf(world, REFUSED_RELEASE_BARS)
+    document, notes = _build(world)
+    tenant = _tenant(document, STRATEGY_TREE)
+    day = _day(tenant, "2026-12-03")
+
+    assert day["broker_flat_releases"] == []
+    assert day["broker_flat_release_refusals"] == [
+        {
+            "reservation_id": masked_reservation_id("p1"),
+            "command_id": f"broker-flat-release-{masked_reservation_id('p1')}",
+            "trading_date": "20261203",
+            "detail": "disk I/O error",
+        }
+    ]
+    text = dr.render_text(document, notes=notes)
+    assert "2026-12-03 잔고 평탄 해제를 시도했으나 원장이 거부 1건" in text
+    assert "예약이 남아 있다" in text
+    assert "disk I/O error" in text
+    assert "잔고 평탄으로 예약 해제" not in text
+
+
+def test_a_refused_release_retried_and_taken_shows_one_release(world: World) -> None:
+    """거부 뒤 다음 폴이 다시 적는다 — «푼 예약 한 건당 한 항목» 이 지켜져야 한다."""
+    rewrite_strategy_leaf(
+        world,
+        [
+            *round_trip("20261203", "f1"),
+            Bar("20261203", "1100", flat_release="p1", flat_release_refused=True),
+            Bar("20261203", "1101", flat_release="p1"),
+        ],
+    )
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
+
+    assert len(day["broker_flat_releases"]) == 1
+    assert day["broker_flat_release_refusals"] == []
+
+
+def test_a_refusal_for_another_reservation_does_not_cancel_this_release(
+    world: World,
+) -> None:
+    """짝은 ``command_id`` 로 맞춘다 — 다른 예약의 거부가 이 해제를 지우지 않는다."""
+    rewrite_strategy_leaf(
+        world,
+        [
+            *round_trip("20261203", "f1"),
+            Bar("20261203", "1100", flat_release="p1"),
+            Bar(
+                "20261203",
+                "1101",
+                flat_release="p2",
+                flat_release_refused=True,
+                flat_release_detail="expected_seq mismatch",
+            ),
+        ],
+    )
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
+
+    assert [item["reservation_id"] for item in day["broker_flat_releases"]] == [
+        masked_reservation_id("p1")
+    ]
+    (refusal,) = day["broker_flat_release_refusals"]
+    assert refusal["reservation_id"] == masked_reservation_id("p2")
+    assert refusal["detail"] == "expected_seq mismatch"
+
+
+def test_a_still_refused_release_does_not_change_the_days_judgement(
+    world: World,
+) -> None:
+    """``clean`` 의 기존 규칙에 한도를 문 예약이라는 항이 없다 — 정의를 늘리지 않는다.
+
+    운영자 결정이 필요한 열린 물음으로 남긴다(⑳). 그 날은 줄로 보이고, 판정은 지금의
+    규칙이 말하는 그대로다.
+    """
+    rewrite_strategy_leaf(world, REFUSED_RELEASE_BARS)
+    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
+
+    assert day["broker_flat_release_refusals"] != []
+    assert day["clean"] is True
+
+
+def test_a_flat_release_whose_day_cannot_be_read_is_not_dropped(world: World) -> None:
+    """거래일을 정할 수 없는 해제는 조용히 사라지지 않고 사유 줄이 된다."""
+    rewrite_strategy_leaf(
+        world,
+        [*round_trip("20261203", "g1")],
+        prelude=[
+            (
+                3,
+                "BROKER_FLAT_RELEASE",
+                {
+                    "reservation_id": reservation_id("undated"),
+                    "account": ACCOUNT,
+                    "command_id": f"broker-flat-release-{reservation_id('undated')}",
+                    "trading_date": None,
+                    "rcl_writer_epoch": 7,
+                    "rcl_last_seq": 2,
+                    "first_balance_read_started_ms": 1_000,
+                    "confirmation_balance_read_started_ms": 1_600,
+                },
+            )
+        ],
+    )
+    document, notes = _build(world)
+    tenant = _tenant(document, STRATEGY_TREE)
+
+    assert all(day["broker_flat_releases"] == [] for day in tenant["days"])
+    (note,) = [note for note in notes if "거래일을 정할 수 없다" in note.text]
+    assert "잔고 평탄 해제 1건의 거래일을 정할 수 없다" in note.text
+    # 셀 수 없게 만드는 것이 아니다 — 종료코드를 올리지 않는다.
+    assert note.blocking is False
+
+
+def test_a_withheld_flat_release_verdict_is_not_a_release(world: World) -> None:
+    """``RCL_REFUSED`` 가 아닌 ``BROKER_FLAT_RELEASE_HELD`` 는 일지에 서지 않는다.
+
+    그 행들은 **풀 예약이 없던** 평가의 판정이고 ``trading_date`` 칸이 없다 — 날짜 행에
+    세울 근거가 없다. ``NOT_ELIGIBLE`` 은 풀 예약이 없는 tenant 의 평상 상태다.
+    """
+    rewrite_strategy_leaf(
+        world,
+        [*round_trip("20261203", "h1")],
+        prelude=[
+            (
+                3,
+                "BROKER_FLAT_RELEASE_HELD",
+                {
+                    "account": ACCOUNT,
+                    "instrument": STRATEGY_SYMBOL,
+                    "verdict": "NOT_ELIGIBLE",
+                    "settle_ms": 30_000,
+                    "confirm_interval_ms": 5_000,
+                },
+            )
+        ],
+    )
+    document, notes = _build(world)
+    tenant = _tenant(document, STRATEGY_TREE)
+
+    assert all(day["broker_flat_releases"] == [] for day in tenant["days"])
+    assert all(day["broker_flat_release_refusals"] == [] for day in tenant["days"])
+    assert "잔고 평탄" not in dr.render_text(document, notes=notes)
+    assert all("NOT_ELIGIBLE" not in note.text for note in notes)
+
+
+def test_a_day_whose_only_record_is_a_release_belongs_to_that_generation(
+    world: World,
+) -> None:
+    """해제 행만 있는 날도 그 세대의 날이다 — «기록이 없다» 는 그 날 거짓이 된다.
+
+    잎의 봉은 12-03 뿐이고 12-04 에는 해제 행 하나만 있다. 그 행을 세대의 날로 세지
+    않으면 12-04 는 «부팅했는데 어느 세대에도 그날의 기록이 없다» 로 종료코드를
+    올리는데, 그 문장 자체가 거짓이다 — 그 세대가 그 날의 행을 가지고 있다.
+    """
+    rewrite_strategy_leaf(
+        world,
+        round_trip("20261203", "r1"),
+        prelude=[
+            (
+                3,
+                "BROKER_FLAT_RELEASE",
+                {
+                    "reservation_id": reservation_id("p9"),
+                    "account": ACCOUNT,
+                    "command_id": f"broker-flat-release-{reservation_id('p9')}",
+                    "trading_date": "20261204",
+                    "rcl_writer_epoch": 7,
+                    "rcl_last_seq": 2,
+                    "first_balance_read_started_ms": 1_000,
+                    "confirmation_balance_read_started_ms": 1_600,
+                },
+            )
+        ],
+    )
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-04")
+
+    assert len(day["broker_flat_releases"]) == 1
+    assert day["leaf_generation"] == dr.LIVE_GENERATION
+    assert day["leaf_generation_note"] is None
+    # 봉도 해제도 없는 다른 날들은 여전히 «모름» 이다 — 바뀌는 것은 12-04 뿐이다.
+    missing = [note.text for note in notes if "그날의 기록이 없다" in note.text]
+    assert missing and not any("2026-12-04" in text for text in missing)

@@ -260,9 +260,24 @@ export const GLOSSARY: Record<string, GlossaryTerm> = {
     meaning:
       '구간 안 날짜 수입니다. 셀 수 없는 날도 들어 있고, 그런 날이 하나라도 있으면 MDD·최악 일손익·최장 연속 손실 세 통계가 모두 비어 나옵니다.',
   },
+  // Two shapes under one count (`perf._resolved_as_never_sent`): a send the
+  // broker has no record of, and a reservation discarded before any send. The
+  // label was «미전송», which denies the send the first shape actually made and
+  // contradicted the CLI journal's word for the same number.
   never_sent: {
-    label: '미전송',
-    meaning: '주문이 브로커에 접수되지 않았거나 전송 자체가 없었던 건으로, 미체결 전송과 따로 셉니다.',
+    label: '브로커 미접수',
+    meaning:
+      '브로커가 그 주문을 받은 기록이 없는 건입니다. 전송은 나갔는데 브로커에 그 주문이 없는 경우와 전송 자체가 없었던 경우를 함께 세며, 둘 다 미체결 전송과는 따로 셉니다.',
+  },
+  broker_flat_release: {
+    label: '잔고 평탄으로 예약 해제',
+    meaning:
+      '브로커 잔고가 TOS 의 체결 없이 비어 있는 것을 두 번 확인하고 예약 한도를 되돌린 건입니다. 체결로 증명된 해제가 아니라 모의 계좌 초기화·운영자 수동 청산 같은 비거래 변화로 보고 푼 것이며, 원장에는 체결로 증명된 해제와 같은 원인이 적히므로 이 건수로만 구분됩니다.',
+  },
+  broker_flat_release_refused: {
+    label: '잔고 평탄 해제를 원장이 거부',
+    meaning:
+      '같은 판단으로 해제를 시도했는데 원장이 그 전이를 받지 않아 예약이 그대로 남은 건입니다. 증거는 원장에 쓰기 전에 적히므로 시도 기록만으로는 풀린 것과 구별되지 않아 따로 셉니다. 남은 예약은 그 한도를 물고 있고 다음 확인에서 다시 시도합니다.',
   },
   partial_fill: {
     label: '부분 체결',

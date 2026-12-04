@@ -141,6 +141,8 @@ describe('the glossary', () => {
       'max_loss_streak',
       'days_counted',
       'never_sent',
+      'broker_flat_release',
+      'broker_flat_release_refused',
       'partial_fill',
       'same_side_retries',
       'stop_execution',
@@ -150,6 +152,13 @@ describe('the glossary', () => {
       expect(glossaryTerm(key), key).not.toBeNull();
     }
     expect(glossaryTerm('same_side_retries')?.label).toContain('추정');
+    // The CLI journal's word for the same count. «미전송» denied the send that
+    // one of the two shapes under this key actually made.
+    expect(glossaryTerm('never_sent')?.label).toBe('브로커 미접수');
+    expect(glossaryTerm('broker_flat_release')?.meaning).toContain('체결로 증명된 해제가 아니');
+    // The two are separate facts: a refusal left the reservation in place, so
+    // the meaning has to say the release did NOT happen.
+    expect(glossaryTerm('broker_flat_release_refused')?.meaning).toContain('예약이 그대로 남은');
     expect(glossaryTerm('lower_bound')?.meaning).toContain('최소값');
     // «대상 일수» counts the window's dates, countable or not, and one
     // uncountable day empties all three statistics — «계산에 포함한 날» read as

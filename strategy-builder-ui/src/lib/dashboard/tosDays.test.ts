@@ -794,6 +794,12 @@ describe('R2.4 cost, risk and execution readings', () => {
       value: 2,
     });
     expect(fillStateItems({}).map((item) => item.value)).toEqual(Array(7).fill(null));
+    // The CLI journal's word for the same count (`day_report.py`:
+    // «브로커 미접수»). «미전송» denied the send that one of the two shapes the
+    // exporter folds into this key actually made.
+    expect(fillStateItems(zero).find((item) => item.key === 'never_sent')?.label).toBe(
+      '브로커 미접수',
+    );
   });
 
   it('prints missing price observations as dashes and keeps adverse differences signed', () => {

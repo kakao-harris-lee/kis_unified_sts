@@ -153,6 +153,47 @@ export interface TosDaysFillStates {
   same_side_retries_estimated?: number | null;
 }
 
+/**
+ * One entry reservation released because the broker's balance read flat — NOT
+ * because a fill proved the quantity (decision record DR-0006 §4-2).
+ *
+ * The ledger's transition cause is the same value a fill-proven release
+ * carries (`FINAL_QUANTITY_PROOF`), because the kernel admits no other cause
+ * into `RELEASED`. The fact that this one was a recognized non-trade change
+ * lives only in the `BROKER_FLAT_RELEASE` evidence row the exporter counted
+ * here, so this list is the only thing on the page that can tell the two
+ * apart.
+ *
+ * The row has no quantity and no time of day. `balance_reads_gap_ms` is the
+ * interval between the releasing poll's two balance reads, from a
+ * process-local monotonic clock; `null` means one read was unreadable, not
+ * that the gap was zero.
+ */
+export interface TosDaysBrokerFlatRelease {
+  reservation_id?: string | null;
+  command_id?: string | null;
+  trading_date?: string | null;
+  rcl_writer_epoch?: number | null;
+  rcl_last_seq?: number | null;
+  balance_reads_gap_ms?: number | null;
+}
+
+/**
+ * One release the runtime attempted and the ledger REFUSED — not a release.
+ *
+ * The evidence row is written BEFORE the ledger transition, so a refused
+ * attempt leaves the reservation holding its capacity. The exporter pairs the
+ * two row kinds by `command_id` and reports a still-refused attempt here with
+ * the refusal's own `detail`. It is kept out of `broker_flat_releases` so that
+ * list's length stays the release count and the page never has to re-count.
+ */
+export interface TosDaysBrokerFlatReleaseRefusal {
+  reservation_id?: string | null;
+  command_id?: string | null;
+  trading_date?: string | null;
+  detail?: string | null;
+}
+
 export interface TosDaysStopFiring {
   rule_id?: string | null;
   leaf_generation?: string | null;
@@ -191,6 +232,12 @@ export interface TosDaysDay {
   holding_at_close?: number | null;
   end_check?: TosDaysEndCheck | null;
   unresolved?: TosDaysUnresolved[] | null;
+  /**
+   * Reservations released on a flat broker balance (DR-0006). `[]` is «read,
+   * and there were none»; `null` is a document written before the key.
+   */
+  broker_flat_releases?: TosDaysBrokerFlatRelease[] | null;
+  broker_flat_release_refusals?: TosDaysBrokerFlatReleaseRefusal[] | null;
   position_absent?: TosDaysPositionAbsent[] | null;
   decisions?: TosDaysDecisions | null;
   /** The generation the day's counts were read from (contract note ⑪). */
@@ -676,12 +723,23 @@ export function isWarningStopVerdict(verdict: string | null | undefined): boolea
   return verdict === 'UNFILLED' || verdict === 'QUERY_FAILED' || verdict === 'NOT_SENT' || verdict === 'PARTIAL';
 }
 
+// `never_sent` is the CLI journal's «브로커 미접수», and the two surfaces must
+// not name the same count differently. The page said «미전송», which is a
+// DIFFERENT fact and false for most of what the key counts: the exporter folds
+// TWO shapes into it (`day_report.py::_never_received` →
+// `perf._resolved_as_never_sent`) — a send the broker has no record of
+// (`UNCERTAIN_SEND_RECONCILED.outcome == never_accepted`, where an order DID
+// leave) and a reservation discarded before any send
+// (`RESERVATION_DISCARDED_UNSENT.reason`). «미접수» is true of both and claims
+// nothing about whether a send happened; «미전송» denies the send that the
+// first shape actually made. (`NOT_SENT` below is a different key — a stop
+// that fired whose order never went out — and keeps its own word.)
 const FILL_STATE_FIELDS = [
   ['full', '전량'],
   ['partial', '부분'],
   ['unfilled', '미체결'],
   ['unknown', '모름'],
-  ['never_sent', '미전송'],
+  ['never_sent', '브로커 미접수'],
   ['attempts_unreadable', '읽지 못함'],
   ['same_side_retries_estimated', '같은 방향 재시도(추정)'],
 ] as const;
