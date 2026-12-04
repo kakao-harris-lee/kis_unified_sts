@@ -706,7 +706,10 @@ def _flat_release_outcomes(
             attempt[command] = _broker_flat_release(record)
             refusal.pop(command, None)
         elif record.get("verdict") == RCL_REFUSED_VERDICT and command in attempt:
-            refusal[command] = _text(record.get("detail"))
+            # SAFETY: 원장의 거부 사유는 예약 식별자를 그대로 인용한다(``rcl/gates.py`` 의 «reservation 'resv-{계좌}-…' is actually held at …») — 식별자만 가리면 계좌가 사유 문장으로 문서에 실린다
+            refusal[command] = _without_account(
+                record.get("detail"), _text(record.get("account"))
+            )
     releases: list[dict[str, Any]] = []
     refusals: list[dict[str, Any]] = []
     for command in order:

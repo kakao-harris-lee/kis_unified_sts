@@ -1433,6 +1433,24 @@ def test_a_release_the_ledger_refused_is_not_a_release(tmp_path: Path) -> None:
     ]
 
 
+def test_a_refusal_detail_quoting_the_reservation_drops_the_account(
+    tmp_path: Path,
+) -> None:
+    """원장의 from-state 거부는 사유 문장 안에 예약 식별자(= 계좌)를 인용한다."""
+    detail = f"reservation {RESERVATION!r} is actually held at RELEASED"
+    rows = [_policy(), _flat_release(), _rcl_refused(detail=detail)]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    report = perf.read_leaf(leaf)
+
+    assert ACCOUNT in detail
+    [refusal] = report.broker_flat_release_refusals
+    assert refusal["detail"] == (
+        f"reservation {MASKED_RESERVATION!r} is actually held at RELEASED"
+    )
+    assert ACCOUNT not in json.dumps(report.broker_flat_release_refusals)
+
+
 def test_a_refused_release_retried_and_taken_is_one_release(tmp_path: Path) -> None:
     """거부 뒤 다음 폴이 다시 적는다 — 예약 하나가 해제 두 건으로 세어지면 안 된다."""
     rows = [_policy(), _flat_release(), _rcl_refused(), _flat_release()]
