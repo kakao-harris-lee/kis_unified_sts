@@ -1518,6 +1518,16 @@ def test_a_pin_path_equal_to_a_document_key_does_not_raise_while_summarizing(
     assert document["strategy_summary"]["transports"]
 
 
+def test_a_pin_path_equal_to_a_document_key_does_not_rename_that_key(
+    world: World,
+) -> None:
+    """고정 파일 경로가 키와 같아도 내보낸 문서의 필드 이름은 그대로여야 한다."""
+    document, _ = _build(world, env={dr.SESSION_REF_ENV: "tax_krw"})
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
+    assert "tax_krw" in day
+    assert redact.PATH_PLACEHOLDER not in day
+
+
 def test_the_text_reads_the_summary_instead_of_counting_again() -> None:
     summary = dr.strategy_summary([_totals_tenant("a", [True] * 5, wins=1)])
     summary["days"] = _days(1, 2, 3)

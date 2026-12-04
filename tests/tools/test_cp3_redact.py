@@ -105,6 +105,31 @@ def test_the_walk_reaches_every_string_including_keys_and_nested_lists() -> None
     assert out["nothing"] is None
 
 
+def test_an_extra_path_that_is_a_substring_of_a_key_renames_nothing() -> None:
+    """키는 스키마가 정한 이름이다 — 부분 일치로 바꾸면 그 필드가 문서에서 사라진다.
+
+    ``extra_paths`` 는 통째 치환이라, 호출자가 건넨 상대 경로가 키의 부분 문자열이면
+    키가 자리 표시로 바뀐다(#1306: ``CP3_DAILY_SESSION_REF=tax_krw``). 값은 그대로
+    지운다 — 중첩 아래까지.
+    """
+    out = r.redact_document(
+        {"tax_krw": "under tax_krw", "nested": {"tax_krw": ["under tax_krw"]}},
+        extra_paths=["tax_krw"],
+    )
+    assert list(out) == ["tax_krw", "nested"]
+    assert out["tax_krw"] == f"under {r.PATH_PLACEHOLDER}"
+    assert list(out["nested"]) == ["tax_krw"]
+    assert out["nested"]["tax_krw"] == [f"under {r.PATH_PLACEHOLDER}"]
+
+
+def test_the_pattern_and_configured_account_rules_still_reach_keys() -> None:
+    """키에서 빠지는 것은 호출자가 건넨 ``extra_paths`` 뿐이고 나머지는 그대로다."""
+    out = r.redact_document(
+        {"계좌 50205915": 1, "5020591501": 2}, account_values={"5020591501"}
+    )
+    assert set(out) == {f"계좌 {r.ACCOUNT_PLACEHOLDER}", r.ACCOUNT_PLACEHOLDER}
+
+
 def test_a_broker_order_number_survives_but_the_same_digits_in_prose_do_not() -> None:
     """``broker_execution_id`` 는 주문번호다 — 가리면 브로커에서 찾을 길이 없다.
 
