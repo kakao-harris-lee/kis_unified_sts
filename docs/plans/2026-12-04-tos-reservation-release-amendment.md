@@ -23,9 +23,11 @@
 | ADR-002-004 §10 CLASS-D | 연구 · 모의 · paper 범위는 Non-Live 다. BC-INV-009: 모의의 능력 증거는 live 능력을 자동으로 세우지 않는다 |
 | RFC-001 §13.3 | paper 는 «투영 상태의 한도 검사» 와 «재시작과 대사» 를 입증해야 한다 |
 
-커널 어휘에는 이미 구분이 있다 — `tos/src/tos/rcl/vocabulary.py::TransitionCause` 가 `FINAL_QUANTITY_PROOF` 옆에
-`RECOGNIZED_EXTERNAL_CHANGE` 와 약한 원인 `ABSENCE` 를 둔다. 두 경로는 지금 둘 다 `FINAL_QUANTITY_PROOF` 로 적는다
-(`posttrade/unsent_release.py` · `posttrade/broker_flat_release.py`).
+커널 어휘에는 `FINAL_QUANTITY_PROOF` 옆에 `RECOGNIZED_EXTERNAL_CHANGE` 와 약한 원인 `ABSENCE` 가 있다
+(`tos/src/tos/rcl/vocabulary.py::TransitionCause`). 그러나 **커널은 `RELEASED` 로 가는 전이를 `FINAL_QUANTITY_PROOF` 하나로만
+받는다** — `tos/src/tos/rcl/predicates.py::transition_allowed` 가 원인을, `commitlog.py::release_admissible` 가
+`finality_witness is True` 를 요구한다. 그래서 두 경로는 원장에 `FINAL_QUANTITY_PROOF` 로 적을 수밖에 없고, 실제 근거는 증거
+저장소의 행(`UNCERTAIN_SEND_NEVER_ACCEPTED` · `BROKER_FLAT_RELEASE`)과 명령 digest 에 이미 따로 남는다.
 
 ## 2. 앞선 추천에서 고치는 것
 
@@ -35,8 +37,11 @@
    «한 번의 부재» 다. 필요한 것은 그 조리법의 **승인**과 대기 간격의 **실측 근거**다. 승인된 조리법이면 `FINAL_QUANTITY_PROOF`
    표기는 맞는 표기가 된다 — (가) 에는 원인 표기 변경이 필요 없다.
 2. **(나) 는 Final Quantity Proof 가 될 수 없다.** §15.3 이 «예상값과 맞는 계좌 포지션» 을 명시적으로 뺀다. 이 경로의 성격은
-   §14.7 의 비거래 변화다. 그래서 (나) 는 조리법 승인이 아니라 **Non-Live 범위의 결정 기록**과 원인 표기 변경
-   (`RECOGNIZED_EXTERNAL_CHANGE`)이 필요하다. 커널 어휘는 이미 있으므로 커널 변경은 아니다.
+   §14.7 의 비거래 변화다. 그래서 (나) 는 조리법 승인이 아니라 **Non-Live 범위의 결정 기록**이 필요하다.
+3. **(나) 의 원장 원인을 바꾸려면 커널을 고쳐야 한다(승인 뒤 정정, 2026-12-04).** 이 문서의 첫 판은 «커널 어휘에 이미 있으므로
+   커널 변경이 아니다» 라고 적었다. 틀렸다 — 어휘는 있지만 `transition_allowed` 가 그 원인의 해제를 거부한다. 커널의 해제 문을
+   넓히는 변경은 동결 대상이고 모의 범위의 결정 하나를 위해 열 일이 아니다. 그래서 DR-0006 은 원장 원인을 그대로 두고,
+   **증거 행의 종류를 사실의 자리로 지정**한다(§4-2).
 
 개정의 그릇은 운영자(System Owner)의 **결정 기록**이다. 스펙 저장소는 2026-11 문서 정리에서 트리를 떠났고 DR-0001 ~ 0004 는
 tenant 설정의 인용으로만 남아 있다. 운영자가 2026-12-04 에 §3 · §4 를 그대로 승인했으므로 **이 문서의 §3 이 DR-0005, §4 가
@@ -71,12 +76,16 @@ DR-0006 이다.** tenant README 의 인용은 구간 뒤에 더한다(tenant 트
 **범위.** KIS 모의투자 주식 · 남은 예약이 `POSITION_CONSUMED` 하나뿐이고 진행 중인 전송이 없는 tenant · CLASS-D. live 에는
 적용하지 않는다. 2026-11-19 의 운영자 결정(옵션 B)을 잇고 그 근거를 원문에 대응시킨다.
 
-**결정.** 잔고가 TOS 의 체결 없이 평탄해진 것을 §14.7 의 **인식된 비거래 변화**로 받아 예약을 푼다. Final Quantity Proof 라고
-적지 않는다.
+**결정.** 잔고가 TOS 의 체결 없이 평탄해진 것을 §14.7 의 **인식된 비거래 변화**로 받아 예약을 푼다. 이것은 Final Quantity
+Proof 가 아니다.
 
 1. 인식 조건은 지금 코드 그대로다: 첫 적격 폴에서 정착 타이머를 시작하고, `broker_flat_release_settle_ms` 뒤의 평탄 폴과
    `held_position_poll_interval_ms` 이상 떨어진 두 번째 평탄 폴(폴마다 잔고 두 읽기).
-2. RCL 전이 원인을 `RECOGNIZED_EXTERNAL_CHANGE` 로 적는다. `finality_witness=True` 는 세우지 않는다.
+2. **(승인 뒤 정정 — 운영자 재확인 대상)** 원장의 전이 원인은 커널이 받는 유일한 값(`FINAL_QUANTITY_PROOF` ·
+   `finality_witness=True`)으로 남는다. 이 해제의 사실은 증거 행 `BROKER_FLAT_RELEASE` 와 명령 식별자
+   `broker-flat-release-<예약>` 이 적는다 — 원장 행만 보고 이 해제를 주문별 증명으로 읽지 않는다. 일지와 상태판이 해제를
+   보일 때는 증거 행의 종류를 함께 보인다. 원장 원인 자체를 `RECOGNIZED_EXTERNAL_CHANGE` 로 바꾸는 것은 커널 변경이고
+   live 설계의 일로 남긴다.
 3. 인식하는 변화의 종류를 적는다: 모의 계좌의 정기 초기화(다음은 2026-12-15) · 운영자의 수동 청산. 그 밖의 이유로 평탄해진
    것도 같은 경로로 풀리지만 증거 행에 «원인 미상» 으로 남는다.
 4. 재진입은 지금처럼 포지션 문맥이 따로 막는다(TOS 의 체결 증거가 보유를 말하는 동안 `FLAT` 을 내지 않는다).
@@ -109,11 +118,11 @@ DR-0005 의 2 가 기대는 값이다. 선물 MOCK 은 P-5 로 n=100 · 최대 5
 | 1 | tenant README 가 DR-0005 · DR-0006(이 문서)을 인용한다 | `config/tos_runtime/cp3-setup-d-stock-*/README.md` | tenant 트리는 `TENANTS.yaml` 에서 생성한다 |
 | 2 | `uncertain_send_settle_ms` 를 실측에서 도출한 값으로, 근거 줄과 함께 | 세 주식 트리의 `fill_observer.yaml` | §5 뒤 |
 | 3 | (가) 증거 행에 조리법 식별자 · 읽기 시각 · 페이지 수 | `posttrade/unsent_release.py` | 런타임. 표기는 `FINAL_QUANTITY_PROOF` 그대로 |
-| 4 | (나) 전이 원인을 `RECOGNIZED_EXTERNAL_CHANGE` 로 | `posttrade/broker_flat_release.py` 와 그 원인을 읽는 쪽 | 런타임. `close_history.py` · `entry_recovery.py` 가 `FINAL_QUANTITY_PROOF` 로 거른다 — 평탄 해제 행을 어떻게 읽어야 하는지 먼저 정한다 |
+| 4 | (나) 일지 · 상태판이 해제 행 옆에 증거 행의 종류(`BROKER_FLAT_RELEASE` · `UNCERTAIN_SEND_NEVER_ACCEPTED`)를 보인다 | `tools/tos_cp3/` 의 읽기 전용 도구 | 지금 보이는지부터 확인한다. 런타임 · 커널 변경 없음 |
 
-- 3 · 4 는 런타임 변경이고 4 는 규칙이 바뀐다. 지속 잎은 부팅마다 전 이력을 다시 도출하므로 **잎을 새로 연다**
-  (`EngineReplayDiverged` — 2026-11-12 의 사례).
-- 등급은 2 · 3 · 4 모두 A 로 본다(위험 한도의 해제 경로). 독립 리뷰 1회, Codex 는 운영자가 범위를 정할 때만.
+- 3 은 런타임 변경이다. 증거 행에 칸을 더하는 것이 지속 잎의 재도출을 어긋나게 하는지 먼저 확인하고, 어긋나면 **잎을 새로
+  연다**(`EngineReplayDiverged` — 2026-11-12 의 사례). 4 는 읽기 전용 도구의 변경이라 잎과 무관하다.
+- 등급은 2 · 3 을 A 로 본다(위험 한도의 해제 경로). 4 는 B. 독립 리뷰 1회, Codex 는 운영자가 범위를 정할 때만.
 - 순서는 측정(§5) → README 인용(1) · 설정(2) → 코드(3 · 4)다. DR-0005 의 조건 2 는 측정이 끝나야 채워진다 — 그때까지 (가) 는
   «승인됐지만 근거 값이 아직 없는» 상태로 수행 기록에 남는다.
 
@@ -123,19 +132,25 @@ DR-0005 의 2 가 기대는 값이다. 선물 MOCK 은 P-5 로 n=100 · 최대 5
   못한다. 운영자가 기각했다(2026-12-04).
 - **RFC-002 §14.4 에 여섯째 근거를 더한다.** §2 가 약화를 금지하고, (가) 는 본문을 고치지 않고도 ADR 의 조리법으로 닫힌다.
 - **(나) 도 조리법으로 승인한다.** §15.3 이 금지한 증명에 이름을 붙이는 일이다. 사실대로 비거래 변화로 적는다.
+- **(나) 를 위해 커널의 해제 문을 넓힌다**(`transition_allowed` 가 `RECOGNIZED_EXTERNAL_CHANGE` 의 해제를 받게). 커널 변경은
+  동결이고, 넓힌 문은 모의 범위 밖에서도 열린다. 증거 행이 이미 사실을 적으므로 지금은 필요 없다.
 - **ADR-002-004 전체를 지금 비준한다.** 그 문서의 대부분은 live 게이트다. 모의 범위의 결정 둘로 충분하다.
 
 ## 8. 운영자 결정 (2026-12-04)
 
 1. §3 · §4 의 결정문을 그대로 승인한다.
 2. §5 의 측정은 구간 경계(12-09 뒤)의 장중에, 세 주식 tenant 가 돌지 않는 시간에 한다.
-3. §6-4 — 평탄 해제 행을 `close_history` · `entry_recovery` 가 어떻게 읽을지의 설계를 이 계획의 후속으로 연다.
-4. 모의 계좌 초기화(2026-12-15)까지 §6-4 가 들어가지 않으면 그날의 평탄 해제는 지금처럼 `FINAL_QUANTITY_PROOF` 로 적힌다.
-   그대로 두고, 그날의 해제 행은 사후에 사유를 적어 구분한다.
+3. ~~평탄 해제 행을 `close_history` · `entry_recovery` 가 어떻게 읽을지의 설계를 후속으로 연다.~~ §2-3 의 정정으로 원장 원인이
+   바뀌지 않으므로 이 설계는 필요 없어졌다.
+4. ~~12-15 초기화 당일의 표기는 그대로 둔다.~~ 같은 이유로 물음 자체가 없어졌다 — 그날의 해제도 증거 행 `BROKER_FLAT_RELEASE`
+   로 구분된다.
+
+**운영자 재확인 대상.** 승인받은 §4-2(원장 원인을 `RECOGNIZED_EXTERNAL_CHANGE` 로)는 커널을 고치지 않고는 할 수 없다는 것이
+승인 뒤에 확인됐다. 위의 정정(원장 원인은 그대로, 사실은 증거 행으로)을 받아들일지, 커널 변경을 구간 뒤에 열지를 운영자가 정한다.
 
 ## 9. 완료 기준
 
 - 세 주식 tenant README 가 DR-0005 · DR-0006 을 인용한다.
 - `uncertain_send_settle_ms` 옆에 측정 로그 경로와 도출식이 있다.
-- 평탄 해제의 RCL 전이 원인이 `RECOGNIZED_EXTERNAL_CHANGE` 이고, 수행 기록 §2.2 의 두 행이 «직접 충돌» 에서
+- 일지 · 상태판에서 두 해제가 증거 행의 종류로 구분돼 보이고, 수행 기록 §2.2 의 두 행이 «직접 충돌» 에서
   «결정 기록으로 닫힘(Non-Live)» 으로 바뀐다.
