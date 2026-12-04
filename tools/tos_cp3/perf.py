@@ -34,8 +34,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools.tos_cp3 import (  # noqa: E402
+    redact,
+    status_board,
+)
 from tools.tos_cp3 import session_inputs as si  # noqa: E402
-from tools.tos_cp3 import status_board  # noqa: E402
 from tools.tos_cp3.inspect_session import (  # noqa: E402
     TENANT_DATA_PARENT_SUFFIX,
 )
@@ -74,7 +77,7 @@ UNCERTAIN_SEND_RECONCILED_KIND = "UNCERTAIN_SEND_RECONCILED"
 RESERVATION_DISCARDED_UNSENT_KIND = "RESERVATION_DISCARDED_UNSENT"
 UNCERTAIN_SEND_LATE_CANDIDATE_KIND = "UNCERTAIN_SEND_LATE_CANDIDATE"
 RESULT_UNMATCHED_KIND = "RESULT_UNMATCHED"
-#: 브로커 잔고가 TOS 의 체결 없이 평탄해진 것을 보고 **푼** 예약 한 건당 한 줄
+#: 잔고 평탄 해제를 **시도한** 한 건당 한 줄
 #: (``tos/runtime/src/tos_runtime/posttrade/broker_flat_release.py`` ``_release``).
 #:
 #: 커널은 ``RELEASED`` 로 가는 전이를 ``FINAL_QUANTITY_PROOF`` 하나로만 받으므로
@@ -82,10 +85,33 @@ RESULT_UNMATCHED_KIND = "RESULT_UNMATCHED"
 #: 비거래 변화» 라는 사실은 이 행에만 있다(결정 기록 DR-0006 —
 #: ``docs/plans/2026-12-04-tos-reservation-release-amendment.md`` §4-2).
 #:
-#: 옆의 ``BROKER_FLAT_RELEASE_HELD`` 는 읽지 않는다 — 그것은 **풀지 않은** 평가의
-#: 판정(``NOT_ELIGIBLE`` · ``NOT_FLAT`` …)을 프로세스당 한 번 적는 행이고 거래일
-#: 칸이 없다. 아무것도 풀지 않은 날을 해제된 날로 적게 되는 자리다.
+#: **시도이지 결과가 아니다.** ``_release`` 는 이 행을 **원장 전이 앞에** 적는다.
+#: 전이가 거부되면 예약은 ``POSITION_CONSUMED`` 로 남고 런타임이
+#: :data:`BROKER_FLAT_RELEASE_HELD_KIND` 에 ``RCL_REFUSED`` 를 적는다. 그래서 이
+#: 행만 세면 풀리지 않은 예약이 해제로, 거부 뒤 재시도가 해제 두 건으로 읽힌다 —
+#: :func:`_flat_release_outcomes` 가 두 종류를 ``command_id`` 로 짝지어 가른다.
 BROKER_FLAT_RELEASE_KIND = "BROKER_FLAT_RELEASE"
+
+#: 해제가 **일어나지 않은** 평가의 판정 한 줄. 두 부류가 섞여 있다.
+#:
+#: ``RCL_REFUSED`` 는 ``_release`` 의 실패 분기가 적는다 — 해제 행은 이미 적혔고
+#: 원장이 받지 않았다는 뜻이며, ``reservation_id`` · ``command_id`` · ``detail`` 을
+#: 담는다. ``__call__`` 이 이 판정을 ``_note`` 로 보내지 **않으므로** 거부마다 한
+#: 줄씩 난다(프로세스당 한 번이 아니다 — 그 중복 제거는 다른 판정에만 걸린다).
+#:
+#: 나머지 판정(``NOT_ELIGIBLE`` · ``NOT_FLAT`` · ``SETTLING`` …)은 **풀 예약이
+#: 없었거나 아직 조건이 아니었던** 평가이고 ``trading_date`` 칸이 없다. 그래서
+#: 날짜 행에 세울 근거가 없고, 지배적인 판정이 「풀 예약이 없다」 라서 일지에 실으면
+#: 거의 모든 날에 아무 뜻 없는 줄이 난다. 이 모듈은 ``RCL_REFUSED`` 만 쓴다.
+BROKER_FLAT_RELEASE_HELD_KIND = "BROKER_FLAT_RELEASE_HELD"
+
+#: 원장이 그 해제를 받지 않았다는 판정 값
+#: (``broker_flat_release.py`` ``BrokerFlatVerdict.RCL_REFUSED``).
+RCL_REFUSED_VERDICT = "RCL_REFUSED"
+
+#: 런타임 식별자 안의 계좌 번호가 있던 자리. 문서를 걷는 redactor 와 같은 표식을
+#: 쓴다 — 화면이 두 가지 «가려진 계좌» 를 보이지 않게(``redact.ACCOUNT_PLACEHOLDER``).
+ACCOUNT_IN_ID_PLACEHOLDER = redact.ACCOUNT_PLACEHOLDER
 
 RECONCILED_BOUND = "bound"
 RECONCILED_NEVER_ACCEPTED = "never_accepted"
@@ -205,10 +231,13 @@ class LeafReport:
     fills: list[Fill] = field(default_factory=list)
     attempts: list[dict[str, Any]] = field(default_factory=list)
     unattributed_fills: list[dict[str, Any]] = field(default_factory=list)
-    #: 잔고 평탄으로 푼 예약(:data:`BROKER_FLAT_RELEASE_KIND`), 기록된 순서로.
-    #: attempt 가 아니라 **예약** 하나당 한 줄이므로 집계에도 ``--json`` 출력에도
-    #: 들어가지 않는다 — 일지(``day_report``)가 날짜 행에 싣는다.
+    #: 잔고 평탄으로 **풀린** 예약, 예약 하나당 한 줄(:func:`_flat_release_outcomes`).
+    #: attempt 가 아니라 예약의 사실이므로 집계에도 ``--json`` 출력에도 들어가지
+    #: 않는다 — 일지(``day_report``)가 날짜 행에 싣는다.
     broker_flat_releases: list[dict[str, Any]] = field(default_factory=list)
+    #: 해제를 시도했는데 **원장이 거부해 남은** 예약. 해제가 아니다 — 한도를 물고
+    #: 있으므로 따로 센다.
+    broker_flat_release_refusals: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
 
 
@@ -356,6 +385,7 @@ def read_leaf(path: Path, *, leaf_order: int = 0) -> LeafReport:
                 UNCERTAIN_SEND_LATE_CANDIDATE_KIND,
                 RESULT_UNMATCHED_KIND,
                 BROKER_FLAT_RELEASE_KIND,
+                BROKER_FLAT_RELEASE_HELD_KIND,
             ),
         )
     except Exception as exc:  # noqa: BLE001 — sqlite3.Error 등. 사유를 보여 준다
@@ -402,6 +432,7 @@ def _fold_leaf(
     consumed_filled: dict[str, Decimal | None] = {}
     applied: dict[str, set[tuple[Any, ...]]] = {}
     unmatched_rows: list[tuple[int, dict[str, Any]]] = []
+    flat_rows: list[tuple[str, dict[str, Any]]] = []
 
     for seq, kind, record in rows:
         if kind == SEND_SEALED_KIND:
@@ -453,8 +484,9 @@ def _fold_leaf(
             _remember(acked_date, record, "trading_date")
         elif kind == RESULT_UNMATCHED_KIND:
             unmatched_rows.append((seq, record))
-        elif kind == BROKER_FLAT_RELEASE_KIND:
-            report.broker_flat_releases.append(_broker_flat_release(record))
+        elif kind in (BROKER_FLAT_RELEASE_KIND, BROKER_FLAT_RELEASE_HELD_KIND):
+            # SAFETY: 해제 행은 원장 전이 앞에 적히므로 거부·재시도 행과 함께 봐야 한다 — 이 행만 세면 풀리지 않은 예약을 해제로, 재시도를 해제 두 건으로 센다
+            flat_rows.append((kind, record))
         elif kind == UNCERTAIN_SEND_LATE_CANDIDATE_KIND:
             attempt = record.get("attempt_id")
             if isinstance(attempt, str):
@@ -541,6 +573,9 @@ def _fold_leaf(
             )
 
     report.fills = sorted(fills.values(), key=lambda f: f.seq)
+    report.broker_flat_releases, report.broker_flat_release_refusals = (
+        _flat_release_outcomes(flat_rows)
+    )
     report.symbol = _sole(order.instrument for order in orders.values())
     report.account = _sole(order.account for order in orders.values())
     reopened |= _reopened_by_unmatched(
@@ -637,21 +672,79 @@ def _partial_fill_document(
     }
 
 
+def _flat_release_outcomes(
+    rows: list[tuple[str, dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """해제 **시도** 행들을 결과로 가른다 — 풀린 예약과 거부로 남은 예약.
+
+    ``_release`` 가 증거 행을 원장 전이 **앞에** 적으므로 해제 행 하나는 시도일
+    뿐이다. 그 뒤에 같은 ``command_id`` 의 ``RCL_REFUSED`` 가 오면 그 시도는
+    풀지 못했고, 예약은 ``POSITION_CONSUMED`` 로 남아 다음 폴이 다시 적는다.
+
+    그래서 기록된 순서대로 ``command_id`` 별 **마지막 시도**만 본다: 거부 줄이
+    붙지 않은 시도면 풀린 예약, 붙었으면 한도를 물고 남은 예약이다. 어느 쪽이든
+    예약 하나는 항목 하나다.
+
+    짝지을 해제 행이 없는 거부는 버린다 — 거래일은 해제 행에만 있어 날짜 행에
+    세울 근거가 없고, 런타임이 해제 행을 먼저 적으므로 읽은 범위 밖이라는 뜻이다.
+
+    남는 불확실: 두 쓰기 사이에서 프로세스가 멈추면 해제 행만 남고 거부 줄도,
+    원장 전이도 없다. 증거만으로는 그것과 성공을 가를 수 없다 — 이 도구는
+    ``rcl.sqlite3`` 를 열지 않는다(``session_inputs`` 는 marketfeed · evidence ·
+    inbox 셋만 읽는다).
+    """
+    attempt: dict[str, dict[str, Any]] = {}
+    refusal: dict[str, str | None] = {}
+    order: list[str] = []
+    for kind, record in rows:
+        command = _text(record.get("command_id"))
+        if command is None:
+            continue
+        if kind == BROKER_FLAT_RELEASE_KIND:
+            if command not in attempt:
+                order.append(command)
+            attempt[command] = _broker_flat_release(record)
+            refusal.pop(command, None)
+        elif record.get("verdict") == RCL_REFUSED_VERDICT and command in attempt:
+            refusal[command] = _text(record.get("detail"))
+    releases: list[dict[str, Any]] = []
+    refusals: list[dict[str, Any]] = []
+    for command in order:
+        item = attempt[command]
+        if command not in refusal:
+            releases.append(item)
+            continue
+        refusals.append(
+            {
+                "reservation_id": item["reservation_id"],
+                "command_id": item["command_id"],
+                "trading_date": item["trading_date"],
+                "detail": refusal[command],
+            }
+        )
+    return releases, refusals
+
+
 def _broker_flat_release(record: dict[str, Any]) -> dict[str, Any]:
-    """푼 예약 하나 — 그 행에 **있는** 것만.
+    """해제 시도 하나 — 그 행에 **있는** 것만.
 
     행에는 수량도, 관측된 브로커 수량도 **없다**. 시각도 없다: 두 잔고 읽기의
     ``*_balance_read_started_ms`` 는 프로세스-로컬 단조 시계의 값이라 시각이 아니고,
     뺀 **간격**만 뜻을 갖는다(그 해제를 낸 폴의 잔고 두 읽기 사이).
-    ``account`` 는 계좌 번호라 싣지 않고, ``instrument`` 는 그 tenant 의 종목이라
-    문서가 이미 머리에 적는다.
+    ``instrument`` 는 그 tenant 의 종목이라 문서가 이미 머리에 적는다.
+
+    계좌 번호는 ``account`` 칸에만 있는 것이 아니라 두 식별자 **안에** 들어 있다
+    (``resv-{계좌}-{종목}-{permit}`` — 런타임의 ``permit_reservation_id``). 그 칸은
+    싣지 않고, 식별자에서는 그 행이 적은 계좌 값을 그대로 지운다.
     """
     first = _whole(record.get("first_balance_read_started_ms"))
     confirmation = _whole(record.get("confirmation_balance_read_started_ms"))
+    account = _text(record.get("account"))
     return {
-        "reservation_id": _text(record.get("reservation_id")),
-        # 원장에서 그 해제를 찾는 열쇠 — DR-0006 §4-2 가 이름을 지정한 자리다.
-        "command_id": _text(record.get("command_id")),
+        "reservation_id": _without_account(record.get("reservation_id"), account),
+        # DR-0006 §4-2 가 이름을 지정한 자리. 계좌를 가린 뒤라 원장 행과 글자
+        # 그대로 같지는 않다 — permit 과 종목이 어느 예약인지를 말한다.
+        "command_id": _without_account(record.get("command_id"), account),
         "trading_date": _text(record.get("trading_date")),
         "rcl_writer_epoch": _whole(record.get("rcl_writer_epoch")),
         "rcl_last_seq": _whole(record.get("rcl_last_seq")),
@@ -660,6 +753,17 @@ def _broker_flat_release(record: dict[str, Any]) -> dict[str, Any]:
             None if first is None or confirmation is None else confirmation - first
         ),
     }
+
+
+def _without_account(value: Any, account: str | None) -> str | None:
+    """런타임 식별자에서 계좌 번호를 뺀다 — 그 행이 적은 값 그대로.
+
+    # SAFETY: 문서를 걷는 redactor 는 이름표 없는 8자리 계좌를 패턴으로 가리지 못하고 값 규칙은 그 과정의 ``*ACCOUNT*`` 환경변수에 기댄다 — 읽는 자리에서 빼지 않으면 공개 저장소·외부 접속 화면에 계좌 번호가 그대로 실린다
+    """
+    text = _text(value)
+    if text is None or account is None:
+        return text
+    return text.replace(account, ACCOUNT_IN_ID_PLACEHOLDER)
 
 
 def _text(value: Any) -> str | None:

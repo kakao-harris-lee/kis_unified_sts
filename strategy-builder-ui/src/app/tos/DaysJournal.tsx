@@ -37,6 +37,7 @@ import {
   type CostCell,
   type DaysState,
   type TosDaysBrokerFlatRelease,
+  type TosDaysBrokerFlatReleaseRefusal,
   type TosDaysCostAssumptions,
   type TosDaysDay,
   type TosDaysDocument,
@@ -423,6 +424,32 @@ function BrokerFlatReleasesBlock({ releases }: { releases: TosDaysBrokerFlatRele
   );
 }
 
+/**
+ * Releases the ledger REFUSED — reservations still holding their capacity.
+ *
+ * A separate key, not a flag on the release item, so `broker_flat_releases`
+ * stays a count the page renders without filtering. The exporter decides which
+ * attempts belong here; this only renders them.
+ */
+function BrokerFlatReleaseRefusalsBlock({ refusals }: { refusals: TosDaysBrokerFlatReleaseRefusal[] }) {
+  if (refusals.length === 0) return null;
+  return (
+    <details className="rounded-lg border border-rose-300 p-2 dark:border-rose-800">
+      <summary className="cursor-pointer text-xs">
+        <Term name="broker_flat_release_refused">잔고 평탄 해제를 원장이 거부</Term> {refusals.length.toLocaleString('ko-KR')}건 · 예약이 남아 있다
+      </summary>
+      <ul className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+        {refusals.map((refusal, index) => (
+          <li key={`${index}-${refusal.reservation_id ?? 'unknown'}`} className="break-all">
+            예약 {refusal.reservation_id ?? '모름'} · 명령 {refusal.command_id ?? '모름'} · 사유{' '}
+            {refusal.detail ?? '모름'}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function rawValue(value: unknown): string {
   if (value === null) return 'null';
   if (typeof value === 'object') return JSON.stringify(value);
@@ -451,7 +478,11 @@ function RawObjectDetails({
 function hasExecutionDetails(day: TosDaysDay): boolean {
   return day.fill_states != null || day.stop_execution != null || day.price_paths != null ||
     day.unresolved_waited_ms_max_lower_bound != null || day.exit_evaluability != null || day.risk_stage_proof != null ||
-    day.broker_flat_releases != null;
+    // Length, not presence: both blocks render nothing for an empty list (the
+    // exporter writes `[]` on every day it read), so `!= null` would claim
+    // details that are not there.
+    (day.broker_flat_releases?.length ?? 0) > 0 ||
+    (day.broker_flat_release_refusals?.length ?? 0) > 0;
 }
 
 function DayExecutionDetails({ day }: { day: TosDaysDay }) {
@@ -465,6 +496,9 @@ function DayExecutionDetails({ day }: { day: TosDaysDay }) {
         <p className="text-xs"><Term name="lower_bound">미해결 최대 대기(하한)</Term> {day.unresolved_waited_ms_max_lower_bound.toLocaleString('ko-KR')}ms</p>
       )}
       {day.broker_flat_releases != null && <BrokerFlatReleasesBlock releases={day.broker_flat_releases} />}
+      {day.broker_flat_release_refusals != null && (
+        <BrokerFlatReleaseRefusalsBlock refusals={day.broker_flat_release_refusals} />
+      )}
       {day.fill_states != null && <FillStatesBlock states={day.fill_states} />}
       {day.stop_execution != null && <StopExecutionBlock stop={day.stop_execution} boot={day.boot} />}
       {day.price_paths != null && <PricePathsBlock paths={day.price_paths} />}

@@ -281,6 +281,10 @@ class DaysBrokerFlatRelease(BaseModel):
     day: ``balance_reads_gap_ms`` is the interval between the releasing poll's
     two balance reads, taken from a process-local monotonic clock, and ``None``
     when either read is missing — never zero.
+
+    The runtime builds both identifiers around the account number
+    (``resv-{account}-{instrument}-{permit}``); the exporter removes it, so they
+    name the permit and instrument, not the account.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -291,6 +295,25 @@ class DaysBrokerFlatRelease(BaseModel):
     rcl_writer_epoch: int | None = None
     rcl_last_seq: int | None = None
     balance_reads_gap_ms: int | None = None
+
+
+class DaysBrokerFlatReleaseRefusal(BaseModel):
+    """One release the runtime attempted and the ledger REFUSED — not a release.
+
+    The evidence row for a release is written BEFORE the ledger transition, so
+    an attempt whose transition was refused leaves the reservation holding its
+    capacity in ``POSITION_CONSUMED``. The exporter pairs the two row kinds by
+    ``command_id`` and reports a still-refused attempt here instead, with the
+    refusal's own ``detail``. It never reaches ``broker_flat_releases``: mixing
+    the two would stop that list's length from being the release count.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    reservation_id: str | None = None
+    command_id: str | None = None
+    trading_date: str | None = None
+    detail: str | None = None
 
 
 class DaysStopFiring(BaseModel):
@@ -369,6 +392,7 @@ class DaysDay(BaseModel):
     #: (DR-0006). An empty list is «read, and there were none»; ``None`` is a
     #: document written before the key existed.
     broker_flat_releases: list[DaysBrokerFlatRelease] | None = None
+    broker_flat_release_refusals: list[DaysBrokerFlatReleaseRefusal] | None = None
     exit_evaluability: DaysExitEvaluability | None = None
     risk_stage_proof: DaysRiskStageProof | None = None
     price_paths: list[DaysPricePath] | None = None

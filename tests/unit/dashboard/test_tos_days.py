@@ -512,6 +512,7 @@ def test_a_valid_document_is_served_with_every_tenant(
         "fill_states",
         "stop_execution",
         "broker_flat_releases",
+        "broker_flat_release_refusals",
     ):
         assert day[key] is None
     assert body["age_seconds"] is not None and body["age_seconds"] >= 0
@@ -873,6 +874,36 @@ def test_the_broker_flat_releases_reach_the_body(
     }
     assert days[1]["broker_flat_releases"] == []
     assert days[2]["broker_flat_releases"] is None
+
+
+def test_a_refused_flat_release_reaches_the_body_as_its_own_list(
+    client: TestClient, document: Path
+) -> None:
+    """원장이 거부한 해제는 해제 목록이 아니다 — 한도를 문 예약이고 사유가 붙는다.
+
+    둘을 한 목록에 섞으면 `len()` 이 해제 건수가 아니게 되고, 화면이 다시 세야 한다.
+    """
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["tenants"][0]["days"][0]["broker_flat_releases"] = []
+    payload["tenants"][0]["days"][0]["broker_flat_release_refusals"] = [
+        {
+            "reservation_id": "resv-<계좌>-005930-p1",
+            "command_id": "broker-flat-release-resv-<계좌>-005930-p1",
+            "trading_date": "20261203",
+            "detail": "RCL append failed: OSError: disk I/O error",
+        }
+    ]
+    _write(document, payload)
+
+    day = _get(client)["document"]["tenants"][0]["days"][0]
+    assert day["broker_flat_releases"] == []
+    (refusal,) = day["broker_flat_release_refusals"]
+    assert refusal == {
+        "reservation_id": "resv-<계좌>-005930-p1",
+        "command_id": "broker-flat-release-resv-<계좌>-005930-p1",
+        "trading_date": "20261203",
+        "detail": "RCL append failed: OSError: disk I/O error",
+    }
 
 
 def test_a_tenant_whose_fills_could_not_be_read_says_so(

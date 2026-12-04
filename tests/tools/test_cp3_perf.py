@@ -1295,9 +1295,18 @@ def test_no_leaf_at_all_exits_one(tmp_path: Path) -> None:
 # (``docs/plans/2026-12-04-tos-reservation-release-amendment.md`` §4)
 # --------------------------------------------------------------------------- #
 
+#: 런타임이 짓는 예약 id 모양 — ``resv-{계좌}-{종목}-{permit}``
+#: (``tos/runtime/src/tos_runtime/rcl/reservation_identity.py``
+#: ``permit_reservation_id``). **계좌 번호가 식별자 안에 들어 있다.**
+RESERVATION = f"resv-{ACCOUNT}-{SYMBOL}-p1"
+COMMAND = f"broker-flat-release-{RESERVATION}"
+#: 같은 두 식별자에서 계좌만 빠진 모양 — 도구가 싣는 값.
+MASKED_RESERVATION = f"resv-{perf.ACCOUNT_IN_ID_PLACEHOLDER}-{SYMBOL}-p1"
+MASKED_COMMAND = f"broker-flat-release-{MASKED_RESERVATION}"
+
 
 def _flat_release(
-    reservation: str,
+    reservation: str = RESERVATION,
     *,
     trading_date: str = "20261123",
     first_ms: int = 1_000,
@@ -1307,6 +1316,7 @@ def _flat_release(
 
     출처는 ``tos/runtime/src/tos_runtime/posttrade/broker_flat_release.py``
     ``_release`` 다. 수량도, 관측된 브로커 수량도 **없다** — 그 행에 그런 칸이 없다.
+    이 행은 원장 전이 **앞에** 적힌다.
     """
     return (
         "BROKER_FLAT_RELEASE",
@@ -1325,36 +1335,169 @@ def _flat_release(
     )
 
 
+def _rcl_refused(
+    reservation: str = RESERVATION, *, detail: str = "disk I/O error"
+) -> tuple[str, dict[str, Any]]:
+    """원장이 그 해제를 거부한 ``BROKER_FLAT_RELEASE_HELD``(``_release`` 의 실패 분기).
+
+    이 행이 있으면 앞의 ``BROKER_FLAT_RELEASE`` 는 **풀리지 않았다** — 예약은
+    ``POSITION_CONSUMED`` 로 남는다. ``__call__`` 이 ``RCL_REFUSED`` 를 ``_note`` 로
+    보내지 않으므로 거부마다 한 줄씩 난다(프로세스당 한 번이 아니다).
+    """
+    return (
+        "BROKER_FLAT_RELEASE_HELD",
+        {
+            "account": ACCOUNT,
+            "instrument": SYMBOL,
+            "verdict": "RCL_REFUSED",
+            "reservation_id": reservation,
+            "command_id": f"broker-flat-release-{reservation}",
+            "detail": detail,
+        },
+    )
+
+
+def _held(verdict: str) -> tuple[str, dict[str, Any]]:
+    """풀 예약이 없던 평가의 ``BROKER_FLAT_RELEASE_HELD`` — 거래일 칸이 없다."""
+    return (
+        "BROKER_FLAT_RELEASE_HELD",
+        {
+            "account": ACCOUNT,
+            "instrument": SYMBOL,
+            "verdict": verdict,
+            "settle_ms": 30_000,
+            "confirm_interval_ms": 5_000,
+        },
+    )
+
+
 def test_a_broker_flat_release_row_is_read_with_what_it_carries(
     tmp_path: Path,
 ) -> None:
     """원장 원인은 ``FINAL_QUANTITY_PROOF`` 뿐이라 이 해제의 사실은 이 행에만 있다."""
-    rows = [_policy(), _flat_release("resv-1")]
-    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, [_policy(), _flat_release()])
 
-    (release,) = perf.read_leaf(leaf).broker_flat_releases
+    report = perf.read_leaf(leaf)
 
-    assert release == {
-        "reservation_id": "resv-1",
-        "command_id": "broker-flat-release-resv-1",
-        "trading_date": "20261123",
-        "rcl_writer_epoch": 7,
-        "rcl_last_seq": 42,
-        "balance_reads_gap_ms": 600,
-    }
+    assert report.broker_flat_release_refusals == []
+    assert report.broker_flat_releases == [
+        {
+            "reservation_id": MASKED_RESERVATION,
+            "command_id": MASKED_COMMAND,
+            "trading_date": "20261123",
+            "rcl_writer_epoch": 7,
+            "rcl_last_seq": 42,
+            "balance_reads_gap_ms": 600,
+        }
+    ]
 
 
-def test_a_broker_flat_release_does_not_carry_the_account_number(
-    tmp_path: Path,
-) -> None:
-    """행의 ``account`` 는 계좌 번호다 — 공개 표면으로 가는 문서에 싣지 않는다."""
-    rows = [_policy(), _flat_release("resv-1")]
-    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+def test_the_identifiers_drop_the_account_number_they_embed(tmp_path: Path) -> None:
+    """예약 id 는 ``resv-{계좌}-{종목}-{permit}`` 다 — 계좌를 그 행의 값으로 지운다.
+
+    redactor 의 패턴 규칙은 이름표 없는 8자리 계좌를 가리지 않고, 값 규칙은 그 과정에
+    ``*ACCOUNT*`` 환경변수가 있어야 한다. 그래서 식별자를 **읽는 자리에서** 뺀다 —
+    문서가 그 번호를 아예 담지 않게.
+    """
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, [_policy(), _flat_release()])
 
     (release,) = perf.read_leaf(leaf).broker_flat_releases
 
     assert ACCOUNT not in json.dumps(release)
     assert "account" not in release
+    # permit 과 종목은 남는다 — 그것이 어느 예약인지를 말하는 부분이다.
+    assert release["reservation_id"].endswith(f"-{SYMBOL}-p1")
+
+
+def test_a_release_the_ledger_refused_is_not_a_release(tmp_path: Path) -> None:
+    """증거 행은 원장 전이 **앞에** 적힌다 — 거부된 시도를 해제로 세면 안 된다.
+
+    런타임 시험
+    ``tos/runtime/tests/posttrade/test_broker_flat_release.py::test_an_rcl_error_holds_and_records_instead_of_raising``
+    가 바로 이 모양을 낸다: ``BROKER_FLAT_RELEASE`` 뒤에 ``RCL_REFUSED`` 가 오고
+    예약은 ``POSITION_CONSUMED`` 로 남는다.
+    """
+    rows = [_policy(), _flat_release(), _rcl_refused()]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    report = perf.read_leaf(leaf)
+
+    assert report.broker_flat_releases == []
+    assert report.broker_flat_release_refusals == [
+        {
+            "reservation_id": MASKED_RESERVATION,
+            "command_id": MASKED_COMMAND,
+            "trading_date": "20261123",
+            "detail": "disk I/O error",
+        }
+    ]
+
+
+def test_a_refused_release_retried_and_taken_is_one_release(tmp_path: Path) -> None:
+    """거부 뒤 다음 폴이 다시 적는다 — 예약 하나가 해제 두 건으로 세어지면 안 된다."""
+    rows = [_policy(), _flat_release(), _rcl_refused(), _flat_release()]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    report = perf.read_leaf(leaf)
+
+    assert len(report.broker_flat_releases) == 1
+    assert report.broker_flat_releases[0]["command_id"] == MASKED_COMMAND
+    # 거부는 끝난 일이다 — 뒤의 성공이 그 예약을 풀었다.
+    assert report.broker_flat_release_refusals == []
+
+
+def test_a_refusal_for_another_reservation_does_not_cancel_this_release(
+    tmp_path: Path,
+) -> None:
+    """짝은 ``command_id`` 로 맞춘다 — 다른 예약의 거부가 이 해제를 지우지 않는다."""
+    other = f"resv-{ACCOUNT}-{SYMBOL}-p2"
+    rows = [
+        _policy(),
+        _flat_release(),
+        _flat_release(other),
+        _rcl_refused(other, detail="expected_seq mismatch"),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    report = perf.read_leaf(leaf)
+
+    assert [item["reservation_id"] for item in report.broker_flat_releases] == [
+        MASKED_RESERVATION
+    ]
+    (refusal,) = report.broker_flat_release_refusals
+    assert refusal["reservation_id"].endswith("-p2")
+    assert refusal["detail"] == "expected_seq mismatch"
+
+
+def test_every_refusal_of_the_same_reservation_is_one_stuck_item(
+    tmp_path: Path,
+) -> None:
+    """``RCL_REFUSED`` 는 거부마다 난다 — 한 예약은 한 항목이다."""
+    rows = [
+        _policy(),
+        _flat_release(),
+        _rcl_refused(),
+        _flat_release(),
+        _rcl_refused(detail="두 번째 거부"),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    report = perf.read_leaf(leaf)
+
+    assert report.broker_flat_releases == []
+    (refusal,) = report.broker_flat_release_refusals
+    assert refusal["detail"] == "두 번째 거부"
+
+
+def test_a_leaf_without_a_flat_release_has_empty_lists(tmp_path: Path) -> None:
+    """해제가 없는 잎은 «모름» 이 아니라 빈 목록이다 — 읽었고 한 건도 없었다."""
+    rows = [_policy(), ("SEND_SEALED", _seal("attempt-buy", "BUY", 175_800))]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    report = perf.read_leaf(leaf)
+
+    assert report.broker_flat_releases == []
+    assert report.broker_flat_release_refusals == []
 
 
 def test_a_broker_flat_release_is_not_a_fill_nor_an_attempt(tmp_path: Path) -> None:
@@ -1363,7 +1506,7 @@ def test_a_broker_flat_release_is_not_a_fill_nor_an_attempt(tmp_path: Path) -> N
         _policy(),
         ("SEND_SEALED", _seal("attempt-buy", "BUY", 175_800)),
         ("FILL_OBSERVED", _fill("attempt-buy", "0000008082", "20261123")),
-        _flat_release("resv-1"),
+        _flat_release(),
     ]
     leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
 
@@ -1376,48 +1519,45 @@ def test_a_broker_flat_release_is_not_a_fill_nor_an_attempt(tmp_path: Path) -> N
     assert len(report.broker_flat_releases) == 1
 
 
-def test_a_leaf_without_a_flat_release_has_an_empty_list(tmp_path: Path) -> None:
-    """해제가 없는 잎은 «모름» 이 아니라 빈 목록이다 — 읽었고 한 건도 없었다."""
-    rows = [_policy(), ("SEND_SEALED", _seal("attempt-buy", "BUY", 175_800))]
-    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
-
-    assert perf.read_leaf(leaf).broker_flat_releases == []
-
-
 def test_a_release_with_one_unreadable_balance_read_leaves_the_gap_unknown(
     tmp_path: Path,
 ) -> None:
     """두 읽기 중 하나가 없으면 간격은 0 이 아니라 ``None`` 이다."""
-    kind, payload = _flat_release("resv-1")
+    kind, payload = _flat_release()
     payload["confirmation_balance_read_started_ms"] = None
     leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, [_policy(), (kind, payload)])
 
     (release,) = perf.read_leaf(leaf).broker_flat_releases
 
     assert release["balance_reads_gap_ms"] is None
-    assert release["reservation_id"] == "resv-1"
+    assert release["reservation_id"] == MASKED_RESERVATION
 
 
-def test_the_held_verdict_rows_are_not_read_as_releases(tmp_path: Path) -> None:
-    """``BROKER_FLAT_RELEASE_HELD`` 는 해제가 **아니다** — 하나도 읽지 않는다.
+def test_the_other_held_verdicts_are_neither_release_nor_refusal(
+    tmp_path: Path,
+) -> None:
+    """``RCL_REFUSED`` 가 아닌 판정은 **풀 예약이 없던** 평가다 — 둘 중 어디에도 없다.
 
-    그 행은 평가마다의 판정(``NOT_ELIGIBLE`` · ``NOT_FLAT`` …)을 프로세스당 한 번
-    적고 거래일 칸이 없다. 해제 목록에 섞으면 아무것도 풀지 않은 날이 해제된 날로
-    읽힌다.
+    그 행들은 ``trading_date`` 칸이 없어 날짜 행에 세울 근거도 없다.
     """
-    rows = [
-        _policy(),
-        (
-            "BROKER_FLAT_RELEASE_HELD",
-            {
-                "account": ACCOUNT,
-                "instrument": SYMBOL,
-                "verdict": "NOT_ELIGIBLE",
-                "settle_ms": 30_000,
-                "confirm_interval_ms": 5_000,
-            },
-        ),
-    ]
+    rows = [_policy(), _held("NOT_ELIGIBLE"), _held("NOT_FLAT"), _held("SETTLING")]
     leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
 
-    assert perf.read_leaf(leaf).broker_flat_releases == []
+    report = perf.read_leaf(leaf)
+
+    assert report.broker_flat_releases == []
+    assert report.broker_flat_release_refusals == []
+
+
+def test_a_refusal_with_no_release_row_to_pair_is_ignored(tmp_path: Path) -> None:
+    """짝지을 ``BROKER_FLAT_RELEASE`` 가 없는 거부는 날을 알 수 없다 — 세우지 않는다.
+
+    런타임은 해제 행을 먼저 적으므로(``_release``) 이 모양은 그 행이 읽은 범위 밖에
+    있을 때만 난다. 거래일은 해제 행에만 있다.
+    """
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, [_policy(), _rcl_refused()])
+
+    report = perf.read_leaf(leaf)
+
+    assert report.broker_flat_releases == []
+    assert report.broker_flat_release_refusals == []

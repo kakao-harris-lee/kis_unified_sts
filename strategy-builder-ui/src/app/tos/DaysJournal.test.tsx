@@ -935,8 +935,10 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
             days: [
               cleanDay('2026-12-03', {
                 broker_flat_releases: [{
-                  reservation_id: 'resv-1',
-                  command_id: 'broker-flat-release-resv-1',
+                  // The exporter masks the account the runtime puts inside the
+                  // identifier (`resv-{account}-{instrument}-{permit}`).
+                  reservation_id: 'resv-<계좌>-005930-p1',
+                  command_id: 'broker-flat-release-resv-<계좌>-005930-p1',
                   trading_date: '20261203',
                   rcl_writer_epoch: 7,
                   rcl_last_seq: 42,
@@ -957,11 +959,75 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
     const block = details.getByText('잔고 평탄으로 예약 해제').closest('details') as HTMLDetailsElement;
     expect(block).toHaveTextContent('1건');
     expect(block).toHaveTextContent('체결 증명이 아니다');
-    expect(block).toHaveTextContent('예약 resv-1 · 명령 broker-flat-release-resv-1');
+    expect(block).toHaveTextContent('예약 resv-<계좌>-005930-p1 · 명령 broker-flat-release-resv-<계좌>-005930-p1');
     expect(block).toHaveTextContent('원장 epoch 7 seq 42');
     expect(block).toHaveTextContent('잔고 두 읽기 간격 600ms');
     // A day the exporter read and found none on prints nothing at all.
     expect(within(notesUnder(table, '12-04')).queryByText('잔고 평탄으로 예약 해제')).toBeNull();
+  });
+
+  it('shows a refused release as a stuck reservation, never in the release count', async () => {
+    // The evidence row is written BEFORE the ledger transition, so a refused
+    // attempt is not a release. The page renders the exporter's two keys and
+    // counts neither itself.
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            days: [
+              cleanDay('2026-12-03', {
+                broker_flat_releases: [],
+                broker_flat_release_refusals: [{
+                  reservation_id: 'resv-<계좌>-005930-p1',
+                  command_id: 'broker-flat-release-resv-<계좌>-005930-p1',
+                  trading_date: '20261203',
+                  detail: 'RCL append failed: OSError: disk I/O error',
+                }],
+              }),
+            ],
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    const details = within(notesUnder(table, '12-03'));
+    const block = details.getByText('잔고 평탄 해제를 원장이 거부').closest('details') as HTMLDetailsElement;
+    expect(block).toHaveTextContent('1건');
+    expect(block).toHaveTextContent('예약이 남아 있다');
+    expect(block).toHaveTextContent('사유 RCL append failed: OSError: disk I/O error');
+    // The release block is a different fact and does not appear.
+    expect(details.queryByText('잔고 평탄으로 예약 해제')).toBeNull();
+  });
+
+  it('opens no execution-details row for a day whose only new keys are empty lists', async () => {
+    // Every day of a new document carries `[]` for both keys. An empty list
+    // renders nothing, so it must not be what makes the row appear.
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            days: [{
+              ...cleanDay('2026-12-03'),
+              fill_states: null,
+              stop_execution: null,
+              price_paths: null,
+              unresolved_waited_ms_max_lower_bound: null,
+              exit_evaluability: null,
+              risk_stage_proof: null,
+              broker_flat_releases: [],
+              broker_flat_release_refusals: [],
+            }],
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    // The note/details row is the one whose single cell spans the table. With
+    // nothing to say, that row must not exist at all.
+    const next = dayRow(table, '12-03').nextElementSibling;
+    expect(next?.querySelector('td[colspan]') ?? null).toBeNull();
   });
 
   it('folds an all-zero fill-state day into one closed line', async () => {

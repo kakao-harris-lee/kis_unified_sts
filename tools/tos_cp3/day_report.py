@@ -254,6 +254,14 @@ FLAT_RELEASE_NOTE = (
     f"(증거 행 {BROKER_FLAT_RELEASE_KIND} · 원장 원인은 FINAL_QUANTITY_PROOF)"
 )
 
+#: 거부 줄의 머리. 해제가 **일어나지 않았다**는 것과, 그래서 무엇이 남았는지를 적는다.
+FLAT_RELEASE_REFUSED_NOTE = (
+    "예약이 남아 있다(그 한도를 물고 있고 다음 폴이 다시 시도한다)"
+)
+
+#: 예약 식별자 안에 있던 계좌 번호의 자리 표시(``perf._without_account``).
+ACCOUNT_IN_ID_PLACEHOLDER = perf.ACCOUNT_IN_ID_PLACEHOLDER
+
 #: 세션 디렉터리의 종료 점검 기록 — 그 저녁에 cron 래퍼가 모의 계좌를 조회한 결과다
 #: (``tools/tos_cp3/runners/cp3_tenant_daily.sh`` step 6c · 런북 §7.2-f-2). 이 도구는
 #: **읽기만** 한다.
@@ -381,6 +389,9 @@ class _Generation:
     #: 거래일을 정할 수 없어 어느 날짜 행에도 설 수 없는 것들.
     flat_releases: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     flat_releases_undated: list[dict[str, Any]] = field(default_factory=list)
+    #: 같은 모양으로, 원장이 거부해 **풀리지 않은** 해제 시도.
+    flat_refusals: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    flat_refusals_undated: list[dict[str, Any]] = field(default_factory=list)
     #: 날짜별 **모든** attempt, 봉인 seq 순(= 전송 시간순). ``perf --json`` 은
     #: 운영자가 볼 것만 싣는다 — 전건은 ``read_leaf`` 의 ``attempts`` 다.
     attempts_by_day: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
@@ -1186,9 +1197,9 @@ def _unresolved_by_day(
 
 
 def _flat_releases_by_day(
-    report: perf.LeafReport,
+    items: list[dict[str, Any]],
 ) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
-    """잔고 평탄 해제를 ``(날짜별, 날짜를 정할 수 없는 것)`` 으로.
+    """해제(또는 거부된 해제)를 ``(날짜별, 날짜를 정할 수 없는 것)`` 으로.
 
     날은 그 행의 ``trading_date`` 다 — 해제를 낸 폴이 그 거래일 안에서 잔고를 두 번
     읽은 것이 인식 조건이므로(결정 기록 DR-0006 §4-1), 다른 날의 봉으로 떨어뜨릴
@@ -1197,12 +1208,12 @@ def _flat_releases_by_day(
     # SAFETY: 날을 정할 수 없는 해제를 버리면 예약이 풀린 사실이 어느 표에도 없이 사라지고, 원장에는 FINAL_QUANTITY_PROOF 만 남아 체결로 증명된 해제처럼 읽힌다
     out: dict[str, list[dict[str, Any]]] = {}
     undated: list[dict[str, Any]] = []
-    for release in report.broker_flat_releases:
-        day_key = release["trading_date"]
+    for item in items:
+        day_key = item["trading_date"]
         if isinstance(day_key, str) and len(day_key) == 8 and day_key.isdigit():
-            out.setdefault(day_key, []).append(release)
+            out.setdefault(day_key, []).append(item)
         else:
-            undated.append(release)
+            undated.append(item)
     return out, undated
 
 
@@ -1433,8 +1444,12 @@ def _read_generation(
     attempts, sends_by_bar = _attempts_by_day(leaf, index)
     unresolved, undated = _unresolved_by_day(leaf, index, document["symbols"])
     days |= set(unresolved)
-    releases, releases_undated = _flat_releases_by_day(report)
-    days |= set(releases)
+    releases, releases_undated = _flat_releases_by_day(report.broker_flat_releases)
+    refusals, refusals_undated = _flat_releases_by_day(
+        report.broker_flat_release_refusals
+    )
+    # SAFETY: 해제 행만 있는 날을 세대의 날로 세지 않으면 「어느 세대에도 그날의 기록이 없다」 로 차단하는데 그 문장이 거짓이다 — 그 세대가 그 날의 행을 가지고 있다
+    days |= set(releases) | set(refusals)
     unattributed, unmatched = _stray_entries(document["symbols"])
     sends: Counter[str] = Counter()
     for seq in leaf.sealed_seq.values():
@@ -1456,6 +1471,8 @@ def _read_generation(
         waited_ms=waited,
         flat_releases=releases,
         flat_releases_undated=releases_undated,
+        flat_refusals=refusals,
+        flat_refusals_undated=refusals_undated,
         attempts_by_day=attempts,
         fills_by_attempt={fill.attempt_id: fill for fill in report.fills},
         sends_by_bar=sends_by_bar,
@@ -1503,14 +1520,18 @@ def _generations(
                     f"(결정·전송·포지션 사유가 비었다) — {gen.leaf.facts.error}"
                 )
             )
-        if gen.flat_releases_undated:
-            notes.append(
-                Note(
-                    f"{tenant.tree_id} 세대 {tag}: 잔고 평탄 해제"
-                    f" {len(gen.flat_releases_undated)}건의 거래일을 정할 수 없다"
-                    " — 날짜 행에 세우지 못했다"
+        for label, undated in (
+            ("잔고 평탄 해제", gen.flat_releases_undated),
+            ("원장이 거부한 잔고 평탄 해제", gen.flat_refusals_undated),
+        ):
+            if undated:
+                notes.append(
+                    Note(
+                        f"{tenant.tree_id} 세대 {tag}: {label}"
+                        f" {len(undated)}건의 거래일을 정할 수 없다"
+                        " — 날짜 행에 세우지 못했다"
+                    )
                 )
-            )
         generations.append(gen)
     generations.sort(key=_generation_order)
     return generations, notes, unreadable
@@ -2536,12 +2557,21 @@ def tenant_block(
                 "unresolved_waited_ms_max_lower_bound": (
                     max(waited) if waited else None
                 ),
-                # 그 날 잔고 평탄으로 푼 예약. 빈 목록은 «읽었고 한 건도 없었다» 다
-                # — 원장 원인이 체결 증명과 같은 값이므로, 센 건수가 둘을 가른다.
+                # 그 날 잔고 평탄으로 **푼** 예약. 빈 목록은 «읽었고 한 건도
+                # 없었다» 다 — 원장 원인이 체결 증명과 같은 값이므로, 센 건수가
+                # 둘을 가른다. 거부로 풀리지 않은 시도는 들어오지 않는다: 섞으면
+                # 이 길이가 해제 건수가 아니게 되고 화면이 다시 세야 한다.
                 "broker_flat_releases": [
                     entry
                     for gen in mine
                     for entry in gen.flat_releases.get(day_key, [])
+                ],
+                # 시도했는데 원장이 거부해 **남은** 예약. 해제가 아니라 사고 쪽
+                # 사실이고 사유(``detail``)가 붙는다.
+                "broker_flat_release_refusals": [
+                    entry
+                    for gen in mine
+                    for entry in gen.flat_refusals.get(day_key, [])
                 ],
                 "position_absent": [
                     {"reason": reason, "bars": bars}
@@ -3081,6 +3111,18 @@ def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list
             f" · 원장 epoch {item['rcl_writer_epoch']} seq {item['rcl_last_seq']}"
             f" · 잔고 두 읽기 간격 {_gap(item['balance_reads_gap_ms'])}"
             for item in releases
+        )
+    refusals = day["broker_flat_release_refusals"]
+    if refusals:
+        lines.append(
+            f"    {date} 잔고 평탄 해제를 시도했으나 원장이 거부"
+            f" {len(refusals)}건 — {FLAT_RELEASE_REFUSED_NOTE}"
+        )
+        lines.extend(
+            f"    {date}   예약 {item['reservation_id']}"
+            f" · 명령 {item['command_id']}"
+            f" · 사유 {item['detail'] or '모름'}"
+            for item in refusals
         )
     waited = day["unresolved_waited_ms_max_lower_bound"]
     if waited is not None:

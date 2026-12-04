@@ -178,6 +178,22 @@ export interface TosDaysBrokerFlatRelease {
   balance_reads_gap_ms?: number | null;
 }
 
+/**
+ * One release the runtime attempted and the ledger REFUSED — not a release.
+ *
+ * The evidence row is written BEFORE the ledger transition, so a refused
+ * attempt leaves the reservation holding its capacity. The exporter pairs the
+ * two row kinds by `command_id` and reports a still-refused attempt here with
+ * the refusal's own `detail`. It is kept out of `broker_flat_releases` so that
+ * list's length stays the release count and the page never has to re-count.
+ */
+export interface TosDaysBrokerFlatReleaseRefusal {
+  reservation_id?: string | null;
+  command_id?: string | null;
+  trading_date?: string | null;
+  detail?: string | null;
+}
+
 export interface TosDaysStopFiring {
   rule_id?: string | null;
   leaf_generation?: string | null;
@@ -221,6 +237,7 @@ export interface TosDaysDay {
    * and there were none»; `null` is a document written before the key.
    */
   broker_flat_releases?: TosDaysBrokerFlatRelease[] | null;
+  broker_flat_release_refusals?: TosDaysBrokerFlatReleaseRefusal[] | null;
   position_absent?: TosDaysPositionAbsent[] | null;
   decisions?: TosDaysDecisions | null;
   /** The generation the day's counts were read from (contract note ⑪). */
