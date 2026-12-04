@@ -1288,3 +1288,136 @@ def test_no_leaf_at_all_exits_one(tmp_path: Path) -> None:
 
     assert code == 1
     assert "(없음)" in text
+
+
+# --------------------------------------------------------------------------- #
+# 잔고 평탄 해제 — 결정 기록 DR-0006
+# (``docs/plans/2026-12-04-tos-reservation-release-amendment.md`` §4)
+# --------------------------------------------------------------------------- #
+
+
+def _flat_release(
+    reservation: str,
+    *,
+    trading_date: str = "20261123",
+    first_ms: int = 1_000,
+    confirmation_ms: int = 1_600,
+) -> tuple[str, dict[str, Any]]:
+    """하나의 ``BROKER_FLAT_RELEASE`` — 런타임이 적는 칸 그대로.
+
+    출처는 ``tos/runtime/src/tos_runtime/posttrade/broker_flat_release.py``
+    ``_release`` 다. 수량도, 관측된 브로커 수량도 **없다** — 그 행에 그런 칸이 없다.
+    """
+    return (
+        "BROKER_FLAT_RELEASE",
+        {
+            "reservation_id": reservation,
+            "account": ACCOUNT,
+            "instrument": SYMBOL,
+            "reason": "BROKER_FLAT_RELEASE",
+            "command_id": f"broker-flat-release-{reservation}",
+            "trading_date": trading_date,
+            "rcl_writer_epoch": 7,
+            "rcl_last_seq": 42,
+            "first_balance_read_started_ms": first_ms,
+            "confirmation_balance_read_started_ms": confirmation_ms,
+        },
+    )
+
+
+def test_a_broker_flat_release_row_is_read_with_what_it_carries(
+    tmp_path: Path,
+) -> None:
+    """원장 원인은 ``FINAL_QUANTITY_PROOF`` 뿐이라 이 해제의 사실은 이 행에만 있다."""
+    rows = [_policy(), _flat_release("resv-1")]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    (release,) = perf.read_leaf(leaf).broker_flat_releases
+
+    assert release == {
+        "reservation_id": "resv-1",
+        "command_id": "broker-flat-release-resv-1",
+        "trading_date": "20261123",
+        "rcl_writer_epoch": 7,
+        "rcl_last_seq": 42,
+        "balance_reads_gap_ms": 600,
+    }
+
+
+def test_a_broker_flat_release_does_not_carry_the_account_number(
+    tmp_path: Path,
+) -> None:
+    """행의 ``account`` 는 계좌 번호다 — 공개 표면으로 가는 문서에 싣지 않는다."""
+    rows = [_policy(), _flat_release("resv-1")]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    (release,) = perf.read_leaf(leaf).broker_flat_releases
+
+    assert ACCOUNT not in json.dumps(release)
+    assert "account" not in release
+
+
+def test_a_broker_flat_release_is_not_a_fill_nor_an_attempt(tmp_path: Path) -> None:
+    """예약 해제는 체결도 전송도 아니다 — attempt 쪽 수를 하나도 건드리지 않는다."""
+    rows = [
+        _policy(),
+        ("SEND_SEALED", _seal("attempt-buy", "BUY", 175_800)),
+        ("FILL_OBSERVED", _fill("attempt-buy", "0000008082", "20261123")),
+        _flat_release("resv-1"),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    report = perf.read_leaf(leaf)
+
+    assert len(report.fills) == 1
+    assert len(report.attempts) == 1
+    assert report.attempts[0]["status"] == perf.STATUS_FILLED
+    assert not perf._never_sent(report.attempts[0])
+    assert len(report.broker_flat_releases) == 1
+
+
+def test_a_leaf_without_a_flat_release_has_an_empty_list(tmp_path: Path) -> None:
+    """해제가 없는 잎은 «모름» 이 아니라 빈 목록이다 — 읽었고 한 건도 없었다."""
+    rows = [_policy(), ("SEND_SEALED", _seal("attempt-buy", "BUY", 175_800))]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    assert perf.read_leaf(leaf).broker_flat_releases == []
+
+
+def test_a_release_with_one_unreadable_balance_read_leaves_the_gap_unknown(
+    tmp_path: Path,
+) -> None:
+    """두 읽기 중 하나가 없으면 간격은 0 이 아니라 ``None`` 이다."""
+    kind, payload = _flat_release("resv-1")
+    payload["confirmation_balance_read_started_ms"] = None
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, [_policy(), (kind, payload)])
+
+    (release,) = perf.read_leaf(leaf).broker_flat_releases
+
+    assert release["balance_reads_gap_ms"] is None
+    assert release["reservation_id"] == "resv-1"
+
+
+def test_the_held_verdict_rows_are_not_read_as_releases(tmp_path: Path) -> None:
+    """``BROKER_FLAT_RELEASE_HELD`` 는 해제가 **아니다** — 하나도 읽지 않는다.
+
+    그 행은 평가마다의 판정(``NOT_ELIGIBLE`` · ``NOT_FLAT`` …)을 프로세스당 한 번
+    적고 거래일 칸이 없다. 해제 목록에 섞으면 아무것도 풀지 않은 날이 해제된 날로
+    읽힌다.
+    """
+    rows = [
+        _policy(),
+        (
+            "BROKER_FLAT_RELEASE_HELD",
+            {
+                "account": ACCOUNT,
+                "instrument": SYMBOL,
+                "verdict": "NOT_ELIGIBLE",
+                "settle_ms": 30_000,
+                "confirm_interval_ms": 5_000,
+            },
+        ),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    assert perf.read_leaf(leaf).broker_flat_releases == []

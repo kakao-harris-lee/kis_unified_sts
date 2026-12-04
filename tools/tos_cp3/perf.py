@@ -74,6 +74,18 @@ UNCERTAIN_SEND_RECONCILED_KIND = "UNCERTAIN_SEND_RECONCILED"
 RESERVATION_DISCARDED_UNSENT_KIND = "RESERVATION_DISCARDED_UNSENT"
 UNCERTAIN_SEND_LATE_CANDIDATE_KIND = "UNCERTAIN_SEND_LATE_CANDIDATE"
 RESULT_UNMATCHED_KIND = "RESULT_UNMATCHED"
+#: 브로커 잔고가 TOS 의 체결 없이 평탄해진 것을 보고 **푼** 예약 한 건당 한 줄
+#: (``tos/runtime/src/tos_runtime/posttrade/broker_flat_release.py`` ``_release``).
+#:
+#: 커널은 ``RELEASED`` 로 가는 전이를 ``FINAL_QUANTITY_PROOF`` 하나로만 받으므로
+#: 원장 행만 읽으면 이 해제가 주문별 체결 증명으로 읽힌다. 그것이 아니라 «인식된
+#: 비거래 변화» 라는 사실은 이 행에만 있다(결정 기록 DR-0006 —
+#: ``docs/plans/2026-12-04-tos-reservation-release-amendment.md`` §4-2).
+#:
+#: 옆의 ``BROKER_FLAT_RELEASE_HELD`` 는 읽지 않는다 — 그것은 **풀지 않은** 평가의
+#: 판정(``NOT_ELIGIBLE`` · ``NOT_FLAT`` …)을 프로세스당 한 번 적는 행이고 거래일
+#: 칸이 없다. 아무것도 풀지 않은 날을 해제된 날로 적게 되는 자리다.
+BROKER_FLAT_RELEASE_KIND = "BROKER_FLAT_RELEASE"
 
 RECONCILED_BOUND = "bound"
 RECONCILED_NEVER_ACCEPTED = "never_accepted"
@@ -193,6 +205,10 @@ class LeafReport:
     fills: list[Fill] = field(default_factory=list)
     attempts: list[dict[str, Any]] = field(default_factory=list)
     unattributed_fills: list[dict[str, Any]] = field(default_factory=list)
+    #: 잔고 평탄으로 푼 예약(:data:`BROKER_FLAT_RELEASE_KIND`), 기록된 순서로.
+    #: attempt 가 아니라 **예약** 하나당 한 줄이므로 집계에도 ``--json`` 출력에도
+    #: 들어가지 않는다 — 일지(``day_report``)가 날짜 행에 싣는다.
+    broker_flat_releases: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
 
 
@@ -339,6 +355,7 @@ def read_leaf(path: Path, *, leaf_order: int = 0) -> LeafReport:
                 RESERVATION_DISCARDED_UNSENT_KIND,
                 UNCERTAIN_SEND_LATE_CANDIDATE_KIND,
                 RESULT_UNMATCHED_KIND,
+                BROKER_FLAT_RELEASE_KIND,
             ),
         )
     except Exception as exc:  # noqa: BLE001 — sqlite3.Error 등. 사유를 보여 준다
@@ -436,6 +453,8 @@ def _fold_leaf(
             _remember(acked_date, record, "trading_date")
         elif kind == RESULT_UNMATCHED_KIND:
             unmatched_rows.append((seq, record))
+        elif kind == BROKER_FLAT_RELEASE_KIND:
+            report.broker_flat_releases.append(_broker_flat_release(record))
         elif kind == UNCERTAIN_SEND_LATE_CANDIDATE_KIND:
             attempt = record.get("attempt_id")
             if isinstance(attempt, str):
@@ -616,6 +635,36 @@ def _partial_fill_document(
         "avg_price": None if price is None else _num(price),
         "amount": None if amount is None else _num(amount),
     }
+
+
+def _broker_flat_release(record: dict[str, Any]) -> dict[str, Any]:
+    """푼 예약 하나 — 그 행에 **있는** 것만.
+
+    행에는 수량도, 관측된 브로커 수량도 **없다**. 시각도 없다: 두 잔고 읽기의
+    ``*_balance_read_started_ms`` 는 프로세스-로컬 단조 시계의 값이라 시각이 아니고,
+    뺀 **간격**만 뜻을 갖는다(그 해제를 낸 폴의 잔고 두 읽기 사이).
+    ``account`` 는 계좌 번호라 싣지 않고, ``instrument`` 는 그 tenant 의 종목이라
+    문서가 이미 머리에 적는다.
+    """
+    first = _whole(record.get("first_balance_read_started_ms"))
+    confirmation = _whole(record.get("confirmation_balance_read_started_ms"))
+    return {
+        "reservation_id": _text(record.get("reservation_id")),
+        # 원장에서 그 해제를 찾는 열쇠 — DR-0006 §4-2 가 이름을 지정한 자리다.
+        "command_id": _text(record.get("command_id")),
+        "trading_date": _text(record.get("trading_date")),
+        "rcl_writer_epoch": _whole(record.get("rcl_writer_epoch")),
+        "rcl_last_seq": _whole(record.get("rcl_last_seq")),
+        # SAFETY: 읽기 하나가 없으면 간격은 0 이 아니라 모름이다 — 0 으로 적으면 두 번 읽지 않은 해제가 「두 읽기가 같은 순간」으로 읽힌다
+        "balance_reads_gap_ms": (
+            None if first is None or confirmation is None else confirmation - first
+        ),
+    }
+
+
+def _text(value: Any) -> str | None:
+    """런타임이 문자열로 적는 식별자 — 문자열이 아니거나 비면 지어내지 않고 ``None``."""
+    return value if isinstance(value, str) and value else None
 
 
 def _resolved_as_never_sent(outcome: str | None, discard_reason: str | None) -> bool:
