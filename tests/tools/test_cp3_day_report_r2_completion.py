@@ -59,6 +59,7 @@ def test_each_strategy_source_has_its_own_totals(world, tmp_path: Path):
             "wins": 1,
             "days_clean": 1,
             "days_total": 1,
+            "days": {"clean": 1, "total": 1, "pending": 0},
         }
     assert set(doc) == {
         "schema",
@@ -67,6 +68,7 @@ def test_each_strategy_source_has_its_own_totals(world, tmp_path: Path):
         "window",
         "pnl_basis_note",
         "cost_assumptions",
+        "strategy_summary",
         "tenants",
     }
     lines = [

@@ -24,14 +24,13 @@ import { krwLabel, pnlFigure } from './tosMoney';
 //   holding of zero: a day whose evening broker read came back `not_flat` is
 //   dirty even with an empty ledger, and that was exactly the case the first
 //   cut of this reader rendered with no warning at all.
-// * **Clean days are counted by DATE, not by tenant.** Three tenants running
-//   one day is one day. `cleanDays` groups the rows by date and a day no one
-//   can judge yet leaves the denominator rather than counting as a failure.
+// * **The page never sums.** Clean days by DATE, per-transport totals and the
+//   per-tenant day counts all arrive in the document (`strategy_summary`,
+//   `totals.days`); a document without them shows that it has none rather than
+//   a recount from the rows.
 // * **Two transports are two totals, never one.** A KIS mock fill and a
-//   synthetic fill are different kinds of money; `journalTotals` groups by
-//   `transport` and no code path adds across groups. Canary and signal-only
-//   tenants are never summed at all — `strategyTenants` is the only list a
-//   total is built from.
+//   synthetic fill are different kinds of money; the exporter groups by
+//   `transport` and canary and signal-only tenants are never in a total.
 
 /** The document schema string this reader understands (the route checks it too). */
 export const SUPPORTED_DAYS_SCHEMA = 'tos-days/1';
@@ -214,6 +213,34 @@ export interface TosDaysDay {
   stop_execution?: TosDaysStopExecution | null;
 }
 
+/** Clean / judged / not-over-yet days, as the exporter's single counter produced them. */
+export interface TosDaysCounts {
+  clean?: number | null;
+  total?: number | null;
+  pending?: number | null;
+}
+
+export interface TosDaysTransportSummary {
+  transport?: string | null;
+  source?: string | null;
+  tenants?: number | null;
+  round_trips?: number | null;
+  wins?: number | null;
+  pnl_krw?: number | null;
+  commission_krw?: number | null;
+  tax_krw?: number | null;
+  pnl_after_costs_krw?: number | null;
+  /** This group's cost contracts, so an empty cost cell can say WHY it is empty. */
+  cost_contracts?: (string | null)[] | null;
+  days?: TosDaysCounts | null;
+}
+
+/** The strategy tenants' totals, one line per transport, in the exporter's order. */
+export interface TosDaysStrategySummary {
+  days?: TosDaysCounts | null;
+  transports?: TosDaysTransportSummary[] | null;
+}
+
 export interface TosDaysTotals {
   round_trips?: number | null;
   wins?: number | null;
@@ -221,6 +248,8 @@ export interface TosDaysTotals {
   /** This tenant's own days with `clean === true`, as the exporter counted them. */
   days_clean?: number | null;
   days_total?: number | null;
+  /** This one tenant's days counted by date, whatever its role; absent in older documents. */
+  days?: TosDaysCounts | null;
   commission_krw?: number | null;
   tax_krw?: number | null;
   pnl_after_costs_krw?: number | null;
@@ -312,6 +341,8 @@ export interface TosDaysDocument {
   pnl_basis_note?: string | null;
   tenants?: TosDaysTenant[] | null;
   cost_assumptions?: TosDaysCostAssumptions | null;
+  /** Absent in documents exported before the summary existed. */
+  strategy_summary?: TosDaysStrategySummary | null;
 }
 
 export interface TosDaysResponse {
@@ -500,7 +531,7 @@ function contractAbsence(
  * Why one cost cell is empty, over the tenants whose figures it adds.
  *
  * One tenant for a date row and for a tenant's own totals; a whole transport
- * group for the window totals, where `sumOrNull` nulls the sum as soon as one
+ * group for the window totals, where the exporter nulls the sum as soon as one
  * addend is missing. A mixed group therefore states no cause at all — «—» —
  * rather than claiming the whole line's rate is unset because one tenant's is.
  */
@@ -991,11 +1022,7 @@ export function tenantAlerts(tenant: TosDaysTenant): TenantAlerts {
   return { warnings, history, generations };
 }
 
-// ---------------------------------------------------------------------------
-// Aggregation — the only sums the page may print.
-// ---------------------------------------------------------------------------
-
-/** The tenants whose figures may be added up — the ones that actually order. */
+/** The tenants a total covers — the ones that actually order. */
 export function strategyTenants(document: TosDaysDocument | null | undefined): TosDaysTenant[] {
   return (document?.tenants ?? []).filter((tenant) => tenant.role === 'strategy');
 }
@@ -1005,112 +1032,9 @@ export function foldedTenants(document: TosDaysDocument | null | undefined): Tos
   return (document?.tenants ?? []).filter((tenant) => tenant.role !== 'strategy');
 }
 
-/**
- * A sum over an optional field, or null when any addend is missing.
- *
- * Summing the known rows and silently treating an unreadable one as zero
- * would understate the window — the one way a total here could mislead — so
- * one null makes the whole figure «알 수 없음».
- */
-function sumOrNull(values: (number | null | undefined)[]): number | null {
-  return values.every((value) => value != null)
-    ? (values as number[]).reduce((sum, value) => sum + value, 0)
-    : null;
-}
-
-export interface CleanDayCount {
-  /** Days every one of these tenants came out clean on. */
-  clean: number;
-  /** Days that could be judged at all — the denominator. */
-  total: number;
-  /** Days left out of the denominator because they are not over yet. */
-  pending: number;
-}
-
-/**
- * «깨끗한 날 n / m (진행 중 k일 제외)», counted by DATE.
- *
- * `tools/tos_cp3/day_report.py::clean_days`, restated so the page and the
- * export cannot disagree: a day is clean when every one of these tenants'
- * rows for it says `clean === true`, dirty when any says `false`, and
- * otherwise undecided and out of the denominator.
- *
- * Adding each tenant's own `days_clean` instead — which is what this panel
- * first did — makes three tenants running one day into three days: two
- * strategies over five days printed «깨끗한 날 8 / 10» where the window has
- * five days in it.
- *
- * A row with no date cannot be grouped and is skipped; the exporter always
- * writes one.
- */
-export function cleanDays(tenants: TosDaysTenant[]): CleanDayCount {
-  const byDate = new Map<string, (boolean | null)[]>();
-  for (const tenant of tenants) {
-    for (const day of tenant.days ?? []) {
-      if (day.date == null) continue;
-      byDate.set(day.date, [...(byDate.get(day.date) ?? []), day.clean ?? null]);
-    }
-  }
-  let clean = 0;
-  let pending = 0;
-  for (const marks of byDate.values()) {
-    // A dirty row settles the day even next to an undecided one: the day
-    // already has a finding, so calling it «진행 중» would hide it.
-    if (marks.some((mark) => mark === false)) continue;
-    if (marks.some((mark) => mark == null)) {
-      pending += 1;
-      continue;
-    }
-    clean += 1;
-  }
-  return { clean, total: byDate.size - pending, pending };
-}
-
-export interface TransportTotals {
-  transport: string | null;
-  tenants: number;
-  round_trips: number | null;
-  wins: number | null;
-  pnl_krw: number | null;
-  commission_krw: number | null;
-  tax_krw: number | null;
-  pnl_after_costs_krw: number | null;
-  /** This group's cost contracts, so an empty cost cell can say WHY it is empty. */
-  cost_contracts: (string | null | undefined)[];
-  /** Counted by date over this transport's tenants — never a sum of theirs. */
-  days: CleanDayCount;
-}
-
-/**
- * The strategy tenants' totals, one line per transport.
- *
- * Grouped, never merged: a KIS mock fill and a synthetic fill are different
- * kinds of money, and one number spanning both would claim they are the same.
- * Group order is document order, so the page and the exporter cannot disagree
- * about which line comes first.
- */
-export function journalTotals(tenants: TosDaysTenant[]): TransportTotals[] {
-  const groups = new Map<string | null, TosDaysTenant[]>();
-  for (const tenant of tenants) {
-    const key = tenant.transport ?? null;
-    groups.set(key, [...(groups.get(key) ?? []), tenant]);
-  }
-  return [...groups.entries()].map(([transport, group]) => ({
-    transport,
-    tenants: group.length,
-    round_trips: sumOrNull(group.map((tenant) => tenant.totals?.round_trips)),
-    wins: sumOrNull(group.map((tenant) => tenant.totals?.wins)),
-    pnl_krw: sumOrNull(group.map((tenant) => tenant.totals?.pnl_krw)),
-    commission_krw: sumOrNull(group.map((tenant) => tenant.totals?.commission_krw)),
-    tax_krw: sumOrNull(group.map((tenant) => tenant.totals?.tax_krw)),
-    pnl_after_costs_krw: sumOrNull(group.map((tenant) => tenant.totals?.pnl_after_costs_krw)),
-    cost_contracts: group.map((tenant) => tenant.cost_contract),
-    days: cleanDays(group),
-  }));
-}
-
-/** `깨끗한 날 3 / 4 (진행 중 1일 제외)` — one phrase, used by header and totals. */
-export function cleanDaysLabel(count: CleanDayCount): string {
+/** `깨끗한 날 3 / 4 (진행 중 1일 제외)`; null when the document did not carry the count. */
+export function cleanDaysLabel(count: TosDaysCounts | null | undefined): string | null {
+  if (count?.clean == null || count.total == null || count.pending == null) return null;
   const tail = count.pending > 0 ? ` (진행 중 ${count.pending}일 제외)` : '';
   return `깨끗한 날 ${count.clean} / ${count.total}${tail}`;
 }

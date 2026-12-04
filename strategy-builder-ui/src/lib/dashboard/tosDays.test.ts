@@ -6,7 +6,6 @@ import {
   afterCostsExcludesNote,
   allFillStatesZero,
   bootLabel,
-  cleanDays,
   cleanDaysLabel,
   costAbsence,
   costAbsences,
@@ -25,7 +24,6 @@ import {
   isMeasuredDay,
   isRunningDay,
   isWarningDay,
-  journalTotals,
   positionAbsentLabel,
   precisionLabel,
   priceDifferenceLabel,
@@ -77,14 +75,6 @@ function tenant(overrides: Partial<TosDaysTenant> = {}): TosDaysTenant {
     totals: { round_trips: 2, wins: 1, pnl_krw: -500, days_clean: 3, days_total: 5 },
     ...overrides,
   };
-}
-
-/** `clean` marks over a run of dates, as one tenant's day rows. */
-function daysWith(marks: (boolean | null)[], from = 3): TosDaysDay[] {
-  return marks.map((clean, index) => ({
-    date: `2026-12-${String(from + index).padStart(2, '0')}`,
-    clean,
-  }));
 }
 
 describe('days reason prefixes', () => {
@@ -530,114 +520,21 @@ describe('aggregation', () => {
     expect(strategyTenants(doc).map((t) => t.tenant)).toEqual(['cp3-setup-d-stock-000660']);
     expect(foldedTenants(doc).map((t) => t.role)).toEqual(['canary', 'signal_only']);
   });
-
-  it('totals per transport — two transports are two lines, never one sum', () => {
-    const totals = journalTotals([
-      strategy({ transport: 'KIS_MOCK' }),
-      strategy({
-        tenant: 'cp3-setup-d-stock-005930',
-        transport: 'SYNTHETIC',
-        totals: { round_trips: 5, wins: 3, pnl_krw: 4800, days_clean: 5, days_total: 5 },
-      }),
-    ]);
-    expect(totals).toHaveLength(2);
-    expect(totals[0]).toMatchObject({ transport: 'KIS_MOCK', tenants: 1, pnl_krw: -500 });
-    expect(totals[1]).toMatchObject({ transport: 'SYNTHETIC', tenants: 1, pnl_krw: 4800 });
-  });
-
-  it('adds tenants sharing one transport, keeping document order', () => {
-    const totals = journalTotals([
-      strategy({ totals: { round_trips: 1, wins: 1, pnl_krw: 100, days_clean: 4, days_total: 5 } }),
-      strategy({
-        tenant: 'cp3-setup-d-stock-005930',
-        totals: { round_trips: 2, wins: 0, pnl_krw: -300, days_clean: 5, days_total: 5 },
-      }),
-    ]);
-    expect(totals).toHaveLength(1);
-    expect(totals[0]).toMatchObject({ tenants: 2, round_trips: 3, wins: 1, pnl_krw: -200 });
-  });
-
-  it('is null — not a silent partial sum — when one tenant’s figure is missing', () => {
-    // Treating the unreadable row as zero would understate the window, the one
-    // way a total here could mislead.
-    const totals = journalTotals([
-      strategy(),
-      strategy({ tenant: 'cp3-setup-d-stock-005930', totals: { round_trips: 1, wins: 1, pnl_krw: null, days_clean: 5, days_total: 5 } }),
-    ]);
-    expect(totals).toHaveLength(1);
-    expect(totals[0].pnl_krw).toBeNull();
-    expect(totals[0].round_trips).toBe(3);
-  });
-
-  it('counts a transport’s clean days by DATE, never by adding each tenant’s', () => {
-    // The exact failing input: two strategy tenants over five trading days,
-    // one of them dirty on two of them. Adding `days_clean` gave «8 / 10» for
-    // a window with five days in it.
-    const totals = journalTotals([
-      strategy({
-        days: daysWith([true, true, true, false, false]),
-        totals: { round_trips: 2, wins: 1, pnl_krw: -500, days_clean: 3, days_total: 5 },
-      }),
-      strategy({
-        tenant: 'cp3-setup-d-stock-005930',
-        days: daysWith([true, true, true, true, true]),
-        totals: { round_trips: 5, wins: 3, pnl_krw: 4800, days_clean: 5, days_total: 5 },
-      }),
-    ]);
-    expect(totals).toHaveLength(1);
-    expect(totals[0].days).toEqual({ clean: 3, total: 5, pending: 0 });
-  });
 });
 
-describe('cleanDays', () => {
-  it('counts the days every strategy tenant came out clean on', () => {
-    expect(
-      cleanDays([
-        tenant({ days: daysWith([true, true, true, false, false]) }),
-        tenant({ tenant: 'b', days: daysWith([true, true, true, true, true]) }),
-      ]),
-    ).toEqual({ clean: 3, total: 5, pending: 0 });
-  });
-
-  it('leaves a day nobody can judge yet out of the denominator', () => {
-    // The failing input: today's row with `clean: null`. Counting it as a
-    // failure read «깨끗한 날 3 / 5» on a window with one day still running.
-    expect(
-      cleanDays([
-        tenant({ days: daysWith([true, true, true, false, null]) }),
-        tenant({ tenant: 'b', days: daysWith([true, true, true, true, null]) }),
-      ]),
-    ).toEqual({ clean: 3, total: 4, pending: 1 });
-  });
-
-  it('lets a dirty row settle a day even beside an undecided one', () => {
-    // The day already has a finding; «진행 중» would hide it.
-    expect(
-      cleanDays([
-        tenant({ days: daysWith([false]) }),
-        tenant({ tenant: 'b', days: daysWith([null]) }),
-      ]),
-    ).toEqual({ clean: 0, total: 1, pending: 0 });
-  });
-
-  it('treats a missing `clean` as undecided rather than as clean', () => {
-    expect(cleanDays([tenant({ days: [{ date: '2026-12-03' }] })])).toEqual({
-      clean: 0,
-      total: 0,
-      pending: 1,
-    });
-  });
-
-  it('is 0 / 0 for a tenant with no day rows at all', () => {
-    expect(cleanDays([tenant({ days: [] })])).toEqual({ clean: 0, total: 0, pending: 0 });
-    expect(cleanDays([])).toEqual({ clean: 0, total: 0, pending: 0 });
-  });
-
+describe('cleanDaysLabel', () => {
   it('words the count, naming the days it left out', () => {
     expect(cleanDaysLabel({ clean: 3, total: 5, pending: 0 })).toBe('깨끗한 날 3 / 5');
     expect(cleanDaysLabel({ clean: 3, total: 4, pending: 1 })).toBe(
       '깨끗한 날 3 / 4 (진행 중 1일 제외)',
     );
+  });
+
+  it('is null — never 0 / 0 — when the document carried no count or a partial one', () => {
+    expect(cleanDaysLabel(null)).toBeNull();
+    expect(cleanDaysLabel(undefined)).toBeNull();
+    expect(cleanDaysLabel({})).toBeNull();
+    expect(cleanDaysLabel({ clean: 3, total: null, pending: 0 })).toBeNull();
   });
 });
 
@@ -912,23 +809,6 @@ describe('R2.4 cost, risk and execution readings', () => {
     expect(precisionLabel('second')).toBe('초');
     expect(precisionLabel('BAR')).toBe('BAR');
     expect(precisionLabel(null)).toBe('모름');
-  });
-
-  it('adds after-cost totals only inside one transport and propagates an unknown addend', () => {
-    const lines = journalTotals([
-      tenant({ totals: { pnl_krw: 1000, commission_krw: 100, tax_krw: 20, pnl_after_costs_krw: 880 } }),
-      tenant({
-        tenant: 'same-transport',
-        totals: { pnl_krw: 2000, commission_krw: 200, tax_krw: null, pnl_after_costs_krw: null },
-      }),
-      tenant({
-        tenant: 'other-transport',
-        transport: 'SYNTHETIC',
-        totals: { pnl_krw: 3000, commission_krw: 300, tax_krw: 0, pnl_after_costs_krw: 2700 },
-      }),
-    ]);
-    expect(lines[0]).toMatchObject({ commission_krw: 300, tax_krw: null, pnl_after_costs_krw: null });
-    expect(lines[1]).toMatchObject({ commission_krw: 300, tax_krw: 0, pnl_after_costs_krw: 2700 });
   });
 });
 

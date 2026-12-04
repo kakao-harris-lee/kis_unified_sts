@@ -45,9 +45,17 @@ import logging
 import os
 import time
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    model_validator,
+)
 
 from services.dashboard.routes._redact import redact_payload
 
@@ -337,6 +345,43 @@ class DaysDay(BaseModel):
     stop_execution: DaysStopExecution | None = None
 
 
+Count = Annotated[StrictInt, Field(ge=0)]
+StrictAmount = StrictInt | StrictFloat | None
+
+
+class DaysCounts(BaseModel):
+    """Day counts as the exporter's single counter produced them (note ⑲)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    clean: Count
+    total: Count
+    pending: Count
+
+    @model_validator(mode="after")
+    def _clean_days_are_counted_days(self) -> DaysCounts:
+        if self.clean > self.total:
+            raise ValueError("clean days exceed counted days")
+        return self
+
+
+def _dated(days: list[DaysDay] | None) -> tuple[set[str], set[str]]:
+    """Distinct dates of the rows, and those with at least one dirty row."""
+    rows = [day for day in days or [] if day.date is not None]
+    return (
+        {day.date for day in rows if day.date is not None},
+        {day.date for day in rows if day.date is not None and day.clean is False},
+    )
+
+
+def _check_counts(counts: DaysCounts, dates: set[str], dirty: set[str]) -> None:
+    """Necessary conditions only; the exporter stays the sole counter."""
+    if counts.total + counts.pending > len(dates):
+        raise ValueError("counted days exceed the days that exist")
+    if len(dirty) > counts.total - counts.clean:
+        raise ValueError("a dirty day is counted clean")
+
+
 class DaysTotals(BaseModel):
     """One tenant's sums over the window, as the exporter computed them.
 
@@ -354,6 +399,7 @@ class DaysTotals(BaseModel):
     commission_krw: int | float | None = None
     tax_krw: int | float | None = None
     pnl_after_costs_krw: int | float | None = None
+    days: DaysCounts | None = None
 
 
 class DaysGeneration(BaseModel):
@@ -450,6 +496,39 @@ class DaysTenant(BaseModel):
     source: str | None = None
     cost_contract: str | None = None
 
+    @model_validator(mode="after")
+    def _totals_do_not_contradict_the_rows(self) -> DaysTenant:
+        if self.totals is not None and self.totals.days is not None:
+            _check_counts(self.totals.days, *_dated(self.days))
+        return self
+
+
+class DaysTransportSummary(BaseModel):
+    """One transport's strategy-tenant sums; a null amount means unknown (⑲)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    transport: str | None = None
+    source: str | None = None
+    tenants: Count
+    round_trips: Count
+    wins: Count
+    pnl_krw: StrictAmount
+    commission_krw: StrictAmount
+    tax_krw: StrictAmount
+    pnl_after_costs_krw: StrictAmount
+    cost_contracts: list[str | None]
+    days: DaysCounts
+
+
+class DaysStrategySummary(BaseModel):
+    """The exporter's strategy-tenant summary; the page reads it, never recounts."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    days: DaysCounts
+    transports: list[DaysTransportSummary]
+
 
 class TosDaysDocument(BaseModel):
     """Mirrors the exporter's document (the ``tos-days/1`` contract).
@@ -475,6 +554,27 @@ class TosDaysDocument(BaseModel):
     pnl_basis_note: str | None = None
     tenants: list[DaysTenant] | None = None
     cost_assumptions: DaysCostAssumptions | None = None
+    strategy_summary: DaysStrategySummary | None = None
+
+    @model_validator(mode="after")
+    def _summary_does_not_contradict_the_tenants(self) -> TosDaysDocument:
+        if self.strategy_summary is None:
+            return self
+        strategy = [t for t in self.tenants or [] if t.role == "strategy"]
+        dates: set[str] = set()
+        dirty: set[str] = set()
+        for tenant in strategy:
+            tenant_dates, tenant_dirty = _dated(tenant.days)
+            dates |= tenant_dates
+            dirty |= tenant_dirty
+        summary = self.strategy_summary
+        _check_counts(summary.days, dates, dirty)
+        for transport in summary.transports:
+            if transport.days.total + transport.days.pending > len(dates):
+                raise ValueError("transport counts days that do not exist")
+        if sum(t.tenants for t in summary.transports) != len(strategy):
+            raise ValueError("transport tenants differ from the strategy tenants")
+        return self
 
 
 class TosDaysResponse(BaseModel):

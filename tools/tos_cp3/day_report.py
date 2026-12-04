@@ -47,7 +47,7 @@ import os
 import sys
 import unicodedata
 from collections import Counter, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -117,6 +117,7 @@ __all__ = [
     "build_document",
     "clean_days",
     "cost_contract",
+    "count_days",
     "day_report",
     "document_path",
     "export_days",
@@ -129,6 +130,7 @@ __all__ = [
     "render_text",
     "run",
     "source_of",
+    "strategy_summary",
     "tenant_block",
     "transport_of",
     "tree_rule_ids",
@@ -2579,6 +2581,7 @@ def tenant_block(
                 },
                 "days_clean": sum(1 for day in day_blocks if day["clean"] is True),
                 "days_total": len(day_blocks),
+                "days": count_days(day_blocks),
             },
         },
         errors,
@@ -2602,6 +2605,94 @@ def _sessions_by_tenant(
         for tree_id, session in found.items():
             out.setdefault(tree_id, {})[day_key] = session
     return out
+
+
+def count_days(days: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """«깨끗한 날 n / m (진행 중 k일 제외)» — 행들을 **날짜로** 센다.
+
+    tenant 마다의 수를 더하면 세 tenant 가 도는 날이 세 날로 세어진다. 판정은 구간의
+    **날**에 대한 것이므로(계획 §0-1), 그 날의 행이 전부 깨끗해야 한다. 깨끗/더럽의
+    판정은 날짜 행의 ``clean`` 이고(``None`` 은 아직 판정할 수 없는 날), 이미 더러운
+    날이 섞여 있으면 그 날은 «진행 중» 이 아니라 더러운 날이다.
+    """
+    by_date: dict[str, list[bool | None]] = {}
+    for day in days:
+        by_date.setdefault(day["date"], []).append(day["clean"])
+    clean = pending = 0
+    for marks in by_date.values():
+        if any(mark is False for mark in marks):
+            continue
+        # SAFETY: 아직 끝나지 않은 날을 분모에 넣으면 «3/5» 가 되어 운영자가 진행 중인 날을 실패한 날로 읽는다
+        if any(mark is None for mark in marks):
+            pending += 1
+            continue
+        clean += 1
+    return {"clean": clean, "total": len(by_date) - pending, "pending": pending}
+
+
+def clean_days(
+    document: dict[str, Any],
+    *,
+    tenants: Sequence[dict[str, Any]] | None = None,
+) -> tuple[int, int, int]:
+    """판정 대상(전략 tenant)의 날을 센다. ``tenants`` 는 문서의 부분집합으로 좁힌다."""
+    counts = count_days(
+        day
+        for tenant in (document["tenants"] if tenants is None else tenants)
+        if tenant["role"] == ROLE_STRATEGY
+        for day in tenant["days"]
+    )
+    return counts["clean"], counts["total"], counts["pending"]
+
+
+def _sum_cell(tenants: Sequence[dict[str, Any]], key: str) -> int | float | None:
+    """묶음 합계 한 칸 — tenant 하나라도 모르면 ``None``(아는 것만 더해 0 으로 메우지 않는다)."""
+    values = [tenant["totals"][key] for tenant in tenants]
+    if any(value is None for value in values):
+        return None
+    return _cell(sum((Decimal(str(value)) for value in values), Decimal(0)))
+
+
+def strategy_summary(tenants: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """전략 tenant 만의 합계 — 카나리아 · 신호만은 빼고, 전송별로 따로 더한다.
+
+    tenant 블록만의 순수 함수다. CLI 텍스트와 화면이 같은 값을 읽도록 문서에 한 번 싣는다.
+    """
+    strategy = [tenant for tenant in tenants if tenant["role"] == ROLE_STRATEGY]
+    by_transport: dict[str | None, list[dict[str, Any]]] = {}
+    for tenant in strategy:
+        by_transport.setdefault(tenant["transport"], []).append(tenant)
+    order: list[str | None] = [
+        *sorted(name for name in by_transport if name is not None)
+    ]
+    if None in by_transport:
+        order.append(None)
+    return {
+        "days": count_days(day for tenant in strategy for day in tenant["days"]),
+        "transports": [
+            {
+                "transport": name,
+                "source": source_of(name),
+                "tenants": len(bucket),
+                "round_trips": sum(t["totals"]["round_trips"] for t in bucket),
+                "wins": sum(t["totals"]["wins"] for t in bucket),
+                **{
+                    key: _sum_cell(bucket, key)
+                    for key in (
+                        "pnl_krw",
+                        "commission_krw",
+                        "tax_krw",
+                        "pnl_after_costs_krw",
+                    )
+                },
+                "cost_contracts": [t["cost_contract"] for t in bucket],
+                # SAFETY: tenant 의 `days_clean` 을 더하지 않고 그 전송의 tenant 들을 날짜로 다시 센다 — 더하면 전략 tenant 2개 × 5거래일이 «8 / 10» 이 되어 머리 줄·화면의 «3 / 5» 와 갈린다
+                "days": count_days(day for t in bucket for day in t["days"]),
+            }
+            for name in order
+            for bucket in (by_transport[name],)
+        ],
+    }
 
 
 def build_document(
@@ -2702,15 +2793,36 @@ def build_document(
             ],
             "after_costs_excludes": [SLIPPAGE_NOT_APPLIED],
         },
+        "strategy_summary": None,
         "tenants": tenants,
     }
     # 마지막에 문서를 통째로 걸어 경로·계좌를 지운다 — 집계 밖 사유와 부팅 거부 사유는
     # 런타임·러너가 적은 자유 텍스트라 언제든 호스트 경로를 물고 올 수 있고, 이 문서는
     # 대시보드가 그대로 브라우저에 보낸다(``export_symbols`` 의 같은 이유).
+    account_values = redact.account_values_from_env()
+    extra_paths = [str(cfg.state_dir), str(pin_path)]
+    # SAFETY: 묶음의 이름표(전송 · 비용 계약)만 먼저 가려 묶는다 — 가리기 전에 묶으면 가려진 뒤 같아지는 이름이 한 이름의 두 줄로 남고, 가린 문서의 키로 세면 키가 바뀐 문서에서 `KeyError` 로 내보내기가 멎는다
+    labelled = [
+        {
+            **block,
+            **{
+                key: (
+                    None
+                    if block[key] is None
+                    else redact.redact_text(
+                        block[key],
+                        account_values=account_values,
+                        extra_paths=extra_paths,
+                    )
+                )
+                for key in ("transport", "cost_contract")
+            },
+        }
+        for block in tenants
+    ]
+    document["strategy_summary"] = strategy_summary(labelled)
     redacted = redact.redact_mapping(
-        document,
-        account_values=redact.account_values_from_env(),
-        extra_paths=[str(cfg.state_dir), str(pin_path)],
+        document, account_values=account_values, extra_paths=extra_paths
     )
     return redacted, errors + calendar_notes
 
@@ -2922,43 +3034,16 @@ def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list
     return lines
 
 
-def clean_days(
-    document: dict[str, Any],
-    *,
-    tenants: Sequence[dict[str, Any]] | None = None,
-) -> tuple[int, int, int]:
-    """«깨끗한 날 n / m (진행 중 k일 제외)» — 판정 대상(전략 tenant)의 날을 센다.
-
-    tenant 마다의 수를 더하면 세 tenant 가 도는 날이 세 날로 세어진다. 판정은 구간의
-    **날**에 대한 것이므로(계획 §0-1), 그 날의 전략 tenant 행이 전부 깨끗해야 한다.
-    깨끗/더럽의 판정은 날짜 행의 ``clean`` 이고(``None`` 은 아직 판정할 수 없는 날),
-    이미 더러운 날이 섞여 있으면 그 날은 «진행 중» 이 아니라 더러운 날이다.
-
-    ``tenants`` 는 셀 대상을 문서의 부분집합(한 전송의 tenant 들)으로 좁힌다.
-    """
-    by_date: dict[str, list[bool | None]] = {}
-    for tenant in document["tenants"] if tenants is None else tenants:
-        if tenant["role"] != ROLE_STRATEGY:
-            continue
-        for day in tenant["days"]:
-            by_date.setdefault(day["date"], []).append(day["clean"])
-    clean = pending = 0
-    for marks in by_date.values():
-        if any(mark is False for mark in marks):
-            continue
-        # SAFETY: 아직 끝나지 않은 날을 분모에 넣으면 «3/5» 가 되어 운영자가 진행 중인 날을 실패한 날로 읽는다
-        if any(mark is None for mark in marks):
-            pending += 1
-            continue
-        clean += 1
-    return clean, len(by_date) - pending, pending
+def _pending_tail(pending: int) -> str:
+    return f" (진행 중 {pending}일 제외)" if pending else ""
 
 
-def _clean_days_label(counts: tuple[int, int, int]) -> str:
+def _clean_days_label(counts: Mapping[str, int]) -> str:
     """«깨끗한 날 3 / 4 (진행 중 1일 제외)» — 머리 줄과 전송 합계가 같은 말을 쓴다."""
-    clean, total, pending = counts
-    tail = f" (진행 중 {pending}일 제외)" if pending else ""
-    return f"깨끗한 날 {clean} / {total}{tail}"
+    return (
+        f"깨끗한 날 {counts['clean']} / {counts['total']}"
+        f"{_pending_tail(counts['pending'])}"
+    )
 
 
 #: 판정을 바꾸지 않는 집계 밖 항목에 붙는 말. 목록에 **있다**는 것과 날을 뺀다는 것은
@@ -3078,7 +3163,7 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
         f" ({'고정됨' if revision['pinned'] else '고정 안 됨'})"
         + (f" · 리비전을 읽지 못한 세션 {unreadable}" if unreadable else ""),
         f"구간: {window['from']} ~ {window['to']}"
-        f" · {_clean_days_label(clean_days(document))} (전략 tenant 의 날)",
+        f" · {_clean_days_label(document['strategy_summary']['days'])} (전략 tenant 의 날)",
         f"손익: {document['pnl_basis_note']} · 서로 다른 출처의 손익은 더하지 않는다",
         *_cost_assumption_lines(document),
         "",
@@ -3125,7 +3210,8 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
                 [
                     "합계",
                     ("⚠ " if _tenant_warned(tenant) else "")
-                    + f"깨끗 {totals['days_clean']}/{totals['days_total']}",
+                    + f"깨끗 {totals['days']['clean']}/{totals['days']['total']}"
+                    + _pending_tail(totals["days"]["pending"]),
                     str(sum(day["entries"] for day in tenant["days"])),
                     str(sum(day["exits"] for day in tenant["days"])),
                     str(totals["round_trips"]),
@@ -3148,41 +3234,17 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
 
 
 def _strategy_total_lines(document: dict[str, Any]) -> list[str]:
-    """전략 tenant 만의 합계 — 카나리아 · 신호만은 빼고, 전송별로 따로 더한다."""
-    by_transport: dict[str, dict[str, Any]] = {}
-    for tenant in document["tenants"]:
-        if tenant["role"] != ROLE_STRATEGY:
-            continue
-        transport = tenant["transport"] or "전송 모름"
-        bucket = by_transport.setdefault(
-            transport,
-            {
-                "round_trips": 0,
-                "wins": 0,
-                "pnl": Decimal(0),
-                "known": True,
-                "tenants": [],
-            },
-        )
-        totals = tenant["totals"]
-        bucket["round_trips"] += totals["round_trips"]
-        bucket["wins"] += totals["wins"]
-        bucket["tenants"].append(tenant)
-        if totals["pnl_krw"] is None:
-            bucket["known"] = False
-        else:
-            bucket["pnl"] += Decimal(str(totals["pnl_krw"]))
-    if not by_transport:
+    transports = document["strategy_summary"]["transports"]
+    if not transports:
         return ["전략 tenant 합계: (없음)"]
     lines = []
-    for transport, bucket in sorted(by_transport.items()):
-        pnl = _money(_num(str(bucket["pnl"]))) if bucket["known"] else "모름"
-        # SAFETY: tenant 의 `days_clean` 을 더하지 않고 그 전송의 tenant 들을 날짜로 다시 센다 — 더하면 전략 tenant 2개 × 5거래일이 «8 / 10» 이 되어 머리 줄·화면의 «3 / 5» 와 갈린다
-        counts = clean_days(document, tenants=bucket["tenants"])
+    for entry in transports:
+        pnl = "모름" if entry["pnl_krw"] is None else _money(entry["pnl_krw"])
         lines.append(
-            f"전략 합계 ({transport} · {source_of(transport) or '출처 모름'}):"
-            f" 왕복 {bucket['round_trips']} · 승 "
-            f"{bucket['wins']} · 손익 {pnl} · {_clean_days_label(counts)}"
+            f"전략 합계 ({entry['transport'] or '전송 모름'}"
+            f" · {entry['source'] or '출처 모름'}):"
+            f" 왕복 {entry['round_trips']} · 승 "
+            f"{entry['wins']} · 손익 {pnl} · {_clean_days_label(entry['days'])}"
         )
     lines.append("  (카나리아 · 신호만 tenant 는 이 합계에서 뺀다)")
     return lines

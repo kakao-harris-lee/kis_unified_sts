@@ -5,7 +5,6 @@ import {
   afterCostsExcludesNote,
   allFillStatesZero,
   bootLabel,
-  cleanDays,
   cleanDaysLabel,
   costAbsenceLabel,
   costAbsences,
@@ -19,7 +18,6 @@ import {
   isRunningDay,
   isWarningDay,
   isWarningStopVerdict,
-  journalTotals,
   precisionLabel,
   priceDifferenceLabel,
   priceLabel,
@@ -684,6 +682,7 @@ function DayTable({
 }) {
   const signalOnly = tenant.role === 'signal_only';
   const totals = tenant.totals;
+  const dayCountLabel = cleanDaysLabel(totals?.days);
   const showCosts = hasCostFigures(tenant);
   const absences = costAbsences([tenant.cost_contract], assumptions);
   return (
@@ -765,14 +764,16 @@ function DayTable({
                   <td role="cell" data-label="비용 후" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><AfterCostMoney value={totals.pnl_after_costs_krw} absence={absences.after_costs} assumptions={assumptions} /></td>
                 </>
               )}
-              <td
-                role="cell"
-                data-label="깨끗한 날"
-                colSpan={2}
-                className={`${RESPONSIVE_CELL_CLASS} text-xs font-normal text-slate-500 lg:text-right dark:text-slate-400`}
-              >
-                {cleanDaysLabel(cleanDays([tenant]))}
-              </td>
+              {dayCountLabel && (
+                <td
+                  role="cell"
+                  data-label="깨끗한 날"
+                  colSpan={2}
+                  className={`${RESPONSIVE_CELL_CLASS} text-xs font-normal text-slate-500 lg:text-right dark:text-slate-400`}
+                >
+                  {dayCountLabel}
+                </td>
+              )}
             </tr>
           )}
         </tbody>
@@ -796,56 +797,62 @@ function TenantMoney({ value }: { value: number | null | undefined }) {
   );
 }
 
+const NO_SUMMARY = '이 문서에는 합계가 없습니다 — 다음 내보내기부터 표시됩니다';
+
 /**
  * The window's totals — one line per transport, strategy tenants only.
  *
- * Grouped, never merged: a KIS mock fill and a synthetic fill are different
- * kinds of money, and one figure spanning both would claim they are the same.
- * The canary and the signal-only tenants are not in these lines at all. The
- * clean-day figure is counted by DATE over that transport's tenants, so two
- * tenants running five days is five days and not ten.
+ * Read from the document's `strategy_summary` as written, in its order: the
+ * page recounts nothing, so it cannot disagree with the CLI that prints the
+ * same summary. Grouped, never merged: a KIS mock fill and a synthetic fill are
+ * different kinds of money. The canary and the signal-only tenants are not in
+ * these lines at all.
  */
 function TotalsBlock({ document }: { document: TosDaysDocument }) {
-  const tenants = strategyTenants(document);
-  const totals = journalTotals(tenants);
-  const showCosts = tenants.some(hasCostFigures);
-  if (totals.length === 0) return null;
+  const lines = document.strategy_summary?.transports;
+  const showCosts = strategyTenants(document).some(hasCostFigures);
+  if (lines != null && lines.length === 0) return null;
   return (
     <div className="space-y-1 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
       <h3 className="text-sm font-semibold">전략 합계</h3>
-      <ul className="space-y-1 text-sm">
-        {totals.map((line) => {
-          const absences = costAbsences(line.cost_contracts, document.cost_assumptions);
-          return (
-          <li key={line.transport ?? 'unknown'} className="flex flex-wrap items-baseline gap-x-2">
-            <Badge tone="neutral">{transportLabel(line.transport)}</Badge>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              전략 tenant {line.tenants}개
-            </span>
-            <span className="tabular-nums">
-              왕복 {line.round_trips == null ? UNKNOWN : line.round_trips.toLocaleString('ko-KR')} ·
-              승 {line.wins == null ? UNKNOWN : line.wins.toLocaleString('ko-KR')}
-            </span>
-            <TenantMoney value={line.pnl_krw} />
-            {showCosts && (
-              <>
-                <span className="text-xs">수수료 <CostMoney value={line.commission_krw} absence={absences.commission} /></span>
-                <span className="text-xs">세금 <CostMoney value={line.tax_krw} absence={absences.tax} /></span>
-                <span className="text-xs">비용 후 <AfterCostMoney value={line.pnl_after_costs_krw} absence={absences.after_costs} assumptions={document.cost_assumptions} /></span>
-              </>
-            )}
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              {cleanDaysLabel(line.days)}
-            </span>
-            {document.pnl_basis_note && (
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                · {document.pnl_basis_note}
-              </span>
-            )}
-          </li>
-          );
-        })}
-      </ul>
+      {lines == null ? (
+        <p className="text-sm text-slate-500 dark:text-slate-400">{NO_SUMMARY}</p>
+      ) : (
+        <ul className="space-y-1 text-sm">
+          {lines.map((line) => {
+            const absences = costAbsences(line.cost_contracts ?? [], document.cost_assumptions);
+            const dayCount = cleanDaysLabel(line.days);
+            return (
+              <li key={line.transport ?? 'unknown'} className="flex flex-wrap items-baseline gap-x-2">
+                <Badge tone="neutral">{transportLabel(line.transport)}</Badge>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  전략 tenant {line.tenants ?? UNKNOWN}개
+                </span>
+                <span className="tabular-nums">
+                  왕복 {line.round_trips == null ? UNKNOWN : line.round_trips.toLocaleString('ko-KR')} ·
+                  승 {line.wins == null ? UNKNOWN : line.wins.toLocaleString('ko-KR')}
+                </span>
+                <TenantMoney value={line.pnl_krw} />
+                {showCosts && (
+                  <>
+                    <span className="text-xs">수수료 <CostMoney value={line.commission_krw} absence={absences.commission} /></span>
+                    <span className="text-xs">세금 <CostMoney value={line.tax_krw} absence={absences.tax} /></span>
+                    <span className="text-xs">비용 후 <AfterCostMoney value={line.pnl_after_costs_krw} absence={absences.after_costs} assumptions={document.cost_assumptions} /></span>
+                  </>
+                )}
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {dayCount ?? `깨끗한 날 ${UNKNOWN}`}
+                </span>
+                {document.pnl_basis_note && (
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    · {document.pnl_basis_note}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       <p className="text-xs text-slate-500 dark:text-slate-400">
         카나리아 · 신호만 tenant 는 합계에 넣지 않고, 서로 다른 전송 경로의 손익도 더하지
         않습니다. 깨끗한 날은 날짜로 셉니다 — tenant 마다의 수를 더하지 않습니다.
@@ -898,7 +905,7 @@ export default function DaysJournal({
   const warning = state !== 'ready' && state !== 'loading';
   const strategy = strategyTenants(document);
   const folded = foldedTenants(document);
-  const clean = cleanDays(strategy);
+  const summaryDays = cleanDaysLabel(document?.strategy_summary?.days);
   const sha = shortSha(document?.revision?.sha);
   const unreadableSessions = document?.revision?.unreadable_sessions ?? 0;
 
@@ -955,10 +962,16 @@ export default function DaysJournal({
               </AttentionMark>
             )}
             <span className="tabular-nums">{windowLabel(document.window)}</span>
-            <span className="tabular-nums">{cleanDaysLabel(clean)}</span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              (전략 tenant 의 날짜 기준)
-            </span>
+            {summaryDays == null ? (
+              <span className="text-xs text-slate-500 dark:text-slate-400">{NO_SUMMARY}</span>
+            ) : (
+              <>
+                <span className="tabular-nums">{summaryDays}</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  (전략 tenant 의 날짜 기준)
+                </span>
+              </>
+            )}
           </div>
           {document.pnl_basis_note && (
             <p className="text-xs text-slate-500 dark:text-slate-400">
