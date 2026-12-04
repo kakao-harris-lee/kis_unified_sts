@@ -101,6 +101,7 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
         "end_check": {"outcome": "flat", "holding_qty": 0, "open_order_count": 0, "reason": null},
                                     // 아래 ⑰ — 그 저녁의 브로커 조회. null 이면 기록 없음(3차 개정)
         "unresolved": [],           // [{"side": "BUY", "qty": 1, "limit_price": 100000, "reason": "접수 불명 · …"}]
+        "broker_flat_releases": [], // 아래 ⑳ — 잔고 평탄으로 푼 예약(체결 증명이 아니다 · 5차 개정)
         "position_absent": [{"reason": "QUANTITY_UNSETTLED", "bars": 2}],
         "decisions": {"proposals": 12, "sends": 2,
                       "halt": {"reason": "STAGE_DENIED", "step": "INDEPENDENT_APPROVAL", "time_kst": "13:02"}},
@@ -150,6 +151,9 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
 판정은 여전히 **구간과 무관**하다 — 그 날 세션 디렉터리의 성질이기 때문이다.
 **4차 개정(2026-12-03)** — 일지 합계 단일화(M11)로 문서에 `strategy_summary` 와 tenant `totals.days` 가 **늘었다**(아래 ⑲ — 요약은 묶음의 이름표만 먼저 가린 tenant 블록에서 만들고, 있으면 온전해야 하며, 금액은 Decimal 합이라 표시가 한 단위 다를 수 있다).
 지워지거나 뜻이 바뀐 키는 없다.
+**5차 개정(2026-12-04)** — 날짜 행에 `broker_flat_releases` 가 **늘었다**(아래 ⑳). 지워지거나 뜻이 바뀐 키는
+없고 `clean` 의 정의도 그대로다. 화면 쪽 문구 하나를 고쳤다: `fill_states.never_sent` 의 이름표는 CLI 일지와
+같은 «브로커 미접수» 다(전에는 «미전송» 이었는데, 그 키가 세는 두 모양 중 하나는 전송이 **나간** 주문이다).
 ① `pnl_krw` 는 `number | null` 이다. `null` 은 ⑴ 체결 가격을 모르는 날(증거에 가격이 없는 체결이 섞인 날),
   ⑵ 실현 손익이라는 것이 **없는 tenant**(전송이 주문에 이르지 않는 `signal_only`), ⑶ 세션이 아예 없는 날
   (`boot: "not_run"` — 아무것도 측정하지 않았다), ⑷ 부팅했는데 어느 세대에도 그 날의 기록이 없는 날(⑪),
@@ -275,6 +279,28 @@ main 에 직접 푸시하지 않는다. 머지는 하지 않는다(리뷰는 다
   - 서로 다른 transport 의 손익은 여전히 더하지 않는다. 화면과 `sts tos day` 텍스트는 이 값을 **읽기만** 하고 다시
     세지 않는다.
 
+⑳ **잔고 평탄 해제(DR-0006)** — 날짜 행에 `broker_flat_releases` 가 **늘었다**. 그 날 그 tenant 의 세대에서
+  브로커 잔고가 TOS 의 체결 없이 평탄한 것을 보고 **푼** 예약 한 건당 한 항목이고, 출처는 증거 행
+  `BROKER_FLAT_RELEASE` 다(`tos/runtime/src/tos_runtime/posttrade/broker_flat_release.py`).
+  - **왜 키가 필요한가.** 커널은 `RELEASED` 로 가는 전이를 `FINAL_QUANTITY_PROOF` 하나로만 받으므로, 이 해제의
+    원장 행은 체결로 증명된 해제와 **글자 그대로 같다**. 둘을 가르는 것은 이 목록뿐이다
+    (`docs/plans/2026-12-04-tos-reservation-release-amendment.md` §4-2 · §6-4).
+  - 항목은 `{"reservation_id", "command_id", "trading_date", "rcl_writer_epoch", "rcl_last_seq",
+    "balance_reads_gap_ms"}` 이고 각 값은 null 일 수 있다. 행에 **없는 것**은 싣지 않는다 — 수량도, 관측된 브로커
+    수량도, 시각도 그 행에 없다. `balance_reads_gap_ms` 는 그 해제를 낸 폴의 잔고 **두 읽기 사이 간격**(ms)이고
+    프로세스-로컬 단조 시계에서 뺀 값이다(시각이 아니다). 한 읽기를 읽지 못하면 0 이 아니라 null 이다.
+    계좌 번호(`account`)와 종목은 싣지 않는다.
+  - `[]` 는 «그 날의 행을 읽었고 한 건도 없었다» 이고, 키 자체가 없으면(옛 문서) 소비자는 null 로 읽는다.
+    화면은 `[]` 인 날에 **아무것도 그리지 않는다** — 해제가 없는 날은 조용하다.
+  - 날은 그 행의 `trading_date` 다. 날을 정할 수 없는 해제는 어느 날짜 행에도 서지 않고 도구의 사유 줄로 난다
+    (종료코드를 올리지는 않는다).
+  - 이 해제는 체결도 전송도 아니다 — `entries` · `exits` · `round_trips` · `fill_states` 를 건드리지 않고
+    `fill_states.never_sent` 와도 다른 사실이다. `clean` 의 정의는 바뀌지 않았다: DR-0006 이 Non-Live 범위에서
+    받아들인 경로이므로 해제 자체는 그 날을 더럽히지 않는다.
+  - **`BROKER_FLAT_RELEASE_HELD` 는 싣지 않는다.** 그 행은 **풀지 않은** 평가의 판정(`NOT_ELIGIBLE` ·
+    `NOT_FLAT` · `SETTLING` …)을 프로세스당 한 번 적고 `trading_date` 칸이 **없다** — 날짜 행에 세울 근거가 없고,
+    지배적인 판정이 「풀 예약이 없다」 라서 거의 모든 날에 아무 뜻 없는 줄이 난다.
+
 만들 것:
 1. services/dashboard/routes/tos_days.py — GET /api/tos/days. tos_symbols.py 와 같은 방식(경로 설정 · 읽기 ·
    _redact · pydantic 검증 · available/reason). app.py 에 라우터 등록. tests/unit/dashboard/test_tos_days.py.
@@ -397,4 +423,5 @@ side · held_qty · entry_price · entry_price_basis · unrealized · unrealized
   D1 리뷰 대응이 ⑪~⑯ 과 «2026-11-29 개정» 줄을, D1 2차 리뷰 대응이 «2차 개정» 줄(`generation_state` ·
   `taints` · 구간과 무관한 `clean`)을, A4 리뷰 대응이 «3차 개정» 줄과 ⑰(`end_check` — 그 저녁의 브로커
   조회)를 더했고, 2026-12-03 일지 합계 단일화가 «4차 개정» 줄과 ⑲(`strategy_summary` · `totals.days`)를 더했다.
+  2026-12-04 에 DR-0006 의 잔고 평탄 해제가 «5차 개정» 줄과 ⑳(`broker_flat_releases`)을 더했다.
 - K2 가 «내보내기 쪽에 필요한 것» 을 적어 오면 그 부분(`tools/tos_cp3/export_bars.py`)은 이쪽에서 잇는다.

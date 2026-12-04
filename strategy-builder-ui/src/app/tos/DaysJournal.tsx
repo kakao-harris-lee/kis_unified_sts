@@ -36,6 +36,7 @@ import {
   type CostAbsence,
   type CostCell,
   type DaysState,
+  type TosDaysBrokerFlatRelease,
   type TosDaysCostAssumptions,
   type TosDaysDay,
   type TosDaysDocument,
@@ -292,7 +293,7 @@ function FillStateList({ states }: { states: TosDaysFillStates }) {
     <ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
       {fillStateItems(states).map((item) => (
         <li key={item.key}>
-          {item.key === 'never_sent' ? <Term name="never_sent">미전송</Term> : item.key === 'partial' ? <Term name="partial_fill">부분</Term> : item.key === 'same_side_retries_estimated' ? <Term name="same_side_retries">{item.label}</Term> : item.label}{' '}
+          {item.key === 'never_sent' ? <Term name="never_sent">{item.label}</Term> : item.key === 'partial' ? <Term name="partial_fill">부분</Term> : item.key === 'same_side_retries_estimated' ? <Term name="same_side_retries">{item.label}</Term> : item.label}{' '}
           {item.value == null ? '모름' : `${item.value.toLocaleString('ko-KR')}건`}
         </li>
       ))}
@@ -392,6 +393,36 @@ function PricePathsBlock({ paths }: { paths: TosDaysPricePath[] }) {
   );
 }
 
+/**
+ * The day's reservations released on a flat broker balance (DR-0006).
+ *
+ * The page does not recompute anything here: the exporter counted the
+ * `BROKER_FLAT_RELEASE` evidence rows and this renders them. The summary says
+ * what the ledger cannot, because the kernel writes the same transition cause
+ * for a fill-proven release — so a reader who checks only the ledger row would
+ * take this for an order-level proof of quantity.
+ */
+function BrokerFlatReleasesBlock({ releases }: { releases: TosDaysBrokerFlatRelease[] }) {
+  if (releases.length === 0) return null;
+  return (
+    <details className="rounded-lg border border-amber-300 p-2 dark:border-amber-800">
+      <summary className="cursor-pointer text-xs">
+        <Term name="broker_flat_release">잔고 평탄으로 예약 해제</Term> {releases.length.toLocaleString('ko-KR')}건 · 체결 증명이 아니다
+      </summary>
+      <ul className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+        {releases.map((release, index) => (
+          <li key={`${index}-${release.reservation_id ?? 'unknown'}`} className="break-all">
+            예약 {release.reservation_id ?? '모름'} · 명령 {release.command_id ?? '모름'} · 원장 epoch{' '}
+            {release.rcl_writer_epoch ?? '모름'} seq {release.rcl_last_seq ?? '모름'} · 잔고 두 읽기 간격{' '}
+            {/* A null gap is «한 읽기를 읽지 못했다», not 0ms. */}
+            {release.balance_reads_gap_ms == null ? '모름' : `${release.balance_reads_gap_ms.toLocaleString('ko-KR')}ms`}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function rawValue(value: unknown): string {
   if (value === null) return 'null';
   if (typeof value === 'object') return JSON.stringify(value);
@@ -419,7 +450,8 @@ function RawObjectDetails({
 
 function hasExecutionDetails(day: TosDaysDay): boolean {
   return day.fill_states != null || day.stop_execution != null || day.price_paths != null ||
-    day.unresolved_waited_ms_max_lower_bound != null || day.exit_evaluability != null || day.risk_stage_proof != null;
+    day.unresolved_waited_ms_max_lower_bound != null || day.exit_evaluability != null || day.risk_stage_proof != null ||
+    day.broker_flat_releases != null;
 }
 
 function DayExecutionDetails({ day }: { day: TosDaysDay }) {
@@ -432,6 +464,7 @@ function DayExecutionDetails({ day }: { day: TosDaysDay }) {
       {day.unresolved_waited_ms_max_lower_bound != null && (
         <p className="text-xs"><Term name="lower_bound">미해결 최대 대기(하한)</Term> {day.unresolved_waited_ms_max_lower_bound.toLocaleString('ko-KR')}ms</p>
       )}
+      {day.broker_flat_releases != null && <BrokerFlatReleasesBlock releases={day.broker_flat_releases} />}
       {day.fill_states != null && <FillStatesBlock states={day.fill_states} />}
       {day.stop_execution != null && <StopExecutionBlock stop={day.stop_execution} boot={day.boot} />}
       {day.price_paths != null && <PricePathsBlock paths={day.price_paths} />}
