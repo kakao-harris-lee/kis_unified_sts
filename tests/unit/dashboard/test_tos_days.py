@@ -1087,6 +1087,14 @@ def _contradiction_clean_above_total(doc: dict[str, Any]) -> None:
     doc["strategy_summary"]["days"] = {"clean": 6, "total": 5, "pending": 0}
 
 
+def _contradiction_transport_clean_above_total(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["transports"][0]["days"] = {
+        "clean": 6,
+        "total": 5,
+        "pending": 0,
+    }
+
+
 def _contradiction_more_days_than_exist(doc: dict[str, Any]) -> None:
     doc["strategy_summary"]["days"] = {"clean": 3, "total": 6, "pending": 0}
 
@@ -1123,6 +1131,7 @@ def _contradiction_tenant_calls_dirty_days_clean(doc: dict[str, Any]) -> None:
     "contradict",
     [
         _contradiction_clean_above_total,
+        _contradiction_transport_clean_above_total,
         _contradiction_more_days_than_exist,
         _contradiction_pending_beyond_the_days,
         _contradiction_dirty_days_all_clean,

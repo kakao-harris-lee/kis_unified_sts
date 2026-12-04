@@ -1510,7 +1510,7 @@ def test_the_built_summary_groups_redacted_transport_names_once(
     assert redact.redact_mapping(document) == document
 
 
-def test_a_pin_path_equal_to_a_document_key_does_not_stop_the_summary(
+def test_a_pin_path_equal_to_a_document_key_does_not_raise_while_summarizing(
     world: World,
 ) -> None:
     document, _ = _build(world, env={dr.SESSION_REF_ENV: "tax_krw"})
