@@ -266,6 +266,10 @@ def redact_document(
 
     이 함수의 일은 「어느 필드가 위험한가」 를 알지 않는 것이다. 내보내기가 필드를
     하나 더해도 기본값이 「지워진 채 나간다」 가 되게 하는 것이 전부다.
+
+    키에는 호출자가 건넨 ``extra_paths`` 만 걸지 않는다 — 키는 스키마가 정한 이름이고
+    ``extra_paths`` 는 통째 치환이라, 상대 경로가 키의 부분 문자열이면 그 필드의 이름이
+    바뀐다(#1306). 패턴 규칙과 ``account_values`` 는 키에도 그대로 적용한다.
     """
     values = tuple(account_values)
     paths = tuple(extra_paths)
@@ -279,9 +283,7 @@ def redact_document(
     if isinstance(value, Mapping):
         return {
             (
-                redact_text(key, account_values=values, extra_paths=paths)
-                if isinstance(key, str)
-                else key
+                redact_text(key, account_values=values) if isinstance(key, str) else key
             ): redact_document(item, account_values=values, extra_paths=paths, _key=key)
             for key, item in value.items()
         }
