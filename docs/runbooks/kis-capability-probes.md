@@ -544,10 +544,14 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
   덧붙여 폴 간격은 `--pace-s`로 하한되므로 첫 폴에서 이미 반영된 반영은
   `measurements.resolution_floor`가 **탐지 하한**으로 표시한다 — 그 값(~1100 ms)을
   측정된 지연으로 bound에 넣지 말 것(§8.3)
-- **`SafetyViolation`**: 아티팩트를 쓰지 않고 exit 3. 관측이 일어나지 않았으므로
-  기록할 것이 없다는 뜻이다 — 재시도하지 말고 **원인을 먼저 밝힌다**
+- **`SafetyViolation`**: exit 3. 재시도하지 말고 **원인을 먼저 밝힌다**
 - **exit code**: 0 정상 / 2 미지 프로브 / 3 안전 위반 / 4 선행조건 미충족 /
   5 실행 실패(**아티팩트는 남는다** — 조용한 실패를 "미실행"으로 오인하지 않기 위함)
+- **exit 3·4 의 아티팩트**(#1313): 프로브가 **자기 런을 만든 뒤** 거부되면 그 런을
+  그대로 쓰고(`errors` 에 `SafetyViolation: …`/`ProbeError: …` 추가, 따라서
+  `NOT_MEASURED`) 산출물 경로를 stderr 에 한 줄 더 찍는다 — 정리 취소가 게이트에
+  막혀도 **어느 주문이 쉬고 있을 수 있는지**가 남아야 하기 때문이다. 런을 만들기
+  전의 거부(자격증명 부재·인자 하한·dry-run 거부 등)는 **종전대로 아티팩트 없음**
 
 ### 5.6 P-BAL 실행 절차 (잔고 페이지네이션) — 대상 3종
 
@@ -945,8 +949,7 @@ L2 는 비율 {8, 15, 20}%(별표 14 제1호 주가지수선물거래 — 두 �
 
 L1 이 거부·필드 부재·틱 불일치로 멈추면 `VenueLimitAbort` 가 `run.error` 로
 기록되고 런은 **정상 반환**된다 — 즉 **exit 0 에 아티팩트가 남는다**. §5.5 exit
-code 표의 「5 실행 실패」 경로가 아니고, `ProbeError` 의 exit 4(아티팩트 없음)도
-아니다. FAIL 판정은 모두 `run.error` 로도 적히므로 `errors == []` 는 「어떤 레그도
+code 표의 「5 실행 실패」 경로가 아니고, `ProbeError` 의 exit 4 도 아니다. FAIL 판정은 모두 `run.error` 로도 적히므로 `errors == []` 는 「어떤 레그도
 실패하지 않았다」를 뜻하고 `provenance_class: MEASURED` 가 그 뜻을 갖는다.
 
 경로·`artifact_id`·`UNAPPROVED_CANDIDATE` 규율은 §6.1 과 동일하다. 두 샘플은 **각각
@@ -987,7 +990,7 @@ UNSUPPORTED` 1회 기록 + 예약 유지), #948 순서 2·3 과 #980 은 추측 
 | 거래일 09:00-15:20 KST | `assert_session_window()` — 휴장일은 `config/tos_runtime/paper/calendar.yaml` 의 `holidays`(`tools/tos_cp3/session_day.py` 가 유일한 판독기), 창은 YAML `session.window`. 늦은 창은 `--late-window`와 YAML `session.window.late_end`를 함께 지정할 때만 열리며, 종료 시각은 15:30 KST 이하여야 한다. 거래일 판정은 **두 단계**다(#1149): 달력이 거부하지 않은 날은 KIS 국내휴장일조회(`CTCA0903R`, GET 전용·하루 1회 캐시 — `tools/tos_cp3/ops/market_open.py`, CP-3 cron tenant 게이트와 같은 캐시)에 묻고 `opnd_yn=N` 이면 거부한다. 달력에 **적히지 않은** 휴장일(예: 2027-01-01 신정)에 닫힌 시장으로 MOCK 주문을 보내지 않기 위해서다. KIS 를 읽지 못하면 달력 규칙(주말·적힌 휴장일)만으로 판정하고, 아티팩트의 `session_gate.market_open` 이 어느 쪽이 답했는지 남긴다 |
 | 늦은 창은 시행 A 만 · 운행 시간만큼의 여유 | `assert_late_window()` — `--late-window` 는 (1) `--trial a` 외의 선택을 거부하고(B 는 체결을 쓰고 S 는 1주를 산다 — 남은 몇 분 안에 되돌릴 수 없다), (2) 「지금 + 이 설정이 필요한 운행 시간」이 `session.window.late_end` 를 넘으면 거부한다. 그 시간은 설정에서 도출한다(`Config.run_duration_s` = 켜진 시행 수 × `observation.cancel_window_s` + `limits.cleanup.cancel_attempts` × `retry_s`) — 코드 상수가 아니다. 둘 다 **브로커 호출 0회**의 로컬 거부이고, 자격증명을 쓰는 `assert_session_window()` 보다 먼저 돈다 |
 | 계좌가 비어 있음 | `assert_flat_start()` — 대상 종목 보유 0 **과** 미결 주문 0 을 GET 으로 증명해야 시작한다. 잔고는 연속조회 키를 걸어 페이지를 넘긴다(1페이지만 읽으면 2페이지 보유가 「미보유」로 읽힌다 — P-BAL 실측). 읽기가 **답하지 못하면**(페이지 캡·거부·스로틀·꽉 찬 페이지) 그것도 거부다. 시행 B 뒤 시행 S 앞에서 이 확인이 실패하면(B 가 체결·미결 행을 남겼다) S 는 `trial_s_skipped.reason=not_flat_after_b` 로 **건너뛴다** — `probe_error` 가 아니다. 주문은 하나도 더 나가지 않고 정리는 평소대로 돈다 |
-| 주문 호출 예산 | `OrderBudget` — YAML `limits.max_order_calls`. 배포값은 A·B·S 시행 8회와 정리 취소 3회, 되팔기 예비 2회를 합한 13회다. 한 운행의 주문성 POST 상한은 선택에 따라 `--trial a`·`b` 6회, `both` 12회, `s` 8회, `all` 13회(= 예산 전부)다. 초과 시도는 `SafetyViolation`(아티팩트 없음, exit 3) |
+| 주문 호출 예산 | `OrderBudget` — YAML `limits.max_order_calls`. 배포값은 A·B·S 시행 8회와 정리 취소 3회, 되팔기 예비 2회를 합한 13회다. 한 운행의 주문성 POST 상한은 선택에 따라 `--trial a`·`b` 6회, `both` 12회, `s` 8회, `all` 13회(= 예산 전부)다. 초과 시도는 `SafetyViolation`(exit 3 — 런은 이미 만들어져 있으므로 §5.5 대로 아티팩트가 남는다) |
 | 정리 | `_cleanup()` 이 `finally` 에서 돈다 — 남은 주문 취소 → 체결분 **시장가** 되팔기 → 잔고 GET 으로 flat 확인. 자기 결과를 기록하고 예외를 올리지 않는다(정리 traceback 이 측정 결과를 덮어쓰면 운영자는 계좌 상태를 알 수 없게 된다) |
 
 #### 명령

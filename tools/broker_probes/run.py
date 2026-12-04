@@ -14,11 +14,17 @@ if str(_REPO_ROOT) not in sys.path:
 
 from tools.broker_probes.common import (  # noqa: E402
     ProbeError,
+    ProbeRun,
     SafetyViolation,
     add_common_args,
     resolve_out_dir,
 )
-from tools.broker_probes.registry import PROBES, coverage_report, get  # noqa: E402
+from tools.broker_probes.registry import (  # noqa: E402
+    PROBES,
+    ProbeSpec,
+    coverage_report,
+    get,
+)
 
 _ARG_ADDERS = {
     "tools.broker_probes.probes_order": "add_order_args",
@@ -47,6 +53,32 @@ def _print_table() -> None:
         "\nORDER=yes probes are 모의투자-only and refuse to run without --confirm.\n"
         "P-R5 is permanently refused (no real-account order path exists); every "
         "other REAL_PROD probe is\nread-only by construction (GET + allowlist)."
+    )
+
+
+def _report_refused_run(
+    spec: ProbeSpec, args: argparse.Namespace, exc: ProbeError
+) -> None:
+    """Write the refusal onto the probe's own partial run, if it built one."""
+    # SAFETY: 거부 전에 런을 만들지 않은 프로브의 산출물을 꾸며내면 선행조건 거부가 관측으로 보인다 — 일반 분기와 달리 여기서는 새 ProbeRun 을 만들지 않는다
+    run = ProbeRun.salvage(spec.probe_id)
+    if run is None:
+        return
+    run.error(f"{type(exc).__name__}: {exc}")
+    try:
+        path = run.write(spec, resolve_out_dir(args))
+    except Exception as write_exc:  # noqa: BLE001 - the refusal outranks the artifact
+        print(
+            f"  the refused run's record could NOT be written "
+            f"({type(write_exc).__name__}: {write_exc}) — this probe had already "
+            "started, so check the account by hand for a resting order.",
+            file=sys.stderr,
+        )
+        return
+    print(
+        f"  the refused run's record is at {path} — read its errors: this probe "
+        "had already started, so an order it placed may still be resting.",
+        file=sys.stderr,
     )
 
 
@@ -106,16 +138,17 @@ def main(argv: list[str] | None = None) -> int:
     print()
 
     func = getattr(module, func_name)
-    from tools.broker_probes.common import ProbeRun
 
     ProbeRun.reset_salvage()
     try:
         run = func(args)
     except SafetyViolation as exc:
         print(f"\nSAFETY VIOLATION — refused: {exc}", file=sys.stderr)
+        _report_refused_run(spec, args, exc)
         return 3
     except ProbeError as exc:
         print(f"\nPRECONDITION NOT MET: {exc}", file=sys.stderr)
+        _report_refused_run(spec, args, exc)
         return 4
     except Exception as exc:  # noqa: BLE001
         failed = ProbeRun.salvage(spec.probe_id) or ProbeRun(
