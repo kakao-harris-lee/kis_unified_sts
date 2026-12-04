@@ -101,9 +101,8 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 시세·주문체결조회, `/order` 경로 0건) + `probes_venue_limits.py::ALLOWLIST` 2건
 (`P-VL` — 선물옵션 시세·주문가능뿐, `/order` 경로 0건). 항목 추가는 상수 편집 =
 리뷰 대상 변경이다.
-네 모듈 중 **`probes_real_order.py` 를 뺀 셋**은 POST/PUT/PATCH/DELETE 경로가
-**존재하지 않으며**(`probes_real_order.py` 는 2026-12-04 에 주문 코드를 퇴역해 지금은
-GET 전용이지만, 그 부재를 AST 로 대조하는 시험은 없다), 그 부재가 `tests/tools/test_broker_probes_pvl.py`와
+네 모듈 모두 POST/PUT/PATCH/DELETE 경로가 **존재하지 않으며**
+(`probes_real_order.py` 는 2026-12-04 에 주문 코드를 퇴역해 지금은 GET 전용이다), 그 부재가 `tests/tools/test_broker_probes_pvl.py`와
 `tests/tools/test_broker_probes_balance.py`와
 `tests/tools/test_broker_probes_real_order.py`에서 **모듈 AST 대조로 강제**된다(주석이
 아니라 테스트). **세 파일**은 각각 `probes_venue_limits.py`·`probes_balance.py`·
@@ -116,9 +115,16 @@ GET 전용이지만, 그 부재를 AST 로 대조하는 시험은 없다), 그 �
 > 그 속성이 사라지므로 위험한 능력을 별도 모듈로 격리했었다. 2026-12-04 에 그 능력
 > (`RealOrderClient`·주문 본문 빌더·예산 게이트·체결 판정)을 저장소에서 지웠고, 남은
 > `P-R5-PRE` 는 GET 전용 `PreflightClient` 만 쓴다. 격리가 유지되는지는
-> `test_get_only_real_module_has_no_mutating_http_method_literal` 등이 `probes_real.py`
-> 에 대해 AST로 지키고, 패키지 어디에도 실전 선물 주문 TR 키가 없다는 것은
-> `test_no_module_in_the_package_references_the_real_futures_order_tr` 가 지킨다.
+> `test_get_only_real_module_has_no_mutating_http_method_literal` 이 `probes_real.py`
+> 와 `probes_real_order.py` 두 모듈의 소스에서 변경 메서드 문자열 리터럴을 찾고,
+> 허용 목록 두 시험이 두 모듈의 허용 목록에 주문 경로·`U` 로 끝나는 TR 이 없고 POST 가
+> 거부됨을 지킨다. `tools/broker_probes/*.py` 소스에 실전 선물 주문·정정취소 키
+> (`futures_order_*_real`·`futures_cancel_*_real`, 주간·야간)와 그 TR 리터럴
+> (`TTTO1101U`·`TTTO1103U`·`STTN1101U`·`STTN1103U`)이 없다는 것은
+> `test_no_module_in_the_package_references_a_real_futures_order_tr` 가 지키고,
+> `PreflightClient.get` 이 허용 목록 밖 호출을 전송 전에 거부하는 것은
+> `test_preflight_get_refuses_a_call_off_the_allowlist_before_any_send` 가 지킨다.
+> 이 시험들은 문자열·AST 대조이므로 키를 조립해 만드는 우회까지 막지는 않는다.
 
 > **`P-VL`은 이 AST 규칙을 전건 만족하는 세 번째 모듈이다.** GET 전용이고
 > `probes_order`·`probes_real_order` 를 **임포트하지 않는다**(허용목록 2건,

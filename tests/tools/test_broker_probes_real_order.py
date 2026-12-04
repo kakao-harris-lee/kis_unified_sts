@@ -179,11 +179,26 @@ def _module_ast(module: Any) -> ast.Module:
     return ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
 
 
-def test_get_only_real_module_has_no_mutating_http_method_literal() -> None:
-    """``probes_real.py`` must keep its committed property: no POST path at all."""
+_REAL_HOST_ALLOWLISTS = [
+    pytest.param(probes_real.ALLOWLIST, id="probes_real"),
+    pytest.param(pro.PREFLIGHT_ALLOWLIST, id="probes_real_order"),
+]
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        pytest.param(probes_real, id="probes_real"),
+        pytest.param(pro, id="probes_real_order"),
+    ],
+)
+def test_get_only_real_module_has_no_mutating_http_method_literal(
+    module: Any,
+) -> None:
+    """A real-host module must keep its committed property: no POST path at all."""
     literals = {
         node.value.strip().upper()
-        for node in ast.walk(_module_ast(probes_real))
+        for node in ast.walk(_module_ast(module))
         if isinstance(node, ast.Constant) and isinstance(node.value, str)
     }
     assert "GET" in literals, "sanity: the GET literal should still be present"
@@ -201,18 +216,24 @@ def test_get_only_real_module_defines_no_order_helper() -> None:
     assert not offenders, f"an order-shaped helper appeared in probes_real: {offenders}"
 
 
-def test_get_only_real_module_allowlist_has_no_order_path_or_order_tr() -> None:
-    for entry in probes_real.ALLOWLIST:
+@pytest.mark.parametrize("allowlist", _REAL_HOST_ALLOWLISTS)
+def test_get_only_real_module_allowlist_has_no_order_path_or_order_tr(
+    allowlist: Any,
+) -> None:
+    for entry in allowlist:
         assert "/trading/order" not in entry.path
         assert not entry.path.endswith("/order")
         assert not entry.tr_id.endswith("U"), entry.tr_id
 
 
-def test_get_only_real_module_allowlist_refuses_post_for_every_entry() -> None:
-    for entry in probes_real.ALLOWLIST:
+@pytest.mark.parametrize("allowlist", _REAL_HOST_ALLOWLISTS)
+def test_get_only_real_module_allowlist_refuses_post_for_every_entry(
+    allowlist: Any,
+) -> None:
+    for entry in allowlist:
         url = f"https://openapi.koreainvestment.com:9443{entry.path}"
         with pytest.raises(SafetyViolation, match="read-only"):
-            assert_read_only_call("POST", url, entry.tr_id, probes_real.ALLOWLIST)
+            assert_read_only_call("POST", url, entry.tr_id, allowlist)
 
 
 def test_get_only_real_module_does_not_import_the_real_order_module() -> None:
@@ -626,15 +647,59 @@ def test_the_snap_moves_away_from_the_touch_never_toward_it() -> None:
     assert plan.price.rounding == "floor"
 
 
-def test_no_module_in_the_package_references_the_real_futures_order_tr() -> None:
-    """Grep-level canary: nothing in the package may send a real futures order."""
+def test_no_module_in_the_package_references_a_real_futures_order_tr() -> None:
+    """Grep-level canary: nothing in the package may name a real futures order TR."""
+    from shared.execution.tr_ids import get_tr_ids
+
+    sot = get_tr_ids()
+    forbidden = {
+        key: sot[key]
+        for key in (
+            "futures_order_day_real",
+            "futures_cancel_day_real",
+            "futures_order_night_real",
+            "futures_cancel_night_real",
+        )
+    }
+    needles = [*forbidden, *forbidden.values()]
     package = Path(pro.__file__).parent
     offenders = []
     for path in sorted(package.glob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if "futures_order_day_real" in source:
-            offenders.append(path.name)
-    assert offenders == [], f"a real futures order TR appeared elsewhere: {offenders}"
+        offenders.extend((path.name, n) for n in needles if n in source)
+    assert (
+        offenders == []
+    ), f"a real futures order TR appeared in the package: {offenders}"
+
+
+@pytest.mark.parametrize(
+    ("path", "tr_id"),
+    [
+        pytest.param(
+            "/uapi/domestic-futureoption/v1/trading/order", "CTRP6550R", id="path"
+        ),
+        pytest.param(
+            "/uapi/domestic-futureoption/v1/trading/inquire-deposit",
+            "ZZZZ0000R",
+            id="tr",
+        ),
+    ],
+)
+def test_preflight_get_refuses_a_call_off_the_allowlist_before_any_send(
+    monkeypatch: pytest.MonkeyPatch,
+    creds: ProbeCredentials,
+    path: str,
+    tr_id: str,
+) -> None:
+    recorder = _Recorder()
+    monkeypatch.setattr(pro, "http_json", recorder)
+    client = pro.PreflightClient(creds, _StubAuth(), pace_s=0.0)
+    try:
+        with pytest.raises(SafetyViolation, match="not on the"):
+            client.get(path, tr_id, {})
+    finally:
+        client.close()
+    assert recorder.calls == []
 
 
 def _preflight_responses() -> dict[str, Any]:
