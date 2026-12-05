@@ -65,6 +65,7 @@ from tools.tos_cp3 import (  # noqa: E402
     execution_stats,
     export_bars,
     export_symbols,
+    flat_release,
     inspect_session,
     perf,
     redact,
@@ -244,17 +245,14 @@ OUTSIDE_UNDATED = "날짜를 정할 수 없다"
 #: 짝 없는 매도가 집계 밖인 사유 — ``perf`` 의 같은 문장.
 UNMATCHED_SELL_REASON = "이 잎에 대응하는 매수 체결이 없다"
 
-#: 잔고 평탄 해제가 적힌 증거 행의 종류(``perf`` 가 읽는 그 이름). 원장의 전이 원인은
-#: ``FINAL_QUANTITY_PROOF`` 하나뿐이라, 이 해제를 체결로 증명된 해제와 가르는 것은 이
-#: 종류 이름 하나다 — 그래서 줄에 그대로 적는다(결정 기록 DR-0006 §4-2).
-BROKER_FLAT_RELEASE_KIND = perf.BROKER_FLAT_RELEASE_KIND
+#: 잔고 평탄 해제가 적힌 증거 행의 종류(``flat_release`` 가 읽는 그 이름). 원장의 전이
+#: 원인은 ``FINAL_QUANTITY_PROOF`` 하나뿐이라, 이 해제를 체결로 증명된 해제와 가르는
+#: 것은 이 종류 이름 하나다 — 그래서 줄에 그대로 적는다(결정 기록 DR-0006 §4-2).
+BROKER_FLAT_RELEASE_KIND = flat_release.BROKER_FLAT_RELEASE_KIND
 
 #: 해제 줄의 머리. «왜 이것이 체결 증명이 아닌가» 를 매번 적는다 — 원장을 따로 읽은
-#: 사람이 같은 행을 주문별 증명으로 읽지 않게.
-FLAT_RELEASE_NOTE = (
-    "체결 증명이 아니라 인식된 비거래 변화다"
-    f"(증거 행 {BROKER_FLAT_RELEASE_KIND} · 원장 원인은 FINAL_QUANTITY_PROOF)"
-)
+#: 사람이 같은 행을 주문별 증명으로 읽지 않게. 상태판도 **같은 문장**을 쓴다.
+FLAT_RELEASE_NOTE = flat_release.FLAT_RELEASE_NOTE
 
 #: 거부 줄의 머리. 아는 것만 적는다 — 그 시도가 어떻게 끝났는지와 그 날의 판정이다.
 #: 「예약이 남아 있다」 고는 말하지 않는다: 그 예약은 뒤에 체결 증명으로 풀렸을 수
@@ -264,8 +262,8 @@ FLAT_RELEASE_REFUSED_NOTE = (
     "(뒤의 원장 상태는 이 도구가 읽지 않는다 · 그 날은 깨끗한 날이 아니다)"
 )
 
-#: 예약 식별자 안에 있던 계좌 번호의 자리 표시(``perf._without_account``).
-ACCOUNT_IN_ID_PLACEHOLDER = perf.ACCOUNT_IN_ID_PLACEHOLDER
+#: 예약 식별자 안에 있던 계좌 번호의 자리 표시(``flat_release._without_account``).
+ACCOUNT_IN_ID_PLACEHOLDER = flat_release.ACCOUNT_IN_ID_PLACEHOLDER
 
 #: 세션 디렉터리의 종료 점검 기록 — 그 저녁에 cron 래퍼가 모의 계좌를 조회한 결과다
 #: (``tools/tos_cp3/runners/cp3_tenant_daily.sh`` step 6c · 런북 §7.2-f-2). 이 도구는
@@ -1209,7 +1207,7 @@ def _flat_releases_by_day(
     날은 그 행의 ``trading_date`` 다 — 해제를 낸 폴이 그 거래일 안에서 잔고를 두 번
     읽은 것이 인식 조건이므로(결정 기록 DR-0006 §4-1), 다른 날의 봉으로 떨어뜨릴
     근거가 없다. 거부 항목의 ``trading_date`` 도 그 시도의 해제 행이 적은 값이다
-    (:func:`perf._flat_release_outcomes` 가 ``(거래일, command_id)`` 로 가른다).
+    (:func:`flat_release.outcomes` 가 ``(거래일, command_id)`` 로 가른다).
     """
     # SAFETY: 날을 정할 수 없는 해제를 버리면 예약이 풀린 사실이 어느 표에도 없이 사라지고, 원장에는 FINAL_QUANTITY_PROOF 만 남아 체결로 증명된 해제처럼 읽힌다
     out: dict[str, list[dict[str, Any]]] = {}

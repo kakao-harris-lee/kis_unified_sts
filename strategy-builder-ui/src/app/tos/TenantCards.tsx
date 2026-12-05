@@ -428,6 +428,41 @@ function ExitStatus({ tenant }: { tenant?: TosStatusTenant }) {
   );
 }
 
+/**
+ * Reservations the broker-flat poll released on this session day (DR-0006).
+ *
+ * The count is the only thing that tells these apart from a fill-proven
+ * release: the ledger writes the same transition cause for both. So the line
+ * says it, rather than letting a reader take it for proof of a fill.
+ *
+ * A refusal is «so far», not an outcome — the evidence row is written before
+ * the ledger transition, so a refused attempt released nothing and the entry
+ * limit may still be held, while a later poll on the same day can retry and
+ * succeed. The count comes from `refused`, never from summing the reason map
+ * (two sentences differing only in a redacted path merge into one key).
+ */
+function FlatReleaseStatus({ tenant }: { tenant?: TosStatusTenant }) {
+  const block = tenant?.broker_flat_release;
+  if (!block) return null;
+  const reasons = Object.keys(block.refused_by_reason ?? {});
+  return (
+    <>
+      <p className="mt-1 text-xs">
+        <Term name="broker_flat_release">잔고 평탄으로 예약 해제</Term>{' '}
+        이 세션 날짜에 지금까지 {countLabel(block.released, '건')} · 체결 증명이 아니다
+      </p>
+      {block.refused != null && block.refused > 0 && (
+        <p className="mt-1 text-xs">
+          <AttentionMark>원장이 받지 않았다</AttentionMark>{' '}
+          <Term name="broker_flat_release_refused">잔고 평탄 해제를 원장이 거부</Term>{' '}
+          이 세션 날짜에 지금까지 {countLabel(block.refused, '건')} · 사유{' '}
+          {reasons.length ? reasons.join(' · ') : '모름'}
+        </p>
+      )}
+    </>
+  );
+}
+
 interface CardProps {
   tenant?: TosStatusTenant;
   entry: TosSessionEntry;
@@ -562,6 +597,7 @@ function TenantCard({ tenant, entry, row, document, loading, selected, onSelect 
         )}
         <PositionSection document={document} />
         <ExitStatus tenant={tenant} />
+        <FlatReleaseStatus tenant={tenant} />
 
         <NoEntryNote
           reason={noEntry}

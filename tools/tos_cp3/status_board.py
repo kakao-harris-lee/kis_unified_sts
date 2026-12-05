@@ -12,6 +12,9 @@
   standing 거절 사유별로. :func:`_fmt_flow_halts`),
   M5 첫 수(값을 쥐고도 UNKNOWN 으로 거절된 post-boot 봉), ``MARKETFEED_FIELD_REFUSED``
   행, ``VENUE_BAND_OBSERVED`` 행, ``MARKETFEED_PASS_OVERRUN`` 행 수와 가장 긴 pass(#949).
+* 그 세션 날짜의 잔고 평탄 예약 해제 — 풀린 예약 수와, 원장이 거부해 **아직** 풀리지
+  않은 시도의 수·사유(:func:`_flat_release_day`). 돌고 있는 날이면 뒤 폴이 다시 시도할 수
+  있으므로 «지금까지» 의 수다. 해제는 체결 증명이 아니다(결정 기록 DR-0006).
 * 생산자 지연(journal ``as_of_ms`` − 분 마감) p50/p90 과 생산자 카운터.
 * 상주 paper 세션(``paper-sessions`` · ``paper-ops`` pid) 상태와 그 세션의
   ``MARKETFEED_PASS_OVERRUN`` · 권한 행.
@@ -61,6 +64,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools.tos_cp3 import flat_release  # noqa: E402
 from tools.tos_cp3 import session_day as sd  # noqa: E402
 from tools.tos_cp3 import session_inputs as si  # noqa: E402
 
@@ -113,6 +117,12 @@ PROOF_STATUS_KEY = "proof_status"
 #: 적지 않았다」를 한 칸으로 그리면 둘 다 거짓이 된다.
 NOT_IN_EVIDENCE = "증거에 없음"
 EXIT_EVAL_LABEL = "청산 평가"
+#: 잔고 평탄 해제 줄의 이름표. 수는 **그 세션 날짜**의 것이고, 세션이 아직 돌고 있으면
+#: 뒤 폴이 다시 시도해 같은 날에 풀 수 있으므로 «지금까지» 다(결정 기록 DR-0006).
+FLAT_RELEASE_LABEL = "잔고 평탄 예약 해제(이 세션 날짜 · 지금까지)"
+#: 거부 행에 ``detail`` 이 없을 때 세는 자리 — 「사유가 없었다」가 아니라 「그 행이 적지
+#: 않았다」다. 일지의 같은 자리와 같은 낱말을 쓴다.
+FLAT_RELEASE_NO_DETAIL = "사유 모름"
 AUTHORITY_KINDS: tuple[str, ...] = (
     AUTHORITY_WITNESS_LOST_KIND,
     *STANDING_APPROVAL_KINDS.values(),
@@ -731,6 +741,7 @@ def read_leaf(data_dir: Path) -> LeafFacts:
                     RISK_STATE_OBSERVED_KIND,
                     SEND_SEALED_KIND,
                     *AUTHORITY_KINDS,
+                    *flat_release.KINDS,
                 ),
             )
             facts.boot_seqs = [
@@ -1009,9 +1020,47 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
         # «켰는데 내내 PRESENT» 둘 다여서 가를 수 없으므로 ``null`` 이다.
         "exit_evaluability": exit_eval,
         "risk_stage_proof": risk_proof,
+        "broker_flat_release": _flat_release_day(leaf.extra_rows, day),
         "authority": authority,
         "seq_range": list(seq_range) if seq_range else None,
         "code_digests": code_digests,
+    }
+
+
+def _flat_release_day(
+    rows: Sequence[tuple[int, str, Mapping[str, Any]]], day: str
+) -> dict[str, Any] | None:
+    """그 거래일의 잔고 평탄 해제 결과 — 풀린 예약 수와, 아직 풀리지 않은 시도의 사유.
+
+    가르기는 :func:`flat_release.outcomes` 하나다(일지와 같은 수를 말해야 한다). 날은
+    그 해제 행이 적은 ``trading_date`` 로 고르는데, 거부 행에는 그 칸이 없어 **같은
+    명령의 앞 해제 행**이 날을 말한다. 그래서 날로 자르기 **전에** 잎의 모든 행을
+    가르기에 넣는다 — 날로 먼저 자르면 거부가 짝을 잃는다.
+
+    세션이 아직 돌고 있으면 뒤 폴이 같은 날에 다시 시도해 풀 수 있다. 그래서 이것은
+    결과가 아니라 «지금까지» 다(:data:`FLAT_RELEASE_LABEL`).
+
+    ``trading_date`` 가 없는 항목은 세지 않는다 — 어느 날의 것인지 말할 근거가 없다.
+    일지(``day_report``)가 그 항목을 날짜 없는 묶음으로 따로 싣는다.
+
+    해제도 거부도 없으면 ``None`` — 줄을 내지 않는다.
+    """
+    releases, refusals = flat_release.outcomes(
+        [
+            (kind, dict(record))
+            for _seq, kind, record in rows
+            if kind in flat_release.KINDS
+        ]
+    )
+    released = sum(1 for item in releases if item["trading_date"] == day)
+    refused = [item for item in refusals if item["trading_date"] == day]
+    if not released and not refused:
+        return None
+    reasons = Counter(item["detail"] or FLAT_RELEASE_NO_DETAIL for item in refused)
+    return {
+        "released": released,
+        "refused": len(refused),
+        "refused_by_reason": dict(sorted(reasons.items())),
     }
 
 
@@ -1889,6 +1938,23 @@ def _fmt_risk_proof(block: Mapping[str, Any]) -> str:
     )
 
 
+def _fmt_flat_release(block: Mapping[str, Any]) -> str:
+    """그 세션 날짜의 잔고 평탄 해제 한 줄 — 해제는 체결 증명이 아니라는 말을 달고.
+
+    사유별 수는 :func:`_fmt_counts` 로 적지 않는다. 이 사유는 코드가 아니라 원장이
+    쓴 문장이고, 그 문장이 수로 끝나면(«… at seq 42») 붙인 수가 문장의 일부로 읽힌다.
+    """
+    parts = [f"해제 {block['released']}건"]
+    if block["refused"]:
+        reasons = " · ".join(
+            f"«{reason}» {count}건"
+            for reason, count in block["refused_by_reason"].items()
+        )
+        parts.append(f"원장 거부로 아직 안 풀림 {block['refused']}건({reasons})")
+    body = " · ".join(parts)
+    return f"{FLAT_RELEASE_LABEL}: {body} — {flat_release.FLAT_RELEASE_NOTE}"
+
+
 def _short(value: str | None, n: int = 12) -> str:
     return value[:n] if value else "—"
 
@@ -1975,6 +2041,8 @@ def render_text(board: Mapping[str, Any]) -> str:
                 add(f"    {_fmt_exit_eval(st['exit_evaluability'])}")
             if st.get("risk_stage_proof"):
                 add(f"    {_fmt_risk_proof(st['risk_stage_proof'])}")
+            if st.get("broker_flat_release"):
+                add(f"    {_fmt_flat_release(st['broker_flat_release'])}")
             add(f"    {_fmt_overrun(st['pass_overrun'])}")
             add(f"    {_fmt_authority(st['authority'])}")
         else:

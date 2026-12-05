@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
+from tools.tos_cp3 import flat_release, perf
 from tools.tos_cp3 import inspect_session as insp
-from tools.tos_cp3 import perf
 from tools.tos_cp3 import session_inputs as si
 
 EVIDENCE_COLUMNS_SQL = (
@@ -1301,7 +1301,7 @@ def test_no_leaf_at_all_exits_one(tmp_path: Path) -> None:
 RESERVATION = f"resv-{ACCOUNT}-{SYMBOL}-p1"
 COMMAND = f"broker-flat-release-{RESERVATION}"
 #: 같은 두 식별자에서 계좌만 빠진 모양 — 도구가 싣는 값.
-MASKED_RESERVATION = f"resv-{perf.ACCOUNT_IN_ID_PLACEHOLDER}-{SYMBOL}-p1"
+MASKED_RESERVATION = f"resv-{flat_release.ACCOUNT_IN_ID_PLACEHOLDER}-{SYMBOL}-p1"
 MASKED_COMMAND = f"broker-flat-release-{MASKED_RESERVATION}"
 
 
@@ -1513,7 +1513,7 @@ def test_a_refusal_lands_on_the_day_of_the_attempt_it_follows(tmp_path: Path) ->
         (item["trading_date"], item["detail"])
         for item in report.broker_flat_release_refusals
     ] == [
-        ("20261123", perf.FLAT_RELEASE_SUPERSEDED_DETAIL),
+        ("20261123", flat_release.FLAT_RELEASE_SUPERSEDED_DETAIL),
         ("20261124", "expected_seq mismatch"),
     ]
 
@@ -1536,7 +1536,7 @@ def test_an_attempt_with_no_refusal_row_did_not_release_when_a_later_day_retries
     ]
     (refusal,) = report.broker_flat_release_refusals
     assert refusal["trading_date"] == "20261123"
-    assert refusal["detail"] == perf.FLAT_RELEASE_SUPERSEDED_DETAIL
+    assert refusal["detail"] == flat_release.FLAT_RELEASE_SUPERSEDED_DETAIL
 
 
 def test_a_refusal_for_another_reservation_does_not_cancel_this_release(

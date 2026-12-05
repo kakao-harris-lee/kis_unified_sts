@@ -201,6 +201,30 @@ def test_tenant_exit_evaluability_and_risk_stage_proof_reach_the_body(
     assert row["risk_stage_proof"] == risk_proof
 
 
+def test_tenant_broker_flat_release_counts_reach_the_body(
+    client: TestClient, document: Path
+) -> None:
+    """해제 수와 거부 사유는 이 블록에만 있다 — 원장 행은 체결로 증명된 해제와 같다."""
+    block = {
+        "released": 1,
+        "refused": 2,
+        "refused_by_reason": {"disk I/O error": 1, "reservation is actually held": 1},
+    }
+    _write(document, {"schema_version": 1, "tenants": [{"broker_flat_release": block}]})
+    row = _get(client)["document"]["tenants"][0]
+    assert row["broker_flat_release"] == block
+
+
+def test_a_document_written_before_the_flat_release_key_is_still_served(
+    client: TestClient, document: Path
+) -> None:
+    """키를 더하기만 했다 — 옛 문서는 종전처럼 실리고 그 칸은 ``null`` 이다(0 이 아니다)."""
+    _write(document, _VALID_DOCUMENT)
+    body = _get(client)
+    assert body["available"] is True
+    assert body["document"]["tenants"][0]["broker_flat_release"] is None
+
+
 def test_the_issue_list_keeps_its_level_and_its_where(
     client: TestClient, document: Path
 ) -> None:

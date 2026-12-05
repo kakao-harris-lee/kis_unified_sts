@@ -46,6 +46,29 @@ export interface TosStatusRiskStageProof {
   without_close_effect?: number | null;
 }
 
+/**
+ * Entry reservations the broker-flat poll released on the board's session day,
+ * and the attempts the ledger refused (DR-0006).
+ *
+ * The ledger writes the same transition cause for a fill-proven release, so the
+ * only thing that tells these apart is this count — the page must say so rather
+ * than let it read as proof of a fill.
+ *
+ * `refused` is "so far", not an outcome: the evidence row for a release is
+ * written BEFORE the ledger transition, so a refused attempt released nothing
+ * and a later poll on the same day can retry and succeed. What became of the
+ * reservation afterwards is not in this document — the board never opens the
+ * ledger.
+ *
+ * Read the count from `refused`, never by summing `refused_by_reason`: two
+ * refusal sentences that differ only in a redacted path merge into one key.
+ */
+export interface TosStatusBrokerFlatRelease {
+  released?: number | null;
+  refused?: number | null;
+  refused_by_reason?: Record<string, number> | null;
+}
+
 export interface TosStatusTenant {
   name?: string | null;
   label?: string | null;
@@ -68,6 +91,8 @@ export interface TosStatusTenant {
   issues?: TosStatusTenantIssue[] | null;
   exit_evaluability?: TosStatusExitEvaluability | null;
   risk_stage_proof?: TosStatusRiskStageProof | null;
+  /** `null` on a day with neither a release nor a refusal — not a zero. */
+  broker_flat_release?: TosStatusBrokerFlatRelease | null;
 }
 
 export interface TosStatusStreak {

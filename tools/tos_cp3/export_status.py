@@ -161,6 +161,12 @@ def _tenant_row(session: Any) -> dict[str, Any]:
         "risk_stage_proof": (
             store.get("risk_stage_proof") if isinstance(store, dict) else None
         ),
+        # 그 세션 날짜의 잔고 평탄 해제 — 상태판이 이미 가른 수 그대로. 해제도 거부도
+        # 없는 날은 ``null`` 이고, 그것을 «0 건» 으로 채우지 않는다(그 질문이 그 날
+        # 성립하지 않았다는 뜻이다). 사유 문장은 자유 텍스트라 아래 지우기 과정을 탄다.
+        "broker_flat_release": (
+            store.get("broker_flat_release") if isinstance(store, dict) else None
+        ),
         "issues": list(session.get("issues") or []),
     }
 

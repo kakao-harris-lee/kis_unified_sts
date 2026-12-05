@@ -470,6 +470,45 @@ def test_a_tree_without_the_position_namespace_exports_null_not_zero() -> None:
     row = ex._tenant_row({"name": "stock-r1-20261125", "store": None})
     assert row["exit_evaluability"] is None
     assert row["risk_stage_proof"] is None
+    assert row["broker_flat_release"] is None
+
+
+def test_the_tenant_row_carries_the_flat_release_block_the_board_judged(
+    board: dict[str, Any],
+) -> None:
+    """상태판이 이미 가른 수 그대로 옮긴다 — 화면이 다시 세면 CLI 와 어긋난다."""
+    document = ex.build_document(board)
+    for row in document["tenants"]:
+        recorded = next(s for s in board["tenant_sessions"] if s["name"] == row["name"])
+        store = recorded["store"] or {}
+        assert row["broker_flat_release"] == store.get("broker_flat_release")
+
+
+def test_the_flat_release_block_survives_the_redaction_pass() -> None:
+    """거부 사유는 사람이 읽는 문장이다 — 통째로 지워지면 운영자가 사유를 못 본다."""
+    document = ex.build_document(
+        {
+            "tenant_sessions": [
+                {
+                    "name": "stock-r1-20261125",
+                    "store": {
+                        "ticks": 5,
+                        "broker_flat_release": {
+                            "released": 1,
+                            "refused": 2,
+                            "refused_by_reason": {"disk I/O error": 2},
+                        },
+                    },
+                }
+            ]
+        },
+        account_values=[],
+    )
+    assert document["tenants"][0]["broker_flat_release"] == {
+        "released": 1,
+        "refused": 2,
+        "refused_by_reason": {"disk I/O error": 2},
+    }
 
 
 def test_the_two_exit_blocks_survive_the_redaction_pass() -> None:
