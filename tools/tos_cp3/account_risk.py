@@ -35,10 +35,18 @@ __all__ = [
     "ACKNOWLEDGEABLE_REASONS",
     "AccountFacts",
     "AccountVerdict",
+    "BARS_ROOT_UNREADABLE",
+    "BAR_DOCUMENT_CONFLICT",
     "BarPoint",
+    "CALENDAR_DISAGREES",
+    "COLLECT_FAILED",
+    "COST_RATE_UNSET",
     "ClosedTrade",
+    "DECISION_BAR_UNKNOWN",
     "EpochReset",
     "Incompleteness",
+    "LEAF_UNREADABLE",
+    "LIVE_LEAF_UNRESOLVED",
     "MddRelease",
     "MeasurementGap",
     "NEW_RISK_DENIED",
@@ -50,8 +58,16 @@ __all__ = [
     "PastDayAck",
     "Reason",
     "STATES",
+    "STATE_ROOT_UNREADABLE",
+    "TENANT_DATA_ABSENT",
+    "TENANT_TREE_UNREADABLE",
+    "UNATTRIBUTED_FILL",
+    "UNIT_VALUE_UNSET",
     "UNKNOWN",
+    "UNMATCHED_SELL_FILL",
     "VerdictNumbers",
+    "off_ledger_closed",
+    "still_open_lots",
     "verdict",
 ]
 
@@ -97,6 +113,49 @@ MARK_STALE: Final = "MARK_STALE"
 PNL_UNKNOWN_DAY: Final = "PNL_UNKNOWN_DAY"
 ARCHIVED_LEAF_UNRESOLVED: Final = "ARCHIVED_LEAF_UNRESOLVED"
 SESSION_END_CHECK_MISSING: Final = "SESSION_END_CHECK_MISSING"
+
+#: 아래 열넷은 **사실을 모으는 쪽**(:mod:`tools.tos_cp3.account_risk_facts`)이 내는
+#: 사유다. 값은 여기 모아 둔다 — 운영 표면과 기록이 문자열을 한 자리에서 찾는다.
+#: :data:`ACKNOWLEDGEABLE_REASONS` 에는 어느 것도 들어가지 않는다.
+
+#: 잎 하나를 통째로 읽지 못했다(설계 §4.2 «읽지 못한 잎») — 그 tenant 의 손실과
+#: 보유가 통째로 빠지므로 날에 묶이지 않는다.
+LEAF_UNREADABLE: Final = "LEAF_UNREADABLE"
+
+#: 살아 있는 잎의 결과가 정해지지 않은 전송 · 부분 체결. 브로커 미접수로 닫힌 것은
+#: 빼고 센다(설계 §4.2). 보관된 잎의 같은 사실은
+#: :data:`ARCHIVED_LEAF_UNRESOLVED` 다 — 그쪽만 ``PAST_DAY_ACK`` 로 지워진다.
+LIVE_LEAF_UNRESOLVED: Final = "LIVE_LEAF_UNRESOLVED"
+
+UNMATCHED_SELL_FILL: Final = "UNMATCHED_SELL_FILL"
+UNATTRIBUTED_FILL: Final = "UNATTRIBUTED_FILL"
+COST_RATE_UNSET: Final = "COST_RATE_UNSET"
+
+#: 주문이나 봉을 시간 위에 세울 수 없다 — 결정 기록이 없거나 봉 id 가 모양이 아니다.
+#: 손익의 날은 체결 행이 말하지만 **봉 시각**은 결정 기록만 안다(연속 손실의 순서가
+#: 그 시각이다 — 설계 §4.3).
+DECISION_BAR_UNKNOWN: Final = "DECISION_BAR_UNKNOWN"
+
+#: 한 계좌의 tenant 들이 서로 다른 거래일 달력을 선언한다 — 보유 거래일 수가 갈린다.
+CALENDAR_DISAGREES: Final = "CALENDAR_DISAGREES"
+
+#: 그 tenant 자신의 두 봉 문서가 같은 봉을 다르게 적는다(세션 재시작). 먼저 읽은
+#: 문서를 고르면 파일 이름 순서가 손익을 정한다.
+BAR_DOCUMENT_CONFLICT: Final = "BAR_DOCUMENT_CONFLICT"
+
+#: 읽을 자리 자체가 없다 — 상태 뿌리 · 봉 뿌리 · tenant 트리 · tenant 의 잎 부모.
+#: 비어 있는 것과 없는 것을 가르지 않으면 «손실 0 · 보유 없음» 으로 보인다.
+STATE_ROOT_UNREADABLE: Final = "STATE_ROOT_UNREADABLE"
+BARS_ROOT_UNREADABLE: Final = "BARS_ROOT_UNREADABLE"
+TENANT_TREE_UNREADABLE: Final = "TENANT_TREE_UNREADABLE"
+TENANT_DATA_ABSENT: Final = "TENANT_DATA_ABSENT"
+
+#: «1 포인트가 몇 원인가» 를 설정에서 읽지 못했다 — 손익의 단위를 지어낼 수는 없다.
+UNIT_VALUE_UNSET: Final = "UNIT_VALUE_UNSET"
+
+#: 사실을 모으는 중에 예상 못 한 예외가 났다. 호출자가 삼켜 «한도 없음 = 허용» 이
+#: 되지 않도록 사유로 바꿔 싣는다(A1 의 :data:`CONFIG_UNREADABLE` 과 같은 방향).
+COLLECT_FAILED: Final = "COLLECT_FAILED"
 
 #: ``PAST_DAY_ACK`` 하나가 지울 수 있는 사유 — 지시 §4-1 의 셋뿐이다. 살아 있는 잎의
 #: 미해결은 풀릴 때까지 남는다.
@@ -707,10 +766,14 @@ def _holding_trading_days(entry: date, day: date, holidays: frozenset[date]) -> 
     return max(count, 1)
 
 
-def _off_ledger_closed(
+def off_ledger_closed(
     records: Iterable[OperatorRecord],
 ) -> dict[tuple[str, date], int]:
-    """«원장 밖 청산» 기록들이 이름 붙인 (종목, 진입 거래일) → 수량(지시 §4-6)."""
+    """«원장 밖 청산» 기록들이 이름 붙인 (종목, 진입 거래일) → 수량(지시 §4-6).
+
+    사실을 모으는 쪽도 **이 함수로** 같은 짝을 짓는다(A3 의 ``_off_ledger``) — 규칙이
+    두 벌이면 한쪽이 닫은 lot 을 다른 쪽이 들고 있다고 말한다.
+    """
     closed: dict[tuple[str, date], int] = {}
     for record in records:
         if not isinstance(record, OffLedgerClose):
@@ -724,7 +787,7 @@ def _off_ledger_closed(
     return closed
 
 
-def _still_open(
+def still_open_lots(
     lots: Sequence[OpenLot], closed: dict[tuple[str, date], int]
 ) -> list[OpenLot]:
     """수량까지 다 이름 붙은 lot 만 닫는다 — 부분만 덮인 lot 은 열린 채 남는다(#1327)."""
@@ -751,7 +814,7 @@ def _holding(
     deadline: time | None,
 ) -> tuple[int | None, tuple[Reason, ...]]:
     """가장 오래된 미결 lot 의 보유 거래일과, 보유 기한 · 청산 마감 사유(설계 §4.5)."""
-    open_lots = _still_open(facts.open_lots, _off_ledger_closed(records))
+    open_lots = still_open_lots(facts.open_lots, off_ledger_closed(records))
     if not open_lots:
         return None, ()
 
