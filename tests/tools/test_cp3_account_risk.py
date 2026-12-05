@@ -846,6 +846,7 @@ def _off_ledger(
     day: date,
     lots: tuple[tuple[date, int], ...],
     *,
+    at: str = "09:05",
     reconciled: bool = True,
     realized_krw: Decimal | None = D(0),
 ) -> ar.OffLedgerClose:
@@ -853,6 +854,9 @@ def _off_ledger(
 
     ``None`` 은 «모름» 이고 그 자체가 ``REALIZED`` 계좌를 UNKNOWN 으로 만든다
     (:func:`test_an_off_ledger_close_without_a_realized_amount_is_pnl_unknown`).
+
+    *at* 은 그 청산의 순간 — 기본은 판정 시각(10:00)보다 앞선 09:05 다. lot 과 금액은
+    ``(day, at)`` **뒤**의 봉에서만 움직인다(#1331 HIGH).
     """
     return ar.OffLedgerClose(
         account_alias=ALIAS,
@@ -860,6 +864,7 @@ def _off_ledger(
         reason="브로커 평탄",
         written_at=WRITTEN_AT,
         instrument=instrument,
+        bar_time=time.fromisoformat(at),
         lots=lots,
         reconciled=reconciled,
         realized_krw=realized_krw,
@@ -1045,19 +1050,25 @@ def test_off_ledger_close_lots_of_another_entry_day_cover_nothing() -> None:
 
 
 def _off_ledger_facts(day: date, amount: Decimal | None, **overrides: Any) -> Any:
-    """판정일 D2 · 두 날의 봉(누적 0 · 미실현 0)에 원장 밖 청산 하나(#1330)."""
+    """판정일 D2 · 세 날의 봉(누적 0 · 미실현 0)에 원장 밖 청산 하나(#1330).
+
+    기록의 순간은 그 거래일의 마지막 닫힌 봉이다 — D1 이면 15:20, D2 면 09:05.
+    금액은 그 **뒤**의 봉부터 누적에 들어가므로(#1331 HIGH) D2 09:10 봉을 함께 둔다:
+    장중에 쓴 기록이 그 뒤의 봉에서 보이는 그대로다.
+    """
+    at = "15:20" if day == D1 else "09:05"
     return _facts(
-        bars=(_bar(D1, "15:20", 0), _bar(D2, "09:05", 0)),
-        records=(_off_ledger("005930", day, ((D1, 1),), realized_krw=amount),),
+        bars=(_bar(D1, "15:20", 0), _bar(D2, "09:05", 0), _bar(D2, "09:10", 0)),
+        records=(_off_ledger("005930", day, ((D1, 1),), at=at, realized_krw=amount),),
         **overrides,
     )
 
 
 def test_an_off_ledger_close_realized_today_counts_in_todays_daily_loss() -> None:
-    """판정일 날짜의 기록은 그 날 **첫 봉부터** 누적에 들고 시작 누적에는 없다(설계 §4.4).
+    """판정일 날짜의 기록은 그 **순간 뒤**의 봉부터 누적에 들고 시작 누적에는 없다(§4.4).
 
-    그날 손실 = −((−1,000,000 − 0) + 0 − 0) = 1,000,000. 낙폭은 고점 0 에서 같은 값이고,
-    음수이므로 그 날 닫힌 손실 거래 하나다.
+    09:05 에 쓴 기록이 09:10 봉에 들어간다: 그날 손실 = −((−1,000,000 − 0) + 0 − 0) =
+    1,000,000. 낙폭은 고점 0 에서 같은 값이고, 음수이므로 09:05 에 닫힌 손실 거래 하나다.
     """
     result = ar.verdict(_off_ledger_facts(D2, D(-1_000_000)))
 
@@ -1147,6 +1158,80 @@ def test_a_hypothetical_account_takes_an_off_ledger_close_without_an_amount() ->
     )
 
     assert result.incompleteness_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def _reset_day_facts(close_day: date, at: str) -> ar.AccountFacts:
+    """12-15 초기화 장면 — 그 앞뒤에 «원장 밖 청산» 하나(#1331 MEDIUM-1).
+
+    봉은 D3 15:20 · D4 09:01 · D4 09:59 이고 모두 누적 0 · 미실현 0 이다. 초기화는 D4
+    날짜이므로 그 날부터 0 에서 다시 센다(설계 §9-4).
+    """
+    return _facts(
+        evaluated_day=D4,
+        bars=(_bar(D3, "15:20", 0), _bar(D4, "09:01", 0), _bar(D4, "09:59", 0)),
+        records=(
+            _off_ledger(
+                "005930", close_day, ((D1, 1),), at=at, realized_krw=D(-1_000_000)
+            ),
+            ar.EpochReset(
+                account_alias=ALIAS,
+                trading_date=D4,
+                reason="모의 계좌 초기화",
+                written_at=WRITTEN_AT,
+            ),
+        ),
+    )
+
+
+def test_a_close_dated_the_reset_day_counts_in_the_new_epoch() -> None:
+    """초기화 **날짜의** 청산은 새 구간의 손익이다 — 0 에서 시작하지 않는다.
+
+    런북의 12-15 순서가 이 때문에 «reset 직전 거래일에 쓴다» 다: 같은 날 쓰면 쓰는
+    순서와 무관하게 1,000,000 이 새 구간의 일 손실 · 낙폭 · 연속 손실로 남는다.
+    """
+    result = ar.verdict(_reset_day_facts(D4, "09:01"))
+
+    assert result.numbers.daily_loss_path_max == D(1_000_000)
+    assert result.numbers.drawdown_path_max == D(1_000_000)
+    assert result.numbers.consecutive_losses == 1
+
+
+def test_a_close_dated_the_day_before_the_reset_starts_from_zero() -> None:
+    """초기화 앞 날짜의 청산은 새 구간에 없다 — 0 · 0 · 0 이다(설계 §9-4)."""
+    result = ar.verdict(_reset_day_facts(D3, "15:20"))
+
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.numbers.drawdown_path_max == D(0)
+    assert result.numbers.consecutive_losses == 0
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_one_ack_clears_both_unknown_flags_of_that_day() -> None:
+    """같은 날 · 같은 사유의 표지가 둘이면 승인 하나가 둘을 지운다(#1331 LOW-a).
+
+    사실이 낸 ``PNL_UNKNOWN_DAY`` 와 금액 없는 «원장 밖 청산» 이 낸 같은 사유가 D1 에
+    겹친다. 승인 금액은 그 날 모르는 손익의 **합계**로 한 번만 들어간다(−100).
+    """
+    facts = _facts(
+        bars=(_bar(D1, "15:20", 0), _bar(D2, "09:05", 0)),
+        incompleteness=(
+            ar.Incompleteness(
+                reason=ar.PNL_UNKNOWN_DAY, trading_date=D1, detail="잎의 손익을 모른다"
+            ),
+        ),
+        records=(
+            _off_ledger("005930", D1, ((D1, 1),), at="15:20", realized_krw=None),
+            _ack(D1, ar.PNL_UNKNOWN_DAY, -100),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.incompleteness_reasons == ()
+    assert result.numbers.acknowledged_past_days == (D1,)
+    assert result.numbers.drawdown_path_max == D(100)
+    assert result.numbers.consecutive_losses == 1
     assert result.state == ar.OPEN_ALLOWED
 
 

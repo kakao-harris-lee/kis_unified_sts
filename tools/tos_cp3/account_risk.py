@@ -51,6 +51,7 @@ __all__ = [
     "MeasurementGap",
     "NEW_RISK_DENIED",
     "NOT_CONFIGURED",
+    "OFF_LEDGER_LOTS_UNMATCHED",
     "OPEN_ALLOWED",
     "OffLedgerClose",
     "OpenLot",
@@ -67,6 +68,7 @@ __all__ = [
     "UNKNOWN",
     "UNMATCHED_SELL_FILL",
     "VerdictNumbers",
+    "last_bar_time",
     "off_ledger_closed",
     "release_anchor",
     "still_open_lots",
@@ -107,6 +109,11 @@ AMBIGUOUS_PAST_DAY_ACK: Final = "AMBIGUOUS_PAST_DAY_ACK"
 #: 읽는 쪽이 이것을 불완전 표지로 바꿔 그 계좌를 ``UNKNOWN`` 으로 만든다 — 못 읽은
 #: 줄을 건너뛰면 해제 · 승인을 못 본 판정이 «한도 안» 으로 읽힌다.
 OPERATOR_RECORD_UNREADABLE: Final = "OPERATOR_RECORD_UNREADABLE"
+
+#: «원장 밖 청산» 이 이름 붙인 수량이 원장의 lot 을 통째로 닫지 못했다 — 손으로 고친
+#: 줄이다. 금액은 세어 두고(원장 밖의 손실을 0 으로 읽지 않는다) 이 표지로 그 계좌를
+#: ``UNKNOWN`` 에 둔다. ``PAST_DAY_ACK`` 로 지울 수 없다 — 줄을 고치는 것이 답이다.
+OFF_LEDGER_LOTS_UNMATCHED: Final = "OFF_LEDGER_LOTS_UNMATCHED"
 
 #: 미결 lot 이 있는데 마지막 봉이 ``mark_max_age_s`` 보다 오래됐을 때 **A3 가** 내는
 #: 표지(지시 §3). A2 는 장이 열렸는지 모르므로 스스로 가르지 않고, 받으면 UNKNOWN 이다.
@@ -260,14 +267,20 @@ class OffLedgerClose:
     ``reconciled`` 가 거짓이면 브로커 대조 없이 받은 기록이다(선물에는 물어볼 브로커가
     없다 — 지시 §4-6). 판정은 같고 화면이 «대조 없음» 으로 드러낸다.
 
-    ``realized_krw`` 는 그 청산이 원장 밖에서 실현한 손익이다(원 단위 정수). 그 금액은
-    기록의 **거래일 첫 봉부터**(그 날 봉이 없으면 다음 봉부터) 누적 실현에 들어가고,
-    음수면 그 날 손실 거래 하나로 센다. 그래서 **오늘 날짜의 기록은 오늘의 일 손실에도
-    들어가고**(그날 시작 누적에는 아직 없다) 지난 날짜의 기록은 낙폭 · 연속 손실에만
-    남는다 — ``PAST_DAY_ACK`` 가 그 날 **뒤**의 봉에만 더하는 것과 같은 방향이고,
-    차이는 이 기록이 **자기 날의 봉까지** 안다는 것이다(그 lot 이 언제 사라졌는지를
-    기록이 말한다). ``None`` 이면 ``REALIZED`` 계좌에서 그 날은 :data:`PNL_UNKNOWN_DAY`
-    이고(``PAST_DAY_ACK`` 가 값을 주며 지운다), ``HYPOTHETICAL`` 계좌에서는 비워도 된다.
+    ``bar_time`` 은 그 청산의 **순간**이다 — 기록의 거래일에서 도구가 잰 마지막 닫힌 봉.
+    lot 은 ``(거래일, bar_time)`` **뒤**의 봉에서만 없어지고 그 앞의 봉은 실제로 들고
+    있던 미실현을 그대로 지닌다. 날짜만 가지면 그 날 0 시부터 없는 것이 되어, 브로커가
+    정말 들고 있던 봉들의 평가 손실이 사라지고 그 날의 낙폭 · 일 손실 잠금이
+    ``MDD_RELEASE`` 없이 풀린다(#1331 HIGH).
+
+    ``realized_krw`` 는 그 청산이 원장 밖에서 실현한 손익이다(원 단위 정수). 금액도 같은
+    키 **뒤**의 봉부터 누적 실현에 들어가고, 음수면 그 키에 닫힌 손실 거래 하나로 센다.
+    그래서 **오늘 날짜의 기록은 그 뒤의 봉이 그려지는 대로 오늘의 일 손실에 들어가고**
+    (그날 시작 누적에는 없다) 지난 날짜의 기록은 그날 시작 누적에도 들어가 상쇄되어
+    낙폭 · 연속 손실에만 남는다 — ``PAST_DAY_ACK`` 와 같은 방향이고, 차이는 이 기록이
+    **자기 날의 어느 순간**인지를 안다는 것이다. ``None`` 이면 ``REALIZED`` 계좌에서 그
+    날은 :data:`PNL_UNKNOWN_DAY` 이고(``PAST_DAY_ACK`` 가 값을 주며 지운다),
+    ``HYPOTHETICAL`` 계좌에서는 비워도 된다.
     """
 
     KIND: ClassVar[str] = "OFF_LEDGER_CLOSE"
@@ -277,6 +290,7 @@ class OffLedgerClose:
     reason: str
     written_at: str
     instrument: str
+    bar_time: time
     lots: tuple[tuple[date, int], ...] = ()
     reconciled: bool = True
     realized_krw: Decimal | None = None
@@ -424,10 +438,11 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
 
     records, epoch_start = _records_and_epoch(facts, effective_from)
     acked, ambiguous = _acks(records, facts.evaluated_day)
-    applied = _in_epoch_acks(acked, epoch_start)
-    off_ledger = _off_ledger_realized(records, epoch_start)
+    applied = _in_epoch_acks(acked, epoch_start) + _off_ledger_realized(
+        records, epoch_start
+    )
     bars, baseline = _bar_path(
-        _with_record_realized(facts.bars, applied, off_ledger),
+        _with_record_realized(facts.bars, applied),
         epoch_start,
         facts.evaluated_day,
     )
@@ -441,18 +456,20 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
     )
     peak, drawdown = _peak_and_drawdown(bars, release)
     consecutive = _consecutive_losses(
-        (
-            *facts.closed_trades,
-            *_record_losses(applied),
-            *_record_losses(off_ledger),
-        ),
+        (*facts.closed_trades, *_record_losses(applied)),
         limits,
         epoch_start,
         facts.evaluated_day,
     )
     oldest_days, holding_reasons = _holding(limits, facts, records, deadline)
     flags, gaps, acknowledged = _incompleteness(
-        facts, bars, acked, _unpriced_closes(records, limits, epoch_start)
+        facts,
+        bars,
+        acked,
+        (
+            *_unpriced_closes(records, limits, epoch_start),
+            *_unmatched_closes(records, facts, epoch_start),
+        ),
     )
     incompleteness = tuple(
         sorted(
@@ -502,9 +519,21 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
 def _records_and_epoch(
     facts: AccountFacts, effective_from: date
 ) -> tuple[tuple[OperatorRecord, ...], date]:
-    """판정일까지의 기록과 이 판정이 세기 시작하는 날(설계 §4.4 · 지시 §4-5)."""
+    """판정일까지의 기록과 이 판정이 세기 시작하는 날(설계 §4.4 · 지시 §4-5).
+
+    «원장 밖 청산» 만 ``(거래일, bar_time)`` 으로 자른다 — 그 청산은 순간을 가지므로
+    그보다 이른 판정은 그 lot 을 **아직 들고 있는 것으로** 본다(#1331 HIGH). 그 창을
+    여기 한 번만 재므로 아래의 금액 · 보유 · 모름 표지가 모두 같은 창을 쓴다.
+    """
+    moment = (facts.evaluated_day, facts.evaluated_at)
     records = tuple(
-        record for record in facts.records if record.trading_date <= facts.evaluated_day
+        record
+        for record in facts.records
+        if (
+            _close_key(record) <= moment
+            if isinstance(record, OffLedgerClose)
+            else record.trading_date <= facts.evaluated_day
+        )
     )
     return records, max(
         [
@@ -540,8 +569,8 @@ def release_anchor(facts: AccountFacts) -> ReleaseAnchor | None:
     bars, baseline = _bar_path(
         _with_record_realized(
             facts.bars,
-            _in_epoch_acks(acked, epoch_start),
-            _off_ledger_realized(records, epoch_start),
+            _in_epoch_acks(acked, epoch_start)
+            + _off_ledger_realized(records, epoch_start),
         ),
         epoch_start,
         facts.evaluated_day,
@@ -561,6 +590,17 @@ def release_anchor(facts: AccountFacts) -> ReleaseAnchor | None:
         unrealized_krw=last.unrealized,
         previous_peak_krw=peak + baseline,
     )
+
+
+def last_bar_time(facts: AccountFacts, day: date) -> time | None:
+    """그 거래일의 **마지막 닫힌 봉** 시각 — 없으면 ``None``(#1331 HIGH).
+
+    쓰는 쪽(A4)이 «원장 밖 청산» 의 순간으로 적는 값이다. 사실의 봉은 판정 시각까지
+    닫힌 것뿐이므로(A3 가 ``close_ms`` 로 자른다) 오늘이면 지금까지 닫힌 마지막 봉,
+    지난 날이면 그 날의 마지막 봉이 나온다. 그 날 봉이 없으면 딛을 자리가 없다.
+    """
+    times = [bar.bar_time for bar in facts.bars if bar.trading_date == day]
+    return max(times) if times else None
 
 
 def _no_verdict(
@@ -636,20 +676,31 @@ def _acks(
 
 def _in_epoch_acks(
     acked: dict[tuple[date, str], Decimal], epoch_start: date
-) -> tuple[tuple[date, Decimal], ...]:
-    """시작일 뒤의 승인만 (거래일, 금액) 으로 — 앞의 것은 다른 시작일 앞 자료와 함께 버린다."""
+) -> tuple[tuple[tuple[date, time], Decimal], ...]:
+    """시작일 뒤의 승인만 ((거래일, 그 날 끝), 금액) 으로 — 앞의 것은 함께 버린다.
+
+    승인은 그 날 **어느 봉**에서 난 손익인지 모른다. 그래서 키를 그 날의 끝
+    (:attr:`datetime.time.max`)에 두어 «그 날 뒤의 봉부터» 가 키 비교 하나로 나온다.
+    """
     return tuple(
-        (day, value) for (day, _), value in sorted(acked.items()) if day >= epoch_start
+        ((day, time.max), value)
+        for (day, _), value in sorted(acked.items())
+        if day >= epoch_start
     )
+
+
+def _close_key(record: OffLedgerClose) -> tuple[date, time]:
+    """그 청산의 순간 — 이 키 **뒤**의 봉에서만 lot 과 금액이 움직인다(#1331 HIGH)."""
+    return record.trading_date, record.bar_time
 
 
 def _off_ledger_realized(
     records: Iterable[OperatorRecord], epoch_start: date
-) -> tuple[tuple[date, Decimal], ...]:
-    """«원장 밖 청산» 이 적은 실현 손익을 (거래일, 금액) 으로 — 시작일 뒤의 것만."""
+) -> tuple[tuple[tuple[date, time], Decimal], ...]:
+    """«원장 밖 청산» 이 적은 실현 손익을 (순간, 금액) 으로 — 시작일 뒤의 것만."""
     return tuple(
         sorted(
-            (record.trading_date, record.realized_krw)
+            (_close_key(record), record.realized_krw)
             for record in records
             if isinstance(record, OffLedgerClose)
             and record.realized_krw is not None
@@ -660,39 +711,101 @@ def _off_ledger_realized(
 
 def _with_record_realized(
     bars: Iterable[BarPoint],
-    acked: Sequence[tuple[date, Decimal]],
-    off_ledger: Sequence[tuple[date, Decimal]],
+    applied: Sequence[tuple[tuple[date, time], Decimal]],
 ) -> tuple[BarPoint, ...]:
-    """기록이 가진 실현 손익을 봉의 누적 실현에 더한다(지시 §4-1 · 설계 §4.4).
+    """기록이 가진 실현 손익을 그 **순간 뒤**의 봉의 누적 실현에 더한다(설계 §4.4).
 
-    승인(``PAST_DAY_ACK``)은 그 날 **뒤**의 봉에만 더한다 — 그 날 어느 봉에서 났는지
-    모른다. «원장 밖 청산» 은 **그 날의 첫 봉부터** 더한다(그 날 봉이 없으면 다음 봉부터
-    — 비교가 하는 일이다). 그래서 판정일 날짜의 원장 밖 청산은 그날 시작 누적
-    (:func:`_daily_loss_max` 의 ``opening``)에는 없고 그 날 봉에는 있어 **오늘의 일
-    손실에 들어간다**. 지난 날짜의 것은 시작 누적에도 들어가 상쇄된다.
+    두 종류가 같은 규칙을 쓴다: 승인(``PAST_DAY_ACK``)의 키는 그 날의 끝이라 그 날
+    **뒤**의 봉부터 더해지고, «원장 밖 청산» 의 키는 그 청산을 잰 봉이라 그 봉 **뒤**부터
+    더해진다. 그래서 판정일 날짜의 원장 밖 청산은 그날 시작 누적
+    (:func:`_daily_loss_max` 의 ``opening``)에는 없고 그 뒤의 봉에는 있어 **오늘의 일
+    손실에 들어가고**, 지난 날짜의 것은 시작 누적에도 들어가 상쇄된다.
     """
-    if not acked and not off_ledger:
+    if not applied:
         return tuple(bars)
     return tuple(
         replace(
             bar,
             cumulative_realized=bar.cumulative_realized
-            + sum((value for day, value in acked if day < bar.trading_date), _ZERO)
             + sum(
-                (value for day, value in off_ledger if day <= bar.trading_date), _ZERO
+                (value for key, value in applied if key < _bar_key(bar)),
+                _ZERO,
             ),
         )
         for bar in bars
     )
 
 
-def _record_losses(applied: Sequence[tuple[date, Decimal]]) -> tuple[ClosedTrade, ...]:
-    """음수인 기록 금액마다 그 날 마지막에 닫힌 손실 거래 하나(지시 §4-1 · 설계 §4.4)."""
+def _record_losses(
+    applied: Sequence[tuple[tuple[date, time], Decimal]],
+) -> tuple[ClosedTrade, ...]:
+    """음수인 기록 금액마다 그 순간에 닫힌 손실 거래 하나(지시 §4-1 · 설계 §4.4)."""
     return tuple(
-        ClosedTrade(trading_date=day, bar_time=time.max, pnl_after_costs=value)
-        for day, value in applied
+        ClosedTrade(trading_date=day, bar_time=at, pnl_after_costs=value)
+        for (day, at), value in applied
         if value < _ZERO
     )
+
+
+def _unmatched_closes(
+    records: Iterable[OperatorRecord],
+    facts: AccountFacts,
+    epoch_start: date,
+) -> tuple[Incompleteness, ...]:
+    """원장의 lot 을 통째로 닫지 못한 «원장 밖 청산» — 그 계좌는 ``UNKNOWN`` 이다.
+
+    :func:`still_open_lots` 는 수량을 다 덮지 못한 lot 을 열린 채 둔다(#1327). 그러면
+    기록이 이름 붙인 수량 가운데 **아무 lot 도 닫지 않은 몫**이 생기는데, 금액은 그대로
+    누적 실현에 들어간다 — 손으로 고친 파일에서 열린 lot 의 미실현과 그 금액이 함께
+    세어진다. 금액은 지우지 않고(원장 밖의 손실을 0 으로 읽지 않는다) 표지를 남겨
+    운영자가 그 줄을 고치게 한다. 쓰는 자리도 같은 모양을 미리 막는다(A4).
+
+    그 lot 이 원장에서 이미 사라진 경우(``still`` 이 0)는 표지가 아니다 — 원장이 뒤늦게
+    같은 lot 을 닫은 기록은 틀린 줄이 아니라 지난 줄이다.
+
+    SAFETY: 열린 채 남은 lot 의 금액을 조용히 세면 한도가 그만큼 틀어진 채 판정이 통과한다
+    """
+    named: dict[tuple[str, date], int] = {}
+    for record in records:
+        if not isinstance(record, OffLedgerClose) or record.trading_date < epoch_start:
+            continue
+        for entry_day, quantity in record.lots:
+            if quantity <= 0 or entry_day > record.trading_date:
+                continue
+            key = (record.instrument, entry_day)
+            named[key] = named.get(key, 0) + quantity
+    if not named:
+        return ()
+    held = _by_lot_key(facts.open_lots)
+    still = _by_lot_key(
+        still_open_lots(
+            facts.open_lots,
+            off_ledger_closed(records, as_of=(facts.evaluated_day, facts.evaluated_at)),
+        )
+    )
+    flags: list[Incompleteness] = []
+    for (instrument, entry_day), quantity in sorted(named.items()):
+        key = (instrument, entry_day)
+        if key not in still or quantity <= held.get(key, 0) - still[key]:
+            continue
+        flags.append(
+            Incompleteness(
+                reason=OFF_LEDGER_LOTS_UNMATCHED,
+                detail=(
+                    f"{instrument} {entry_day} 진입: 기록이 이름 붙인 {quantity} 개가"
+                    f" 원장의 lot(남은 수량 {still[key]})을 통째로 덮지 않는다"
+                ),
+            )
+        )
+    return tuple(flags)
+
+
+def _by_lot_key(lots: Iterable[OpenLot]) -> dict[tuple[str, date], int]:
+    counted: dict[tuple[str, date], int] = {}
+    for lot in lots:
+        key = (lot.instrument, lot.entry_trading_date)
+        counted[key] = counted.get(key, 0) + lot.quantity
+    return counted
 
 
 def _unpriced_closes(
@@ -783,20 +896,24 @@ def _daily_loss_max(
     bars: Sequence[BarPoint],
     day: date,
     unrealized_at_day_start: Decimal | None,
-    acked: Sequence[tuple[date, Decimal]] = (),
+    applied: Sequence[tuple[tuple[date, time], Decimal]] = (),
 ) -> Decimal | None:
     """그날 닫힌 봉마다 −(그날 실현 + U − U₀) 의 최대값(설계 §4.2).
 
-    그날의 봉은 지난 날들의 승인 손익을 이미 품고 있으므로 시작 누적도 같은 몫을
-    품어야 한다 — 승인된 날의 봉이 없거나 며칠 앞이어도 마찬가지다.
+    그날의 봉은 지난 날들의 기록 손익을 이미 품고 있으므로 시작 누적도 같은 몫을
+    품어야 한다 — 그 날의 봉이 없거나 며칠 앞이어도 마찬가지다. 시작 누적을 재는 봉은
+    자기 키 **앞**의 금액만 품으므로(:func:`_with_record_realized`) 그 봉의 키부터
+    오늘 0 시 사이에 있는 금액을 여기서 더한다.
     """
     if unrealized_at_day_start is None:
         return None
     before = [bar for bar in bars if bar.trading_date < day]
     opening = before[-1].cumulative_realized if before else _ZERO
-    # SAFETY: 지난 날의 승인 손익이 시작 누적에 빠지면 다른 날의 손실로 오늘을 거부한다
-    since = before[-1].trading_date if before else date.min
-    opening += sum((value for ack_day, value in acked if ack_day >= since), _ZERO)
+    # SAFETY: 지난 날에 끝난 기록 손익이 시작 누적에 빠지면 다른 날의 손실로 오늘을 거부한다
+    since = _bar_key(before[-1]) if before else (date.min, time.min)
+    opening += sum(
+        (value for key, value in applied if since <= key and key[0] < day), _ZERO
+    )
     worst: Decimal | None = None
     for bar in bars:
         if bar.trading_date != day or bar.unrealized is None:
@@ -917,8 +1034,14 @@ def _holding_trading_days(entry: date, day: date, holidays: frozenset[date]) -> 
 
 def off_ledger_closed(
     records: Iterable[OperatorRecord],
+    *,
+    as_of: tuple[date, time],
 ) -> dict[tuple[str, date], int]:
     """«원장 밖 청산» 기록들이 이름 붙인 (종목, 진입 거래일) → 수량(지시 §4-6).
+
+    *as_of* ``(거래일, 시각)`` 보다 **뒤**의 청산은 아직 일어나지 않았다 — 그 순간의
+    재고는 그 lot 을 들고 있다. 창을 함수가 받는 것은 부르는 쪽이 잊을 수 없게 하기
+    위해서다(#1331 HIGH 는 날짜만 보던 적용에서 났다).
 
     사실을 모으는 쪽도 **이 함수로** 같은 짝을 짓는다(A3 의 ``_off_ledger``) — 규칙이
     두 벌이면 한쪽이 닫은 lot 을 다른 쪽이 들고 있다고 말한다. 그쪽은 자기 측정
@@ -926,7 +1049,7 @@ def off_ledger_closed(
     """
     closed: dict[tuple[str, date], int] = {}
     for record in records:
-        if not isinstance(record, OffLedgerClose):
+        if not isinstance(record, OffLedgerClose) or _close_key(record) > as_of:
             continue
         for entry_day, quantity in record.lots:
             # SAFETY: 기록보다 뒤에 진입한 lot 은 그 평탄화가 닫은 것일 수 없다 — 받으면 그 lot 의 보유 기한이 사라진다(#1327)
@@ -964,7 +1087,10 @@ def _holding(
     deadline: time | None,
 ) -> tuple[int | None, tuple[Reason, ...]]:
     """가장 오래된 미결 lot 의 보유 거래일과, 보유 기한 · 청산 마감 사유(설계 §4.5)."""
-    open_lots = still_open_lots(facts.open_lots, off_ledger_closed(records))
+    open_lots = still_open_lots(
+        facts.open_lots,
+        off_ledger_closed(records, as_of=(facts.evaluated_day, facts.evaluated_at)),
+    )
     if not open_lots:
         return None, ()
 

@@ -124,6 +124,8 @@ def _off_ledger(**overrides: Any) -> ar.OffLedgerClose:
         "trading_date": D3,
         "reason": "mock_flatten — 합성",
         "instrument": INSTRUMENT,
+        # 청산의 순간 — 쓰는 순간(NOW 10:00) 전에 닫힌 봉이다(#1331 HIGH).
+        "bar_time": time(9, 0),
         "lots": [(D1, 1)],
         "realized_krw": D(0),
         "broker_flat": FLAT,
@@ -194,6 +196,7 @@ def test_off_ledger_close_round_trip_closes_the_named_lot(tmp_path: Path) -> Non
         reason="mock_flatten — 합성",
         written_at=NOW.isoformat(timespec="seconds"),
         instrument=INSTRUMENT,
+        bar_time=time(9, 0),
         lots=((D1, 1),),
         reconciled=True,
         realized_krw=D(0),
@@ -413,14 +416,85 @@ def test_a_lot_the_ledger_holds_fewer_of_is_refused() -> None:
         _off_ledger(lots=[(D1, 2)], ledger=[(D1, 1)])
 
 
-def test_a_lot_the_ledger_holds_is_accepted() -> None:
-    record = _off_ledger(lots=[(D1, 1)], ledger=[(D1, 2), (D2, 1)])
+def test_a_lot_the_ledger_holds_whole_is_accepted() -> None:
+    """원장의 lot 을 통째로 닫는 수량만 받는다 — 2 주 lot 은 2 로 이름 붙인다."""
+    record = _off_ledger(lots=[(D1, 2)], ledger=[(D1, 2), (D2, 1)])
 
-    assert record.lots == ((D1, 1),)
+    assert record.lots == ((D1, 2),)
+
+
+def test_two_lots_of_the_same_entry_day_are_closed_by_one_merged_row() -> None:
+    """원장은 lot 마다 한 줄이고 기록은 진입일마다 한 줄 — 합친 수량이 둘을 통째로 닫는다."""
+    record = _off_ledger(lots=[(D1, 2)], ledger=[(D1, 1), (D1, 1)])
+
+    assert record.lots == ((D1, 2),)
+
+
+def test_a_partial_lot_is_refused_even_though_the_ledger_holds_enough() -> None:
+    """#1331 MEDIUM-2 — 수량이 lot 을 통째로 덮지 못하면 닫히는 것은 0 개다.
+
+    그런 기록은 ``still_open_lots`` 가 그 lot 을 열린 채 두므로(#1327) 아무것도 닫지
+    않으면서 금액만 누적 실현에 들어간다 — 열린 lot 의 미실현과 그 손익이 함께 세어진다.
+    이전 라운드까지는 «원장에 2 개 있으니 1 개는 닫을 수 있다» 로 받아들였다.
+    """
+    with pytest.raises(arr.RecordRefused, match="통째로 닫지 않는다") as refused:
+        _off_ledger(lots=[(D1, 1)], realized_krw=D(-5_000), ledger=[(D1, 2), (D2, 1)])
+
+    assert "닫히는 것은 0 개뿐이고" in str(refused.value)
+    assert "2026-12-10:2 · 2026-12-11:1" in str(refused.value)
+
+
+def test_a_stored_partial_lot_leaves_the_account_unknown() -> None:
+    """손으로 고친 줄 — 금액은 세어 두고 그 계좌를 ``UNKNOWN`` 에 둔다(MEDIUM-2 읽기 쪽).
+
+    쓰기를 막아도 파일은 손으로 고칠 수 있다. lot 이 열린 채 남는데 −5,000 이 조용히
+    세어지면 한도가 그만큼 틀어진 채 판정이 통과한다.
+    """
+    partial = ar.OffLedgerClose(
+        account_alias=ALIAS,
+        trading_date=D1,
+        reason="손으로 고친 줄 — 합성",
+        written_at=NOW.isoformat(timespec="seconds"),
+        instrument=INSTRUMENT,
+        bar_time=time(15, 20),
+        lots=((D1, 1),),
+        realized_krw=D(-5_000),
+    )
+    facts = _facts(
+        bars=(_bar(D1, "15:20", 0), _bar(D3, "09:05", 0)),
+        unrealized_at_day_start=D(0),
+        open_lots=(ar.OpenLot(INSTRUMENT, D1, 2),),
+        records=(partial,),
+    )
+
+    verdict = ar.verdict(facts)
+
+    assert _codes(verdict.incompleteness_reasons) == [ar.OFF_LEDGER_LOTS_UNMATCHED]
+    assert "005930 2026-12-10 진입" in verdict.incompleteness_reasons[0].detail
+    # 금액은 지우지 않는다 — 원장 밖의 손실을 0 으로 읽지 않는다.
+    assert verdict.numbers.drawdown_path_max == D(5_000)
+    assert verdict.numbers.oldest_open_lot_holding_days == 3
+    assert verdict.state == ar.UNKNOWN
+
+
+def test_a_stored_close_of_a_lot_the_ledger_no_longer_holds_is_not_a_flag() -> None:
+    """원장이 뒤늦게 같은 lot 을 닫은 기록은 틀린 줄이 아니라 지난 줄이다."""
+    facts = _facts(
+        bars=(_bar(D1, "15:20", 0), _bar(D3, "09:05", 0)),
+        unrealized_at_day_start=D(0),
+        open_lots=(),
+        records=(_off_ledger(lots=[(D1, 1)]),),
+    )
+
+    assert ar.verdict(facts).incompleteness_reasons == ()
 
 
 def test_the_ledger_lots_drop_what_an_earlier_record_already_closed() -> None:
-    """``--from-ledger`` 가 읽는 목록 — 이미 쓴 기록을 A2 와 같은 규칙으로 뺀다."""
+    """``--from-ledger`` 가 읽는 목록 — 이미 쓴 기록을 A2 와 같은 규칙으로 뺀다.
+
+    lot 마다 한 줄이다(#1331 MEDIUM-2): 같은 날 진입한 lot 이 둘이면 운영자가 그 경계를
+    봐야 한다. 판정 시각보다 뒤의 청산은 아직 일어나지 않았으므로 빼지 않는다.
+    """
     facts = _facts(
         open_lots=(
             ar.OpenLot(INSTRUMENT, D1, 2),
@@ -433,6 +507,11 @@ def test_the_ledger_lots_drop_what_an_earlier_record_already_closed() -> None:
     assert arr.ledger_lots(
         facts, (_off_ledger(lots=[(D1, 2)]),), instrument=INSTRUMENT
     ) == ((D2, 1),)
+    later = replace(_off_ledger(lots=[(D1, 2)]), bar_time=time(11, 0))
+    assert arr.ledger_lots(facts, (later,), instrument=INSTRUMENT) == (
+        (D1, 2),
+        (D2, 1),
+    )
     assert arr.ledger_lots(facts, (), instrument="000660") == ((D1, 5),)
 
 
@@ -1031,6 +1110,7 @@ def test_a_future_dated_record_would_have_hidden_the_later_lot() -> None:
         reason="앞날에 쓴 기록 — 합성",
         written_at=NOW.isoformat(timespec="seconds"),
         instrument=INSTRUMENT,
+        bar_time=time(15, 30),
         lots=((entry, 10),),
         realized_krw=D(0),
     )
@@ -1061,6 +1141,7 @@ def test_a_lot_opened_after_the_proof_would_have_hidden_the_holding_limit() -> N
         reason="증명 뒤의 lot 을 닫는 기록 — 합성",
         written_at=NOW.isoformat(timespec="seconds"),
         instrument=INSTRUMENT,
+        bar_time=time(15, 30),
         lots=((D3, 10), (D2, 5)),
         realized_krw=D(0),
     )
@@ -1091,7 +1172,11 @@ def test_a_hypothetical_account_still_refuses_a_future_date() -> None:
 
 
 def test_the_cli_refuses_a_future_dated_off_ledger_close(tmp_path: Path) -> None:
-    """HIGH-1 의 CLI 경로 — futures-synthetic 은 대조가 없어도 날짜로 막힌다."""
+    """HIGH-1 의 CLI 경로 — futures-synthetic 은 대조가 없어도 날짜로 막힌다.
+
+    #1331 뒤로는 «청산의 순간» 을 재는 자리가 먼저 거부한다(앞날에는 닫힌 봉이 없다).
+    막는 것은 같다 — 그 날짜의 기록은 쓰이지 않는다.
+    """
     from click.testing import CliRunner
 
     from cli.main import cli
@@ -1119,7 +1204,8 @@ def test_the_cli_refuses_a_future_dated_off_ledger_close(tmp_path: Path) -> None
     )
 
     assert result.exit_code == 2, result.output
-    assert "뒤다" in result.output
+    assert "2027-03-01 에 닫힌 봉이 없다" in result.output
+    assert not arr.records_path(FUTURES_ALIAS, state_dir=tmp_path).exists()
 
 
 def test_a_release_without_a_bar_time_is_refused() -> None:

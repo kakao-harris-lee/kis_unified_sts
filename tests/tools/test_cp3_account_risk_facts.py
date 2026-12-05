@@ -1940,11 +1940,16 @@ def test_a_document_with_no_bars_of_this_tenant_is_not_a_measured_session(
 def flatten(
     *,
     trading_date: dt.date = DAY8,
+    bar_time: dt.time = dt.time(15, 0),
     lots: tuple[tuple[dt.date, int], ...] = ((DAY8, 1),),
     instrument: str = SYMBOL,
     realized_krw: Decimal | None = Decimal(0),
 ) -> ar.OffLedgerClose:
     """운영자가 쓴 «원장 밖 청산» 기록 하나(모의 계좌 평탄화).
+
+    *bar_time* 은 그 청산의 순간이고 기본은 12-08 의 마지막 봉 15:00 이다 — lot 은 그
+    봉 **뒤**부터 측정 재고에서 사라진다(#1331 HIGH). 12-09 날짜의 기록은 그 날의
+    마지막 봉 13:59 를 준다.
 
     실현 손익은 0 원이 기본이다 — 재고가 어떻게 바뀌는지만 보는 시험의 누적 실현을
     흔들지 않는다. 금액이 하는 일은 A2 의 시험이 손으로 센다.
@@ -1955,6 +1960,7 @@ def flatten(
         reason="mock_flatten",
         written_at="2026-12-08T16:00:00+09:00",
         instrument=instrument,
+        bar_time=bar_time,
         lots=lots,
         realized_krw=realized_krw,
     )
@@ -2012,6 +2018,11 @@ def test_a_correct_off_ledger_close_releases_the_account(world: World) -> None:
     닫는다» 고만 말하고, 초기화의 누적 손익 · 고점 재기준은 §9-4 가 ``EPOCH_RESET`` 에
     둔다 — 그래서 닫힌 거래도, 그 날의 ``PNL_UNKNOWN_DAY`` 도 생기지 않는다(그 사유를
     붙이면 §4.4 가 약속한 해제가 영원히 오지 않는다).
+
+    기록의 순간은 12-08 15:00 이므로 **그 봉은 평가 이익 500 을 그대로 지닌다**
+    (#1331 HIGH). 그래서 12-09 의 일 손실은 0 이 아니라 500 이다: 그 종이 이익이 원장
+    밖에서 사라졌고 이 시험의 기록은 금액을 0 으로 적었다. 실제 절차는 그 자리에서
+    실현 손익을 함께 적어(런북 §7.12) 그 몫이 상쇄된다.
     """
     off_ledger_world(world)
 
@@ -2029,39 +2040,52 @@ def test_a_correct_off_ledger_close_releases_the_account(world: World) -> None:
     assert found.open_lots == (
         ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
     )
-    assert {bar.unrealized for bar in found.bars} == {Decimal(0)}
+    assert {bar.unrealized for bar in found.bars} == {Decimal(0), Decimal(500)}
     assert found.closed_trades == ()
     assert {bar.cumulative_realized for bar in found.bars} == {Decimal(0)}
     assert found.incompleteness == ()
-    assert verdict.numbers.daily_loss_path_max == Decimal(0)
+    assert verdict.numbers.daily_loss_path_max == Decimal(500)
     assert verdict.numbers.oldest_open_lot_holding_days is None
     assert verdict.limit_reasons == ()
     assert verdict.state == ar.OPEN_ALLOWED
 
 
-def test_an_off_ledger_close_starts_on_its_own_trading_date(world: World) -> None:
-    """기록 날짜 **앞**의 봉은 그 lot 을 그대로 든다 — 그 날부터 없다(설계 §4.4)."""
+def test_an_off_ledger_close_starts_after_its_own_bar(world: World) -> None:
+    """기록의 **순간 앞**의 봉은 그 lot 을 그대로 든다 — 그 뒤부터 없다(#1331 HIGH).
+
+    12-09 09:00 에 평탄화한 기록이다. 그 봉까지는 브로커가 정말 들고 있었으므로 1 주당
+    −5,000 이 남고, 13:59 봉에만 포지션이 없다. 날짜만 가지던 때는 09:00 봉의 평가 손실도
+    사라져 그 날의 일 손실 잠금이 해제 없이 풀렸다.
+    """
     off_ledger_world(world)
 
     found = facts(
         world,
         evaluated_at=AFTER_CLOSE,
         day_closed=True,
-        records=(flatten(trading_date=DAY9),),
+        records=(flatten(trading_date=DAY9, bar_time=dt.time(9, 0)),),
     )
     unrealized = {
         (bar.trading_date, bar.bar_time): bar.unrealized for bar in found.bars
     }
 
     assert unrealized[(DAY8, dt.time(15, 0))] == Decimal(500)
-    assert unrealized[(DAY9, dt.time(9, 0))] == Decimal(0)
+    assert unrealized[(DAY9, dt.time(9, 0))] == Decimal(-5_000)
+    assert unrealized[(DAY9, dt.time(13, 59))] == Decimal(0)
     assert found.unrealized_at_day_start == Decimal(500)
     assert found.open_lots == (
         ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
     )
     verdict = ar.verdict(found)
     assert verdict.numbers.oldest_open_lot_holding_days is None
-    assert verdict.state == ar.OPEN_ALLOWED
+    # 09:00 봉의 평가 손실은 남으므로 그 날의 잠금 둘이 그대로 남는다.
+    assert verdict.numbers.daily_loss_path_max == Decimal(5_500)
+    assert verdict.numbers.drawdown_path_max == Decimal(5_000)
+    assert [reason.code for reason in verdict.limit_reasons] == [
+        ar.DAILY_LOSS_LIMIT,
+        ar.MAX_DRAWDOWN_LIMIT,
+    ]
+    assert verdict.state == ar.NEW_RISK_DENIED
 
 
 @pytest.mark.parametrize(
@@ -2151,13 +2175,18 @@ def test_an_off_ledger_close_of_one_of_two_identical_lots_is_applied_once(
     """#1330 — 두 층이 각자 적용하면 서로 다른 lot 을 닫아 보유 기한이 사라졌다.
 
     (종목, 진입일) 이 같은 lot 이 둘인데 기록은 1 주만 이름 붙였다. 사실 쪽은 자기
-    측정 재고에서 한 주를 닫고(미실현이 2,000 이 아니라 1,000), ``open_lots`` 는 원장
-    그대로 둘을 넘긴다. A2 가 그 기록을 **한 번** 적용해 한 주가 남고, 그 주의 보유
-    기한 4 거래일이 상한 2 를 넘는다.
+    측정 재고에서 한 주를 닫고(09:00 에 평탄화했으므로 마지막 봉의 미실현이 2,000 이
+    아니라 1,000), ``open_lots`` 는 원장 그대로 둘을 넘긴다. A2 가 그 기록을 **한 번**
+    적용해 한 주가 남고, 그 주의 보유 기한 4 거래일이 상한 2 를 넘는다.
     """
     two_lot_world(world)
 
-    found = facts(world, records=(flatten(trading_date=DAY9, lots=((DAY4, 1),)),))
+    found = facts(
+        world,
+        records=(
+            flatten(trading_date=DAY9, bar_time=dt.time(9, 0), lots=((DAY4, 1),)),
+        ),
+    )
     verdict = ar.verdict(found)
 
     assert found.bars[-1].unrealized == Decimal(-1_000)
@@ -2170,6 +2199,34 @@ def test_an_off_ledger_close_of_one_of_two_identical_lots_is_applied_once(
     ]
     assert verdict.numbers.oldest_open_lot_holding_days == 4
     assert verdict.state == ar.NEW_RISK_DENIED
+
+
+def test_a_close_after_the_evaluated_moment_is_cut_in_both_layers(
+    world: World,
+) -> None:
+    """판정 시각보다 뒤의 청산은 두 층이 **같은 키**로 자른다(#1331 LOW-c).
+
+    (종목, 진입일) 이 같은 lot 이 둘이고 각 lot 을 닫는 기록이 12-08 15:00 과 12-09
+    13:59 에 있다. 12-09 09:01 의 판정에서는 앞의 하나만 일어났다 — 측정 재고는 1 주라
+    마지막 봉의 미실현이 −1,000 이고, A2 도 열린 lot 하나로 보유 기한 4 거래일을 센다.
+    사실 쪽이 기록 전부를 보면 lot 이 닫히는 순간을 **나중 기록의 것**으로 잡아
+    (한 lot 을 여럿이 나눠 덮는 규칙) 재고가 2 주로 남고, A2 의 1 주와 갈린다.
+    """
+    two_lot_world(world)
+    records = (
+        flatten(trading_date=DAY8, bar_time=dt.time(15, 0), lots=((DAY4, 1),)),
+        flatten(trading_date=DAY9, bar_time=dt.time(13, 59), lots=((DAY4, 1),)),
+    )
+
+    found = facts(world, evaluated_at=dt.datetime(2026, 12, 9, 9, 1), records=records)
+    verdict = ar.verdict(found)
+
+    assert found.bars[-1].unrealized == Decimal(-1_000)
+    assert [lot.quantity for lot in found.open_lots] == [1, 1]
+    assert verdict.numbers.oldest_open_lot_holding_days == 4
+    assert [reason.code for reason in verdict.limit_reasons] == [
+        ar.HOLDING_LIMIT_EXCEEDED
+    ]
 
 
 def test_the_injected_board_config_is_rooted_at_this_state_dir(world: World) -> None:

@@ -28,7 +28,7 @@ import json
 import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Final
@@ -506,11 +506,11 @@ def _off_ledger(
     *,
     eval_key: tuple[date, time],
 ) -> list[_Lot]:
-    """«원장 밖 청산» 이 이름 붙인 lot 을 그 기록의 거래일부터 없는 것으로 본다(설계 §4.4).
+    """«원장 밖 청산» 이 이름 붙인 lot 을 그 기록의 **순간 뒤**부터 없는 것으로 본다.
 
     돌려주는 것은 **측정 재고**뿐이다 — 미실현 · 낡은 봉 · 종료 점검의 원장 수량이 읽는
     재고다. :attr:`account_risk.AccountFacts.open_lots` 는 이 적용을 받지 않은 원장
-    그대로 나가고, 그 기록으로 보유를 가르는 것은 A2 한 자리다.
+    그대로 나가고, 그 기록으로 보유를 가르는 것은 A2 한 자리다(설계 §4.4).
 
     짝은 A2 와 **같은 함수**로 짓는다(:func:`account_risk.off_ledger_closed` ·
     :func:`account_risk.still_open_lots`) — 규칙이 두 벌이면 한쪽이 닫은 lot 을 다른
@@ -518,27 +518,32 @@ def _off_ledger(
     아무것도 닫지 않는다. 같은 (종목, 진입일) 의 lot 이 둘일 때 두 층이 각자 적용하면
     서로 다른 lot 을 닫으므로(#1330), 적용은 한 층뿐이어야 한다.
 
-    청산은 기록의 **거래일 0 시**에 둔다. 그래서 판정 시각보다 뒤에 쓰인 기록은 그
-    시각의 재고를 건드리지 못한다 — A2 가 판정일 뒤의 기록을 버리는 것과 같은 창이다.
+    청산은 기록의 ``(거래일, bar_time)`` **직후**에 둔다 — 그 봉까지는 브로커가 정말
+    들고 있었으므로 그 평가 손실이 남아야 한다. 거래일 0 시에 두면 그 날 봉들의 미실현이
+    통째로 사라져 그 날의 낙폭 · 일 손실 잠금이 해제 없이 풀린다(#1331 HIGH). 판정
+    시각보다 뒤의 청산은 A2 와 **같은 키**로 잘라 아예 보지 않는다.
 
-    **실현 손익은 넣지 않는다.** 원장 밖에서 사라진 포지션의 체결가는 어디에도 없고,
-    설계 §4.4 는 그 기록이 그 lot 을 «계좌 판정에서 닫는다» 고만 말한다 — 초기화의 누적
-    손익 · 고점을 0 에서 다시 세는 것은 ``EPOCH_RESET`` 의 몫이다(설계 §9-4).
+    **실현 손익은 A2 한 자리에서만 센다.** 금액은 봉의 누적 실현에 들어가는 값이고
+    (``_with_record_realized``), 여기서 다시 넣으면 같은 손익이 두 번 세어진다.
     """
     written = [
-        record for record in records if isinstance(record, account_risk.OffLedgerClose)
+        record
+        for record in records
+        if isinstance(record, account_risk.OffLedgerClose)
+        and (record.trading_date, record.bar_time) <= eval_key
     ]
-    closed = account_risk.off_ledger_closed(written)
+    closed = account_risk.off_ledger_closed(written, as_of=eval_key)
     if not closed:
         return list(lots)
-    when: dict[tuple[str, date], date] = {}
+    when: dict[tuple[str, date], tuple[date, time]] = {}
     for record in written:
+        moment = _after(record.trading_date, record.bar_time)
         for entry_day, quantity in record.lots:
             if quantity <= 0 or entry_day > record.trading_date:
                 continue
             key = (record.instrument, entry_day)
-            # SAFETY: 한 lot 을 기록 여럿이 나눠 덮으면 다 덮인 날에 닫는다 — 이른 날을 쓰면 아직 덮이지 않은 동안의 미실현이 사라진다
-            when[key] = max(when.get(key, record.trading_date), record.trading_date)
+            # SAFETY: 한 lot 을 기록 여럿이 나눠 덮으면 다 덮인 순간에 닫는다 — 이른 순간을 쓰면 아직 덮이지 않은 동안의 미실현이 사라진다
+            when[key] = max(when.get(key, moment), moment)
     open_now = [
         (index, lot)
         for index, lot in enumerate(lots)
@@ -567,12 +572,22 @@ def _off_ledger(
             exits=(
                 *lot.exits,
                 (
-                    (when[(lot.instrument, lot.entry_trading_date)], time.min),
+                    when[(lot.instrument, lot.entry_trading_date)],
                     lot.remaining(eval_key),
                 ),
             ),
         )
     return out
+
+
+def _after(day: date, moment: time) -> tuple[date, time]:
+    """그 봉 **직후**의 키 — 1 분봉 하나는 그 봉까지 lot 을 든 채로 남는다(#1331).
+
+    ``_Lot.remaining`` 은 ``exit_key <= key`` 를 닫힌 것으로 세므로 봉 자신을 남기려면
+    1 초 뒤에 둔다. 봉 시각은 분 단위라 그 날의 다음 봉은 이 키보다 뒤다.
+    """
+    closed = datetime.combine(day, moment) + timedelta(seconds=1)
+    return (day, closed.time()) if closed.date() == day else (day, time.max)
 
 
 def _close_order(close: _Close) -> tuple[date, time, str]:

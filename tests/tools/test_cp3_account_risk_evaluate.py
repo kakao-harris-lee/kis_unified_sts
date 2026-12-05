@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 
@@ -38,9 +39,27 @@ MOCK_PRICE = 70_000
 PAST_D3, PAST_D4 = "20261203", "20261204"
 PAST_DAY3, PAST_DAY4 = dt.date(2026, 12, 3), dt.date(2026, 12, 4)
 PAST_EVALUATED = dt.datetime(2026, 12, 4, 14, 0)
-PAST_AT = PAST_EVALUATED.isoformat()
 
 world = leaves.world
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[dt.datetime], dt.datetime]:
+    """이 모듈의 시계 — 명령줄에는 시계를 미는 손잡이가 없다(#1331 MEDIUM-3).
+
+    쓰는 명령은 수치를 늘 지금 재고 ``verdict --at`` 는 앞날을 거부한다. 합성 호스트의
+    날짜는 실제 오늘과 무관하므로 시험이 ``_now`` 를 Python 에서 갈아 끼운다 — 기본은
+    공유 호스트의 판정 시각(12-09 14:00)이고, 지난 날짜의 호스트를 쓰는 시험은
+    ``clock(PAST_EVALUATED)`` 로 그 날로 옮긴다. 날짜 가드는 그대로 이 시계를 본다.
+    """
+
+    def _set(moment: dt.datetime) -> dt.datetime:
+        fixed = moment if moment.tzinfo else moment.replace(tzinfo=leaves.sb.KST)
+        monkeypatch.setattr(arr, "_now", lambda: fixed)
+        return fixed
+
+    _set(EVALUATED)
+    return _set
 
 
 def quiet_world(world: leaves.World) -> leaves.World:
@@ -289,9 +308,9 @@ def test_an_alias_that_is_not_a_plain_name_is_a_refusal_not_a_verdict(
 def past_world(world: leaves.World, *, held: bool = True) -> leaves.World:
     """12-03 에 사서 12-04 를 넘긴(또는 아무것도 없는) **지난 날짜**의 합성 호스트.
 
-    ``record`` 의 날짜 가드(«앞날의 기록»)와 ``written_at`` 은 ``--at`` 가 아니라 실제
-    시계를 본다. 그래서 쓰는 쪽 시험은 실제 오늘보다 **앞선** 날짜로 세운다 — 날이
-    지나도 더 과거가 될 뿐이라 시험이 늙지 않는다.
+    쓰는 명령의 날짜 가드 · ``written_at`` · 수치를 재는 시각은 모두 한 시계를 본다
+    (:func:`account_risk_records._now`). 그래서 쓰는 쪽 시험은 그 시계를
+    ``clock(PAST_EVALUATED)`` 로 12-04 14:00 에 세우고 호스트도 그 두 날로 세운다.
     """
     bought = [
         leaves.Bar(
@@ -322,16 +341,26 @@ def past_host(
     bars: list[leaves.Bar],
     *,
     prices: dict[str, dict[str, int]],
+    end_checks: dict[str, tuple[str, int | None] | None] | None = None,
     **config: object,
 ) -> leaves.World:
-    """지난 두 날의 합성 호스트 — 트리 · 잎 · 날마다의 세션과 봉 문서 · 설정."""
+    """지난 두 날의 합성 호스트 — 트리 · 잎 · 날마다의 세션과 봉 문서 · 설정.
+
+    *end_checks* 는 날마다의 종료 점검이다(기본은 평탄). 포지션을 든 날은
+    ``leaves.HOLDING(n)`` 을 줘야 원장과 갈리지 않는다.
+    """
     spec = leaves.spec_of(MOCK_TENANT, symbol=MOCK_SYMBOL)
     leaves.write_tenant_tree(world, spec=spec)
     leaves.write_tenant_leaf(world, bars, tenant=MOCK_TENANT, instrument=MOCK_SYMBOL)
     for day, at in prices.items():
         leaves.write_marks(
             world,
-            session=leaves.write_day(world, day=day, spec=spec),
+            session=leaves.write_day(
+                world,
+                day=day,
+                spec=spec,
+                end_check=(leaves.FLAT if end_checks is None else end_checks[day]),
+            ),
             day=day,
             bars=bars,
             prices=at,
@@ -383,27 +412,30 @@ def past_locked_world(world: leaves.World) -> leaves.World:
     )
 
 
-def close_args(world: leaves.World, *args: str) -> list[str]:
+def close_args(
+    world: leaves.World, *args: str, date: str = PAST_DAY4.isoformat()
+) -> list[str]:
     return [
         "record",
         "off-ledger-close",
         "--account",
         ALIAS,
         "--date",
-        PAST_DAY4.isoformat(),
+        date,
         "--reason",
         "모의 평탄화 — 합성",
         "--instrument",
         MOCK_SYMBOL,
-        "--at",
-        PAST_AT,
         *args,
         *paths_of(world),
     ]
 
 
-def test_from_ledger_names_the_open_lots_the_facts_hold(world: leaves.World) -> None:
+def test_from_ledger_names_the_open_lots_the_facts_hold(
+    world: leaves.World, clock: Callable[[dt.datetime], dt.datetime]
+) -> None:
     """운영자가 lot 을 손으로 적지 않는다 — 원장이 말한다(#1330 3 번)."""
+    clock(PAST_EVALUATED)
     past_world(world)
 
     result = invoke(*close_args(world, "--from-ledger", "--realized", "-5000"))
@@ -417,7 +449,10 @@ def test_from_ledger_names_the_open_lots_the_facts_hold(world: leaves.World) -> 
     assert not arr.records_path(ALIAS, state_dir=world.state).exists()
 
 
-def test_from_ledger_and_lot_together_are_refused(world: leaves.World) -> None:
+def test_from_ledger_and_lot_together_are_refused(
+    world: leaves.World, clock: Callable[[dt.datetime], dt.datetime]
+) -> None:
+    clock(PAST_EVALUATED)
     past_world(world)
 
     result = invoke(
@@ -430,8 +465,11 @@ def test_from_ledger_and_lot_together_are_refused(world: leaves.World) -> None:
     assert "함께 줄 수 없다" in result.output
 
 
-def test_a_named_lot_the_ledger_does_not_hold_is_refused(world: leaves.World) -> None:
+def test_a_named_lot_the_ledger_does_not_hold_is_refused(
+    world: leaves.World, clock: Callable[[dt.datetime], dt.datetime]
+) -> None:
     """원장에 없는 lot 은 아무것도 닫지 않는다 — 쓰기 전에 막는다."""
+    clock(PAST_EVALUATED)
     past_world(world)
 
     result = invoke(*close_args(world, "--lot", f"{PAST_DAY4}:1", "--realized", "0"))
@@ -441,7 +479,10 @@ def test_a_named_lot_the_ledger_does_not_hold_is_refused(world: leaves.World) ->
     assert f"원장: {PAST_DAY3}:1" in result.output
 
 
-def test_from_ledger_with_nothing_open_is_refused(world: leaves.World) -> None:
+def test_from_ledger_with_nothing_open_is_refused(
+    world: leaves.World, clock: Callable[[dt.datetime], dt.datetime]
+) -> None:
+    clock(PAST_EVALUATED)
     past_world(world, held=False)
 
     result = invoke(*close_args(world, "--from-ledger", "--realized", "0"))
@@ -452,7 +493,9 @@ def test_from_ledger_with_nothing_open_is_refused(world: leaves.World) -> None:
 
 def test_the_realized_amount_is_required_on_a_realized_account(
     world: leaves.World,
+    clock: Callable[[dt.datetime], dt.datetime],
 ) -> None:
+    clock(PAST_EVALUATED)
     past_world(world)
 
     result = invoke(*close_args(world, "--from-ledger"))
@@ -463,8 +506,15 @@ def test_the_realized_amount_is_required_on_a_realized_account(
 
 def test_a_written_off_ledger_close_lands_in_the_next_verdict(
     world: leaves.World,
+    clock: Callable[[dt.datetime], dt.datetime],
 ) -> None:
-    """쓴 줄이 그 계좌의 다음 판정에 닿는다 — 유령 포지션이 사라지고 손익이 들어간다."""
+    """쓴 줄이 그 계좌의 다음 판정에 닿는다 — 유령 포지션이 사라지고 손익이 들어간다.
+
+    09:30 에 쓴다: 그때의 마지막 닫힌 봉이 09:00 이므로 기록의 순간은 12-04 09:00 이고
+    −5,000 은 그 **뒤**의 봉(13:59)부터 누적에 들어간다(#1331 HIGH). 그래서 14:00 의
+    판정에서 그 날의 일 손실이 5,000 이다.
+    """
+    clock(PAST_EVALUATED.replace(hour=9, minute=30))
     past_world(world)
     before = judged(world, evaluated_at=PAST_EVALUATED)[0]
     assert [lot.quantity for lot in before.open_lots] == [1]
@@ -473,16 +523,173 @@ def test_a_written_off_ledger_close_lands_in_the_next_verdict(
         *close_args(world, "--from-ledger", "--realized", "-5000", "--write")
     )
     assert result.exit_code == 0, result.output
+    assert f"청산의 순간은 {PAST_DAY4} 09:00" in result.output
 
     facts, verdict, found = judged(world, evaluated_at=PAST_EVALUATED)
+    stored = found.records[0]
 
-    assert len(found.records) == 1
+    assert isinstance(stored, ar.OffLedgerClose)
+    assert (stored.trading_date, stored.bar_time) == (PAST_DAY4, dt.time(9, 0))
     # A3 가 A2 에 넘기는 목록은 원장 그대로이고, 닫는 것은 A2 한 자리뿐이다(#1330).
     assert [lot.quantity for lot in facts.open_lots] == [1]
     assert verdict.numbers.oldest_open_lot_holding_days is None
     assert verdict.limit_reasons == ()
-    # 기록 날짜가 판정일이므로 그 손익은 **오늘의 일 손실**에 들어간다(설계 §4.4).
+    # 기록의 순간 뒤의 봉부터 그 손익이 **오늘의 일 손실**에 들어간다(설계 §4.4).
     assert verdict.numbers.daily_loss_path_max == Decimal(5_000)
+
+
+def held_over_world(world: leaves.World) -> leaves.World:
+    """12-03 에 사서 12-04 를 넘긴 장면 — 12-04 09:00 에 2,000 원 평가 손실.
+
+    기준 자본 10,000 원 → 한도는 둘 다 1,000 원이다. 12-04 13:59 에 값이 돌아와도
+    경로 최대값(일 손실 2,000 · 낙폭 2,000)은 남으므로 14:00 판정은 두 사유로 잠긴다.
+    종료 점검은 12-03 보유 1 · 12-04 평탄이다 — 브로커가 원장 밖에서 평탄해졌다.
+    """
+    return past_host(
+        world,
+        [
+            leaves.Bar(
+                PAST_D3,
+                "0900",
+                send=("a-buy", "BUY", MOCK_PRICE),
+                ack="1",
+                fill_krw=MOCK_PRICE,
+            ),
+            leaves.Bar(PAST_D3, "1500"),
+            leaves.Bar(PAST_D4, "0900"),
+            leaves.Bar(PAST_D4, "1359"),
+        ],
+        prices={
+            PAST_D3: {"0900": MOCK_PRICE, "1500": MOCK_PRICE},
+            PAST_D4: {"0900": MOCK_PRICE - 2_000, "1359": MOCK_PRICE},
+        },
+        end_checks={PAST_D3: leaves.HOLDING(1), PAST_D4: leaves.FLAT},
+        base_capital_krw=10_000,
+    )
+
+
+def test_an_off_ledger_close_keeps_the_days_locks(
+    world: leaves.World,
+    clock: Callable[[dt.datetime], dt.datetime],
+) -> None:
+    """#1331 HIGH — 평탄화 날짜의 기록이 그 날의 잠금 둘을 지우지 않는다.
+
+    리뷰어의 재현: 12-04 09:00 에 2,000 원 평가 손실로 두 한도에 닿은 계좌에
+    ``--date 2026-12-04 --from-ledger --realized 0`` 을 쓴다. 날짜만 가지던 때는 그 날
+    0 시부터 lot 이 사라져 09:00 봉의 평가 손실이 함께 지워지고, 판정이
+    ``MDD_RELEASE`` 없이 ``OPEN_ALLOWED`` 로 바뀌었다. 이제 기록의 순간은 13:59 이고
+    그 앞의 봉은 그대로다 — 잠금을 푸는 길은 해제 하나뿐이다.
+    """
+    clock(PAST_EVALUATED)
+    held_over_world(world)
+    before = judged(world, evaluated_at=PAST_EVALUATED)[1]
+    assert [reason.code for reason in before.limit_reasons] == [
+        ar.DAILY_LOSS_LIMIT,
+        ar.MAX_DRAWDOWN_LIMIT,
+    ]
+    assert (before.numbers.daily_loss_path_max, before.numbers.drawdown_path_max) == (
+        Decimal(2_000),
+        Decimal(2_000),
+    )
+
+    result = invoke(*close_args(world, "--from-ledger", "--realized", "0", "--write"))
+    assert result.exit_code == 0, result.output
+
+    facts, verdict, found = judged(world, evaluated_at=PAST_EVALUATED)
+    stored = found.records[0]
+
+    assert isinstance(stored, ar.OffLedgerClose)
+    assert (stored.trading_date, stored.bar_time) == (PAST_DAY4, dt.time(13, 59))
+    assert [reason.code for reason in verdict.limit_reasons] == [
+        ar.DAILY_LOSS_LIMIT,
+        ar.MAX_DRAWDOWN_LIMIT,
+    ]
+    assert verdict.numbers.daily_loss_path_max == Decimal(2_000)
+    assert verdict.numbers.drawdown_path_max == Decimal(2_000)
+    assert verdict.numbers.mdd_release_count == 0
+    assert verdict.state == ar.NEW_RISK_DENIED
+    # 유령 포지션은 사라졌다 — 보유 기한은 그 순간 뒤로 세지 않는다.
+    assert verdict.numbers.oldest_open_lot_holding_days is None
+    assert [lot.quantity for lot in facts.open_lots] == [1]
+
+
+def test_an_off_ledger_close_dated_the_entry_day_keeps_that_days_loss(
+    world: leaves.World,
+    clock: Callable[[dt.datetime], dt.datetime],
+) -> None:
+    """진입일 날짜의 기록도 그 날 봉의 평가 손실을 지우지 않는다(#1331 HIGH).
+
+    12-03 15:00 에 평탄화한 것으로 적는다. 12-03 10:00 봉의 −2,000 은 남고
+    (그 뒤의 12-04 봉에는 포지션이 없다) 그 날의 낙폭 잠금도 남는다.
+    """
+    clock(PAST_EVALUATED.replace(day=3, hour=15, minute=30))
+    past_host(
+        world,
+        [
+            leaves.Bar(
+                PAST_D3,
+                "0900",
+                send=("a-buy", "BUY", MOCK_PRICE),
+                ack="1",
+                fill_krw=MOCK_PRICE,
+            ),
+            leaves.Bar(PAST_D3, "1000"),
+            leaves.Bar(PAST_D3, "1500"),
+        ],
+        prices={
+            PAST_D3: {
+                "0900": MOCK_PRICE,
+                "1000": MOCK_PRICE - 2_000,
+                "1500": MOCK_PRICE,
+            }
+        },
+        end_checks={PAST_D3: leaves.FLAT},
+        base_capital_krw=10_000,
+    )
+
+    result = invoke(
+        *close_args(
+            world,
+            "--from-ledger",
+            "--realized",
+            "0",
+            "--write",
+            date=PAST_DAY3.isoformat(),
+        )
+    )
+    assert result.exit_code == 0, result.output
+    assert f"청산의 순간은 {PAST_DAY3} 15:00" in result.output
+
+    _facts, verdict, _found = judged(
+        world, evaluated_at=PAST_EVALUATED.replace(day=3, hour=15, minute=30)
+    )
+
+    # 12-03 은 시작일 뒤 첫 날이라 U₀ 를 낼 직전 봉이 없다 — 일 손실은 못 재고
+    # 낙폭은 경로 최대값으로 남는다. 지우면 안 되는 것이 그 낙폭이다.
+    assert verdict.numbers.drawdown_path_max == Decimal(2_000)
+    assert [reason.code for reason in verdict.limit_reasons] == [ar.MAX_DRAWDOWN_LIMIT]
+
+
+def test_the_next_day_is_clean_of_the_closed_lot(
+    world: leaves.World,
+    clock: Callable[[dt.datetime], dt.datetime],
+) -> None:
+    """기록의 순간 뒤에는 그 lot 이 없다 — 다음 날의 봉도, 보유 기한도(#1331 HIGH)."""
+    clock(PAST_EVALUATED)
+    held_over_world(world)
+    assert (
+        invoke(
+            *close_args(world, "--from-ledger", "--realized", "0", "--write")
+        ).exit_code
+        == 0
+    )
+
+    facts, verdict, _found = judged(world, evaluated_at=PAST_EVALUATED)
+    last = facts.bars[-1]
+
+    assert (last.trading_date, last.bar_time) == (PAST_DAY4, dt.time(13, 59))
+    assert last.unrealized == Decimal(0)
+    assert verdict.numbers.oldest_open_lot_holding_days is None
 
 
 # --- record mdd-release — 값을 도구가 잰다 ----------------------------------
@@ -498,20 +705,21 @@ def release_args(world: leaves.World, *args: str) -> list[str]:
         PAST_DAY4.isoformat(),
         "--reason",
         "운영자 확인 — 합성",
-        "--at",
-        PAST_AT,
         *args,
         *paths_of(world),
     ]
 
 
-def test_a_tool_computed_release_unlocks_the_account(world: leaves.World) -> None:
+def test_a_tool_computed_release_unlocks_the_account(
+    world: leaves.World, clock: Callable[[dt.datetime], dt.datetime]
+) -> None:
     """왕복: 잠긴 계좌 → `record mdd-release --write` → 그 사유가 사라진다(#1330 2 번).
 
     마지막 닫힌 봉(12-04 13:59)의 누적 실현 −2,000 · 미실현 0 · 직전 고점 0 이므로 다시
     잡은 고점은 −2,000 이다. 그 뒤로 봉이 없으니 낙폭은 다시 셀 것이 없고, 고점은 기록한
     재seed 그대로이며 드리프트는 없다.
     """
+    clock(PAST_EVALUATED)
     past_locked_world(world)
     before = judged(world, evaluated_at=PAST_EVALUATED)[1]
     assert [reason.code for reason in before.limit_reasons] == [ar.MAX_DRAWDOWN_LIMIT]
@@ -540,7 +748,9 @@ def test_a_tool_computed_release_unlocks_the_account(world: leaves.World) -> Non
 
 def test_a_release_on_an_account_that_is_not_locked_is_refused(
     world: leaves.World,
+    clock: Callable[[dt.datetime], dt.datetime],
 ) -> None:
+    clock(PAST_EVALUATED)
     past_world(world, held=False)
 
     result = invoke(*release_args(world))
@@ -550,8 +760,11 @@ def test_a_release_on_an_account_that_is_not_locked_is_refused(
     assert not arr.records_path(ALIAS, state_dir=world.state).exists()
 
 
-def test_a_release_on_incomplete_facts_is_refused(world: leaves.World) -> None:
+def test_a_release_on_incomplete_facts_is_refused(
+    world: leaves.World, clock: Callable[[dt.datetime], dt.datetime]
+) -> None:
     """못 잰 사실 위의 해제는 낙폭을 모르는 채 기준 자본의 10% 를 다시 연다."""
+    clock(PAST_EVALUATED)
     past_world(world, held=True)
 
     result = invoke(*release_args(world))
@@ -563,7 +776,9 @@ def test_a_release_on_incomplete_facts_is_refused(world: leaves.World) -> None:
 
 def test_a_release_whose_date_is_not_the_last_closed_bars_day_is_refused(
     world: leaves.World,
+    clock: Callable[[dt.datetime], dt.datetime],
 ) -> None:
+    clock(PAST_EVALUATED)
     past_locked_world(world)
 
     result = invoke(
@@ -575,8 +790,6 @@ def test_a_release_whose_date_is_not_the_last_closed_bars_day_is_refused(
         PAST_DAY3.isoformat(),
         "--reason",
         "운영자 확인 — 합성",
-        "--at",
-        PAST_AT,
         *paths_of(world),
     )
 
@@ -588,11 +801,13 @@ def test_a_release_whose_date_is_not_the_last_closed_bars_day_is_refused(
 
 def test_a_release_with_no_bar_on_the_evaluated_day_is_refused(
     world: leaves.World,
+    clock: Callable[[dt.datetime], dt.datetime],
 ) -> None:
     """휴일 · 첫 봉이 닫히기 전에는 해제가 딛을 자리가 없다 — 지난 날의 봉에 걸지 않는다."""
+    clock(dt.datetime(2026, 12, 5, 10, 0))
     past_locked_world(world)
 
-    result = invoke(*release_args(world, "--at", "2026-12-05T10:00"))
+    result = invoke(*release_args(world))
 
     assert result.exit_code == 2, result.output
     assert "판정일 2026-12-05 에 닫힌 봉이 없다" in result.output
@@ -697,6 +912,64 @@ def test_a_verdict_at_an_unreadable_moment_is_refused(world: leaves.World) -> No
 
     assert result.exit_code == 2, result.output
     assert "ISO 시각이 아니다" in result.output
+
+
+def test_a_verdict_after_now_is_refused(world: leaves.World) -> None:
+    """#1331 MEDIUM-3 — 앞날의 판정은 아직 없는 봉으로 «한도 안» 을 보인다."""
+    shipped_world(world)
+
+    result = invoke(
+        "verdict", "--account", ALIAS, "--at", "2026-12-09T14:01", *paths_of(world)
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "앞날의 판정은 없다" in result.output
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(
+            ["record", "mdd-release", "--date", PAST_DAY4.isoformat()],
+            id="mdd-release",
+        ),
+        pytest.param(
+            [
+                "record",
+                "off-ledger-close",
+                "--date",
+                PAST_DAY4.isoformat(),
+                "--instrument",
+                MOCK_SYMBOL,
+                "--from-ledger",
+            ],
+            id="off-ledger-close",
+        ),
+    ],
+)
+def test_the_writers_have_no_moment_handle(
+    world: leaves.World, argv: list[str]
+) -> None:
+    """#1331 MEDIUM-3 — 쓰는 명령에는 ``--at`` 가 없다.
+
+    시각을 고를 수 있으면 운영자가 그 날의 이른 봉이나 전날 종가에 값을 걸어, 그 사이
+    회복된 평가 손실만큼 한도를 넓힐 수 있다. 수치를 재는 시각은 늘 지금이다.
+    """
+    past_world(world)
+
+    result = invoke(
+        *argv,
+        "--account",
+        ALIAS,
+        "--reason",
+        "합성",
+        "--at",
+        PAST_EVALUATED.isoformat(),
+        *paths_of(world),
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "unrecognized arguments: --at" in result.output
 
 
 def test_the_verdict_command_writes_nothing(world: leaves.World) -> None:
