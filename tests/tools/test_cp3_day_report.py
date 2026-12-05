@@ -4521,11 +4521,29 @@ FLAT_RELEASE_BARS = [
     *round_trip("20261207", "f3"),
 ]
 
-#: 같은 날, 원장이 거부해 예약이 남은 모양 — 해제가 아니다.
+#: 같은 날, 원장이 거부해 그 날의 시도가 거부로 끝난 모양 — 해제가 아니다.
 REFUSED_RELEASE_BARS = [
     *round_trip("20261203", "f1"),
     Bar("20261203", "1100", flat_release="p1", flat_release_refused=True),
     *round_trip("20261204", "f2"),
+]
+
+#: :data:`FLAT_RELEASE_BARS` 와 **같은 세 날**인데 12-03 의 시도만 거부로 끝난다 —
+#: 그 한 가지 차이가 깨끗한 날 수를 하나 줄여야 한다.
+REFUSED_ON_A_COUNTED_DAY_BARS = [
+    *round_trip("20261203", "f1"),
+    Bar("20261203", "1100", flat_release="p1", flat_release_refused=True),
+    *round_trip("20261204", "f2"),
+    *round_trip("20261207", "f3"),
+]
+
+#: 12-03 에 거부로 끝나고 12-04 에 **같은 예약**이 풀린다. 날마다 다른 사실이다.
+REFUSED_THEN_RELEASED_NEXT_DAY_BARS = [
+    *round_trip("20261203", "f1"),
+    Bar("20261203", "1100", flat_release="p1", flat_release_refused=True),
+    *round_trip("20261204", "f2"),
+    Bar("20261204", "1100", flat_release="p1"),
+    *round_trip("20261207", "f3"),
 ]
 
 
@@ -4617,13 +4635,14 @@ def test_the_identifiers_reach_the_document_without_the_account_number(
     assert redact.redact_mapping(document) == document
 
 
-def test_a_release_the_ledger_refused_is_shown_as_a_stuck_reservation(
+def test_a_release_the_ledger_refused_is_shown_as_an_attempt_that_ended_refused(
     world: World,
 ) -> None:
     """증거 행은 원장 전이 **앞에** 적힌다 — 거부된 시도는 해제가 아니다.
 
-    풀리지 않은 예약은 한도를 물고 있으므로 그 날에 보여야 한다. 해제 건수에는 결코
-    들어가지 않는다.
+    줄은 아는 것만 적는다: 그 시도가 거부로 끝났다는 것과 그 날의 판정이다. 그 예약이
+    지금도 남아 있는지는 이 도구가 모른다(원장을 열지 않는다 — 뒤에 체결 증명으로
+    풀렸을 수 있다). 해제 건수에는 결코 들어가지 않는다.
     """
     rewrite_strategy_leaf(world, REFUSED_RELEASE_BARS)
     document, notes = _build(world)
@@ -4641,13 +4660,103 @@ def test_a_release_the_ledger_refused_is_shown_as_a_stuck_reservation(
     ]
     text = dr.render_text(document, notes=notes)
     assert "2026-12-03 잔고 평탄 해제를 시도했으나 원장이 거부 1건" in text
-    assert "예약이 남아 있다" in text
+    assert "그 날의 마지막 시도가 거부로 끝났다" in text
+    assert "뒤의 원장 상태는 이 도구가 읽지 않는다" in text
+    assert "그 날은 깨끗한 날이 아니다" in text
+    # 거짓이 될 수 있는 말은 적지 않는다 — 예약은 뒤에 체결 증명으로 풀렸을 수 있다.
+    assert "예약이 남아 있다" not in text
     assert "disk I/O error" in text
     assert "잔고 평탄으로 예약 해제" not in text
 
 
+def test_a_day_whose_release_attempt_ended_refused_is_not_a_clean_day(
+    world: World,
+) -> None:
+    """거부로 끝난 시도가 있는 끝난 날은 깨끗한 날이 아니다(이슈 #1317 운영자 판단).
+
+    원장을 읽지 않으므로 그 예약이 뒤에 풀렸는지 모른다 — 모르는 것을 «무사고» 로
+    세면 운영자가 그 줄을 찾아 읽을 이유가 없어진다.
+    """
+    rewrite_strategy_leaf(world, FLAT_RELEASE_BARS)
+    taken = dr.clean_days(_document(world))
+    rewrite_strategy_leaf(world, REFUSED_ON_A_COUNTED_DAY_BARS)
+    document, notes = _build(world)
+    tenant = _tenant(document, STRATEGY_TREE)
+    day = _day(tenant, "2026-12-03")
+
+    assert day["clean"] is False
+    assert len(day["broker_flat_release_refusals"]) == 1
+    # 그 한 가지 차이로 그 날이 분자에서 빠진다 — 분모와 «진행 중» 은 그대로다.
+    assert dr.clean_days(document) == (taken[0] - 1, taken[1], taken[2])
+    assert tenant["totals"]["days_clean"] == taken[0] - 1
+    assert "그 날은 깨끗한 날이 아니다" in dr.render_text(document, notes=notes)
+
+
+def test_a_refusal_on_one_day_does_not_hide_behind_the_next_days_release(
+    world: World,
+) -> None:
+    """판정의 단위는 ``(거래일, 예약)`` 이다 — D 의 거부와 D+1 의 해제가 둘 다 선다.
+
+    명령 하나의 마지막 시도만 보면 D 가 아무 일 없던 날로 읽혀 깨끗한 날에 들어간다.
+    """
+    rewrite_strategy_leaf(world, REFUSED_THEN_RELEASED_NEXT_DAY_BARS)
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    refused = _day(tenant, "2026-12-03")
+    released = _day(tenant, "2026-12-04")
+
+    assert refused["broker_flat_releases"] == []
+    assert [
+        item["trading_date"] for item in refused["broker_flat_release_refusals"]
+    ] == ["20261203"]
+    assert refused["clean"] is False
+    assert [item["trading_date"] for item in released["broker_flat_releases"]] == [
+        "20261204"
+    ]
+    assert released["broker_flat_release_refusals"] == []
+    # 해제 자체는 사고가 아니다(DR-0006 이 Non-Live 범위에서 받아들인 경로다).
+    assert released["clean"] is True
+
+
+def test_a_refusal_on_a_day_still_running_is_still_not_judged(world: World) -> None:
+    """진행 중인 날은 거부 줄이 있어도 판정 보류다 — 그 날은 아직 끝나지 않았다."""
+    rewrite_strategy_leaf(
+        world,
+        [
+            *round_trip("20261207", "f1"),
+            Bar("20261207", "1100", flat_release="p1", flat_release_refused=True),
+        ],
+    )
+    _preboot_session(world, "20261207")
+    document = _document(world, today=dt.date(2026, 12, 7))
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-07")
+
+    assert day["boot"] == dr.BOOT_RUNNING
+    assert len(day["broker_flat_release_refusals"]) == 1
+    assert day["clean"] is None
+
+
+def test_the_refusal_verdict_is_the_same_in_any_window(world: World) -> None:
+    """그 날 잎이 가진 행의 성질이다 — `--from`/`--to` 로 뒤집히지 않는다."""
+    rewrite_strategy_leaf(world, REFUSED_THEN_RELEASED_NEXT_DAY_BARS)
+    wide = _tenant(_document(world), STRATEGY_TREE)
+    narrow = _tenant(
+        _document(world, start=dt.date(2026, 12, 4), end=dt.date(2026, 12, 4)),
+        STRATEGY_TREE,
+    )
+    one_day = _tenant(
+        _document(world, start=dt.date(2026, 12, 3), end=dt.date(2026, 12, 3)),
+        STRATEGY_TREE,
+    )
+
+    for cell in ("clean", "broker_flat_release_refusals", "broker_flat_releases"):
+        assert _day(one_day, "2026-12-03")[cell] == _day(wide, "2026-12-03")[cell]
+        assert _day(narrow, "2026-12-04")[cell] == _day(wide, "2026-12-04")[cell]
+    assert _day(one_day, "2026-12-03")["clean"] is False
+    assert _day(narrow, "2026-12-04")["clean"] is True
+
+
 def test_a_refused_release_retried_and_taken_shows_one_release(world: World) -> None:
-    """거부 뒤 다음 폴이 다시 적는다 — «푼 예약 한 건당 한 항목» 이 지켜져야 한다."""
+    """거부 뒤 같은 날 다시 적는다 — 그 날의 마지막 시도가 결정한다(판정도 그대로)."""
     rewrite_strategy_leaf(
         world,
         [
@@ -4660,6 +4769,7 @@ def test_a_refused_release_retried_and_taken_shows_one_release(world: World) -> 
 
     assert len(day["broker_flat_releases"]) == 1
     assert day["broker_flat_release_refusals"] == []
+    assert day["clean"] is True
 
 
 def test_a_refusal_for_another_reservation_does_not_cancel_this_release(
@@ -4688,21 +4798,6 @@ def test_a_refusal_for_another_reservation_does_not_cancel_this_release(
     (refusal,) = day["broker_flat_release_refusals"]
     assert refusal["reservation_id"] == masked_reservation_id("p2")
     assert refusal["detail"] == "expected_seq mismatch"
-
-
-def test_a_still_refused_release_does_not_change_the_days_judgement(
-    world: World,
-) -> None:
-    """``clean`` 의 기존 규칙에 한도를 문 예약이라는 항이 없다 — 정의를 늘리지 않는다.
-
-    운영자 결정이 필요한 열린 물음으로 남긴다(⑳). 그 날은 줄로 보이고, 판정은 지금의
-    규칙이 말하는 그대로다.
-    """
-    rewrite_strategy_leaf(world, REFUSED_RELEASE_BARS)
-    day = _day(_tenant(_document(world), STRATEGY_TREE), "2026-12-03")
-
-    assert day["broker_flat_release_refusals"] != []
-    assert day["clean"] is True
 
 
 def test_a_flat_release_whose_day_cannot_be_read_is_not_dropped(world: World) -> None:
