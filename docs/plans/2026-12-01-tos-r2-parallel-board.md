@@ -30,6 +30,7 @@
 | F3 | 리플레이 시나리오(갭 하락 · 연속 하락봉) | 새 `tests/tools/test_cp3_replay_r2_scenarios.py` 와 합성 고정본 | 1 | Codex |
 | F4 | 선물 LONG · SHORT 거울 초안 | `tos/runtime/cp3/tests/` 의 새 테스트 · 새 고정본 트리 | 1 | Claude |
 | M4 | 일지 통합 — 새 열 · 출처 · 결정가 · 손절 집행 · 계약 | `day_report.py` · `session_day.py` 와 그 테스트 · 대시보드 라우트 모델 · 화면 타입 · 계약 원문 | 2 | Claude |
+| R2.3 | 계좌 위험 1단계 — 설정 · 순수 판정 · 사실 수집 · 운영자 기록 · 표면(A1 ~ A5, [작업 지시](2026-12-05-tos-r2-3-briefs.md)) | 새 `config/tos_account_risk.yaml` · 새 `tools/tos_cp3/account_risk*.py` 와 그 시험 · `perf.py`(lot 별 손익 내보내기만) · A5 에서 `status_board.py` · `export_status.py` · `day_report.py` · 대시보드 라우트 · 화면 | 3 | Claude |
 
 - 물결 1 의 여덟은 서로의 파일을 건드리지 않으므로 동시에 돈다. M4 는 M1 · M2 · M3 가 통합 브랜치에 들어온
   뒤에 시작한다(§4 의 접점을 쓴다).
