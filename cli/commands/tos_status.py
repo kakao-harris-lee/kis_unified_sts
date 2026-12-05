@@ -35,6 +35,11 @@
 * ``export-symbols`` → ``tools/tos_cp3/export_symbols.py`` (같은 계획 §5
   «종목별 운영 화면»). ``perf`` 와 ``status`` 가 이미 센 것을 종목 하나의 줄로 모아
   ``export-bars`` 와 같은 디렉터리에 쓴다. 대시보드는 그 파일을 경로로만 연다.
+* ``account-risk`` → ``tools/tos_cp3/account_risk_records.py`` (계좌 위험 설계
+  ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.4 · §6 A4). 운영자 기록
+  (MDD 해제 · 원장 밖 청산 · 계좌 초기화 · 지난 날 확인)을 추가 전용 JSON Lines 로
+  쓰고 읽는다. 하위 명령과 옵션은 그 모듈의 파서가 한 자리에서 말하므로 여기서는
+  인자를 그대로 넘긴다 — ``sts tos account-risk --help``.
 * ``export-status`` → ``tools/tos_cp3/export_status.py`` (가독성 계획
   ``docs/plans/2026-11-25-tos-operator-page-legibility-plan.md`` §4 ① «상태 띠»).
   ``status`` 가 이미 내린 판정에서 화면이 읽을 것만 골라 같은 디렉터리에 쓴다 —
@@ -70,9 +75,11 @@ def tos_cmd() -> None:
 
     \b
     조회(stdout 만):      status · inspect · perf · day · replay
+                          account-risk records (계좌의 운영자 기록)
     내보내기(JSON 1개를 쓴다): export-status · export-symbols · export-bars · export-days
     명시적 쓰기:          ingest-bars --write (기본 dry-run — 과거 분봉 저장소)
                           replay --golden update (커밋된 결정 정답)
+                          account-risk record <종류> --write (기본 dry-run — 운영자 기록)
 
     \b
     Examples:
@@ -88,6 +95,7 @@ def tos_cmd() -> None:
         sts tos export-days
         sts tos export-symbols
         sts tos export-status
+        sts tos account-risk records --account stock-mock
     """
 
 
@@ -710,3 +718,32 @@ def tos_export_status(
             ]
         )
     )
+
+
+@tos_cmd.command(
+    "account-risk",
+    add_help_option=False,
+    context_settings={"ignore_unknown_options": True},
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def tos_account_risk(args: tuple[str, ...]) -> None:
+    """계좌 위험 운영자 기록 — 쓰기는 기본 dry-run.
+
+    네 종류(MDD 해제 · 원장 밖 청산 · 계좌 초기화 · 지난 날 확인)를 계좌 별칭마다
+    추가 전용 JSON Lines 파일 한 개에 한 줄씩 덧붙이고, 같은 줄을 다시 읽는다.
+    기록은 계좌 번호를 담지 않는다 — 별칭과 그때의 수치뿐이다.
+
+    하위 명령과 옵션은 `tools/tos_cp3/account_risk_records.py` 의 파서가 말한다.
+    여기서는 인자를 그대로 넘기므로 `--help` 도 그 파서가 낸다.
+
+    \b
+    Examples:
+        sts tos account-risk --help
+        sts tos account-risk records --account stock-mock
+        sts tos account-risk record epoch-reset --account stock-mock \\
+            --date 2026-12-15 --reason "모의 계좌 초기화"
+    """
+    _ensure_tools_importable()
+    from tools.tos_cp3 import account_risk_records
+
+    sys.exit(account_risk_records.main(list(args)))
