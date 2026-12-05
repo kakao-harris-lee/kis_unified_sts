@@ -1513,6 +1513,7 @@ def _record(args: argparse.Namespace) -> tuple[str, int]:
             else None
         )
         facts, _judged, _again = _numbers(args, cfg)
+        # 기록은 위에서 결함을 가른 그 읽기를 쓴다 — `found` 가 그 한 벌이다.
         ledger = ledger_lots(facts, found.records, instrument=instrument)
         built = build_off_ledger_close(
             limits=limits,
