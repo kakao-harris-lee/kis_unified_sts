@@ -692,6 +692,72 @@ def test_the_next_day_is_clean_of_the_closed_lot(
     assert verdict.numbers.oldest_open_lot_holding_days is None
 
 
+@pytest.mark.parametrize(
+    ("amount", "daily", "drawdown"),
+    [
+        pytest.param("-2000", Decimal(0), Decimal(2_000), id="마지막-표지와-같다"),
+        pytest.param("-2500", Decimal(500), Decimal(2_500), id="500-더-나쁘다"),
+    ],
+)
+def test_a_close_written_after_the_bell_leaves_only_its_difference(
+    world: leaves.World,
+    clock: Callable[[dt.datetime], dt.datetime],
+    amount: str,
+    daily: Decimal,
+    drawdown: Decimal,
+) -> None:
+    """장 끝난 뒤 지난 날짜로 쓴 청산 — 다음 날에 남는 것은 표지와의 **차이**뿐이다.
+
+    12-03 15:00 봉의 평가 손실이 −2,000 이고 그 봉에 키가 놓인다. A3 는 그 봉까지 lot 을
+    든 채로 재므로 12-04 의 U₀ 는 −2,000 이고(유령), 금액은 그 키 뒤의 봉부터 누적에
+    들어간다 — 둘이 같은 자리에서 움직이니 금액이 표지와 같으면 12-04 의 일 손실은 0,
+    500 더 나쁘면 500 이다. 금액을 시작 누적에 함께 넣던 때는 둘 다 0 으로 읽혀 그
+    차이가 어느 날에도 보이지 않았다(#1331 둘째 HIGH).
+    """
+    clock(dt.datetime(2026, 12, 4, 8, 0))
+    past_host(
+        world,
+        [
+            leaves.Bar(
+                PAST_D3,
+                "0900",
+                send=("a-buy", "BUY", MOCK_PRICE),
+                ack="1",
+                fill_krw=MOCK_PRICE,
+            ),
+            leaves.Bar(PAST_D3, "1500"),
+            leaves.Bar(PAST_D4, "0900"),
+            leaves.Bar(PAST_D4, "1359"),
+        ],
+        prices={
+            PAST_D3: {"0900": MOCK_PRICE, "1500": MOCK_PRICE - 2_000},
+            PAST_D4: {"0900": MOCK_PRICE, "1359": MOCK_PRICE},
+        },
+        end_checks={PAST_D3: leaves.FLAT, PAST_D4: leaves.FLAT},
+        base_capital_krw=10_000,
+    )
+
+    result = invoke(
+        *close_args(
+            world,
+            "--from-ledger",
+            "--realized",
+            amount,
+            "--write",
+            date=PAST_DAY3.isoformat(),
+        )
+    )
+    assert result.exit_code == 0, result.output
+    assert f"청산의 순간은 {PAST_DAY3} 15:00" in result.output
+
+    clock(PAST_EVALUATED)
+    facts, verdict, _found = judged(world, evaluated_at=PAST_EVALUATED)
+
+    assert facts.unrealized_at_day_start == Decimal(-2_000)
+    assert verdict.numbers.daily_loss_path_max == daily
+    assert verdict.numbers.drawdown_path_max == drawdown
+
+
 # --- record mdd-release — 값을 도구가 잰다 ----------------------------------
 
 

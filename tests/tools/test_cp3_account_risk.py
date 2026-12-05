@@ -680,6 +680,81 @@ def test_consecutive_loss_count_carries_across_days_without_a_lock() -> None:
     assert result.state == ar.NEW_RISK_DENIED
 
 
+def test_a_record_loss_is_placed_at_the_worst_spot_of_its_own_day() -> None:
+    """기록이 적은 손실은 그 날 **언제인지 모른다** — 이익 앞에 놓일 수 있으면 잠근다.
+
+    원장이 10:00 · 10:30 에 손실 둘, 13:00 에 이익 하나를 적었고, 운영자가 14:00 에
+    «원장 밖 청산» 을 써서 도구가 키를 13:59 로 잡았다. 실제 평탄화는 11:00 에 났을 수
+    있으므로 그 손실을 이익 앞에 두면 L L L 로 세 번이고 잠긴다. 키를 그대로 순서로
+    읽으면 L L W L 이 되어 1 로 읽혔다(#1331 MEDIUM).
+    """
+    trades = (
+        _trade(D2, "10:00", -100),
+        _trade(D2, "10:30", -100),
+        _trade(D2, "13:00", 50),
+    )
+    facts = _facts(
+        closed_trades=trades,
+        evaluated_at=time(14, 1),
+        bars=_closing_bars(trades),
+        records=(
+            _off_ledger("005930", D2, ((D1, 1),), at="13:59", realized_krw=D(-100)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 3
+    assert _codes(result.limit_reasons) == [ar.CONSECUTIVE_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_a_record_loss_does_not_invent_a_lock_when_no_spot_reaches_it() -> None:
+    """가장 나쁜 자리를 골라도 한도에 못 미치면 잠그지 않는다 — 수만 가장 크게 센다.
+
+    10:00 이익 · 10:30 손실에 기록 손실 하나(키 13:59): 이익 앞이면 L W L 로 1 이고,
+    뒤면 W L L 로 2 다. 어느 자리도 3 에 닿지 않으므로 2 를 넘긴다.
+    """
+    trades = (_trade(D2, "10:00", 50), _trade(D2, "10:30", -100))
+    facts = _facts(
+        closed_trades=trades,
+        evaluated_at=time(14, 1),
+        bars=_closing_bars(trades),
+        records=(
+            _off_ledger("005930", D2, ((D1, 1),), at="13:59", realized_krw=D(-100)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 2
+    assert result.limit_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_a_record_loss_cannot_be_placed_after_its_own_key() -> None:
+    """키 **뒤**의 이익은 그 손실이 넘을 수 없는 벽이다 — 그 날은 0 을 넘긴다.
+
+    D2 는 10:00 손실 · 14:00 이익이고 기록 손실의 키는 10:15 다. 어느 자리든 14:00 의
+    이익이 뒤에 오므로 그 날이 넘기는 수는 0 이고, D3 의 손실 하나로 1 이 된다. 키를
+    무시하고 이익 뒤에도 놓을 수 있게 하면 D2 가 1 을 넘겨 D3 가 2 로 읽힌다.
+    """
+    trades = (_trade(D2, "10:00", -100), _trade(D2, "14:00", 50))
+    facts = _facts(
+        evaluated_day=D3,
+        closed_trades=(*trades, _trade(D3, "09:05", -100)),
+        bars=(*_closing_bars(trades), _bar(D3, "09:05", 0)),
+        records=(
+            _off_ledger("005930", D2, ((D1, 1),), at="10:15", realized_krw=D(-100)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 1
+    assert result.state == ar.OPEN_ALLOWED
+
+
 def test_a_past_days_lock_does_not_deny_the_evaluated_day() -> None:
     trades = _losses(D2, 3)
     facts = _facts(evaluated_day=D3, closed_trades=trades, bars=_closing_bars(trades))
@@ -1088,18 +1163,123 @@ def test_an_off_ledger_close_realized_today_can_reach_the_daily_limit() -> None:
     assert result.state == ar.NEW_RISK_DENIED
 
 
-def test_an_off_ledger_close_realized_on_a_past_day_leaves_today_alone() -> None:
-    """지난 날짜의 기록은 그 날의 봉에도 들어가므로 **그날 시작 누적과 상쇄**된다.
+def test_a_past_dated_close_leaves_the_slippage_in_todays_daily_loss() -> None:
+    """지난 날짜의 기록이 다음 날에 남기는 것은 **금액 − 키 시점 미실현**이다.
 
-    낙폭(고점 0 − (−1,000,000)) 과 연속 손실만 남는다 — ``PAST_DAY_ACK`` 값이 뒤의 날
-    일 손실에 들어가지 않는 것과 같은 방향이다.
+    여기서 그 lot 의 미실현은 D1 15:20 에 0 이었다(봉이 그렇게 적혀 있다) — 즉 그 날의
+    봉들은 이 손실을 하나도 보지 못했다. 그래서 −1,000,000 전부가 그 키 뒤의 첫 봉
+    (D2 09:05)에 들어와 **오늘의 일 손실**이 된다. 금액을 그날 시작 누적에 함께 넣으면
+    이 손실이 어느 날에도 보이지 않는다(#1331 둘째 HIGH).
     """
     result = ar.verdict(_off_ledger_facts(D1, D(-1_000_000)))
 
-    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.numbers.daily_loss_path_max == D(1_000_000)
     assert result.numbers.drawdown_path_max == D(1_000_000)
     assert result.numbers.consecutive_losses == 1
     assert result.state == ar.OPEN_ALLOWED
+
+
+def _slippage_facts(mark: int, amount: int) -> ar.AccountFacts:
+    """D1 의 마지막 봉(15:20)에 키를 둔 청산 — 그 봉의 미실현이 *mark* 다.
+
+    A3 는 그 봉까지 lot 을 든 채로 재므로 D2 의 U₀ 도 *mark* 다. 금액은 그 키 **뒤**의
+    봉부터 누적에 들어가니, 누적 + U 는 키를 지나며 이어지고 D2 에 남는 것은 실제 차이
+    (금액 − mark)뿐이다(#1331 둘째 HIGH).
+    """
+    return _facts(
+        unrealized_at_day_start=D(mark),
+        bars=(
+            _bar(D1, "15:20", 0, D(mark)),
+            _bar(D2, "09:05", 0),
+            _bar(D2, "09:10", 0),
+        ),
+        records=(
+            _off_ledger("005930", D1, ((D1, 1),), at="15:20", realized_krw=D(amount)),
+        ),
+    )
+
+
+def test_a_close_that_matches_the_last_mark_leaves_the_next_day_at_zero() -> None:
+    """키 시점 미실현 −1,000,000 을 그대로 적은 청산 — 다음 날의 일 손실은 0 이다.
+
+    낙폭은 그 미실현이 이미 보인 1,000,000 에서 더 깊어지지 않는다(고점 0 · 누적
+    −1,000,000 · 미실현 0).
+    """
+    result = ar.verdict(_slippage_facts(-1_000_000, -1_000_000))
+
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.numbers.drawdown_path_max == D(1_000_000)
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_a_close_worse_than_the_last_mark_shows_only_the_difference() -> None:
+    """미실현 −1,000,000 을 −1,000,500 으로 닫았다 — 다음 날에 남는 것은 500 이다."""
+    result = ar.verdict(_slippage_facts(-1_000_000, -1_000_500))
+
+    assert result.numbers.daily_loss_path_max == D(500)
+    assert result.numbers.drawdown_path_max == D(1_000_500)
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_the_days_whole_loss_is_still_measured_after_a_release_and_a_close() -> None:
+    """해제한 날의 마지막 봉에 키를 둔 청산 뒤에도 다음 날의 일 손실은 온전하다.
+
+    D3 10:00 에 −3,100,000 으로 낙폭 잠금을 풀고, 그 날 15:20 봉의 미실현 −2,000 을
+    −2,000 으로 닫았다. D4 10:00 에 원장이 −3,000,500 을 실현한다 —
+    −((−3,000,500 − 2,000) − 0) + 0 − (−2,000)) = 3,000,500 으로 한도(3,000,000)를
+    넘는다. 금액을 시작 누적에 함께 넣으면 2,998,500 으로 읽혀 **통과**했다
+    (#1331 둘째 HIGH).
+    """
+    facts = _facts(
+        evaluated_day=D4,
+        evaluated_at=time(10, 1),
+        unrealized_at_day_start=D(-2_000),
+        bars=(
+            _bar(D2, "15:20", 0),
+            _bar(D3, "10:00", 0, D(-3_100_000)),
+            _bar(D3, "15:20", 0, D(-2_000)),
+            _bar(D4, "10:00", -3_000_500),
+        ),
+        closed_trades=(_trade(D4, "10:00", -3_000_500),),
+        open_lots=(ar.OpenLot("005930", D2, 1),),
+        records=(
+            _release(D3, "10:00", cum=0, unrealized=-3_100_000, reseed=-3_100_000),
+            _off_ledger("005930", D3, ((D2, 1),), at="15:20", realized_krw=D(-2_000)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.daily_loss_path_max == D(3_000_500)
+    assert _codes(result.limit_reasons) == [ar.DAILY_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_a_midday_close_lands_on_its_own_day_and_not_again_tomorrow() -> None:
+    """장중 키의 청산은 **그 날**의 일 손실에 들고(차이까지), 다음 날에는 0 이다.
+
+    D2 09:05 에 미실현 −1,000 인 lot 을 −1,500 으로 닫았다. 그 날의 09:10 봉이 금액을
+    받으므로 D2 의 일 손실은 1,500 이고(미실현 1,000 + 차이 500), D3 의 시작 누적은
+    그 금액을 이미 품어 D3 의 일 손실은 0 이다.
+    """
+    facts = _facts(
+        bars=(
+            _bar(D1, "15:20", 0),
+            _bar(D2, "09:05", 0, D(-1_000)),
+            _bar(D2, "09:10", 0),
+            _bar(D3, "09:05", 0),
+        ),
+        records=(
+            _off_ledger("005930", D2, ((D1, 1),), at="09:05", realized_krw=D(-1_500)),
+        ),
+    )
+
+    today = ar.verdict(replace(facts, evaluated_at=time(10, 0)))
+    tomorrow = ar.verdict(replace(facts, evaluated_day=D3, evaluated_at=time(10, 0)))
+
+    assert today.numbers.daily_loss_path_max == D(1_500)
+    assert tomorrow.numbers.daily_loss_path_max == D(0)
+    assert tomorrow.numbers.drawdown_path_max == D(1_500)
 
 
 def test_a_positive_off_ledger_amount_is_not_a_losing_trade() -> None:
@@ -1161,15 +1341,21 @@ def test_a_hypothetical_account_takes_an_off_ledger_close_without_an_amount() ->
     assert result.state == ar.OPEN_ALLOWED
 
 
-def _reset_day_facts(close_day: date, at: str) -> ar.AccountFacts:
+def _reset_day_facts(close_day: date, at: str, mark: int = 0) -> ar.AccountFacts:
     """12-15 초기화 장면 — 그 앞뒤에 «원장 밖 청산» 하나(#1331 MEDIUM-1).
 
-    봉은 D3 15:20 · D4 09:01 · D4 09:59 이고 모두 누적 0 · 미실현 0 이다. 초기화는 D4
-    날짜이므로 그 날부터 0 에서 다시 센다(설계 §9-4).
+    봉은 D3 15:20 · D4 09:01 · D4 09:59 이고 누적은 모두 0 이다. *mark* 는 초기화
+    **앞** 구간의 마지막 봉(D3 15:20)의 미실현이고 U₀ 도 그 값이다 — 초기화 날은 그
+    값을 지니고 오지 않는다(설계 §9-4). 초기화는 D4 날짜다.
     """
     return _facts(
         evaluated_day=D4,
-        bars=(_bar(D3, "15:20", 0), _bar(D4, "09:01", 0), _bar(D4, "09:59", 0)),
+        unrealized_at_day_start=D(mark),
+        bars=(
+            _bar(D3, "15:20", 0, D(mark)),
+            _bar(D4, "09:01", 0),
+            _bar(D4, "09:59", 0),
+        ),
         records=(
             _off_ledger(
                 "005930", close_day, ((D1, 1),), at=at, realized_krw=D(-1_000_000)
@@ -1204,6 +1390,21 @@ def test_a_close_dated_the_day_before_the_reset_starts_from_zero() -> None:
     assert result.numbers.daily_loss_path_max == D(0)
     assert result.numbers.drawdown_path_max == D(0)
     assert result.numbers.consecutive_losses == 0
+    assert result.state == ar.OPEN_ALLOWED
+
+
+@pytest.mark.parametrize("mark", [-2_000, 2_000])
+def test_the_reset_day_does_not_carry_the_last_marks_unrealized(mark: int) -> None:
+    """초기화 날은 그 날의 **첫 봉**에서 센다 — 앞 구간의 미실현이 어느 쪽이든 0 이다.
+
+    평탄화한 날의 마지막 봉에는 lot 이 아직 있으므로(그 키 뒤에야 사라진다) 그 봉의
+    미실현은 ±2,000 일 수 있다. 그 값을 U₀ 로 지니고 오면 초기화 날의 일 손실이 그만큼
+    틀린다 — 손실이면 가려지고(0), 이익이면 없던 2,000 손실이 생긴다(#1331 둘째 HIGH).
+    """
+    result = ar.verdict(_reset_day_facts(D3, "15:20", mark=mark))
+
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.numbers.drawdown_path_max == D(0)
     assert result.state == ar.OPEN_ALLOWED
 
 

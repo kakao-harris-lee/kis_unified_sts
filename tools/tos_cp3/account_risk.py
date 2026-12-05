@@ -438,9 +438,8 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
 
     records, epoch_start = _records_and_epoch(facts, effective_from)
     acked, ambiguous = _acks(records, facts.evaluated_day)
-    applied = _in_epoch_acks(acked, epoch_start) + _off_ledger_realized(
-        records, epoch_start
-    )
+    acks = _in_epoch_acks(acked, epoch_start)
+    applied = acks + _off_ledger_realized(records, epoch_start)
     bars, baseline = _bar_path(
         _with_record_realized(facts.bars, applied),
         epoch_start,
@@ -452,11 +451,16 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
     )
 
     daily_loss = _daily_loss_max(
-        bars, facts.evaluated_day, facts.unrealized_at_day_start, applied
+        bars,
+        facts.evaluated_day,
+        facts.unrealized_at_day_start,
+        epoch_start,
+        acks,
     )
     peak, drawdown = _peak_and_drawdown(bars, release)
     consecutive = _consecutive_losses(
-        (*facts.closed_trades, *_record_losses(applied)),
+        facts.closed_trades,
+        _record_losses(applied),
         limits,
         epoch_start,
         facts.evaluated_day,
@@ -717,9 +721,9 @@ def _with_record_realized(
 
     두 종류가 같은 규칙을 쓴다: 승인(``PAST_DAY_ACK``)의 키는 그 날의 끝이라 그 날
     **뒤**의 봉부터 더해지고, «원장 밖 청산» 의 키는 그 청산을 잰 봉이라 그 봉 **뒤**부터
-    더해진다. 그래서 판정일 날짜의 원장 밖 청산은 그날 시작 누적
-    (:func:`_daily_loss_max` 의 ``opening``)에는 없고 그 뒤의 봉에는 있어 **오늘의 일
-    손실에 들어가고**, 지난 날짜의 것은 시작 누적에도 들어가 상쇄된다.
+    더해진다. 청산의 lot 도 같은 자리에서 측정 재고를 떠나므로(A3) 누적 + U 는 그 키를
+    지나며 이어진다 — :func:`_daily_loss_max` 는 그래서 청산 금액을 시작 누적에 따로
+    넣지 않고, 승인 금액만 넣는다.
     """
     if not applied:
         return tuple(bars)
@@ -896,23 +900,40 @@ def _daily_loss_max(
     bars: Sequence[BarPoint],
     day: date,
     unrealized_at_day_start: Decimal | None,
-    applied: Sequence[tuple[tuple[date, time], Decimal]] = (),
+    epoch_start: date,
+    acks: Sequence[tuple[tuple[date, time], Decimal]] = (),
 ) -> Decimal | None:
     """그날 닫힌 봉마다 −(그날 실현 + U − U₀) 의 최대값(설계 §4.2).
 
-    그날의 봉은 지난 날들의 기록 손익을 이미 품고 있으므로 시작 누적도 같은 몫을
-    품어야 한다 — 그 날의 봉이 없거나 며칠 앞이어도 마찬가지다. 시작 누적을 재는 봉은
-    자기 키 **앞**의 금액만 품으므로(:func:`_with_record_realized`) 그 봉의 키부터
-    오늘 0 시 사이에 있는 금액을 여기서 더한다.
+    승인(``PAST_DAY_ACK``)은 그 날 **어느 봉인지 모르는** 손익이라 키가 그 날의 끝이다 —
+    시작 누적을 재는 봉(앞날의 마지막 봉)은 그 금액을 품지 못하므로 그 봉의 키부터
+    오늘 0 시 사이의 승인 금액을 여기서 더한다. 그 봉이 없거나 며칠 앞이어도 같다.
+
+    «원장 밖 청산» 금액은 **여기서 더하지 않는다**. 그 금액과 lot 이 U 에서 사라지는
+    자리는 같은 봉(그 키 **뒤**의 첫 봉)이므로 누적 + U 는 키를 지나며 이어진다 —
+    시작 누적에만 금액을 넣으면 그 lot 의 키 시점 미실현만큼 다음 날의 일 손실이
+    **작게** 나온다(#1331 둘째 HIGH). 넣지 않으면 다음 날에 남는 것은 실제 차이
+    (금액 − 키 시점 미실현)뿐이다.
+
+    구간이 **시작하는 날**은 그 날의 첫 봉에서 센다(설계 §9-4 — 누적도 미실현도 0 에서).
+    앞 구간의 마지막 봉을 기준으로 삼으면 그 봉의 미실현이 이 구간의 첫 날 손익으로
+    들어온다 — 초기화 전에 닫은 lot 의 키 시점 미실현이 그렇게 새는 자리였다.
+
+    SAFETY: 기준은 누적과 미실현을 **같은 봉**에서 가져온다 — 한쪽만 옮기면 그 차이가 그 날의 손실로 읽힌다
     """
     if unrealized_at_day_start is None:
         return None
     before = [bar for bar in bars if bar.trading_date < day]
     opening = before[-1].cumulative_realized if before else _ZERO
-    # SAFETY: 지난 날에 끝난 기록 손익이 시작 누적에 빠지면 다른 날의 손실로 오늘을 거부한다
+    if day == epoch_start:
+        reference = _epoch_day_reference(bars, day)
+        if reference is None:
+            return None
+        opening, unrealized_at_day_start = reference
+    # SAFETY: 지난 날에 끝난 승인 손익이 시작 누적에 빠지면 다른 날의 손실로 오늘을 거부한다
     since = _bar_key(before[-1]) if before else (date.min, time.min)
     opening += sum(
-        (value for key, value in applied if since <= key and key[0] < day), _ZERO
+        (value for key, value in acks if since <= key and key[0] < day), _ZERO
     )
     worst: Decimal | None = None
     for bar in bars:
@@ -925,6 +946,16 @@ def _daily_loss_max(
         )
         worst = value if worst is None else max(worst, value)
     return None if worst is None else max(worst, _ZERO)
+
+
+def _epoch_day_reference(
+    bars: Sequence[BarPoint], day: date
+) -> tuple[Decimal, Decimal] | None:
+    """구간이 시작하는 날의 기준 — 표지가 있는 그 날 **첫 봉**의 (누적 실현, 미실현)."""
+    for bar in bars:
+        if bar.trading_date == day and bar.unrealized is not None:
+            return bar.cumulative_realized, bar.unrealized
+    return None
 
 
 def _peak_and_drawdown(
@@ -978,11 +1009,19 @@ def _reseed_drift(
 
 def _consecutive_losses(
     trades: Iterable[ClosedTrade],
+    record_losses: Iterable[ClosedTrade],
     limits: account_risk_config.AccountLimits,
     epoch_start: date,
     evaluated_day: date,
 ) -> int:
-    """판정일의 연속 손실 수 — 잠긴 날의 다음 거래일에 0 이다(설계 §4.3 · 지시 §4-4)."""
+    """판정일의 연속 손실 수 — 잠긴 날의 다음 거래일에 0 이다(설계 §4.3 · 지시 §4-4).
+
+    기록이 적은 손실(«원장 밖 청산» 의 음수 금액 · 음수 승인)은 **그 날 언제 났는지
+    모른다** — 도구가 쓴 키는 쓴 시각까지 잰 자리일 뿐, 평탄화가 일어난 시각이 아니다.
+    그래서 그 손실은 자기 거래일에서 키보다 앞인 어느 자리에든 놓일 수 있는 것으로 보고
+    (승인은 그 날 전체) **가장 나쁜 자리**를 고른다: 어느 자리에서든 잠기면 잠그고,
+    아니면 그 날이 넘기는 수가 가장 큰 자리를 쓴다(설계 §4.3 의 보수 규칙).
+    """
     kept = sorted(
         (
             trade
@@ -991,25 +1030,79 @@ def _consecutive_losses(
         ),
         key=lambda trade: (trade.trading_date, trade.bar_time),
     )
+    blocks: dict[date, tuple[int, time]] = {}
+    for loss in record_losses:
+        if not epoch_start <= loss.trading_date <= evaluated_day:
+            continue
+        size, until = blocks.get(loss.trading_date, (0, time.max))
+        # SAFETY: 한 날의 기록 손실 여럿은 한 덩이로 — 가장 이른 키 앞이면 어느 것도 그 자리에 있을 수 있다
+        blocks[loss.trading_date] = (size + 1, min(until, loss.bar_time))
     count = 0
     lock_day: date | None = None
-    for day, day_trades in groupby(kept, key=lambda trade: trade.trading_date):
+    days = sorted({*(t.trading_date for t in kept), *blocks})
+    for day in days:
         if lock_day is not None:
             count, lock_day = 0, None
-        for _, bar_trades in groupby(day_trades, key=lambda trade: trade.bar_time):
-            losses = non_losses = 0
-            for trade in bar_trades:
-                if trade.pnl_after_costs < _ZERO:
-                    losses += 1
-                else:
-                    non_losses += 1
-            # SAFETY: 같은 봉의 순서는 모른다 — 잠글 수 있으면 잠그고, 아니면 가장 길게 넘긴다(지시 §4-3)
-            if count + losses >= limits.consecutive_loss_limit:
-                count, lock_day = count + losses, day
-                break
-            count = losses if non_losses else count + losses
+        groups = [
+            _bar_group(bar_trades)
+            for _, bar_trades in groupby(
+                (t for t in kept if t.trading_date == day),
+                key=lambda trade: trade.bar_time,
+            )
+        ]
+        bar_times = [t.bar_time for t in kept if t.trading_date == day]
+        size, until = blocks.get(day, (0, time.max))
+        count, locked = _day_streak(count, groups, bar_times, size, until, limits)
+        if locked:
+            lock_day = day
     # SAFETY: 지난 날에 잠긴 수를 그대로 두면 다음 거래일이 0 에서 다시 세는 규칙이 깨진다
     return 0 if lock_day is not None and lock_day < evaluated_day else count
+
+
+def _bar_group(trades: Iterable[ClosedTrade]) -> tuple[int, int]:
+    """한 봉의 (손실 수, 손실 아닌 수)."""
+    losses = non_losses = 0
+    for trade in trades:
+        if trade.pnl_after_costs < _ZERO:
+            losses += 1
+        else:
+            non_losses += 1
+    return losses, non_losses
+
+
+def _day_streak(
+    carried: int,
+    groups: Sequence[tuple[int, int]],
+    bar_times: Sequence[time],
+    block: int,
+    until: time,
+    limits: account_risk_config.AccountLimits,
+) -> tuple[int, bool]:
+    """그 날을 지난 뒤의 (연속 손실 수, 잠겼는가) — 기록 손실은 가장 나쁜 자리에 둔다."""
+    if block == 0:
+        return _walk_day(carried, groups, limits)
+    places = 1 + sum(1 for at in dict.fromkeys(bar_times) if at <= until)
+    results = [
+        _walk_day(carried, [*groups[:at], (block, 0), *groups[at:]], limits)
+        for at in range(places)
+    ]
+    locked = [count for count, lock in results if lock]
+    # SAFETY: 잠글 수 있는 자리가 하나라도 있으면 잠근다 — 모르는 순서를 유리한 쪽으로 읽지 않는다
+    return (max(locked), True) if locked else (max(c for c, _ in results), False)
+
+
+def _walk_day(
+    carried: int,
+    groups: Sequence[tuple[int, int]],
+    limits: account_risk_config.AccountLimits,
+) -> tuple[int, bool]:
+    count = carried
+    for losses, non_losses in groups:
+        # SAFETY: 같은 봉의 순서는 모른다 — 잠글 수 있으면 잠그고, 아니면 가장 길게 넘긴다(지시 §4-3)
+        if count + losses >= limits.consecutive_loss_limit:
+            return count + losses, True
+        count = losses if non_losses else count + losses
+    return count, False
 
 
 def _shifted_deadline(deadline: time, shift_s: int, day: date) -> time | None:
