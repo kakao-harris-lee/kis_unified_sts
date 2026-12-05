@@ -301,11 +301,14 @@ class DaysBrokerFlatReleaseRefusal(BaseModel):
     """One release the runtime attempted and the ledger REFUSED — not a release.
 
     The evidence row for a release is written BEFORE the ledger transition, so
-    an attempt whose transition was refused leaves the reservation holding its
-    capacity in ``POSITION_CONSUMED``. The exporter pairs the two row kinds by
-    ``command_id`` and reports a still-refused attempt here instead, with the
-    refusal's own ``detail``. It never reaches ``broker_flat_releases``: mixing
-    the two would stop that list's length from being the release count.
+    an attempt whose transition was refused released nothing. The exporter pairs
+    the two row kinds by ``(trading day, command_id)`` and reports an attempt
+    that ended that day refused here instead, with the refusal's own ``detail``.
+    What became of the reservation afterwards is NOT in this document: the
+    exporter never opens the ledger, and a later fill proof could have released
+    it. Such a day is not a clean day, and the exporter's ``clean`` says so.
+    It never reaches ``broker_flat_releases``: mixing the two would stop that
+    list's length from being the release count.
     """
 
     model_config = ConfigDict(extra="ignore")

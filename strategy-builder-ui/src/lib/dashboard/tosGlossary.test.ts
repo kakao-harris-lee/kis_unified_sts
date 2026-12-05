@@ -156,9 +156,15 @@ describe('the glossary', () => {
     // one of the two shapes under this key actually made.
     expect(glossaryTerm('never_sent')?.label).toBe('브로커 미접수');
     expect(glossaryTerm('broker_flat_release')?.meaning).toContain('체결로 증명된 해제가 아니');
-    // The two are separate facts: a refusal left the reservation in place, so
-    // the meaning has to say the release did NOT happen.
-    expect(glossaryTerm('broker_flat_release_refused')?.meaning).toContain('예약이 그대로 남은');
+    // The two are separate facts: the release did NOT happen. What the term
+    // must NOT claim is that the reservation is still held — the exporter never
+    // reads the ledger afterwards, so the one thing it can state is the day's
+    // verdict (issue #1317).
+    expect(glossaryTerm('broker_flat_release_refused')?.meaning).toContain('거부로 끝난');
+    expect(glossaryTerm('broker_flat_release_refused')?.meaning).toContain(
+      '깨끗한 날로 세지 않습니다',
+    );
+    expect(glossaryTerm('broker_flat_release_refused')?.meaning).not.toContain('한도를 물고');
     expect(glossaryTerm('lower_bound')?.meaning).toContain('최소값');
     // «대상 일수» counts the window's dates, countable or not, and one
     // uncountable day empties all three statistics — «계산에 포함한 날» read as

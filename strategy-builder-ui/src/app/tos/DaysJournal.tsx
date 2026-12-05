@@ -425,18 +425,21 @@ function BrokerFlatReleasesBlock({ releases }: { releases: TosDaysBrokerFlatRele
 }
 
 /**
- * Releases the ledger REFUSED — reservations still holding their capacity.
+ * Releases the ledger REFUSED — attempts that ended that day refused.
  *
  * A separate key, not a flag on the release item, so `broker_flat_releases`
  * stays a count the page renders without filtering. The exporter decides which
- * attempts belong here; this only renders them.
+ * attempts belong here; this only renders them. It does NOT say the reservation
+ * is still held: the exporter never reads the ledger, so a later fill proof may
+ * have released it. What it does say is that the day is not a clean one, which
+ * is the exporter's own `clean` and the reason this block is the explanation.
  */
 function BrokerFlatReleaseRefusalsBlock({ refusals }: { refusals: TosDaysBrokerFlatReleaseRefusal[] }) {
   if (refusals.length === 0) return null;
   return (
     <details className="rounded-lg border border-rose-300 p-2 dark:border-rose-800">
       <summary className="cursor-pointer text-xs">
-        <Term name="broker_flat_release_refused">잔고 평탄 해제를 원장이 거부</Term> {refusals.length.toLocaleString('ko-KR')}건 · 예약이 남아 있다
+        <Term name="broker_flat_release_refused">잔고 평탄 해제를 원장이 거부</Term> {refusals.length.toLocaleString('ko-KR')}건 · 그 날의 마지막 시도가 거부로 끝났다 · 깨끗한 날이 아니다
       </summary>
       <ul className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
         {refusals.map((refusal, index) => (
