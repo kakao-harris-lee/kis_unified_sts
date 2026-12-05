@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from itertools import groupby
@@ -144,7 +144,12 @@ class MeasurementGap:
 
 @dataclass(frozen=True)
 class MddRelease:
-    """운영자 MDD 해제 — 그때의 값을 스스로 가진다(지시 §4-3)."""
+    """운영자 MDD 해제 — 그때의 값을 스스로 가진다(지시 §4-3).
+
+    금액은 :class:`AccountFacts` 의 ``bars`` 와 **같은 축**이다 — 즉 A3 가 넘긴 봉
+    경로의 누적 실현과 같은 기준이고, ``EPOCH_RESET`` 의 재기준은 :func:`verdict` 가
+    봉과 기록에 함께 적용한다. ``unrealized_krw`` 만 그 시점의 값이라 옮기지 않는다.
+    """
 
     KIND: ClassVar[str] = "MDD_RELEASE"
 
@@ -306,8 +311,8 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
             *(r.trading_date for r in records if isinstance(r, EpochReset)),
         ]
     )
-    bars = _bar_path(facts.bars, epoch_start, facts.evaluated_day)
-    release = _last_release(records, epoch_start)
+    bars, baseline = _bar_path(facts.bars, epoch_start, facts.evaluated_day)
+    release = _rebased(_last_release(records, epoch_start), baseline)
 
     daily_loss = _daily_loss_max(
         bars, facts.evaluated_day, facts.unrealized_at_day_start
@@ -383,22 +388,38 @@ def _bar_key(bar: BarPoint) -> tuple[date, time]:
 
 def _bar_path(
     bars: Iterable[BarPoint], epoch_start: date, evaluated_day: date
-) -> tuple[BarPoint, ...]:
-    """시작일부터 판정일까지의 봉 — 누적 실현을 시작일 직전의 값에서 0 으로 다시 잡는다."""
+) -> tuple[tuple[BarPoint, ...], Decimal]:
+    """시작일부터 판정일까지의 봉과, 누적 실현을 0 으로 옮긴 기준값."""
     ordered = sorted(
         (bar for bar in bars if bar.trading_date <= evaluated_day), key=_bar_key
     )
     before = [bar for bar in ordered if bar.trading_date < epoch_start]
     baseline = before[-1].cumulative_realized if before else _ZERO
-    return tuple(
-        BarPoint(
-            trading_date=bar.trading_date,
-            bar_time=bar.bar_time,
-            cumulative_realized=bar.cumulative_realized - baseline,
-            unrealized=bar.unrealized,
-        )
-        for bar in ordered
-        if bar.trading_date >= epoch_start
+    return (
+        tuple(
+            BarPoint(
+                trading_date=bar.trading_date,
+                bar_time=bar.bar_time,
+                cumulative_realized=bar.cumulative_realized - baseline,
+                unrealized=bar.unrealized,
+            )
+            for bar in ordered
+            if bar.trading_date >= epoch_start
+        ),
+        baseline,
+    )
+
+
+def _rebased(release: MddRelease | None, baseline: Decimal) -> MddRelease | None:
+    """해제 기록의 누적 실현 축을 :func:`_bar_path` 가 옮긴 만큼 함께 옮긴다."""
+    if release is None or baseline == _ZERO:
+        return release
+    # SAFETY: 기록과 봉 경로의 축이 갈리면 초기화 전의 누적 실현만큼 낙폭이 틀린다
+    return replace(
+        release,
+        cumulative_realized_krw=release.cumulative_realized_krw - baseline,
+        previous_peak_krw=release.previous_peak_krw - baseline,
+        reseed_peak_krw=release.reseed_peak_krw - baseline,
     )
 
 
@@ -441,16 +462,27 @@ def _daily_loss_max(
 def _peak_and_drawdown(
     bars: Sequence[BarPoint], release: MddRelease | None
 ) -> tuple[Decimal, Decimal | None]:
-    """고점은 누적 실현으로만 오르고, 낙폭은 마지막 해제 뒤의 봉에서만 다시 센다."""
+    """고점은 누적 실현으로만 오르고, 낙폭은 마지막 해제 뒤의 봉에서만 다시 센다.
+
+    해제가 있으면 고점은 기록된 «다시 잡은 고점» 에서 시작해 **해제 시점의 누적 실현
+    대비 증가분**으로만 오른다(설계 §4.4 · 지시 §4-3).
+    """
     if release is None:
-        peak, path = _ZERO, bars
+        seed, origin = _ZERO, None
+        path = bars
     else:
-        peak = release.reseed_peak_krw
+        seed, origin = release.reseed_peak_krw, release.cumulative_realized_krw
         path = tuple(bar for bar in bars if _bar_key(bar) > _release_key(release))
+    peak, advance = seed, _ZERO
     worst: Decimal | None = None
     for bar in path:
-        # SAFETY: 고점은 미실현으로 올리지 않는다 — 한 번의 급등이 기준을 영구히 올린다(설계 §3-4)
-        peak = max(peak, bar.cumulative_realized)
+        if origin is None:
+            # SAFETY: 고점은 미실현으로 올리지 않는다 — 한 번의 급등이 기준을 영구히 올린다(설계 §3-4)
+            peak = max(peak, bar.cumulative_realized)
+        else:
+            # SAFETY: 해제 뒤의 고점을 누적 실현과 max 로 잡으면 평가 손실을 든 채 푼 계좌가 다음 봉에서 곧바로 다시 걸린다
+            advance = max(advance, bar.cumulative_realized - origin)
+            peak = seed + advance
         if bar.unrealized is None:
             continue
         value = peak - (bar.cumulative_realized + bar.unrealized)

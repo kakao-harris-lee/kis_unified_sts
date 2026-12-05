@@ -162,6 +162,35 @@ def _giveback_bars() -> tuple[ar.BarPoint, ...]:
     )
 
 
+#: 해제 시점의 누적 실현 · 그때 든 평가 손실 · 그래서 다시 잡히는 고점(설계 §4.4).
+RELEASE_CUM = -1_000_000
+HELD_LOSS = -3_200_000
+RESEED = RELEASE_CUM + HELD_LOSS
+
+
+def _before_release_bars() -> tuple[ar.BarPoint, ...]:
+    """고점 3,000,000 뒤 실현 −1,000,000, 그 뒤 한도보다 큰 평가 손실을 든 채 D4 를 맞는다."""
+    return (
+        _bar(D1, "15:20", 3_000_000),
+        _bar(D2, "15:20", RELEASE_CUM),
+        _bar(D3, "15:20", RELEASE_CUM, D(HELD_LOSS)),
+        _bar(D4, "09:05", RELEASE_CUM, D(HELD_LOSS)),
+    )
+
+
+def _held_loss_facts(**overrides: Any) -> ar.AccountFacts:
+    base = _facts(
+        evaluated_day=D4,
+        evaluated_at=time(11, 0),
+        unrealized_at_day_start=D(HELD_LOSS),
+        bars=_before_release_bars(),
+        records=(
+            _release(D4, "10:00", cum=RELEASE_CUM, unrealized=HELD_LOSS, reseed=RESEED),
+        ),
+    )
+    return replace(base, **overrides)
+
+
 @pytest.mark.parametrize(
     ("loss", "state"),
     [
@@ -301,23 +330,178 @@ def test_drawdown_lock_holds_until_a_release_record() -> None:
     assert result.numbers.mdd_release_count == 1
 
 
-def test_release_reseed_does_not_immediately_relock() -> None:
-    bars = (*_giveback_bars(), _bar(D3, "10:05", 0, D(-2_900_000)))
-    without = _facts(evaluated_day=D3, bars=bars)
+def test_release_while_holding_a_loss_larger_than_the_limit_does_not_relock() -> None:
+    bars = (*_before_release_bars(), _bar(D4, "10:05", RELEASE_CUM, D(HELD_LOSS)))
+    without = replace(_held_loss_facts(bars=bars), records=())
 
     assert ar.verdict(without).state == ar.NEW_RISK_DENIED
-    assert ar.verdict(without).numbers.drawdown_path_max == D(5_900_000)
+    assert ar.verdict(without).numbers.drawdown_path_max == D(7_200_000)
 
-    released = replace(
-        without,
-        records=(
-            _release(D3, "10:00", cum=0, unrealized=-2_900_000, reseed=-2_900_000),
+    result = ar.verdict(_held_loss_facts(bars=bars))
+
+    assert result.numbers.peak == D(RESEED)
+    assert result.numbers.drawdown_path_max == D(0)
+    assert result.limit_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
+@pytest.mark.parametrize(
+    ("final_unrealized", "drawdown", "daily_loss", "state"),
+    [
+        (-6_199_999, D(2_999_999), D(1_499_999), ar.OPEN_ALLOWED),
+        (-6_200_000, D(3_000_000), D(1_500_000), ar.NEW_RISK_DENIED),
+    ],
+    ids=["below", "at"],
+)
+def test_loss_deepening_after_a_release_reaches_the_limit_again(
+    final_unrealized: int, drawdown: Decimal, daily_loss: Decimal, state: str
+) -> None:
+    facts = _held_loss_facts(
+        evaluated_day=D6,
+        unrealized_at_day_start=D(-4_700_000),
+        bars=(
+            *_before_release_bars(),
+            _bar(D4, "10:05", RELEASE_CUM, D(HELD_LOSS)),
+            _bar(D5, "15:20", RELEASE_CUM, D(-4_700_000)),
+            _bar(D6, "09:05", RELEASE_CUM, D(final_unrealized)),
         ),
     )
-    result = ar.verdict(released)
 
-    assert result.numbers.drawdown_path_max == D(2_900_000)
+    result = ar.verdict(facts)
+
+    assert result.numbers.peak == D(RESEED)
+    assert result.numbers.drawdown_path_max == drawdown
+    assert result.numbers.daily_loss_path_max == daily_loss
+    assert result.state == state
+
+
+def test_closing_the_held_loss_after_a_release_is_not_a_new_drawdown() -> None:
+    facts = _held_loss_facts(
+        evaluated_day=D5,
+        bars=(
+            *_before_release_bars(),
+            _bar(D4, "10:05", RELEASE_CUM, D(HELD_LOSS)),
+            _bar(D5, "09:05", RESEED, D(0)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.peak == D(RESEED)
+    assert result.numbers.drawdown_path_max == D(0)
+    assert result.numbers.daily_loss_path_max == D(0)
     assert result.state == ar.OPEN_ALLOWED
+
+
+def test_realized_gain_after_a_release_raises_the_peak() -> None:
+    facts = _facts(
+        evaluated_day=D3,
+        bars=(
+            _bar(D2, "09:05", 0),
+            _bar(D2, "10:05", 500_000),
+            _bar(D3, "09:05", 0),
+        ),
+        records=(_release(D2, "10:00", cum=0, unrealized=0, reseed=0),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.peak == D(500_000)
+    assert result.numbers.drawdown_path_max == D(500_000)
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_release_with_an_unrealized_gain_does_not_read_it_as_drawdown() -> None:
+    facts = _facts(
+        evaluated_at=time(11, 0),
+        bars=(_bar(D2, "09:05", 0, D(2_000_000)), _bar(D2, "10:05", 0, D(0))),
+        records=(_release(D2, "10:00", cum=0, unrealized=2_000_000, reseed=0),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.peak == D(0)
+    assert result.numbers.drawdown_path_max == D(0)
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_the_second_release_governs_from_its_own_point() -> None:
+    facts = _facts(
+        evaluated_at=time(12, 0),
+        bars=(
+            _bar(D2, "09:05", 0, D(-1_000_000)),
+            _bar(D2, "10:05", 0, D(-2_000_000)),
+            _bar(D2, "11:05", 0, D(-2_000_000)),
+        ),
+        records=(
+            _release(D2, "10:00", cum=0, unrealized=-1_000_000, reseed=-1_000_000),
+            _release(D2, "11:00", cum=0, unrealized=-2_000_000, reseed=-2_000_000),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.peak == D(-2_000_000)
+    assert result.numbers.drawdown_path_max == D(0)
+    assert result.numbers.mdd_release_count == 2
+
+
+def test_release_after_an_epoch_reset_uses_the_rebased_cumulative_scale() -> None:
+    facts = _facts(
+        evaluated_day=D3,
+        evaluated_at=time(11, 0),
+        unrealized_at_day_start=D(HELD_LOSS),
+        bars=(
+            _bar(D1, "15:20", 10_000_000, D(HELD_LOSS)),
+            _bar(D3, "09:05", 10_000_000, D(HELD_LOSS)),
+            _bar(D3, "10:05", 10_000_000, D(HELD_LOSS)),
+        ),
+        records=(
+            ar.EpochReset(
+                account_alias=ALIAS,
+                trading_date=D3,
+                reason="계좌 초기화",
+                written_at=WRITTEN_AT,
+            ),
+            _release(
+                D3, "10:00", cum=10_000_000, unrealized=HELD_LOSS, reseed=6_800_000
+            ),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.peak == D(HELD_LOSS)
+    assert result.numbers.drawdown_path_max == D(0)
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_a_release_before_the_epoch_start_is_ignored() -> None:
+    facts = _facts(
+        evaluated_day=D3,
+        bars=(
+            _bar(D1, "15:20", 3_000_000),
+            _bar(D2, "15:20", 3_000_000),
+            _bar(D3, "09:05", 0),
+        ),
+        records=(
+            _release(D2, "10:00", cum=3_000_000, unrealized=0, reseed=99_999_999),
+            ar.EpochReset(
+                account_alias=ALIAS,
+                trading_date=D3,
+                reason="계좌 초기화",
+                written_at=WRITTEN_AT,
+            ),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.mdd_release_count == 0
+    assert result.numbers.peak == D(0)
+    assert result.numbers.peak_reseed_drift is None
+    assert ar.MAX_DRAWDOWN_LIMIT in _codes(result.limit_reasons)
 
 
 def test_release_mid_day_leaves_the_daily_loss_lock_alone() -> None:
