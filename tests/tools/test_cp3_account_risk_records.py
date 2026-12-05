@@ -1195,6 +1195,23 @@ def test_a_symlink_in_place_of_the_records_file_is_a_fault(
     assert found.faults == (arr.Fault(str(path), 0, "심링크다 — 기록 파일이 아니다"),)
 
 
+def test_an_unreadable_records_directory_is_a_fault_not_an_exception(
+    tmp_path: Path,
+) -> None:
+    """디렉터리를 들여다볼 수 없으면 «기록 없음» 도 예외도 아니고 fault 다."""
+    path = arr.records_path(ALIAS, state_dir=tmp_path)
+    path.parent.mkdir(parents=True)
+    path.parent.chmod(0o000)
+    try:
+        found = arr.read(ALIAS, state_dir=tmp_path)
+    finally:
+        path.parent.chmod(0o700)
+
+    assert found.records == ()
+    assert len(found.faults) == 1
+    assert found.incompleteness != ()
+
+
 def test_an_unexpected_failure_exits_two_not_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

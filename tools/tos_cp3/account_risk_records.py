@@ -184,7 +184,14 @@ def records_path(alias: str, *, state_dir: Path) -> Path:
 def read(alias: str, *, state_dir: Path) -> RecordsRead:
     """그 계좌의 기록을 줄마다 읽는다. 파일이 없으면 기록이 없는 것이다(fault 아님)."""
     path = records_path(alias, state_dir=state_dir)
-    if path.is_symlink():
+    try:
+        is_link = path.is_symlink()
+    except OSError as exc:
+        return RecordsRead(
+            path=str(path),
+            faults=(Fault(str(path), 0, f"읽지 못했다: {exc.strerror}"),),
+        )
+    if is_link:
         # SAFETY: 쓰기는 O_NOFOLLOW 라 심링크를 따라가지 않는다 — 읽기만 따라가면 다른 파일의 기록을 이 계좌의 것으로 읽는다
         return RecordsRead(
             path=str(path),
