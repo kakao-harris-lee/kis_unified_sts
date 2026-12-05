@@ -125,6 +125,7 @@ def _off_ledger(**overrides: Any) -> ar.OffLedgerClose:
         "reason": "mock_flatten — 합성",
         "instrument": INSTRUMENT,
         "lots": [(D1, 1)],
+        "realized_krw": D(0),
         "broker_flat": FLAT,
         "today": TODAY,
         "now": NOW,
@@ -195,6 +196,7 @@ def test_off_ledger_close_round_trip_closes_the_named_lot(tmp_path: Path) -> Non
         instrument=INSTRUMENT,
         lots=((D1, 1),),
         reconciled=True,
+        realized_krw=D(0),
     )
     result = ar.verdict(replace(facts, records=found.records))
     assert result.limit_reasons == ()
@@ -378,6 +380,86 @@ def test_off_ledger_close_with_a_non_positive_quantity_is_refused(
 def test_off_ledger_close_without_an_instrument_is_refused() -> None:
     with pytest.raises(arr.RecordRefused, match="종목이 비어 있다"):
         _off_ledger(instrument=" ")
+
+
+def test_off_ledger_close_on_a_realized_account_needs_the_realized_amount() -> None:
+    """금액 없는 기록은 그 날을 PNL_UNKNOWN_DAY 로 두므로 쓰는 자리에서 받는다(#1330)."""
+    with pytest.raises(arr.RecordRefused, match="--realized 가 없다"):
+        _off_ledger(realized_krw=None)
+
+
+def test_off_ledger_close_on_a_hypothetical_account_may_omit_the_amount() -> None:
+    record = _off_ledger(limits=FUTURES_LIMITS, broker_flat=None, realized_krw=None)
+
+    assert record.realized_krw is None
+
+
+@pytest.mark.parametrize("value", [D("0.5"), D("-1.5")])
+def test_off_ledger_close_amount_that_is_not_whole_won_is_refused(
+    value: Decimal,
+) -> None:
+    with pytest.raises(arr.RecordRefused, match="원 단위 정수가 아니다"):
+        _off_ledger(realized_krw=value)
+
+
+def test_a_lot_the_ledger_does_not_hold_is_refused() -> None:
+    """원장에 없는 lot 은 아무것도 닫지 않는다 — 운영자는 닫혔다고 읽는다(#1330)."""
+    with pytest.raises(arr.RecordRefused, match="원장에 0 개뿐이다"):
+        _off_ledger(ledger=[(D2, 1)])
+
+
+def test_a_lot_the_ledger_holds_fewer_of_is_refused() -> None:
+    with pytest.raises(arr.RecordRefused, match="원장에 1 개뿐이다"):
+        _off_ledger(lots=[(D1, 2)], ledger=[(D1, 1)])
+
+
+def test_a_lot_the_ledger_holds_is_accepted() -> None:
+    record = _off_ledger(lots=[(D1, 1)], ledger=[(D1, 2), (D2, 1)])
+
+    assert record.lots == ((D1, 1),)
+
+
+def test_the_ledger_lots_drop_what_an_earlier_record_already_closed() -> None:
+    """``--from-ledger`` 가 읽는 목록 — 이미 쓴 기록을 A2 와 같은 규칙으로 뺀다."""
+    facts = _facts(
+        open_lots=(
+            ar.OpenLot(INSTRUMENT, D1, 2),
+            ar.OpenLot(INSTRUMENT, D2, 1),
+            ar.OpenLot("000660", D1, 5),
+        )
+    )
+
+    assert arr.ledger_lots(facts, (), instrument=INSTRUMENT) == ((D1, 2), (D2, 1))
+    assert arr.ledger_lots(
+        facts, (_off_ledger(lots=[(D1, 2)]),), instrument=INSTRUMENT
+    ) == ((D2, 1),)
+    assert arr.ledger_lots(facts, (), instrument="000660") == ((D1, 5),)
+
+
+def test_the_realized_amount_survives_the_round_trip(tmp_path: Path) -> None:
+    found = _written(tmp_path, _off_ledger(realized_krw=D(-12_345)))
+
+    assert found.faults == ()
+    stored = found.records[0]
+    assert isinstance(stored, ar.OffLedgerClose)
+    assert stored.realized_krw == D(-12_345)
+
+
+def test_an_off_ledger_line_without_the_amount_key_is_a_fault(tmp_path: Path) -> None:
+    """옛 모양(``realized_krw`` 키가 없는 줄)은 조용히 0 이 되지 않는다 — 결함이다."""
+    payload: dict[str, Any] = json.loads(arr.to_line(_off_ledger()))
+    del payload["realized_krw"]
+    path = arr.records_path(ALIAS, state_dir=tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    found = arr.read(ALIAS, state_dir=tmp_path)
+
+    assert found.records == ()
+    assert "realized_krw" in found.faults[0].detail
+    assert [flag.reason for flag in found.incompleteness] == [
+        ar.OPERATOR_RECORD_UNREADABLE
+    ]
 
 
 def test_an_epoch_reset_in_the_future_is_refused() -> None:
@@ -924,6 +1006,7 @@ def test_a_future_dated_record_would_have_hidden_the_later_lot() -> None:
         written_at=NOW.isoformat(timespec="seconds"),
         instrument=INSTRUMENT,
         lots=((entry, 10),),
+        realized_krw=D(0),
     )
 
     assert ar.verdict(replace(facts, records=(hidden,))).state == ar.OPEN_ALLOWED
@@ -953,6 +1036,7 @@ def test_a_lot_opened_after_the_proof_would_have_hidden_the_holding_limit() -> N
         written_at=NOW.isoformat(timespec="seconds"),
         instrument=INSTRUMENT,
         lots=((D3, 10), (D2, 5)),
+        realized_krw=D(0),
     )
 
     assert ar.verdict(replace(facts, records=(hidden,))).state == ar.OPEN_ALLOWED

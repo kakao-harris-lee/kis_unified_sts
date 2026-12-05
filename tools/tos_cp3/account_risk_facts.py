@@ -90,10 +90,9 @@ __all__ = [
 
 LONG: Final = hypothetical_pnl.LONG
 
-#: 설정의 ``pnl_basis`` 두 값(설계 §5). ``REALIZED`` 는 브로커 체결, ``HYPOTHETICAL``
-#: 은 주문이 나가지 않는 tenant 의 «체결됐다면» 손익이다.
-REALIZED: Final = "REALIZED"
-HYPOTHETICAL: Final = "HYPOTHETICAL"
+#: 설정의 ``pnl_basis`` 두 값(설계 §5) — 글자는 A1 이 가진다.
+REALIZED: Final = account_risk_config.REALIZED
+HYPOTHETICAL: Final = account_risk_config.HYPOTHETICAL
 
 #: 봉 시각을 모르는 청산 · 진입을 세우는 자리 — 청산은 그 거래일의 끝, 진입은 시작이다.
 #: 오늘의 청산이 끝으로 가면 판정 시각보다 뒤라 측정 경로에서 빠지고 그 포지션은 보유로

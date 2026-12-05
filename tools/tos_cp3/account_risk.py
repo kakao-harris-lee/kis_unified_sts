@@ -243,6 +243,15 @@ class OffLedgerClose:
 
     ``reconciled`` 가 거짓이면 브로커 대조 없이 받은 기록이다(선물에는 물어볼 브로커가
     없다 — 지시 §4-6). 판정은 같고 화면이 «대조 없음» 으로 드러낸다.
+
+    ``realized_krw`` 는 그 청산이 원장 밖에서 실현한 손익이다(원 단위 정수). 그 금액은
+    기록의 **거래일 첫 봉부터**(그 날 봉이 없으면 다음 봉부터) 누적 실현에 들어가고,
+    음수면 그 날 손실 거래 하나로 센다. 그래서 **오늘 날짜의 기록은 오늘의 일 손실에도
+    들어가고**(그날 시작 누적에는 아직 없다) 지난 날짜의 기록은 낙폭 · 연속 손실에만
+    남는다 — ``PAST_DAY_ACK`` 가 그 날 **뒤**의 봉에만 더하는 것과 같은 방향이고,
+    차이는 이 기록이 **자기 날의 봉까지** 안다는 것이다(그 lot 이 언제 사라졌는지를
+    기록이 말한다). ``None`` 이면 ``REALIZED`` 계좌에서 그 날은 :data:`PNL_UNKNOWN_DAY`
+    이고(``PAST_DAY_ACK`` 가 값을 주며 지운다), ``HYPOTHETICAL`` 계좌에서는 비워도 된다.
     """
 
     KIND: ClassVar[str] = "OFF_LEDGER_CLOSE"
@@ -254,6 +263,7 @@ class OffLedgerClose:
     instrument: str
     lots: tuple[tuple[date, int], ...] = ()
     reconciled: bool = True
+    realized_krw: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -407,8 +417,9 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
     )
     acked, ambiguous = _acks(records, facts.evaluated_day)
     applied = _in_epoch_acks(acked, epoch_start)
+    off_ledger = _off_ledger_realized(records, epoch_start)
     bars, baseline = _bar_path(
-        _with_acked_realized(facts.bars, applied),
+        _with_record_realized(facts.bars, applied, off_ledger),
         epoch_start,
         facts.evaluated_day,
     )
@@ -422,13 +433,19 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
     )
     peak, drawdown = _peak_and_drawdown(bars, release)
     consecutive = _consecutive_losses(
-        (*facts.closed_trades, *_acked_trades(acked)),
+        (
+            *facts.closed_trades,
+            *_record_losses(applied),
+            *_record_losses(off_ledger),
+        ),
         limits,
         epoch_start,
         facts.evaluated_day,
     )
     oldest_days, holding_reasons = _holding(limits, facts, records, deadline)
-    flags, gaps, acknowledged = _incompleteness(facts, bars, acked)
+    flags, gaps, acknowledged = _incompleteness(
+        facts, bars, acked, _unpriced_closes(records, limits, epoch_start)
+    )
     incompleteness = tuple(
         sorted(
             (*flags, *_input_faults(facts, bars, ambiguous, deadline)),
@@ -554,28 +571,82 @@ def _in_epoch_acks(
     )
 
 
-def _with_acked_realized(
-    bars: Iterable[BarPoint], applied: Sequence[tuple[date, Decimal]]
+def _off_ledger_realized(
+    records: Iterable[OperatorRecord], epoch_start: date
+) -> tuple[tuple[date, Decimal], ...]:
+    """«원장 밖 청산» 이 적은 실현 손익을 (거래일, 금액) 으로 — 시작일 뒤의 것만."""
+    return tuple(
+        sorted(
+            (record.trading_date, record.realized_krw)
+            for record in records
+            if isinstance(record, OffLedgerClose)
+            and record.realized_krw is not None
+            and record.trading_date >= epoch_start
+        )
+    )
+
+
+def _with_record_realized(
+    bars: Iterable[BarPoint],
+    acked: Sequence[tuple[date, Decimal]],
+    off_ledger: Sequence[tuple[date, Decimal]],
 ) -> tuple[BarPoint, ...]:
-    """승인된 실현 손익을 그 날 **뒤**의 모든 봉의 누적 실현에 더한다(지시 §4-1)."""
-    if not applied:
+    """기록이 가진 실현 손익을 봉의 누적 실현에 더한다(지시 §4-1 · 설계 §4.4).
+
+    승인(``PAST_DAY_ACK``)은 그 날 **뒤**의 봉에만 더한다 — 그 날 어느 봉에서 났는지
+    모른다. «원장 밖 청산» 은 **그 날의 첫 봉부터** 더한다(그 날 봉이 없으면 다음 봉부터
+    — 비교가 하는 일이다). 그래서 판정일 날짜의 원장 밖 청산은 그날 시작 누적
+    (:func:`_daily_loss_max` 의 ``opening``)에는 없고 그 날 봉에는 있어 **오늘의 일
+    손실에 들어간다**. 지난 날짜의 것은 시작 누적에도 들어가 상쇄된다.
+    """
+    if not acked and not off_ledger:
         return tuple(bars)
     return tuple(
         replace(
             bar,
             cumulative_realized=bar.cumulative_realized
-            + sum((value for day, value in applied if day < bar.trading_date), _ZERO),
+            + sum((value for day, value in acked if day < bar.trading_date), _ZERO)
+            + sum(
+                (value for day, value in off_ledger if day <= bar.trading_date), _ZERO
+            ),
         )
         for bar in bars
     )
 
 
-def _acked_trades(acked: dict[tuple[date, str], Decimal]) -> tuple[ClosedTrade, ...]:
-    """음수인 승인 값마다 그 날 마지막에 닫힌 손실 거래 하나(지시 §4-1)."""
+def _record_losses(applied: Sequence[tuple[date, Decimal]]) -> tuple[ClosedTrade, ...]:
+    """음수인 기록 금액마다 그 날 마지막에 닫힌 손실 거래 하나(지시 §4-1 · 설계 §4.4)."""
     return tuple(
         ClosedTrade(trading_date=day, bar_time=time.max, pnl_after_costs=value)
-        for (day, _), value in sorted(acked.items())
+        for day, value in applied
         if value < _ZERO
+    )
+
+
+def _unpriced_closes(
+    records: Iterable[OperatorRecord],
+    limits: account_risk_config.AccountLimits,
+    epoch_start: date,
+) -> tuple[Incompleteness, ...]:
+    """실현 손익을 적지 않은 «원장 밖 청산» — ``REALIZED`` 계좌에서 그 날은 모름이다.
+
+    SAFETY: 금액 없는 기록을 0 으로 읽으면 원장 밖에서 난 손실이 사라져 한도가 조용히 넓어진다
+    """
+    if limits.pnl_basis != account_risk_config.REALIZED:
+        return ()
+    return tuple(
+        Incompleteness(
+            reason=PNL_UNKNOWN_DAY,
+            trading_date=record.trading_date,
+            detail=(
+                f"{record.instrument}: 원장 밖 청산 기록에 실현 손익이 없다"
+                " — PAST_DAY_ACK 가 그 값을 준다"
+            ),
+        )
+        for record in records
+        if isinstance(record, OffLedgerClose)
+        and record.realized_krw is None
+        and record.trading_date >= epoch_start
     )
 
 
@@ -936,11 +1007,16 @@ def _incompleteness(
     facts: AccountFacts,
     bars: Sequence[BarPoint],
     acked: dict[tuple[date, str], Decimal],
+    derived: Sequence[Incompleteness] = (),
 ) -> tuple[tuple[Reason, ...], tuple[MeasurementGap, ...], tuple[date, ...]]:
-    """불완전 사유 · 측정 공백 · 운영자가 확인한 지난 날(설계 §4.2 · 지시 §4-1)."""
+    """불완전 사유 · 측정 공백 · 운영자가 확인한 지난 날(설계 §4.2 · 지시 §4-1).
+
+    *derived* 는 사실이 아니라 **기록에서** 나온 사유다 — 승인이 지울 수 있어야 하므로
+    사실의 표지와 같은 길을 지난다.
+    """
     reasons: list[Reason] = []
     acknowledged: set[date] = set()
-    for flag in facts.incompleteness:
+    for flag in (*facts.incompleteness, *derived):
         # SAFETY: 살아 있는 잎의 미해결은 이 길로 사라지지 않는다 — ACKNOWLEDGEABLE_REASONS 셋뿐이다
         if (flag.trading_date, flag.reason) in acked:
             if flag.trading_date is not None:

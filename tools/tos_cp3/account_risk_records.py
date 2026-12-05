@@ -128,7 +128,9 @@ _EXTRA_KEYS: Mapping[str, frozenset[str]] = {
             "bar_time",
         }
     ),
-    account_risk.OffLedgerClose.KIND: frozenset({"instrument", "lots", "reconciled"}),
+    account_risk.OffLedgerClose.KIND: frozenset(
+        {"instrument", "lots", "reconciled", "realized_krw"}
+    ),
     account_risk.EpochReset.KIND: frozenset(),
     account_risk.PastDayAck.KIND: frozenset({"flag_reason", "realized_krw"}),
 }
@@ -383,6 +385,9 @@ def to_line(record: account_risk.OperatorRecord) -> str:
             for day, quantity in record.lots
         ]
         payload["reconciled"] = record.reconciled
+        payload["realized_krw"] = (
+            None if record.realized_krw is None else str(record.realized_krw)
+        )
     elif isinstance(record, account_risk.PastDayAck):
         payload["flag_reason"] = record.flag_reason
         payload["realized_krw"] = str(record.realized_krw)
@@ -479,6 +484,8 @@ def build_off_ledger_close(
     reason: str,
     instrument: str,
     lots: Sequence[tuple[date, int]],
+    realized_krw: Decimal | None = None,
+    ledger: Sequence[tuple[date, int]] | None = None,
     broker_flat: BrokerFlat | None = None,
     today: date | None = None,
     now: datetime | None = None,
@@ -490,6 +497,16 @@ def build_off_ledger_close(
     ≤ 오늘. 증명 뒤에 열린 lot 을 닫으면 그 lot 의 보유 기한 · 청산 마감이 사라진다.
     브로커가 없는 ``HYPOTHETICAL`` 계좌는 받되 ``reconciled=False`` 로 적어
     화면이 «대조 없음» 을 드러내게 하고, 거래일 · 진입일이 오늘 뒤인 것만 막는다.
+
+    *ledger* 를 주면 이름 붙인 lot 이 모두 **원장에 그 수량만큼 열려 있어야** 한다
+    (:func:`ledger_lots` 가 그 목록을 판정의 사실에서 읽는다). 명령은 늘 그것을 준다 —
+    원장에 없는 lot 을 적으면 아무것도 닫지 않는 기록이 남고, 운영자는 닫혔다고 읽는다.
+
+    *realized_krw* 는 그 청산이 원장 밖에서 실현한 손익(원 단위 정수)이다. ``REALIZED``
+    계좌는 **필수**다 — 금액 없는 기록은 그 날을 ``PNL_UNKNOWN_DAY`` 로 두므로
+    (``AccountVerdict`` 가 UNKNOWN 이 된다) 쓰는 자리에서 받는 쪽이 맞다. 손익을 정말
+    모르면 그 사실을 운영자가 ``PAST_DAY_ACK`` 로 따로 말한다. ``HYPOTHETICAL`` 계좌는
+    비워도 된다(가상 손익은 봉에서 다시 난다).
     """
     if not instrument.strip():
         raise RecordRefused("종목이 비어 있다")
@@ -508,9 +525,17 @@ def build_off_ledger_close(
             raise RecordRefused(
                 f"진입 거래일 {entry_day} 가 기록 날짜 {trading_date} 보다 뒤다"
             )
-    reconciled = limits.pnl_basis == _REALIZED
+    if ledger is not None:
+        _in_ledger(instrument, named, ledger)
+    reconciled = limits.pnl_basis == account_risk_config.REALIZED
     if reconciled:
         _proven(instrument, named, broker_flat, day)
+        if realized_krw is None:
+            # SAFETY: 금액을 비우면 그 날이 PNL_UNKNOWN_DAY 로 남아 계좌가 UNKNOWN 이다 — 쓰는 자리에서 받는다
+            raise RecordRefused(
+                f"--realized 가 없다 — {limits.pnl_basis} 계좌는 원장 밖 청산의 실현"
+                " 손익(원)을 함께 적는다(정말 모르면 PAST_DAY_ACK 로 말한다)"
+            )
     return account_risk.OffLedgerClose(
         account_alias=limits.alias,
         trading_date=trading_date,
@@ -519,7 +544,60 @@ def build_off_ledger_close(
         instrument=instrument,
         lots=named,
         reconciled=reconciled,
+        realized_krw=(
+            None
+            if realized_krw is None
+            else _required(realized_krw, where="realized_krw")
+        ),
     )
+
+
+def ledger_lots(
+    facts: account_risk.AccountFacts,
+    records: Sequence[account_risk.OperatorRecord],
+    *,
+    instrument: str,
+) -> tuple[tuple[date, int], ...]:
+    """그 종목의 **지금 열려 있는** lot — (진입 거래일, 수량), 진입일마다 한 줄.
+
+    사실의 ``open_lots`` 는 원장 그대로이므로 이미 쓰인 «원장 밖 청산» 을 A2 와 같은
+    규칙으로 뺀다(:func:`account_risk.off_ledger_closed` ·
+    :func:`account_risk.still_open_lots`).
+
+    SAFETY: 이미 닫은 lot 을 다시 이름 붙이면 아무것도 닫지 않는 기록이 남고 운영자는 닫혔다고 읽는다
+    """
+    still = account_risk.still_open_lots(
+        [lot for lot in facts.open_lots if lot.instrument == instrument],
+        account_risk.off_ledger_closed(records),
+    )
+    merged: dict[date, int] = {}
+    for lot in still:
+        merged[lot.entry_trading_date] = (
+            merged.get(lot.entry_trading_date, 0) + lot.quantity
+        )
+    return tuple(sorted(merged.items()))
+
+
+def _in_ledger(
+    instrument: str,
+    named: Sequence[tuple[date, int]],
+    ledger: Sequence[tuple[date, int]],
+) -> None:
+    """이름 붙인 lot 이 모두 원장에 그 수량만큼 열려 있는지(#1330)."""
+    held = dict(ledger)
+    for entry_day, quantity in named:
+        available = held.get(entry_day, 0)
+        if available < quantity:
+            raise RecordRefused(
+                f"{instrument} 의 {entry_day} 진입 lot 은 원장에 {available} 개뿐이다"
+                f" — {quantity} 개를 닫을 수 없다 (원장: {_ledger_text(ledger)})"
+            )
+
+
+def _ledger_text(ledger: Sequence[tuple[date, int]]) -> str:
+    if not ledger:
+        return "열린 lot 이 없다"
+    return " · ".join(f"{day}:{quantity}" for day, quantity in ledger)
 
 
 def build_epoch_reset(
@@ -668,8 +746,6 @@ def broker_flat_state(
         trading_day=proof_day,
     )
 
-
-_REALIZED: Final = "REALIZED"
 
 #: 세션 디렉터리 이름의 날짜 부분(``status_board._SESSION_DIR_RE`` 의 ``day``).
 _SESSION_DAY_FORMAT: Final = "%Y%m%d"
@@ -830,6 +906,12 @@ def _parse_line(line: str, *, alias: str) -> account_risk.OperatorRecord:
             instrument=_as_text(raw["instrument"], where="instrument"),
             lots=_as_lots(raw["lots"]),
             reconciled=_as_bool(raw["reconciled"], where="reconciled"),
+            # SAFETY: 비어 있는 값은 «0 원» 이 아니라 모름이다 — REALIZED 계좌에서 그 날은 PNL_UNKNOWN_DAY 가 된다
+            realized_krw=(
+                None
+                if raw["realized_krw"] is None
+                else _as_amount(raw["realized_krw"], where="realized_krw")
+            ),
         )
     if kind == account_risk.EpochReset.KIND:
         return account_risk.EpochReset(
@@ -968,6 +1050,15 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     _add_paths(parser)
 
 
+def _add_at(parser: argparse.ArgumentParser) -> None:
+    """값을 재서 쓰는 기록의 ``--at`` — 수치를 읽는 시각이고 날짜 가드는 실제 시계다."""
+    parser.add_argument(
+        "--at",
+        default=None,
+        help="수치를 읽는 시각 ISO (시간대 없으면 KST · 기본: 지금)",
+    )
+
+
 def _add_paths(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--state-dir",
@@ -1054,14 +1145,26 @@ def _parser() -> argparse.ArgumentParser:
         OFF_LEDGER_CLOSE_OPTION, help="브로커는 평탄인 lot 을 닫는다"
     )
     _add_common(off_ledger)
+    _add_at(off_ledger)
     off_ledger.add_argument("--instrument", required=True, help="종목 · 월물 코드")
     off_ledger.add_argument(
         "--lot",
         dest="lots",
         action="append",
         type=_lot_option,
-        required=True,
-        help="닫는 lot — YYYY-MM-DD:수량 (반복 가능)",
+        default=None,
+        help="닫는 lot — YYYY-MM-DD:수량 (반복 가능 · 원장에 그만큼 열려 있어야 한다)",
+    )
+    off_ledger.add_argument(
+        "--from-ledger",
+        action="store_true",
+        help="그 종목의 열린 lot 전부를 원장에서 읽어 이름 붙인다 (--lot 과 함께 쓰지 않는다)",
+    )
+    off_ledger.add_argument(
+        "--realized",
+        type=_decimal_option,
+        default=None,
+        help="원장 밖에서 실현한 손익(원) — REALIZED 계좌는 필수",
     )
 
     _add_common(
@@ -1219,6 +1322,43 @@ def _code(found: RecordsRead) -> int:
     return 1 if found.faults else 0
 
 
+def _numbers(
+    args: argparse.Namespace, cfg: status_board.BoardConfig
+) -> tuple[account_risk.AccountFacts, account_risk.AccountVerdict, RecordsRead]:
+    """값을 재서 쓰는 기록이 딛는 판정 — ``--at`` 가 **수치를 읽는 시각**이다.
+
+    날짜 가드와 ``written_at`` 은 ``--at`` 가 아니라 실제 시계를 쓴다(:func:`_today` ·
+    :func:`_written_at`) — 그래야 «앞날의 기록» · «지난 날이 아닌 승인» 같은 가드가
+    손잡이로 느슨해지지 않는다.
+    """
+    return evaluate(
+        str(args.account),
+        evaluated_at=_at(getattr(args, "at", None)),
+        state_dir=cfg.state_dir,
+        config_dir=args.tenant_config_dir
+        or account_risk_config.DEFAULT_TENANT_CONFIG_DIR,
+        bars_dir=args.bars_dir,
+        cfg=cfg,
+        config_path=args.account_risk_config,
+    )
+
+
+def _named_lots(
+    args: argparse.Namespace,
+    instrument: str,
+    ledger: Sequence[tuple[date, int]],
+) -> list[tuple[date, int]]:
+    """닫을 lot — ``--from-ledger`` 면 원장이 그대로 이름이 된다(#1330)."""
+    named = list(args.lots or ())
+    if not args.from_ledger:
+        return named
+    if named:
+        raise RecordRefused("--from-ledger 와 --lot 을 함께 줄 수 없다")
+    if not ledger:
+        raise RecordRefused(f"{instrument} 의 열린 lot 이 원장에 없다 — 닫을 것이 없다")
+    return list(ledger)
+
+
 def _record(args: argparse.Namespace) -> tuple[str, int]:
     alias = str(args.account)
     cfg = _board(args.state_dir)
@@ -1255,22 +1395,26 @@ def _record(args: argparse.Namespace) -> tuple[str, int]:
                 config_dir=args.tenant_config_dir
                 or account_risk_config.DEFAULT_TENANT_CONFIG_DIR,
             )
-            if limits.pnl_basis == _REALIZED
+            if limits.pnl_basis == account_risk_config.REALIZED
             else None
         )
+        facts, _judged, _again = _numbers(args, cfg)
+        ledger = ledger_lots(facts, found.records, instrument=instrument)
         built = build_off_ledger_close(
             limits=limits,
             trading_date=day,
             reason=reason,
             instrument=instrument,
-            lots=list(args.lots),
+            lots=_named_lots(args, instrument, ledger),
+            realized_krw=args.realized,
+            ledger=ledger,
             broker_flat=flat,
         )
         note = (
             f"브로커 대조: {flat.detail}\n"
             if flat is not None
             else "브로커 대조 없음 — 화면이 «대조 없음» 으로 보인다\n"
-        )
+        ) + f"원장의 열린 lot: {_ledger_text(ledger)}\n"
     elif kind == EPOCH_RESET_OPTION:
         built = build_epoch_reset(limits=limits, trading_date=day, reason=reason)
     else:

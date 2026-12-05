@@ -1942,8 +1942,13 @@ def flatten(
     trading_date: dt.date = DAY8,
     lots: tuple[tuple[dt.date, int], ...] = ((DAY8, 1),),
     instrument: str = SYMBOL,
+    realized_krw: Decimal | None = Decimal(0),
 ) -> ar.OffLedgerClose:
-    """운영자가 쓴 «원장 밖 청산» 기록 하나(모의 계좌 평탄화)."""
+    """운영자가 쓴 «원장 밖 청산» 기록 하나(모의 계좌 평탄화).
+
+    실현 손익은 0 원이 기본이다 — 재고가 어떻게 바뀌는지만 보는 시험의 누적 실현을
+    흔들지 않는다. 금액이 하는 일은 A2 의 시험이 손으로 센다.
+    """
     return ar.OffLedgerClose(
         account_alias=ALIAS,
         trading_date=trading_date,
@@ -1951,6 +1956,7 @@ def flatten(
         written_at="2026-12-08T16:00:00+09:00",
         instrument=instrument,
         lots=lots,
+        realized_krw=realized_krw,
     )
 
 

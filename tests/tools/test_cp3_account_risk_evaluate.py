@@ -34,6 +34,12 @@ MOCK_SYMBOL = "005930"
 MOCK_TENANT = f"cp3-setup-d-stock-{MOCK_SYMBOL}"
 MOCK_PRICE = 70_000
 
+#: 실제 오늘보다 앞선 두 거래일(목 · 금) — 쓰는 쪽 시험이 실제 시계 가드를 지난다.
+PAST_D3, PAST_D4 = "20261203", "20261204"
+PAST_DAY3, PAST_DAY4 = dt.date(2026, 12, 3), dt.date(2026, 12, 4)
+PAST_EVALUATED = dt.datetime(2026, 12, 4, 14, 0)
+PAST_AT = PAST_EVALUATED.isoformat()
+
 world = leaves.world
 
 
@@ -271,6 +277,153 @@ def test_an_alias_that_is_not_a_plain_name_is_a_refusal_not_a_verdict(
 
     with pytest.raises(arr.RecordRefused, match="별칭"):
         judged(world, alias="../escape")
+
+
+# --- record off-ledger-close — 원장이 lot 을 말한다 -------------------------
+
+
+def past_world(world: leaves.World, *, held: bool = True) -> leaves.World:
+    """12-03 에 사서 12-04 를 넘긴(또는 아무것도 없는) **지난 날짜**의 합성 호스트.
+
+    ``record`` 의 날짜 가드(«앞날의 기록»)와 ``written_at`` 은 ``--at`` 가 아니라 실제
+    시계를 본다. 그래서 쓰는 쪽 시험은 실제 오늘보다 **앞선** 날짜로 세운다 — 날이
+    지나도 더 과거가 될 뿐이라 시험이 늙지 않는다.
+    """
+    spec = leaves.spec_of(MOCK_TENANT, symbol=MOCK_SYMBOL)
+    bought = [
+        leaves.Bar(
+            PAST_D3,
+            "0900",
+            send=("a-buy", "BUY", MOCK_PRICE),
+            ack="1",
+            fill_krw=MOCK_PRICE,
+        )
+    ]
+    bars = [
+        *(bought if held else []),
+        leaves.Bar(PAST_D3, "1500"),
+        leaves.Bar(PAST_D4, "0900"),
+        leaves.Bar(PAST_D4, "1359"),
+    ]
+    leaves.write_tenant_tree(world, spec=spec)
+    leaves.write_tenant_leaf(world, bars, tenant=MOCK_TENANT, instrument=MOCK_SYMBOL)
+    minutes = {PAST_D3: ["0900", "1500"], PAST_D4: ["0900", "1359"]}
+    for day, at in minutes.items():
+        leaves.write_marks(
+            world,
+            session=leaves.write_day(world, day=day, spec=spec),
+            day=day,
+            bars=bars,
+            prices=dict.fromkeys(at, MOCK_PRICE),
+            instrument=MOCK_SYMBOL,
+        )
+    leaves.write_account_config(world, tenants=[MOCK_TENANT])
+    leaves.write_config_document(world, effective_from="2026-12-01")
+    # 합성 계약 규격도 이 종목을 알아야 한다 — 명령은 출하 설정, `judged` 는 이 파일을 읽는다.
+    leaves.write_execution(world, prefix=MOCK_SYMBOL[:3])
+    return world
+
+
+def close_args(world: leaves.World, *args: str) -> list[str]:
+    return [
+        "record",
+        "off-ledger-close",
+        "--account",
+        ALIAS,
+        "--date",
+        PAST_DAY4.isoformat(),
+        "--reason",
+        "모의 평탄화 — 합성",
+        "--instrument",
+        MOCK_SYMBOL,
+        "--at",
+        PAST_AT,
+        *args,
+        *paths_of(world),
+    ]
+
+
+def test_from_ledger_names_the_open_lots_the_facts_hold(world: leaves.World) -> None:
+    """운영자가 lot 을 손으로 적지 않는다 — 원장이 말한다(#1330 3 번)."""
+    past_world(world)
+
+    result = invoke(*close_args(world, "--from-ledger", "--realized", "-5000"))
+
+    assert result.exit_code == 0, result.output
+    assert f"원장의 열린 lot: {PAST_DAY3}:1" in result.output
+    assert f'"entry_trading_date": "{PAST_DAY3}"' in result.output
+    assert '"quantity": 1' in result.output
+    assert '"realized_krw": "-5000"' in result.output
+    # SAFETY: --write 없이 파일이 생기면 운영자가 보기만 한 것이 기록으로 남는다
+    assert not arr.records_path(ALIAS, state_dir=world.state).exists()
+
+
+def test_from_ledger_and_lot_together_are_refused(world: leaves.World) -> None:
+    past_world(world)
+
+    result = invoke(
+        *close_args(
+            world, "--from-ledger", "--lot", f"{PAST_DAY3}:1", "--realized", "0"
+        )
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "함께 줄 수 없다" in result.output
+
+
+def test_a_named_lot_the_ledger_does_not_hold_is_refused(world: leaves.World) -> None:
+    """원장에 없는 lot 은 아무것도 닫지 않는다 — 쓰기 전에 막는다."""
+    past_world(world)
+
+    result = invoke(*close_args(world, "--lot", f"{PAST_DAY4}:1", "--realized", "0"))
+
+    assert result.exit_code == 2, result.output
+    assert "원장에 0 개뿐이다" in result.output
+    assert f"원장: {PAST_DAY3}:1" in result.output
+
+
+def test_from_ledger_with_nothing_open_is_refused(world: leaves.World) -> None:
+    past_world(world, held=False)
+
+    result = invoke(*close_args(world, "--from-ledger", "--realized", "0"))
+
+    assert result.exit_code == 2, result.output
+    assert "닫을 것이 없다" in result.output
+
+
+def test_the_realized_amount_is_required_on_a_realized_account(
+    world: leaves.World,
+) -> None:
+    past_world(world)
+
+    result = invoke(*close_args(world, "--from-ledger"))
+
+    assert result.exit_code == 2, result.output
+    assert "--realized 가 없다" in result.output
+
+
+def test_a_written_off_ledger_close_lands_in_the_next_verdict(
+    world: leaves.World,
+) -> None:
+    """쓴 줄이 그 계좌의 다음 판정에 닿는다 — 유령 포지션이 사라지고 손익이 들어간다."""
+    past_world(world)
+    before = judged(world, evaluated_at=PAST_EVALUATED)[0]
+    assert [lot.quantity for lot in before.open_lots] == [1]
+
+    result = invoke(
+        *close_args(world, "--from-ledger", "--realized", "-5000", "--write")
+    )
+    assert result.exit_code == 0, result.output
+
+    facts, verdict, found = judged(world, evaluated_at=PAST_EVALUATED)
+
+    assert len(found.records) == 1
+    # A3 가 A2 에 넘기는 목록은 원장 그대로이고, 닫는 것은 A2 한 자리뿐이다(#1330).
+    assert [lot.quantity for lot in facts.open_lots] == [1]
+    assert verdict.numbers.oldest_open_lot_holding_days is None
+    assert verdict.limit_reasons == ()
+    # 기록 날짜가 판정일이므로 그 손익은 **오늘의 일 손실**에 들어간다(설계 §4.4).
+    assert verdict.numbers.daily_loss_path_max == Decimal(5_000)
 
 
 # --- verdict 명령 -----------------------------------------------------------

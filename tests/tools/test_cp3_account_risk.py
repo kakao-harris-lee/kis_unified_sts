@@ -847,7 +847,13 @@ def _off_ledger(
     lots: tuple[tuple[date, int], ...],
     *,
     reconciled: bool = True,
+    realized_krw: Decimal | None = D(0),
 ) -> ar.OffLedgerClose:
+    """실현 손익은 **0 원이 기본**이다 — 보유 · 마감만 보는 시험의 수치를 흔들지 않는다.
+
+    ``None`` 은 «모름» 이고 그 자체가 ``REALIZED`` 계좌를 UNKNOWN 으로 만든다
+    (:func:`test_an_off_ledger_close_without_a_realized_amount_is_pnl_unknown`).
+    """
     return ar.OffLedgerClose(
         account_alias=ALIAS,
         trading_date=day,
@@ -856,6 +862,7 @@ def _off_ledger(
         instrument=instrument,
         lots=lots,
         reconciled=reconciled,
+        realized_krw=realized_krw,
     )
 
 
@@ -1035,6 +1042,135 @@ def test_off_ledger_close_lots_of_another_entry_day_cover_nothing() -> None:
 
     assert _codes(result.limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
     assert result.numbers.oldest_open_lot_holding_days == 5
+
+
+def _off_ledger_facts(day: date, amount: Decimal | None, **overrides: Any) -> Any:
+    """판정일 D2 · 두 날의 봉(누적 0 · 미실현 0)에 원장 밖 청산 하나(#1330)."""
+    return _facts(
+        bars=(_bar(D1, "15:20", 0), _bar(D2, "09:05", 0)),
+        records=(_off_ledger("005930", day, ((D1, 1),), realized_krw=amount),),
+        **overrides,
+    )
+
+
+def test_an_off_ledger_close_realized_today_counts_in_todays_daily_loss() -> None:
+    """판정일 날짜의 기록은 그 날 **첫 봉부터** 누적에 들고 시작 누적에는 없다(설계 §4.4).
+
+    그날 손실 = −((−1,000,000 − 0) + 0 − 0) = 1,000,000. 낙폭은 고점 0 에서 같은 값이고,
+    음수이므로 그 날 닫힌 손실 거래 하나다.
+    """
+    result = ar.verdict(_off_ledger_facts(D2, D(-1_000_000)))
+
+    assert result.numbers.daily_loss_path_max == D(1_000_000)
+    assert result.numbers.drawdown_path_max == D(1_000_000)
+    assert result.numbers.peak == D(0)
+    assert result.numbers.consecutive_losses == 1
+    assert result.limit_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_an_off_ledger_close_realized_today_can_reach_the_daily_limit() -> None:
+    result = ar.verdict(_off_ledger_facts(D2, -LIMIT))
+
+    assert _codes(result.limit_reasons) == [ar.DAILY_LOSS_LIMIT, ar.MAX_DRAWDOWN_LIMIT]
+    assert result.limit_reasons[0].measured == LIMIT
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_an_off_ledger_close_realized_on_a_past_day_leaves_today_alone() -> None:
+    """지난 날짜의 기록은 그 날의 봉에도 들어가므로 **그날 시작 누적과 상쇄**된다.
+
+    낙폭(고점 0 − (−1,000,000)) 과 연속 손실만 남는다 — ``PAST_DAY_ACK`` 값이 뒤의 날
+    일 손실에 들어가지 않는 것과 같은 방향이다.
+    """
+    result = ar.verdict(_off_ledger_facts(D1, D(-1_000_000)))
+
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.numbers.drawdown_path_max == D(1_000_000)
+    assert result.numbers.consecutive_losses == 1
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_a_positive_off_ledger_amount_is_not_a_losing_trade() -> None:
+    result = ar.verdict(_off_ledger_facts(D2, D(1_000_000)))
+
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.numbers.peak == D(1_000_000)
+    assert result.numbers.consecutive_losses == 0
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_an_off_ledger_close_without_an_amount_is_pnl_unknown() -> None:
+    """``REALIZED`` 계좌에서 금액 없는 기록은 그 날을 모름으로 둔다 — 0 으로 읽지 않는다."""
+    facts = _off_ledger_facts(D1, None)
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.incompleteness_reasons) == [ar.PNL_UNKNOWN_DAY]
+    assert "005930" in result.incompleteness_reasons[0].detail
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.state == ar.UNKNOWN
+
+
+def test_a_past_day_ack_supplies_the_missing_off_ledger_amount() -> None:
+    """금액 없는 기록의 사유는 승인으로 지워지고 그 값이 뒤의 봉에 들어간다(지시 §4-1)."""
+    facts = _off_ledger_facts(D1, None)
+    acked = replace(
+        facts,
+        records=(
+            *facts.records,
+            ar.PastDayAck(
+                account_alias=ALIAS,
+                trading_date=D1,
+                reason="원장 밖 청산의 손익을 손으로 셌다",
+                written_at=WRITTEN_AT,
+                flag_reason=ar.PNL_UNKNOWN_DAY,
+                realized_krw=D(-100),
+            ),
+        ),
+    )
+
+    result = ar.verdict(acked)
+
+    assert result.incompleteness_reasons == ()
+    assert result.numbers.acknowledged_past_days == (D1,)
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.numbers.drawdown_path_max == D(100)
+    assert result.numbers.consecutive_losses == 1
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_a_hypothetical_account_takes_an_off_ledger_close_without_an_amount() -> None:
+    """선물 계좌의 손익은 봉에서 다시 난다 — 금액은 적어도 되고 없어도 된다(설계 §4.4)."""
+    result = ar.verdict(
+        _off_ledger_facts(D1, None, resolution=_resolution(limits=FUTURES_LIMITS))
+    )
+
+    assert result.incompleteness_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_an_epoch_reset_drops_an_earlier_off_ledger_amount() -> None:
+    """초기화 앞의 금액은 누적에서 빠진다 — 그 날부터 0 에서 다시 센다(지시 §4-5)."""
+    facts = _off_ledger_facts(D1, D(-1_000_000))
+    reset = replace(
+        facts,
+        records=(
+            *facts.records,
+            ar.EpochReset(
+                account_alias=ALIAS,
+                trading_date=D2,
+                reason="계좌 초기화",
+                written_at=WRITTEN_AT,
+            ),
+        ),
+    )
+
+    result = ar.verdict(reset)
+
+    assert result.numbers.drawdown_path_max == D(0)
+    assert result.numbers.consecutive_losses == 0
+    assert result.state == ar.OPEN_ALLOWED
 
 
 def test_two_records_add_their_lot_quantities() -> None:
