@@ -797,6 +797,32 @@ def test_the_newest_session_wins_over_an_older_flat_one(tmp_path: Path) -> None:
     assert "20261214" in state.detail
 
 
+def test_the_tenth_restart_wins_over_the_ninth(tmp_path: Path) -> None:
+    """같은 날 · 같은 시작 시각이면 재시작 번호로 센다 — 이름순이면 r9 가 r10 을 이긴다."""
+    state_dir = tmp_path / "state"
+    for name, outcome in (
+        ("stock-r9-20261214", "flat"),
+        ("stock-r10-20261214", "not_flat"),
+    ):
+        _session(
+            state_dir,
+            name=name,
+            tree_id=TREE,
+            outcome=outcome,
+            stamp="2026-12-14 08:53:05",
+        )
+
+    state = arr.broker_flat_state(
+        INSTRUMENT,
+        limits=STOCK_LIMITS,
+        cfg=_cfg(state_dir),
+        config_dir=_tenant_tree(tmp_path),
+    )
+
+    assert state.flat is False
+    assert "stock-r10-20261214" in state.detail
+
+
 def test_another_tenants_session_is_not_this_instruments_evidence(
     tmp_path: Path,
 ) -> None:
@@ -1114,15 +1140,100 @@ def test_a_release_after_the_moment_of_writing_is_refused(
         _release(trading_date=trading_date, bar_time=bar_time)
 
 
+@pytest.mark.parametrize(
+    ("bar_time", "now", "closed"),
+    [
+        (time(9, 59), NOW, True),
+        (time(10, 0), NOW, False),
+        (time(10, 0), NOW.replace(second=30), False),
+        (time(10, 0), NOW.replace(minute=1), True),
+    ],
+    ids=["closed-minute", "open-minute", "mid-minute", "just-closed"],
+)
+def test_a_release_on_a_minute_that_is_still_open_is_refused(
+    bar_time: time, now: datetime, closed: bool
+) -> None:
+    """1 분봉은 시각 + 60 초에 닫힌다 — 열린 분의 값으로는 해제하지 않는다(#1330 5 번)."""
+    if closed:
+        assert (
+            _release(trading_date=D3, bar_time=bar_time, now=now).bar_time == bar_time
+        )
+        return
+    with pytest.raises(arr.RecordRefused, match="아직 닫히지 않았다"):
+        _release(trading_date=D3, bar_time=bar_time, now=now)
+
+
+def test_a_release_takes_the_path_maximum_not_the_recovered_point_value() -> None:
+    """#1330 2 번: 준 시점 값이 회복돼도 한 번 잠긴 계좌는 풀 수 있다.
+
+    12-14 09:05 에 미실현 −3,100,000(낙폭 3,100,000 ≥ 한도 3,000,000)으로 잠겼고 15:20
+    봉에서 평가가 0 으로 돌아왔다. 준 시점 값만 보면 «풀 것이 없다» 가 되어 그 계좌는
+    영구히 잠긴다 — :func:`release_inputs` 가 판정의 봉 경로 최대값을 준다.
+    """
+    facts = _facts(
+        evaluated_at=time(15, 30),
+        # 그날 시작부터 들고 있던 평가 손실이다 — 그 날 손실은 0 이고 낙폭만 남는다.
+        unrealized_at_day_start=D(-3_100_000),
+        bars=(_bar(D3, "09:05", 0, -3_100_000), _bar(D3, "15:20", 0, 0)),
+    )
+    judged = ar.verdict(facts)
+    assert _codes(judged.limit_reasons) == [ar.MAX_DRAWDOWN_LIMIT]
+
+    anchor, drawdown = arr.release_inputs(judged=judged, facts=facts, trading_date=D3)
+
+    assert (anchor.trading_date, anchor.bar_time) == (D3, time(15, 20))
+    assert anchor.cumulative_realized_krw == D(0)
+    assert anchor.unrealized_krw == D(0)
+    assert anchor.previous_peak_krw == D(0)
+    assert drawdown == D(3_100_000)
+
+    written = NOW.replace(hour=15, minute=30)
+    record = _release(
+        trading_date=anchor.trading_date,
+        bar_time=anchor.bar_time,
+        cumulative_realized_krw=anchor.cumulative_realized_krw,
+        unrealized_krw=anchor.unrealized_krw,
+        previous_peak_krw=anchor.previous_peak_krw,
+        drawdown_krw=drawdown,
+        now=written,
+    )
+    assert record.reseed_peak_krw == D(0)
+    # 같은 값을 준 시점 값으로만 재면 거부다 — 그것이 영구 잠금이었다.
+    with pytest.raises(arr.RecordRefused, match="풀 것이 없다"):
+        _release(
+            trading_date=anchor.trading_date,
+            bar_time=anchor.bar_time,
+            cumulative_realized_krw=anchor.cumulative_realized_krw,
+            unrealized_krw=anchor.unrealized_krw,
+            previous_peak_krw=anchor.previous_peak_krw,
+            now=written,
+        )
+
+
+def test_a_release_on_facts_with_a_gap_is_refused() -> None:
+    """못 잰 사실 위의 해제는 낙폭을 모르는 채 기준 자본의 10% 를 다시 연다."""
+    facts = _facts(
+        evaluated_at=time(15, 30),
+        unrealized_at_day_start=D(0),
+        bars=(_bar(D3, "09:05", 0, -3_100_000), _bar(D3, "15:20", 0, None)),
+        incompleteness=(ar.Incompleteness(reason=ar.MARK_STALE, trading_date=D3),),
+    )
+
+    with pytest.raises(arr.RecordRefused, match="사실이 불완전하다"):
+        arr.release_inputs(facts=facts, judged=ar.verdict(facts), trading_date=D3)
+
+
 def test_a_release_timed_after_the_write_would_have_hidden_the_drawdown() -> None:
-    """HIGH-2 거부가 막는 것 — 10:00 에 쓰고 15:30 을 적으면 11:00 의 낙폭이 가려진다."""
+    """HIGH-2 거부가 막는 것 — 11:30 에 쓰고 15:30 을 적으면 11:00 의 낙폭이 가려진다."""
     bars = (
         _bar(D2, "15:20", 0),
         _bar(D3, "10:00", 0, -3_100_000),
         _bar(D3, "11:00", 0, -7_000_000),
     )
     facts = _facts(bars=bars, unrealized_at_day_start=D(-7_000_000))
-    honest = _release(trading_date=D3, bar_time=time(10, 0))
+    honest = _release(
+        trading_date=D3, bar_time=time(10, 0), now=NOW.replace(hour=11, minute=30)
+    )
     hidden = replace(honest, bar_time=time(15, 30))
 
     denied = ar.verdict(replace(facts, records=(honest,)))
@@ -1133,11 +1244,26 @@ def test_a_release_timed_after_the_write_would_have_hidden_the_drawdown() -> Non
 
 
 @pytest.mark.parametrize(
-    "field", ["cumulative_realized_krw", "unrealized_krw", "previous_peak_krw"]
+    ("field", "value"),
+    [
+        ("cumulative_realized_krw", D("-0.5")),
+        ("unrealized_krw", D("-3100000.5")),
+        ("previous_peak_krw", D("0.5")),
+    ],
 )
-def test_a_release_amount_that_is_not_whole_won_is_refused(field: str) -> None:
-    with pytest.raises(arr.RecordRefused, match="원 단위 정수가 아니다"):
-        _release(**{field: D("-3100000.5")})
+def test_a_release_amount_keeps_what_is_under_one_won(
+    field: str, value: Decimal
+) -> None:
+    """#1330 2 번으로 **바뀐 기대값**: 해제 금액은 도구가 재서 준다.
+
+    봉 경로의 누적 실현은 비용 율을 뺀 값이라 원 단위가 아니다(예: −2,156.7). 여기서
+    원 단위로 끊으면 기록의 축이 그 경로와 갈려 해제 뒤의 낙폭이 그만큼 틀린다. 운영자가
+    타이프하는 금액(``PAST_DAY_ACK --realized``)은 그대로 원 단위 정수다 —
+    :func:`test_an_ack_whose_value_is_not_whole_won_is_refused`.
+    """
+    record = _release(**{field: value})
+
+    assert getattr(record, field) == value
 
 
 def test_the_release_refusal_says_it_used_the_supplied_point_values() -> None:

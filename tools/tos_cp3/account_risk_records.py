@@ -34,7 +34,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Final
@@ -432,6 +432,7 @@ def build_mdd_release(
     unrealized_krw: Decimal | None,
     previous_peak_krw: Decimal | None,
     bar_time: time | None,
+    drawdown_krw: Decimal | None = None,
     now: datetime | None = None,
 ) -> account_risk.MddRelease:
     """운영자 MDD 해제 — 그때의 수치와 다시 잡은 고점을 스스로 적는다(지시 §4-3).
@@ -442,27 +443,41 @@ def build_mdd_release(
 
     ``bar_time`` 은 **필수**다. A2 는 해제 뒤의 봉에서만 낙폭을 다시 세므로, 시각이
     없으면 그 날 첫 봉부터 다시 세어 곧바로 다시 걸린다. 그리고 ``(거래일, 봉 시각)``
-    은 쓰는 순간보다 뒤일 수 없다 — 앞선 시각을 적으면 그 사이의 낙폭이 해제에
-    가려진다. 잠금 판정은 **준 시점 값**으로만 하므로 A2 의 봉 경로 최대값과는 다를 수
-    있다(지시 §4-3 의 드리프트 · A3 통합에서 다시 본다).
+    은 그 봉이 **닫힌 뒤**여야 한다 — 아직 열린 분이나 앞선 시각을 적으면 그 사이의
+    낙폭이 해제에 가려진다.
+
+    금액은 **원 아래를 끊지 않는다**: 봉 경로의 누적 실현은 비용 율을 뺀 값이라 원 단위가
+    아니고, 여기서 끊으면 기록의 축이 그 경로와 갈린다(운영자가 타이프하는
+    ``PAST_DAY_ACK`` 금액은 그대로 원 단위 정수다).
+
+    *drawdown_krw* 는 잠금을 가를 낙폭이다. 명령은 :func:`account_risk.verdict` 가 낸
+    **봉 경로 최대값**을 준다 — 그러지 않으면 한 번 잠긴 계좌가 준 시점 값이 회복되는
+    것만으로 «풀 것이 없다» 가 되어 영구히 잠긴다(#1330). 값을 주지 않으면 준 시점
+    값(``고점 − (누적 + 미실현)``)으로만 재므로, 시험이 손으로 센 값을 그대로 쓸 수 있다.
     """
-    cumulative = _required(cumulative_realized_krw, where="cumulative_realized_krw")
-    unrealized = _required(unrealized_krw, where="unrealized_krw")
-    previous_peak = _required(previous_peak_krw, where="previous_peak_krw")
+    cumulative = _measured(cumulative_realized_krw, where="cumulative_realized_krw")
+    unrealized = _measured(unrealized_krw, where="unrealized_krw")
+    previous_peak = _measured(previous_peak_krw, where="previous_peak_krw")
     if bar_time is None:
         # SAFETY: 시각 없는 해제는 그 날 첫 봉부터 낙폭을 다시 세어 해제가 곧바로 무효가 된다
         raise RecordRefused(
             "--bar-time 이 없다 — 어느 봉의 값인지 없이는 해제할 수 없다"
         )
-    moment = _not_in_the_future(trading_date, bar_time, now)
-    drawdown = previous_peak - (cumulative + unrealized)
+    moment = _closed_bar(trading_date, bar_time, now)
+    point = previous_peak - (cumulative + unrealized)
+    drawdown = point if drawdown_krw is None else drawdown_krw
     limit = limits.max_drawdown_limit_krw
     if drawdown < limit:
         # SAFETY: 잠기지 않은 계좌에 해제를 쓰면 고점이 내려가 다음 낙폭 한도가 조용히 넓어진다
+        measured = (
+            f"준 시점 {moment:%Y-%m-%d %H:%M} 의 값으로만 쟀다 — A2 의 봉 경로"
+            " 최대값이 아니다"
+            if drawdown_krw is None
+            else f"판정의 봉 경로 최대값이다 (준 시점 값 {point} 원)"
+        )
         raise RecordRefused(
             f"낙폭 {drawdown} 원이 한도 {limit} 원에 닿지 않았다 — 풀 것이 없다"
-            f" (준 시점 {moment:%Y-%m-%d %H:%M} 의 값으로만 쟀다 —"
-            " A2 의 봉 경로 최대값이 아니다)"
+            f" ({measured})"
         )
     return account_risk.MddRelease(
         account_alias=limits.alias,
@@ -475,6 +490,60 @@ def build_mdd_release(
         reseed_peak_krw=cumulative + min(unrealized, _ZERO),
         bar_time=bar_time,
     )
+
+
+def release_inputs(
+    facts: account_risk.AccountFacts,
+    judged: account_risk.AccountVerdict,
+    *,
+    trading_date: date,
+) -> tuple[account_risk.ReleaseAnchor, Decimal]:
+    """``MDD_RELEASE`` 가 적을 값과 잠금을 가를 낙폭 — 쓰기 전에 세 가지를 가른다(#1330).
+
+    1. **불완전한 사실 위에는 쓰지 않는다.** 낙폭을 못 믹을 계좌의 해제는 기준 자본의
+       10% 를 모르고 다시 여는 것이다. 사유 코드를 메시지에 적어 무엇을 고칠지 말한다.
+    2. **판정이 낙폭 한도에 닿아 있어야 한다** — 그 판정은 A2 의 **봉 경로 최대값**이다.
+       준 시점 값만 보면 한 번 잠긴 계좌가 그 값이 회복되는 것만으로 «풀 것이 없다» 가
+       되어 영구히 잠긴다.
+    3. **마지막 닫힌 봉이 판정일의 봉이어야 한다.** 그 날 봉이 없으면(휴일 · 첫 봉이
+       닫히기 전) 해제가 딛을 자리가 없다 — 지난 날의 봉에 걸면 그 뒤의 낙폭이 가려진다.
+       장 마감 뒤에는 그 날 **마지막 닫힌 봉**이 그 자리다(그 뒤로 봉이 없다).
+    """
+    gaps = sorted({reason.code for reason in judged.incompleteness_reasons})
+    if gaps:
+        # SAFETY: 못 잰 사실 위의 해제는 낙폭을 모르는 채 기준 자본의 10% 를 다시 연다
+        raise RecordRefused(
+            "계좌의 사실이 불완전하다 — 해제는 완전한 측정 위에서만 쓴다"
+            f" ({' · '.join(gaps)}) — 먼저 그 사유를 고치거나 PAST_DAY_ACK 로 확인한다"
+        )
+    drawdown = judged.numbers.drawdown_path_max
+    reached = any(
+        reason.code == account_risk.MAX_DRAWDOWN_LIMIT
+        for reason in judged.limit_reasons
+    )
+    if not reached or drawdown is None:
+        raise RecordRefused(
+            f"판정 {judged.state} 의 한도 사유에"
+            f" {account_risk.MAX_DRAWDOWN_LIMIT} 가 없다 — 풀 것이 없다"
+            f" (봉 경로 최대 낙폭 {_text(drawdown)} 원)"
+        )
+    anchor = account_risk.release_anchor(facts)
+    if anchor is None:
+        raise RecordRefused(
+            "적을 봉이 없다 — 시작일 뒤의 닫힌 봉이 없거나 그 봉의 미실현을 낼 수 없다"
+        )
+    if anchor.trading_date != facts.evaluated_day:
+        raise RecordRefused(
+            f"판정일 {facts.evaluated_day} 에 닫힌 봉이 없다"
+            f" (마지막 닫힌 봉은 {anchor.trading_date} {anchor.bar_time:%H:%M})"
+            " — 휴일이거나 그 날 첫 봉이 아직 닫히지 않았다"
+        )
+    if anchor.trading_date != trading_date:
+        raise RecordRefused(
+            f"--date {trading_date} 가 마지막 닫힌 봉의 거래일"
+            f" {anchor.trading_date} 와 다르다"
+        )
+    return anchor, drawdown
 
 
 def build_off_ledger_close(
@@ -693,7 +762,7 @@ def broker_flat_state(
             f"계좌 {limits.alias!r} 의 tenant 중 종목 {instrument!r} 를 선언한 트리가 없다"
         )
     root = cfg.state_dir / cfg.tenant_sessions_subdir
-    best: tuple[tuple[str, str, str], Path] | None = None
+    best: tuple[tuple[str, str, int, str], Path] | None = None
     unattributed: list[tuple[str, str]] = []
     try:
         entries = sorted(root.iterdir())
@@ -715,7 +784,13 @@ def broker_flat_state(
             continue
         if runner.tree_id not in trees:
             continue
-        key = (day_key, runner.first_ts or "", path.name)
+        # SAFETY: 이름만으로 고르면 `-r9` 가 `-r10` 보다 뒤로 읽혀 더 오래된 평탄이 증명이 된다
+        key = (
+            day_key,
+            runner.first_ts or "",
+            _run_index(matched.group("label")),
+            path.name,
+        )
         if best is None or key > best[0]:
             best = (key, path)
     if best is None:
@@ -749,6 +824,14 @@ def broker_flat_state(
 
 #: 세션 디렉터리 이름의 날짜 부분(``status_board._SESSION_DIR_RE`` 의 ``day``).
 _SESSION_DAY_FORMAT: Final = "%Y%m%d"
+
+#: 세션 이름표 끝의 재시작 번호(``stock-r10`` 의 10). 없으면 첫 판으로 센다.
+_SESSION_RUN_RE: Final = re.compile(r"(?:^|-)r(?P<index>\d+)$")
+
+
+def _run_index(label: str) -> int:
+    matched = _SESSION_RUN_RE.search(label)
+    return 0 if matched is None else int(matched.group("index"))
 
 
 def _proven(
@@ -804,26 +887,42 @@ def _reason(value: str) -> str:
 
 
 def _required(value: Decimal | None, *, where: str) -> Decimal:
+    """운영자가 **타이프한** 금액 — 원 단위 정수만 받는다."""
+    if value != (whole := _measured(value, where=where)).to_integral_value():
+        raise RecordRefused(f"{where}={value} 가 원 단위 정수가 아니다")
+    return Decimal(int(whole))
+
+
+def _measured(value: Decimal | None, *, where: str) -> Decimal:
+    """도구가 **재서 준** 금액 — 비용 율 때문에 원 아래가 남는다.
+
+    SAFETY: 여기서 원 단위로 끊으면 기록의 축이 봉 경로와 갈려 해제 뒤의 낙폭이 그만큼 틀린다
+    """
     if value is None:
         raise RecordRefused(f"{where} 값이 없다 — 다시 재서 준다")
     if not value.is_finite():
         raise RecordRefused(f"{where}={value} 가 유한한 수가 아니다")
-    if value != value.to_integral_value():
-        raise RecordRefused(f"{where}={value} 가 원 단위 정수가 아니다")
-    return Decimal(int(value))
+    return value
 
 
-def _not_in_the_future(day: date, at: time, now: datetime | None) -> datetime:
-    """``(거래일, 봉 시각)`` 이 쓰는 순간보다 뒤가 아님을 확인하고 그 시각을 돌려준다."""
+def _closed_bar(day: date, at: time, now: datetime | None) -> datetime:
+    """``(거래일, 봉 시각)`` 의 1 분봉이 쓰는 순간 전에 **닫혔음**을 확인한다.
+
+    봉은 시각 + 60 초에 닫힌다(``status_board.bar_close_ms`` 와 같은 규칙). 아직 열린
+    분을 적으면 그 분의 나머지와 그 뒤의 낙폭이 해제에 가려진다 — 1 분이라도 열어
+    두면 그 봉이 그려질 때의 값으로 적은 셈이 된다(#1330).
+    """
     moment = datetime.combine(day, at, tzinfo=status_board.KST)
     written = datetime.now(status_board.KST) if now is None else now
     if written.tzinfo is None:
         written = written.replace(tzinfo=status_board.KST)
-    if moment > written:
-        # SAFETY: 앞선 시각을 적으면 그 시각까지의 낙폭이 해제에 가려져 그동안 신규 진입이 열린다
+    closed = moment + timedelta(seconds=60)
+    if closed > written:
+        # SAFETY: 앞선 시각 · 열린 분을 적으면 그 시각까지의 낙폭이 해제에 가려져 그동안 신규 진입이 열린다
         raise RecordRefused(
-            f"{moment:%Y-%m-%d %H:%M} 가 쓰는 순간"
-            f"({written:%Y-%m-%d %H:%M}) 뒤다 — 그 사이의 낙폭이 해제에 가려진다"
+            f"{moment:%Y-%m-%d %H:%M} 봉은 쓰는 순간"
+            f"({written:%Y-%m-%d %H:%M:%S}) 에 아직 닫히지 않았다"
+            " — 그 뒤의 낙폭이 해제에 가려진다"
         )
     return moment
 
@@ -1083,6 +1182,12 @@ def _add_paths(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="내보낸 봉 문서 뿌리 (기본: $TOS_OPERATOR_PROJECTION_DIR)",
     )
+    parser.add_argument(
+        "--execution-config",
+        type=Path,
+        default=None,
+        help="계약 규격 · 비용 설정 YAML (기본: config/execution.yaml)",
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1121,25 +1226,12 @@ def _parser() -> argparse.ArgumentParser:
     record = commands.add_parser("record", help="기록 하나를 쓴다")
     kinds = record.add_subparsers(dest="kind", required=True)
 
-    release = kinds.add_parser(MDD_RELEASE_OPTION, help="MDD 잠금을 운영자가 푼다")
+    release = kinds.add_parser(
+        MDD_RELEASE_OPTION,
+        help="MDD 잠금을 운영자가 푼다 (수치는 도구가 마지막 닫힌 봉에서 읽는다)",
+    )
     _add_common(release)
-    release.add_argument(
-        "--cumulative-realized",
-        type=_decimal_option,
-        required=True,
-        help="누적 실현 손익(원)",
-    )
-    release.add_argument(
-        "--unrealized", type=_decimal_option, required=True, help="미실현 손익(원)"
-    )
-    release.add_argument(
-        "--previous-peak", type=_decimal_option, required=True, help="직전 고점(원)"
-    )
-    release.add_argument(
-        "--bar-time",
-        required=True,
-        help="그 수치를 읽은 봉 시각 HH:MM (KST) — 쓰는 순간보다 뒤일 수 없다",
-    )
+    _add_at(release)
 
     off_ledger = kinds.add_parser(
         OFF_LEDGER_CLOSE_OPTION, help="브로커는 평탄인 lot 을 닫는다"
@@ -1243,6 +1335,7 @@ def _verdict(args: argparse.Namespace) -> tuple[str, int]:
         bars_dir=args.bars_dir,
         cfg=cfg,
         config_path=args.account_risk_config,
+        execution_config=args.execution_config,
     )
     code = VERDICT_EXIT_CODES[judged.state]
     if args.as_json:
@@ -1340,6 +1433,7 @@ def _numbers(
         bars_dir=args.bars_dir,
         cfg=cfg,
         config_path=args.account_risk_config,
+        execution_config=args.execution_config,
     )
 
 
@@ -1376,14 +1470,24 @@ def _record(args: argparse.Namespace) -> tuple[str, int]:
     note = ""
     built: account_risk.OperatorRecord
     if kind == MDD_RELEASE_OPTION:
+        _facts, judged, _again = _numbers(args, cfg)
+        anchor, drawdown = release_inputs(_facts, judged, trading_date=day)
         built = build_mdd_release(
             limits=limits,
             trading_date=day,
             reason=reason,
-            cumulative_realized_krw=args.cumulative_realized,
-            unrealized_krw=args.unrealized,
-            previous_peak_krw=args.previous_peak,
-            bar_time=_as_time(args.bar_time),
+            cumulative_realized_krw=anchor.cumulative_realized_krw,
+            unrealized_krw=anchor.unrealized_krw,
+            previous_peak_krw=anchor.previous_peak_krw,
+            bar_time=anchor.bar_time,
+            drawdown_krw=drawdown,
+        )
+        note = (
+            f"판정 {judged.state} · 봉 경로 최대 낙폭 {drawdown} 원"
+            f" ≥ 한도 {limits.max_drawdown_limit_krw} 원\n"
+            f"마지막 닫힌 봉 {anchor.trading_date} {anchor.bar_time:%H:%M} 의 값을"
+            " 적는다 — 누적 실현"
+            f" {anchor.cumulative_realized_krw} · 미실현 {anchor.unrealized_krw}\n"
         )
     elif kind == OFF_LEDGER_CLOSE_OPTION:
         instrument = str(args.instrument)

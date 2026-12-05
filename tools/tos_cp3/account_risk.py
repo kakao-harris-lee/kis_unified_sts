@@ -57,6 +57,7 @@ __all__ = [
     "OperatorRecord",
     "PastDayAck",
     "Reason",
+    "ReleaseAnchor",
     "STATES",
     "STATE_ROOT_UNREADABLE",
     "TENANT_DATA_ABSENT",
@@ -67,6 +68,7 @@ __all__ = [
     "UNMATCHED_SELL_FILL",
     "VerdictNumbers",
     "off_ledger_closed",
+    "release_anchor",
     "still_open_lots",
     "verdict",
 ]
@@ -209,6 +211,20 @@ class MeasurementGap:
 
     trading_date: date
     detail: str = ""
+
+
+@dataclass(frozen=True)
+class ReleaseAnchor:
+    """:func:`release_anchor` 가 잰 마지막 닫힌 봉 — ``MDD_RELEASE`` 가 적을 값.
+
+    금액은 :class:`MddRelease` 와 같은 **절대 축**이다(``EPOCH_RESET`` 재기준 전).
+    """
+
+    trading_date: date
+    bar_time: time
+    cumulative_realized_krw: Decimal
+    unrealized_krw: Decimal
+    previous_peak_krw: Decimal
 
 
 @dataclass(frozen=True)
@@ -406,15 +422,7 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
             ),
         )
 
-    records = tuple(
-        record for record in facts.records if record.trading_date <= facts.evaluated_day
-    )
-    epoch_start = max(
-        [
-            effective_from,
-            *(r.trading_date for r in records if isinstance(r, EpochReset)),
-        ]
-    )
+    records, epoch_start = _records_and_epoch(facts, effective_from)
     acked, ambiguous = _acks(records, facts.evaluated_day)
     applied = _in_epoch_acks(acked, epoch_start)
     off_ledger = _off_ledger_realized(records, epoch_start)
@@ -488,6 +496,70 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
             peak_reseed_drift=_reseed_drift(bars, release),
             acknowledged_past_days=acknowledged,
         ),
+    )
+
+
+def _records_and_epoch(
+    facts: AccountFacts, effective_from: date
+) -> tuple[tuple[OperatorRecord, ...], date]:
+    """판정일까지의 기록과 이 판정이 세기 시작하는 날(설계 §4.4 · 지시 §4-5)."""
+    records = tuple(
+        record for record in facts.records if record.trading_date <= facts.evaluated_day
+    )
+    return records, max(
+        [
+            effective_from,
+            *(r.trading_date for r in records if isinstance(r, EpochReset)),
+        ]
+    )
+
+
+def release_anchor(facts: AccountFacts) -> ReleaseAnchor | None:
+    """다음 ``MDD_RELEASE`` 가 적을 값 — 사실의 **마지막 닫힌 봉**에서 잰다(#1330).
+
+    쓰는 쪽(A4)이 누적 실현을 스스로 세면 봉 경로와 축이 갈린다: 승인 · 원장 밖 청산이
+    더한 실현 손익과 ``EPOCH_RESET`` 의 재기준이 모두 여기서 일어난다. 그래서 기록이
+    딛는 값은 :func:`verdict` 가 쓰는 것과 **같은 봉 경로**에서 내고, 기록이 남을
+    **절대 축**(재기준 전)으로 되돌려 돌려준다 — :func:`_rebased` 가 나중에 같은 만큼
+    다시 옮긴다.
+
+    ``None`` 은 «적을 봉이 없다» 다: 한도를 모르는 계좌 · 시작일 뒤의 봉이 없는 계좌 ·
+    마지막 닫힌 봉의 미실현을 낼 수 없는 계좌다(미실현 없이 다시 잡은 고점을 세면
+    평가 손실을 든 채 푼 계좌가 다음 봉에서 곧바로 다시 걸린다).
+    """
+    resolution = facts.resolution
+    limits, effective_from = resolution.limits, resolution.effective_from
+    if (
+        resolution.kind != account_risk_config.VALID
+        or limits is None
+        or effective_from is None
+    ):
+        return None
+    records, epoch_start = _records_and_epoch(facts, effective_from)
+    acked, _ambiguous = _acks(records, facts.evaluated_day)
+    bars, baseline = _bar_path(
+        _with_record_realized(
+            facts.bars,
+            _in_epoch_acks(acked, epoch_start),
+            _off_ledger_realized(records, epoch_start),
+        ),
+        epoch_start,
+        facts.evaluated_day,
+    )
+    if not bars:
+        return None
+    last = bars[-1]
+    if last.unrealized is None:
+        return None
+    peak, _drawdown = _peak_and_drawdown(
+        bars, _rebased(_last_release(records, epoch_start), baseline)
+    )
+    return ReleaseAnchor(
+        trading_date=last.trading_date,
+        bar_time=last.bar_time,
+        cumulative_realized_krw=last.cumulative_realized + baseline,
+        unrealized_krw=last.unrealized,
+        previous_peak_krw=peak + baseline,
     )
 
 

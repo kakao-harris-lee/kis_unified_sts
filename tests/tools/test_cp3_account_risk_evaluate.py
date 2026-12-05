@@ -4,9 +4,9 @@
 운영자 기록 · 사실 · 판정을 한 번에 꿰는 자리 하나와 그것을 보이는 명령.
 
 합성 호스트(잎 · 세션 · 봉 문서 · 트리 · 설정)는 :mod:`tests.tools.test_cp3_account_risk_facts`
-의 builder 를 그대로 쓴다 — 한 저장소 모양을 두 벌로 두지 않는다. CLI 는 ``--execution-config``
-손잡이가 없으므로 그 쪽 시험만 **출하 ``config/execution.yaml`` 이 아는 종목**(005930)으로
-세운다. 실 상태 디렉터리 · 실제 시세는 읽지 않는다.
+의 builder 를 그대로 쓴다 — 한 저장소 모양을 두 벌로 두지 않는다. 명령에는 네 경로와
+계약 규격 설정을 모두 못 박으므로(:func:`paths_of`) 출하 설정 · 실 상태 디렉터리 · 실제
+시세는 읽지 않는다. 종목은 모의 tenant 의 것(005930)을 쓴다.
 
 재현: ``PYTHONPATH=.:tos/src:tos/runtime/src python -m pytest
 tests/tools/test_cp3_account_risk_evaluate.py -q``
@@ -29,7 +29,7 @@ ALIAS = leaves.ALIAS
 EVALUATED = leaves.EVALUATED
 AT = EVALUATED.isoformat()
 
-#: 출하 `config/execution.yaml` 이 계약 규격을 아는 주식 종목 하나(모의 tenant 의 것).
+#: 모의 주식 tenant 하나의 종목 — 합성 계약 규격을 그 앞자리로 쓴다.
 MOCK_SYMBOL = "005930"
 MOCK_TENANT = f"cp3-setup-d-stock-{MOCK_SYMBOL}"
 MOCK_PRICE = 70_000
@@ -65,7 +65,7 @@ def quiet_world(world: leaves.World) -> leaves.World:
 
 
 def shipped_world(world: leaves.World) -> leaves.World:
-    """같은 장면을 출하 설정이 아는 종목으로 — CLI 가 그 ``execution.yaml`` 을 읽는다."""
+    """같은 장면을 모의 tenant 의 종목으로 — 명령이 읽는 트리 · 설정과 짝이 맞는다."""
     spec = leaves.spec_of(MOCK_TENANT, symbol=MOCK_SYMBOL)
     bars = [
         leaves.Bar(leaves.D8, "1500"),
@@ -84,6 +84,7 @@ def shipped_world(world: leaves.World) -> leaves.World:
             instrument=MOCK_SYMBOL,
         )
     leaves.write_account_config(world, tenants=[MOCK_TENANT])
+    leaves.write_execution(world, prefix=MOCK_SYMBOL[:3])
     return world
 
 
@@ -121,6 +122,7 @@ def held_shipped_world(world: leaves.World) -> leaves.World:
     leaves.write_account_config(
         world, tenants=[MOCK_TENANT], max_holding_trading_days=1
     )
+    leaves.write_execution(world, prefix=MOCK_SYMBOL[:3])
     return world
 
 
@@ -160,6 +162,8 @@ def paths_of(world: leaves.World) -> list[str]:
         str(world.trees),
         "--bars-dir",
         str(world.bars_dir),
+        "--execution-config",
+        str(world.execution),
     ]
 
 
@@ -289,7 +293,6 @@ def past_world(world: leaves.World, *, held: bool = True) -> leaves.World:
     시계를 본다. 그래서 쓰는 쪽 시험은 실제 오늘보다 **앞선** 날짜로 세운다 — 날이
     지나도 더 과거가 될 뿐이라 시험이 늙지 않는다.
     """
-    spec = leaves.spec_of(MOCK_TENANT, symbol=MOCK_SYMBOL)
     bought = [
         leaves.Bar(
             PAST_D3,
@@ -299,29 +302,85 @@ def past_world(world: leaves.World, *, held: bool = True) -> leaves.World:
             fill_krw=MOCK_PRICE,
         )
     ]
-    bars = [
-        *(bought if held else []),
-        leaves.Bar(PAST_D3, "1500"),
-        leaves.Bar(PAST_D4, "0900"),
-        leaves.Bar(PAST_D4, "1359"),
-    ]
+    return past_host(
+        world,
+        [
+            *(bought if held else []),
+            leaves.Bar(PAST_D3, "1500"),
+            leaves.Bar(PAST_D4, "0900"),
+            leaves.Bar(PAST_D4, "1359"),
+        ],
+        prices={
+            PAST_D3: {"0900": MOCK_PRICE, "1500": MOCK_PRICE},
+            PAST_D4: {"0900": MOCK_PRICE, "1359": MOCK_PRICE},
+        },
+    )
+
+
+def past_host(
+    world: leaves.World,
+    bars: list[leaves.Bar],
+    *,
+    prices: dict[str, dict[str, int]],
+    **config: object,
+) -> leaves.World:
+    """지난 두 날의 합성 호스트 — 트리 · 잎 · 날마다의 세션과 봉 문서 · 설정."""
+    spec = leaves.spec_of(MOCK_TENANT, symbol=MOCK_SYMBOL)
     leaves.write_tenant_tree(world, spec=spec)
     leaves.write_tenant_leaf(world, bars, tenant=MOCK_TENANT, instrument=MOCK_SYMBOL)
-    minutes = {PAST_D3: ["0900", "1500"], PAST_D4: ["0900", "1359"]}
-    for day, at in minutes.items():
+    for day, at in prices.items():
         leaves.write_marks(
             world,
             session=leaves.write_day(world, day=day, spec=spec),
             day=day,
             bars=bars,
-            prices=dict.fromkeys(at, MOCK_PRICE),
+            prices=at,
             instrument=MOCK_SYMBOL,
         )
-    leaves.write_account_config(world, tenants=[MOCK_TENANT])
+    leaves.write_account_config(world, tenants=[MOCK_TENANT], **config)
     leaves.write_config_document(world, effective_from="2026-12-01")
     # 합성 계약 규격도 이 종목을 알아야 한다 — 명령은 출하 설정, `judged` 는 이 파일을 읽는다.
     leaves.write_execution(world, prefix=MOCK_SYMBOL[:3])
     return world
+
+
+def past_locked_world(world: leaves.World) -> leaves.World:
+    """12-03 에 2,000 원 손실로 왕복하고 12-04 를 평탄하게 지난 장면.
+
+    기준 자본 10,000 원 → 낙폭 한도 1,000 원이라 12-04 판정은 **낙폭만으로** 잠긴다
+    (그 날 손실은 0 이고 연속 손실은 1 뿐이다).
+    """
+    return past_host(
+        world,
+        [
+            leaves.Bar(
+                PAST_D3,
+                "0900",
+                send=("a-buy", "BUY", MOCK_PRICE),
+                ack="1",
+                fill_krw=MOCK_PRICE,
+            ),
+            leaves.Bar(
+                PAST_D3,
+                "1000",
+                send=("a-sell", "SELL", MOCK_PRICE - 2_000),
+                ack="2",
+                fill_krw=MOCK_PRICE - 2_000,
+            ),
+            leaves.Bar(PAST_D3, "1500"),
+            leaves.Bar(PAST_D4, "0900"),
+            leaves.Bar(PAST_D4, "1359"),
+        ],
+        prices={
+            PAST_D3: {
+                "0900": MOCK_PRICE,
+                "1000": MOCK_PRICE - 2_000,
+                "1500": MOCK_PRICE,
+            },
+            PAST_D4: {"0900": MOCK_PRICE, "1359": MOCK_PRICE},
+        },
+        base_capital_krw=10_000,
+    )
 
 
 def close_args(world: leaves.World, *args: str) -> list[str]:
@@ -424,6 +483,120 @@ def test_a_written_off_ledger_close_lands_in_the_next_verdict(
     assert verdict.limit_reasons == ()
     # 기록 날짜가 판정일이므로 그 손익은 **오늘의 일 손실**에 들어간다(설계 §4.4).
     assert verdict.numbers.daily_loss_path_max == Decimal(5_000)
+
+
+# --- record mdd-release — 값을 도구가 잰다 ----------------------------------
+
+
+def release_args(world: leaves.World, *args: str) -> list[str]:
+    return [
+        "record",
+        "mdd-release",
+        "--account",
+        ALIAS,
+        "--date",
+        PAST_DAY4.isoformat(),
+        "--reason",
+        "운영자 확인 — 합성",
+        "--at",
+        PAST_AT,
+        *args,
+        *paths_of(world),
+    ]
+
+
+def test_a_tool_computed_release_unlocks_the_account(world: leaves.World) -> None:
+    """왕복: 잠긴 계좌 → `record mdd-release --write` → 그 사유가 사라진다(#1330 2 번).
+
+    마지막 닫힌 봉(12-04 13:59)의 누적 실현 −2,000 · 미실현 0 · 직전 고점 0 이므로 다시
+    잡은 고점은 −2,000 이다. 그 뒤로 봉이 없으니 낙폭은 다시 셀 것이 없고, 고점은 기록한
+    재seed 그대로이며 드리프트는 없다.
+    """
+    past_locked_world(world)
+    before = judged(world, evaluated_at=PAST_EVALUATED)[1]
+    assert [reason.code for reason in before.limit_reasons] == [ar.MAX_DRAWDOWN_LIMIT]
+    assert before.numbers.drawdown_path_max == Decimal(2_000)
+
+    result = invoke(*release_args(world, "--write"))
+
+    assert result.exit_code == 0, result.output
+    assert "봉 경로 최대 낙폭 2000.0 원 ≥ 한도 1000 원" in result.output
+    assert f"마지막 닫힌 봉 {PAST_DAY4} 13:59" in result.output
+
+    _facts, verdict, found = judged(world, evaluated_at=PAST_EVALUATED)
+    stored = found.records[0]
+    assert isinstance(stored, ar.MddRelease)
+    assert (stored.trading_date, stored.bar_time) == (PAST_DAY4, dt.time(13, 59))
+    assert stored.cumulative_realized_krw == Decimal(-2_000)
+    assert stored.unrealized_krw == Decimal(0)
+    assert stored.previous_peak_krw == Decimal(0)
+    assert stored.reseed_peak_krw == Decimal(-2_000)
+    assert verdict.limit_reasons == ()
+    assert verdict.numbers.peak == stored.reseed_peak_krw
+    assert verdict.numbers.peak_reseed_drift is None
+    assert verdict.numbers.mdd_release_count == 1
+    assert verdict.state == ar.OPEN_ALLOWED
+
+
+def test_a_release_on_an_account_that_is_not_locked_is_refused(
+    world: leaves.World,
+) -> None:
+    past_world(world, held=False)
+
+    result = invoke(*release_args(world))
+
+    assert result.exit_code == 2, result.output
+    assert f"한도 사유에 {ar.MAX_DRAWDOWN_LIMIT} 가 없다" in result.output
+    assert not arr.records_path(ALIAS, state_dir=world.state).exists()
+
+
+def test_a_release_on_incomplete_facts_is_refused(world: leaves.World) -> None:
+    """못 잰 사실 위의 해제는 낙폭을 모르는 채 기준 자본의 10% 를 다시 연다."""
+    past_world(world, held=True)
+
+    result = invoke(*release_args(world))
+
+    assert result.exit_code == 2, result.output
+    assert "계좌의 사실이 불완전하다" in result.output
+    assert ar.SESSION_END_CHECK_MISSING in result.output
+
+
+def test_a_release_whose_date_is_not_the_last_closed_bars_day_is_refused(
+    world: leaves.World,
+) -> None:
+    past_locked_world(world)
+
+    result = invoke(
+        "record",
+        "mdd-release",
+        "--account",
+        ALIAS,
+        "--date",
+        PAST_DAY3.isoformat(),
+        "--reason",
+        "운영자 확인 — 합성",
+        "--at",
+        PAST_AT,
+        *paths_of(world),
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"--date {PAST_DAY3} 가 마지막 닫힌 봉의 거래일 {PAST_DAY4} 와 다르다" in (
+        result.output
+    )
+
+
+def test_a_release_with_no_bar_on_the_evaluated_day_is_refused(
+    world: leaves.World,
+) -> None:
+    """휴일 · 첫 봉이 닫히기 전에는 해제가 딛을 자리가 없다 — 지난 날의 봉에 걸지 않는다."""
+    past_locked_world(world)
+
+    result = invoke(*release_args(world, "--at", "2026-12-05T10:00"))
+
+    assert result.exit_code == 2, result.output
+    assert "판정일 2026-12-05 에 닫힌 봉이 없다" in result.output
+    assert f"마지막 닫힌 봉은 {PAST_DAY4} 13:59" in result.output
 
 
 # --- verdict 명령 -----------------------------------------------------------
