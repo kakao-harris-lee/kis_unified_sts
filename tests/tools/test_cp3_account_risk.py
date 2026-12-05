@@ -6,11 +6,11 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import date, time
 from decimal import Decimal
-from itertools import product
+from itertools import permutations, product
 from typing import Any, TypeVar
 
 import pytest
@@ -738,49 +738,228 @@ def test_two_record_losses_move_to_their_own_keys_not_one_block() -> None:
     assert result.state == ar.NEW_RISK_DENIED
 
 
-def _brute_day_streak(
-    carried: int,
-    groups: Sequence[tuple[int, int]],
-    windows: Sequence[int],
-    limits: arc.AccountLimits,
-) -> tuple[int, bool]:
-    """시험만의 기준자 — 가능한 배치를 하나씩 모두 세어 가장 나쁜 결과를 고른다."""
-    outcomes = []
-    for spots in product(*(range(last + 1) for last in windows)):
-        sequence: list[tuple[int, int]] = []
-        for index, group in enumerate(groups):
-            placed = sum(1 for spot in spots if spot == index)
-            if placed:
-                sequence.append((placed, 0))
-            sequence.append(group)
-        tail = sum(1 for spot in spots if spot == len(groups))
-        if tail:
-            sequence.append((tail, 0))
-        outcomes.append(ar._walk_day(carried, sequence, limits))
-    locked = [count for count, lock in outcomes if lock]
-    if locked:
-        return max(locked), True
-    return max(count for count, _ in outcomes), False
+def test_a_locked_day_still_carries_what_the_other_order_would_have_carried() -> None:
+    """잠길 수 있는 날이 **넘길 수 있는 수**를 지우지 않는다(#1331 넷째 HIGH).
+
+    12-11 의 원장은 L(10:00) L(10:30) W(14:00) L(14:30) 이고 기록 손실의 키는 15:00 이다.
+    그 손실을 맨 앞에 두면 L L L 로 그 날이 잠기고(수 3) 다음 거래일은 0 에서 센다. 맨
+    뒤에 두면 L L W L R 로 잠기지 않고 2 를 넘기므로 12-14 의 손실 하나가 3 이 된다.
+    «잠근다» 하나만 남기던 때는 그 2 가 사라져 다음 날이 1 로 통과했다.
+    """
+    trades = (
+        _trade(D2, "10:00", -100),
+        _trade(D2, "10:30", -100),
+        _trade(D2, "14:00", 50),
+        _trade(D2, "14:30", -100),
+        _trade(D3, "09:30", -100),
+    )
+    facts = _facts(
+        evaluated_day=D3,
+        evaluated_at=time(9, 31),
+        closed_trades=trades,
+        bars=_closing_bars(trades),
+        records=(
+            _off_ledger("005930", D2, ((D1, 1),), at="15:00", realized_krw=D(-100)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 3
+    assert _codes(result.limit_reasons) == [ar.CONSECUTIVE_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
 
 
-def test_the_worst_placement_matches_a_brute_force_count() -> None:
-    """작은 경우를 모두 열거한 값과 같다 — 상태 훑기가 최대값을 놓치지 않는다(#1331)."""
+def test_a_mixed_bar_carries_its_loss_when_the_locking_order_is_not_the_only_one() -> (
+    None
+):
+    """같은 봉의 순서에도 같은 구멍이 있었다 — 잠그는 순서만 남기면 넘길 손실이 사라진다.
+
+    12-11 은 L(10:00) L(10:30) 로 2 를 들고 14:00 봉에서 손실과 이익이 **같은 봉**에
+    닫혔다. L W 순서면 2 + 1 = 3 으로 그 날이 잠기고 다음 날은 0 이지만, W L 순서면
+    잠기지 않고 1 을 넘긴다. 12-14 의 손실 둘은 그 1 위에서 3 이 되어 잠근다.
+    """
+    trades = (
+        _trade(D2, "10:00", -100),
+        _trade(D2, "10:30", -100),
+        _trade(D2, "14:00", -100),
+        _trade(D2, "14:00", 50),
+        _trade(D3, "09:30", -100),
+        _trade(D3, "09:40", -100),
+    )
+    facts = _facts(
+        evaluated_day=D3,
+        evaluated_at=time(9, 41),
+        closed_trades=trades,
+        bars=_closing_bars(trades),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 3
+    assert _codes(result.limit_reasons) == [ar.CONSECUTIVE_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_a_possible_lock_on_a_past_day_does_not_deny_today() -> None:
+    """지난 날이 잠길 수 있었다는 것만으로 오늘을 거부하지 않는다 — 넘기는 수만 쓴다.
+
+    12-11 은 L(10:00) L(10:30) W(11:00) 이고 기록 손실의 키는 11:00 이다. 이익 앞의 어느
+    자리든 L L L 로 그 날을 잠그고, 맨 뒤에 두면 이익 뒤로 1 을 넘긴다. 12-14 의 손실
+    하나는 그 1 위에서 2 이고 한도 3 에 닿지 않는다 — 가장 큰 수 2 를 보인다.
+    """
+    trades = (
+        _trade(D2, "10:00", -100),
+        _trade(D2, "10:30", -100),
+        _trade(D2, "11:00", 50),
+        _trade(D3, "09:30", -100),
+    )
+    facts = _facts(
+        evaluated_day=D3,
+        evaluated_at=time(9, 31),
+        closed_trades=trades,
+        bars=_closing_bars(trades),
+        records=(
+            _off_ledger("005930", D2, ((D1, 1),), at="11:00", realized_krw=D(-100)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 2
+    assert result.limit_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_the_carried_set_keeps_both_outcomes_of_two_ambiguous_days() -> None:
+    """사흘 사슬 — 두 날이 각자 두 수를 넘기고 셋째 날이 그 가운데 가장 나쁜 수로 잠근다.
+
+    첫 날(L · L · 손실+이익 한 봉)은 잠글 수도(3) 1 을 넘길 수도 있어 {0, 1} 을 넘기고,
+    둘째 날(손실+이익 한 봉)도 어느 쪽에서 와도 {0, 1} 이다. 셋째 날의 손실 둘은 1 에서
+    오면 3 으로 잠기고 0 에서 오면 2 로 남는다.
+    """
+    first = ar._day_streak(frozenset({0}), [(1, 0), (1, 0), (1, 1)], (), STOCK_LIMITS)
+    second = ar._day_streak(first[1], [(1, 1)], (), STOCK_LIMITS)
+    third = ar._day_streak(second[1], [(1, 0), (1, 0)], (), STOCK_LIMITS)
+
+    assert first == (3, frozenset({0, 1}))
+    assert second == (None, frozenset({0, 1}))
+    assert third == (3, frozenset({0, 2}))
+
+
+def test_shuffled_order_does_not_change_the_carried_counts() -> None:
+    """같은 사실을 섞어 넣어도 판정이 같다 — 집합으로 이어도 결정적이다(#1331)."""
+    trades = (
+        _trade(D2, "10:00", -100),
+        _trade(D2, "10:30", -100),
+        _trade(D2, "14:00", 50),
+        _trade(D2, "14:00", -100),
+        _trade(D3, "09:30", -100),
+    )
+    records = (
+        _off_ledger("005930", D2, ((D1, 1),), at="15:00", realized_krw=D(-100)),
+        _off_ledger("005930", D3, ((D1, 1),), at="09:30", realized_krw=D(-100)),
+    )
+    facts = _facts(
+        evaluated_day=D3,
+        evaluated_at=time(9, 31),
+        closed_trades=trades,
+        bars=_closing_bars(trades),
+        records=records,
+    )
+    expected = ar.verdict(facts)
     rng = random.Random(20261206)
+
+    assert expected.numbers.consecutive_losses == 3
+    for _ in range(25):
+        shuffled = replace(
+            facts,
+            closed_trades=_shuffled(rng, trades),
+            records=_shuffled(rng, records),
+        )
+        assert ar.verdict(shuffled) == expected
+
+
+def _orderings(
+    groups: Sequence[tuple[int, int]], windows: Sequence[int]
+) -> Iterator[tuple[tuple[bool, ...], ...]]:
+    """그 날 사실과 어긋나지 않는 모든 순서 — 봉 안의 순서 × 기록 손실의 자리."""
+    inside = [
+        sorted(set(permutations((True,) * losses + (False,) * non_losses)))
+        for losses, non_losses in groups
+    ]
+    for spots in product(*(range(last + 1) for last in windows)):
+        for arrangement in product(*inside):
+            blocks: list[tuple[bool, ...]] = []
+            for index in range(len(groups) + 1):
+                placed = sum(1 for spot in spots if spot == index)
+                if placed:
+                    blocks.append((True,) * placed)
+                if index < len(groups):
+                    blocks.append(tuple(arrangement[index]))
+            yield tuple(blocks)
+
+
+def _brute_chain(
+    carried: frozenset[int],
+    days: Sequence[tuple[Sequence[tuple[int, int]], Sequence[int]]],
+    limits: arc.AccountLimits,
+) -> list[tuple[int | None, frozenset[int]]]:
+    """시험만의 기준자 — 날마다 가능한 순서를 하나씩 모두 걸어 보고 결과를 모은다."""
+    outcomes: list[tuple[int | None, frozenset[int]]] = []
+    incoming = carried
+    for groups, windows in days:
+        locks: list[int] = []
+        ends: set[int] = set()
+        for start in sorted(incoming):
+            for blocks in _orderings(groups, windows):
+                count, locked = start, False
+                for block in blocks:
+                    highest = count
+                    for loss in block:
+                        count = count + 1 if loss else 0
+                        highest = max(highest, count)
+                    if highest >= limits.consecutive_loss_limit:
+                        locks.append(highest)
+                        locked = True
+                        break
+                if not locked:
+                    ends.add(count)
+        outgoing = set(ends)
+        if locks:
+            outgoing.add(0)
+        outcomes.append((max(locks) if locks else None, frozenset(outgoing)))
+        incoming = frozenset(outgoing)
+    return outcomes
+
+
+@pytest.mark.parametrize("limit", [2, 3, 4])
+def test_the_carried_counts_match_a_brute_force_over_every_ordering(limit: int) -> None:
+    """작은 사슬을 하나씩 모두 걸어 본 값과 같다 — 잠금도, 넘기는 집합도(#1331)."""
+    limits = replace(STOCK_LIMITS, consecutive_loss_limit=limit)
+    rng = random.Random(20261206 + limit)
     checked = 0
 
-    for _ in range(400):
-        groups = [
-            (rng.randint(0, 2), rng.randint(0, 1)) for _ in range(rng.randint(0, 3))
-        ]
-        windows = [rng.randint(0, len(groups)) for _ in range(rng.randint(1, 3))]
-        carried = rng.randint(0, 2)
+    for _ in range(120):
+        days: list[tuple[list[tuple[int, int]], list[int]]] = []
+        for _ in range(rng.randint(1, 3)):
+            groups = [
+                (rng.randint(0, 2), rng.randint(0, 1)) for _ in range(rng.randint(0, 2))
+            ]
+            windows = [rng.randint(0, len(groups)) for _ in range(rng.randint(0, 2))]
+            days.append((groups, windows))
+        carried = frozenset(rng.sample(range(limit), k=rng.randint(1, min(2, limit))))
 
-        assert ar._day_streak(carried, groups, windows, STOCK_LIMITS) == (
-            _brute_day_streak(carried, groups, windows, STOCK_LIMITS)
-        ), (carried, groups, windows)
+        incoming = carried
+        for (groups, windows), expected in zip(
+            days, _brute_chain(carried, days, limits), strict=True
+        ):
+            got = ar._day_streak(incoming, groups, windows, limits)
+            assert got == expected, (limit, carried, days)
+            incoming = got[1]
         checked += 1
 
-    assert checked == 400
+    assert checked == 120
 
 
 def test_a_record_loss_does_not_invent_a_lock_when_no_spot_reaches_it() -> None:
@@ -871,6 +1050,7 @@ def test_incompleteness_does_not_hide_a_limit_reason() -> None:
 
 
 def test_absent_unrealized_today_is_incompleteness_and_a_past_day_is_a_gap() -> None:
+    """지난 날의 빈 표지는 공백이고, 그 봉이 기준 봉이면 일 손실의 기준도 없다(#1331)."""
     facts = _facts(
         evaluated_day=D3,
         bars=(_bar(D2, "09:05", 0, None), _bar(D3, "09:05", 0, None)),
@@ -879,7 +1059,10 @@ def test_absent_unrealized_today_is_incompleteness_and_a_past_day_is_a_gap() -> 
     result = ar.verdict(facts)
 
     assert result.state == ar.UNKNOWN
-    assert _codes(result.incompleteness_reasons) == [ar.UNREALIZED_ABSENT]
+    assert _codes(result.incompleteness_reasons) == [
+        ar.DAILY_LOSS_BASIS_ABSENT,
+        ar.UNREALIZED_ABSENT,
+    ]
     assert result.numbers.measurement_gaps == (
         ar.MeasurementGap(D2, "09:05 봉의 미실현을 낼 수 없다"),
     )
@@ -894,6 +1077,34 @@ def test_missing_day_start_unrealized_is_incompleteness() -> None:
     assert result.state == ar.UNKNOWN
     assert _codes(result.incompleteness_reasons) == [ar.DAILY_LOSS_BASIS_ABSENT]
     assert result.numbers.daily_loss_path_max is None
+
+
+def test_an_unreadable_mark_on_the_reference_bar_leaves_no_daily_loss_basis() -> None:
+    """기준 봉의 표지를 못 읽으면 기준은 **없다** — 사실의 ``U₀`` 로 떨어지지 않는다.
+
+    12-14 15:20(직전 거래일의 마지막 봉)의 미실현을 낼 수 없고, 그 키에 «원장 밖 청산»
+    +500,000 이 있다. 사실의 ``U₀``(그 봉 **직후**의 재고)는 0 이므로 그것을 기준으로
+    삼으면 금액만 다음 날 누적에 들어와 −((−3,200,000 + 500,000) − 0 + 0 − 0) =
+    2,700,000 으로 읽혀 320 만의 손실이 그 금액만큼 작아진다(#1331 넷째 MEDIUM).
+    """
+    facts = _facts(
+        evaluated_day=D4,
+        evaluated_at=time(10, 1),
+        bars=(
+            _bar(D2, "15:20", 0),
+            _bar(D3, "15:20", 0, None),
+            _bar(D4, "10:00", -3_200_000),
+        ),
+        records=(
+            _off_ledger("005930", D3, ((D2, 1),), at="15:20", realized_krw=D(500_000)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.daily_loss_path_max is None
+    assert ar.DAILY_LOSS_BASIS_ABSENT in _codes(result.incompleteness_reasons)
+    assert result.state == ar.UNKNOWN
 
 
 def test_unreadable_config_makes_the_account_unknown() -> None:

@@ -2088,6 +2088,23 @@ def test_an_off_ledger_close_starts_after_its_own_bar(world: World) -> None:
     assert verdict.state == ar.NEW_RISK_DENIED
 
 
+def test_the_day_start_unrealized_equals_the_reference_bars_mark(world: World) -> None:
+    """청산 기록이 없으면 ``U₀`` 는 기준 봉의 표지와 **같다** — 두 층이 어긋날 자리가 없다.
+
+    12-08 15:00 봉 **직후**의 재고는 그 봉의 재고와 같다(그 키에서 닫힌 lot 이 없다).
+    그래서 12-09 의 일 손실은 그 봉의 (누적 + 미실현)에서 떨어진 만큼이다: 0 + 500 에서
+    0 + (−5,000) 으로 5,500 (#1331).
+    """
+    off_ledger_world(world)
+
+    found = facts(world, evaluated_at=AFTER_CLOSE, day_closed=True)
+    reference = [bar for bar in found.bars if bar.trading_date == DAY8][-1]
+
+    assert (reference.trading_date, reference.bar_time) == (DAY8, dt.time(15, 0))
+    assert found.unrealized_at_day_start == reference.unrealized == Decimal(500)
+    assert ar.verdict(found).numbers.daily_loss_path_max == Decimal(5_500)
+
+
 def test_the_day_start_unrealized_drops_a_lot_closed_at_that_bar(
     world: World,
 ) -> None:
