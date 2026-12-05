@@ -170,8 +170,11 @@ describe('TOS 운영 페이지', () => {
     const sections = screen
       .getAllByRole('region')
       .map((region) => region.getAttribute('aria-label'));
-    expect(sections.slice(0, 6)).toEqual([
+    expect(sections.slice(0, 7)).toEqual([
       '지금 상태',
+      // Above the tenant cards: the verdict is about an ACCOUNT, and three
+      // stock tenants order through one.
+      '계좌 위험',
       'tenant 현황',
       '거래 일지',
       '판단 근거',
