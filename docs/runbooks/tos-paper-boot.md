@@ -1193,7 +1193,7 @@ cp ~/.local/state/tos/account-risk/stock-mock.jsonl{,.bak-$(date +%F)}   # 먼�
 # 무엇을 적으려 한 줄인지 알 수 없으면 그 줄을 지운다 — 지운 뒤 같은 내용을 `record`
 # 명령으로 다시 쓴다. 다른 줄은 손대지 않는다(바이트가 그대로여야 한다).
 .venv/bin/python -m cli.main tos account-risk records --account stock-mock --faults
-# 결함이 0 이면 아무 줄도 나오지 않고 종료코드 0 이다. 사본은 지운다.
+# 결함이 0 이면 머리줄의 «읽지 못한 줄 0» 만 남고 종료코드 0 이다. 사본은 지운다.
 ```
 
 ### digest 재도출 (런타임 코드를 바꾼 PR)
