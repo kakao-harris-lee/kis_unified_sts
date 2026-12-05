@@ -25,6 +25,7 @@ import json
 import sys
 import unicodedata
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -44,6 +45,7 @@ from tools.tos_cp3.inspect_session import (  # noqa: E402
 )
 
 __all__ = [
+    "ClosedLot",
     "Fill",
     "LeafReport",
     "PRICE_BASIS",
@@ -55,6 +57,7 @@ __all__ = [
     "build_report",
     "discover_leaves",
     "main",
+    "match_symbols",
     "read_leaf",
     "render_text",
     "run",
@@ -233,6 +236,25 @@ class _DayRow:
         return BASIS_MIXED if len(self.bases) > 1 else next(iter(self.bases))
 
 
+@dataclass(frozen=True)
+class ClosedLot:
+    """FIFO 로 닫힌 lot 조각 하나 — 그 조각의 매수·매도 체결과 금액·비용 전 손익.
+
+    :attr:`SymbolReport.days` 는 이 조각들을 **날짜로 접은** 수다. 접기 전의 조각이
+    따로 필요한 쪽이 있다 — 계좌 판정의 «거래 하나 = 청산 주문 하나» 는 한 매도가 닫은
+    조각들을 다시 모아야 하고(설계 ``2026-12-05-tos-account-risk-design.md`` §4.3),
+    왕복 비용은 조각마다의 매수·매도 **금액**에 걸린다. 가격을 모르는 조각은 손익과
+    금액이 모두 ``None`` 이다(그 날은 :attr:`_DayRow.pnl_known` 이 거짓이다).
+    """
+
+    buy: Fill
+    sell: Fill
+    quantity: Decimal
+    pnl: Decimal | None
+    buy_amount: Decimal | None
+    sell_amount: Decimal | None
+
+
 @dataclass
 class SymbolReport:
     """한 종목(= 한 tenant)의 날짜별 집계와, 집계에 넣지 못한 것들."""
@@ -243,6 +265,12 @@ class SymbolReport:
     unmatched_sell_fills: list[dict[str, Any]] = field(default_factory=list)
     unresolved_attempts: list[dict[str, Any]] = field(default_factory=list)
     unattributed_fills: list[dict[str, Any]] = field(default_factory=list)
+    #: 닫힌 lot 조각 전부, 닫힌 순서대로. :attr:`open_lots` 의 문서 모양과 달리
+    #: 체결 자체를 들고 있어 그 주문의 봉·잎까지 되짚을 수 있다.
+    closed_lots: list[ClosedLot] = field(default_factory=list)
+    #: 아직 열려 있는 lot 조각 — ``(매수 체결, 남은 수량)``. :attr:`open_lots` 와
+    #: 같은 조각들이고, 문서가 아니라 체결로 들고 있는 쪽이다.
+    open_lot_fills: list[tuple[Fill, Decimal]] = field(default_factory=list)
 
 
 def _num(value: Decimal) -> str:
@@ -730,8 +758,12 @@ def _sole(values: Any) -> str | None:
     return distinct.pop() if len(distinct) == 1 else None
 
 
-def build_report(leaves: list[LeafReport]) -> dict[str, Any]:
-    """잎 보고서들을 종목별 집계로."""
+def match_symbols(leaves: Sequence[LeafReport]) -> dict[str, SymbolReport]:
+    """잎 보고서들을 종목별로 짝지은 결과 — :func:`build_report` 가 접기 **전**의 그것.
+
+    FIFO 는 종목마다 **잎을 넘어** 맞춘다(한 잎에서 산 lot 을 다른 잎의 매도가 닫는다).
+    그래서 잎의 순서(``leaf_order``)가 결과를 정하고, 그것은 호출자가 정한다.
+    """
     by_symbol: dict[str, SymbolReport] = {}
     fills_by_symbol: dict[str, list[Fill]] = {}
     for leaf in leaves:
@@ -749,6 +781,12 @@ def build_report(leaves: list[LeafReport]) -> dict[str, Any]:
             by_symbol[symbol],
             sorted(fills, key=lambda f: (f.trading_date, f.leaf_order, f.seq)),
         )
+    return by_symbol
+
+
+def build_report(leaves: list[LeafReport]) -> dict[str, Any]:
+    """잎 보고서들을 종목별 집계로."""
+    by_symbol = match_symbols(leaves)
     return {
         "price_basis": {
             "basis": PRICE_BASIS,
@@ -810,6 +848,14 @@ def _fifo(report: SymbolReport, fills: list[Fill]) -> None:
                 lot[0] -= take
                 remaining -= take
                 row.closed_round_trips += 1
+                closed = ClosedLot(
+                    buy=lot[2],
+                    sell=fill,
+                    quantity=take,
+                    pnl=None,
+                    buy_amount=None,
+                    sell_amount=None,
+                )
                 if fill.price is None or lot[1] is None:
                     row.pnl_known = False
                 else:
@@ -818,12 +864,24 @@ def _fifo(report: SymbolReport, fills: list[Fill]) -> None:
                     row.bases |= {fill.basis, lot[2].basis}
                     if pnl > 0:
                         row.wins += 1
+                    closed = ClosedLot(
+                        buy=lot[2],
+                        sell=fill,
+                        quantity=take,
+                        pnl=pnl,
+                        buy_amount=lot[1] * take,
+                        sell_amount=fill.price * take,
+                    )
+                report.closed_lots.append(closed)
                 if lot[0] == 0:
                     lots.popleft()
             if remaining > 0:
                 report.unmatched_sell_fills.append(_fill_document(fill, remaining))
         row.open_quantity_end = sum((lot[0] for lot in lots), Decimal(0))
-    report.open_lots = [_fill_document(lot[2], lot[0]) for lot in lots if lot[0] > 0]
+    report.open_lot_fills = [(lot[2], lot[0]) for lot in lots if lot[0] > 0]
+    report.open_lots = [
+        _fill_document(fill, left) for fill, left in report.open_lot_fills
+    ]
 
 
 def _fill_document(fill: Fill, quantity: Decimal) -> dict[str, Any]:
