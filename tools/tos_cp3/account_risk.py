@@ -34,7 +34,6 @@ from tools.tos_cp3 import account_risk_config, session_day  # noqa: E402
 __all__ = [
     "ACKNOWLEDGEABLE_REASONS",
     "AccountFacts",
-    "AccountRiskInputError",
     "AccountVerdict",
     "BarPoint",
     "ClosedTrade",
@@ -77,8 +76,18 @@ HOLDING_LIMIT_EXCEEDED: Final = "HOLDING_LIMIT_EXCEEDED"
 LIQUIDATION_DEADLINE_EXCEEDED: Final = "LIQUIDATION_DEADLINE_EXCEEDED"
 
 CONFIG_UNREADABLE: Final = "ACCOUNT_RISK_CONFIG_UNREADABLE"
+ACCOUNT_LIMITS_ABSENT: Final = "ACCOUNT_LIMITS_ABSENT"
 UNREALIZED_ABSENT: Final = "UNREALIZED_ABSENT"
 DAILY_LOSS_BASIS_ABSENT: Final = "DAILY_LOSS_BASIS_ABSENT"
+DAILY_LOSS_BARS_ABSENT: Final = "DAILY_LOSS_BARS_ABSENT"
+DUPLICATE_BAR_KEY: Final = "DUPLICATE_BAR_KEY"
+OPEN_LOT_AFTER_EVALUATED_DAY: Final = "OPEN_LOT_AFTER_EVALUATED_DAY"
+LIQUIDATION_DEADLINE_UNMEASURABLE: Final = "LIQUIDATION_DEADLINE_UNMEASURABLE"
+AMBIGUOUS_PAST_DAY_ACK: Final = "AMBIGUOUS_PAST_DAY_ACK"
+
+#: 미결 lot 이 있는데 마지막 봉이 ``mark_max_age_s`` 보다 오래됐을 때 **A3 가** 내는
+#: 표지(지시 §3). A2 는 장이 열렸는지 모르므로 스스로 가르지 않고, 받으면 UNKNOWN 이다.
+MARK_STALE: Final = "MARK_STALE"
 
 PNL_UNKNOWN_DAY: Final = "PNL_UNKNOWN_DAY"
 ARCHIVED_LEAF_UNRESOLVED: Final = "ARCHIVED_LEAF_UNRESOLVED"
@@ -91,10 +100,6 @@ ACKNOWLEDGEABLE_REASONS: frozenset[str] = frozenset(
 )
 
 _ZERO = Decimal(0)
-
-
-class AccountRiskInputError(ValueError):
-    """입력이 그 자체로 모순이다 — 판정할 수 없고 조용히 넘기지도 않는다."""
 
 
 @dataclass(frozen=True)
@@ -191,7 +196,19 @@ class EpochReset:
 
 @dataclass(frozen=True)
 class PastDayAck:
-    """지난 날의 불완전 사유 하나를 지우고 그 날에 쓸 실현 손익을 준다(지시 §4-1)."""
+    """지난 날의 불완전 사유 하나를 지우고 그 날에 쓸 실현 손익을 준다(지시 §4-1).
+
+    ``realized_krw`` 는 A3 가 봉 경로에 넣지 못한 몫이다 — A3 는 손익을 모르는 거래를
+    0 으로 둔다. :func:`verdict` 가 그 값을 **그 날 뒤**의 모든 봉의 누적 실현에 더하고
+    (그 날의 봉은 그대로, 봉과 같은 절대 축에서, 고점 · 낙폭을 재기 전에), 값이 음수면
+    그 날 마지막에 닫힌 손실 거래 하나로 연속 손실에 센다. 0 이상이면 연속 손실을
+    되돌리지 않는다. 판정일의 **일 손실 경로에는 들어가지 않는다** — 지난 날의 손익이고,
+    그래서 판정일의 시작 누적도 같은 몫을 품는다(:func:`_daily_loss_max`).
+    같은 (거래일, ``flag_reason``) 에 기록이 둘 이상이면 어느 값인지
+    모르므로 값을 쓰지 않고 표지도 남긴다 — 그 계좌는 ``UNKNOWN`` 이다. 같은 날의 다른
+    사유에 붙은 기록은 각각 더한다. 시작일(``EPOCH_RESET`` · ``effective_from``) 앞의
+    기록은 다른 시작일 앞 자료와 함께 버린다.
+    """
 
     KIND: ClassVar[str] = "PAST_DAY_ACK"
 
@@ -274,32 +291,29 @@ class AccountVerdict:
 
 
 def verdict(facts: AccountFacts) -> AccountVerdict:
-    """계좌의 사실에서 상태와 사유를 낸다. 파일 · 시계 · 환경을 읽지 않는다."""
+    """계좌의 사실에서 상태와 사유를 낸다. 파일 · 시계 · 환경을 읽지 않는다.
+
+    어떤 입력에도 예외를 올리지 않는다 — 잴 수 없는 사실은 불완전 사유로 싣고
+    ``UNKNOWN`` 을 낸다(지시 §3).
+    """
     resolution = facts.resolution
     if resolution.kind == account_risk_config.UNREADABLE:
-        return AccountVerdict(
-            alias=facts.alias,
-            state=UNKNOWN,
-            evaluated_day=facts.evaluated_day,
-            pnl_basis=None,
-            incompleteness_reasons=(
-                Reason(code=CONFIG_UNREADABLE, detail=resolution.reason),
-            ),
-            numbers=NO_NUMBERS,
+        return _no_verdict(
+            facts, UNKNOWN, Reason(code=CONFIG_UNREADABLE, detail=resolution.reason)
         )
     if resolution.kind == account_risk_config.NOT_CONFIGURED:
-        return AccountVerdict(
-            alias=facts.alias,
-            state=NOT_CONFIGURED,
-            evaluated_day=facts.evaluated_day,
-            pnl_basis=None,
-            numbers=NO_NUMBERS,
-        )
+        return _no_verdict(facts, NOT_CONFIGURED, None)
 
     limits, effective_from = resolution.limits, resolution.effective_from
     if limits is None or effective_from is None:
-        raise AccountRiskInputError(
-            f"{facts.alias}: 유효한 설정 항목에는 한도와 시작일이 함께 와야 한다"
+        # SAFETY: 한도를 모르는 계좌를 예외로 올리면 호출자가 삼켜 «한도 없음 = 허용» 이 된다
+        return _no_verdict(
+            facts,
+            UNKNOWN,
+            Reason(
+                code=ACCOUNT_LIMITS_ABSENT,
+                detail="유효한 설정 항목에 한도 또는 시작일이 없다",
+            ),
         )
 
     records = tuple(
@@ -311,18 +325,36 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
             *(r.trading_date for r in records if isinstance(r, EpochReset)),
         ]
     )
-    bars, baseline = _bar_path(facts.bars, epoch_start, facts.evaluated_day)
+    acked, ambiguous = _acks(records, facts.evaluated_day)
+    applied = _in_epoch_acks(acked, epoch_start)
+    bars, baseline = _bar_path(
+        _with_acked_realized(facts.bars, applied),
+        epoch_start,
+        facts.evaluated_day,
+    )
     release = _rebased(_last_release(records, epoch_start), baseline)
+    deadline = _shifted_deadline(
+        limits.liquidation_deadline, facts.deadline_shift_s, facts.evaluated_day
+    )
 
     daily_loss = _daily_loss_max(
-        bars, facts.evaluated_day, facts.unrealized_at_day_start
+        bars, facts.evaluated_day, facts.unrealized_at_day_start, applied
     )
     peak, drawdown = _peak_and_drawdown(bars, release)
     consecutive = _consecutive_losses(
-        facts.closed_trades, limits, epoch_start, facts.evaluated_day
+        (*facts.closed_trades, *_acked_trades(acked)),
+        limits,
+        epoch_start,
+        facts.evaluated_day,
     )
-    oldest_days, holding_reasons = _holding(limits, facts, records)
-    incompleteness, gaps, acknowledged = _incompleteness(facts, bars)
+    oldest_days, holding_reasons = _holding(limits, facts, records, deadline)
+    flags, gaps, acknowledged = _incompleteness(facts, bars, acked)
+    incompleteness = tuple(
+        sorted(
+            (*flags, *_input_faults(facts, bars, ambiguous, deadline)),
+            key=lambda reason: (reason.code, reason.detail),
+        )
+    )
 
     limit_reasons = [
         reason
@@ -362,6 +394,20 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
     )
 
 
+def _no_verdict(
+    facts: AccountFacts, state: VerdictState, reason: Reason | None
+) -> AccountVerdict:
+    """한도를 모르는 계좌의 판정 — 표시용 수치는 비운다."""
+    return AccountVerdict(
+        alias=facts.alias,
+        state=state,
+        evaluated_day=facts.evaluated_day,
+        pnl_basis=None,
+        incompleteness_reasons=() if reason is None else (reason,),
+        numbers=NO_NUMBERS,
+    )
+
+
 def _reached(
     code: str, measured: Decimal | int | None, limit: Decimal | int
 ) -> Reason | None:
@@ -386,12 +432,79 @@ def _bar_key(bar: BarPoint) -> tuple[date, time]:
     return bar.trading_date, bar.bar_time
 
 
+def _bar_sort_key(bar: BarPoint) -> tuple[date, time, Decimal, int, Decimal]:
+    # SAFETY: 거래일 · 시각만으로 세우면 같은 키의 봉이 둘일 때 입력 순서가 결과를 바꾼다
+    return (
+        *_bar_key(bar),
+        bar.cumulative_realized,
+        0 if bar.unrealized is None else 1,
+        bar.unrealized if bar.unrealized is not None else _ZERO,
+    )
+
+
+def _acks(
+    records: Iterable[OperatorRecord], evaluated_day: date
+) -> tuple[dict[tuple[date, str], Decimal], frozenset[tuple[date, str]]]:
+    """(거래일, 사유) 마다 받은 승인 하나와, 둘 이상이라 받지 않은 것(지시 §4-1)."""
+    written: dict[tuple[date, str], list[Decimal]] = {}
+    for record in records:
+        if not isinstance(record, PastDayAck):
+            continue
+        if (
+            record.trading_date >= evaluated_day
+            or record.flag_reason not in ACKNOWLEDGEABLE_REASONS
+        ):
+            continue
+        written.setdefault((record.trading_date, record.flag_reason), []).append(
+            record.realized_krw
+        )
+    # SAFETY: 같은 날 · 사유에 값이 둘이면 어느 쪽인지 모른다 — 둘 다 쓰지 않고 표지를 남긴다
+    return (
+        {key: values[0] for key, values in written.items() if len(values) == 1},
+        frozenset(key for key, values in written.items() if len(values) > 1),
+    )
+
+
+def _in_epoch_acks(
+    acked: dict[tuple[date, str], Decimal], epoch_start: date
+) -> tuple[tuple[date, Decimal], ...]:
+    """시작일 뒤의 승인만 (거래일, 금액) 으로 — 앞의 것은 다른 시작일 앞 자료와 함께 버린다."""
+    return tuple(
+        (day, value) for (day, _), value in sorted(acked.items()) if day >= epoch_start
+    )
+
+
+def _with_acked_realized(
+    bars: Iterable[BarPoint], applied: Sequence[tuple[date, Decimal]]
+) -> tuple[BarPoint, ...]:
+    """승인된 실현 손익을 그 날 **뒤**의 모든 봉의 누적 실현에 더한다(지시 §4-1)."""
+    if not applied:
+        return tuple(bars)
+    return tuple(
+        replace(
+            bar,
+            cumulative_realized=bar.cumulative_realized
+            + sum((value for day, value in applied if day < bar.trading_date), _ZERO),
+        )
+        for bar in bars
+    )
+
+
+def _acked_trades(acked: dict[tuple[date, str], Decimal]) -> tuple[ClosedTrade, ...]:
+    """음수인 승인 값마다 그 날 마지막에 닫힌 손실 거래 하나(지시 §4-1)."""
+    return tuple(
+        ClosedTrade(trading_date=day, bar_time=time.max, pnl_after_costs=value)
+        for (day, _), value in sorted(acked.items())
+        if value < _ZERO
+    )
+
+
 def _bar_path(
     bars: Iterable[BarPoint], epoch_start: date, evaluated_day: date
 ) -> tuple[tuple[BarPoint, ...], Decimal]:
     """시작일부터 판정일까지의 봉과, 누적 실현을 0 으로 옮긴 기준값."""
     ordered = sorted(
-        (bar for bar in bars if bar.trading_date <= evaluated_day), key=_bar_key
+        (bar for bar in bars if bar.trading_date <= evaluated_day), key=_bar_sort_key
     )
     before = [bar for bar in ordered if bar.trading_date < epoch_start]
     baseline = before[-1].cumulative_realized if before else _ZERO
@@ -435,17 +548,32 @@ def _last_release(
         for record in records
         if isinstance(record, MddRelease) and record.trading_date >= epoch_start
     ]
-    return max(releases, key=_release_key) if releases else None
+    # SAFETY: 같은 거래일 · 시각의 해제가 둘이면 나중에 쓴 것이 이긴다 — 입력 순서로 갈리면 판정이 흔들린다
+    return (
+        max(releases, key=lambda r: (_release_key(r), r.written_at))
+        if releases
+        else None
+    )
 
 
 def _daily_loss_max(
-    bars: Sequence[BarPoint], day: date, unrealized_at_day_start: Decimal | None
+    bars: Sequence[BarPoint],
+    day: date,
+    unrealized_at_day_start: Decimal | None,
+    acked: Sequence[tuple[date, Decimal]] = (),
 ) -> Decimal | None:
-    """그날 닫힌 봉마다 −(그날 실현 + U − U₀) 의 최대값(설계 §4.2)."""
+    """그날 닫힌 봉마다 −(그날 실현 + U − U₀) 의 최대값(설계 §4.2).
+
+    그날의 봉은 지난 날들의 승인 손익을 이미 품고 있으므로 시작 누적도 같은 몫을
+    품어야 한다 — 승인된 날의 봉이 없거나 며칠 앞이어도 마찬가지다.
+    """
     if unrealized_at_day_start is None:
         return None
-    before = [bar.cumulative_realized for bar in bars if bar.trading_date < day]
-    opening = before[-1] if before else _ZERO
+    before = [bar for bar in bars if bar.trading_date < day]
+    opening = before[-1].cumulative_realized if before else _ZERO
+    # SAFETY: 지난 날의 승인 손익이 시작 누적에 빠지면 다른 날의 손실로 오늘을 거부한다
+    since = before[-1].trading_date if before else date.min
+    opening += sum((value for ack_day, value in acked if ack_day >= since), _ZERO)
     worst: Decimal | None = None
     for bar in bars:
         if bar.trading_date != day or bar.unrealized is None:
@@ -529,35 +657,32 @@ def _consecutive_losses(
         if lock_day is not None:
             count, lock_day = 0, None
         for _, bar_trades in groupby(day_trades, key=lambda trade: trade.bar_time):
-            # SAFETY: 같은 봉의 순서 모호성은 연속 손실이 가장 길게 나오는 쪽으로 — 손실을 먼저 센다(설계 §4.3)
-            for trade in sorted(
-                bar_trades, key=lambda trade: trade.pnl_after_costs >= _ZERO
-            ):
+            losses = non_losses = 0
+            for trade in bar_trades:
                 if trade.pnl_after_costs < _ZERO:
-                    count += 1
-                    if count >= limits.consecutive_loss_limit:
-                        lock_day = day
-                        break
+                    losses += 1
                 else:
-                    count = 0
-            if lock_day is not None:
+                    non_losses += 1
+            # SAFETY: 같은 봉의 순서는 모른다 — 잠글 수 있으면 잠그고, 아니면 가장 길게 넘긴다(지시 §4-3)
+            if count + losses >= limits.consecutive_loss_limit:
+                count, lock_day = count + losses, day
                 break
+            count = losses if non_losses else count + losses
     # SAFETY: 지난 날에 잠긴 수를 그대로 두면 다음 거래일이 0 에서 다시 세는 규칙이 깨진다
     return 0 if lock_day is not None and lock_day < evaluated_day else count
 
 
-def _shifted_deadline(deadline: time, shift_s: int, day: date) -> time:
+def _shifted_deadline(deadline: time, shift_s: int, day: date) -> time | None:
+    """민 청산 마감 시각 — 판정일을 벗어나면 ``None`` 이고 잴 수 없다."""
     shifted = datetime.combine(day, deadline) + timedelta(seconds=shift_s)
-    if shifted.date() != day:
-        raise AccountRiskInputError(
-            f"청산 마감 {deadline:%H:%M} 를 {shift_s} 초 밀면 {day} 를 벗어난다"
-        )
-    return shifted.time()
+    return shifted.time() if shifted.date() == day else None
+
+
+def _deadline_text(deadline: time | None) -> str:
+    return "잴 수 없다" if deadline is None else f"{deadline:%H:%M}"
 
 
 def _holding_trading_days(entry: date, day: date, holidays: frozenset[date]) -> int:
-    if entry > day:
-        raise AccountRiskInputError(f"진입 거래일 {entry} 가 판정일 {day} 보다 뒤다")
     count = sum(
         1
         for offset in range((day - entry).days + 1)
@@ -571,6 +696,7 @@ def _holding(
     limits: account_risk_config.AccountLimits,
     facts: AccountFacts,
     records: Iterable[OperatorRecord],
+    deadline: time | None,
 ) -> tuple[int | None, tuple[Reason, ...]]:
     """가장 오래된 미결 lot 의 보유 거래일과, 보유 기한 · 청산 마감 사유(설계 §4.5)."""
     closed_through: dict[str, date] = {}
@@ -587,56 +713,124 @@ def _holding(
     if not open_lots:
         return None, ()
 
-    oldest = max(
+    ages = [
         _holding_trading_days(
             lot.entry_trading_date, facts.evaluated_day, facts.holidays
         )
         for lot in open_lots
+        if lot.entry_trading_date <= facts.evaluated_day
+    ]
+    oldest = max(ages) if ages else None
+    # SAFETY: 마감 시각을 잴 수 없으면 이미 넘긴 것으로 본다 — 모르는 쪽으로 열어 주지 않는다
+    past_deadline = (
+        facts.day_closed or deadline is None or facts.evaluated_at >= deadline
     )
-    deadline = _shifted_deadline(
-        limits.liquidation_deadline, facts.deadline_shift_s, facts.evaluated_day
-    )
-    past_deadline = facts.day_closed or facts.evaluated_at >= deadline
+    overnight = [
+        lot for lot in open_lots if lot.entry_trading_date < facts.evaluated_day
+    ]
     reasons: list[Reason] = []
-    if oldest > limits.max_holding_trading_days or (
-        oldest == limits.max_holding_trading_days and past_deadline
+    if oldest is not None and (
+        oldest > limits.max_holding_trading_days
+        or (oldest == limits.max_holding_trading_days and past_deadline)
     ):
         reasons.append(
             Reason(
                 code=HOLDING_LIMIT_EXCEEDED,
                 measured=oldest,
                 limit=limits.max_holding_trading_days,
-                detail=f"청산 마감 {deadline:%H:%M}",
+                detail=f"청산 마감 {_deadline_text(deadline)}",
             )
         )
-    if limits.flat_by_deadline_daily and past_deadline:
+    if limits.flat_by_deadline_daily and (past_deadline or overnight):
+        # SAFETY: 전 거래일 이전에 진입한 lot 은 그 날의 마감을 이미 넘겼다 — 오늘 마감을 기다리면 하루를 더 든다
         reasons.append(
             Reason(
                 code=LIQUIDATION_DEADLINE_EXCEEDED,
                 measured=len(open_lots),
                 limit=0,
-                detail=f"청산 마감 {deadline:%H:%M}",
+                detail=(
+                    f"청산 마감 {_deadline_text(deadline)}"
+                    if past_deadline
+                    else f"전 거래일 진입 lot {len(overnight)} 개"
+                ),
             )
         )
     return oldest, tuple(reasons)
 
 
+def _input_faults(
+    facts: AccountFacts,
+    bars: Sequence[BarPoint],
+    ambiguous: frozenset[tuple[date, str]],
+    deadline: time | None,
+) -> tuple[Reason, ...]:
+    """사실 자체가 판정을 못 내게 하는 것들 — 예외가 아니라 UNKNOWN 사유로 낸다."""
+    reasons: list[Reason] = []
+    seen: set[tuple[date, time]] = set()
+    duplicates = 0
+    for bar in bars:
+        key = _bar_key(bar)
+        if key in seen:
+            duplicates += 1
+        seen.add(key)
+    if duplicates:
+        reasons.append(
+            Reason(
+                code=DUPLICATE_BAR_KEY,
+                measured=duplicates,
+                detail="같은 거래일 · 시각의 봉이 둘 이상이다",
+            )
+        )
+    future_lots = sum(
+        1 for lot in facts.open_lots if lot.entry_trading_date > facts.evaluated_day
+    )
+    if future_lots:
+        # SAFETY: 판정일 뒤에 진입한 lot 을 조용히 버리면 지난 날을 다시 판정할 때 보유가 없는 것처럼 읽힌다
+        reasons.append(
+            Reason(
+                code=OPEN_LOT_AFTER_EVALUATED_DAY,
+                measured=future_lots,
+                detail="판정일 뒤에 진입한 미결 lot 이 있다",
+            )
+        )
+    if deadline is None:
+        reasons.append(
+            Reason(
+                code=LIQUIDATION_DEADLINE_UNMEASURABLE,
+                detail=f"청산 마감을 {facts.deadline_shift_s} 초 밀면 판정일을 벗어난다",
+            )
+        )
+    traded_today = sum(
+        1 for trade in facts.closed_trades if trade.trading_date == facts.evaluated_day
+    )
+    if traded_today and not any(
+        bar.trading_date == facts.evaluated_day for bar in bars
+    ):
+        reasons.append(
+            Reason(
+                code=DAILY_LOSS_BARS_ABSENT,
+                measured=traded_today,
+                detail="판정일에 닫힌 거래가 있는데 그 날의 봉이 없다",
+            )
+        )
+    reasons.extend(
+        Reason(code=AMBIGUOUS_PAST_DAY_ACK, detail=f"{day} {flag_reason}")
+        for day, flag_reason in sorted(ambiguous)
+    )
+    return tuple(reasons)
+
+
 def _incompleteness(
-    facts: AccountFacts, bars: Sequence[BarPoint]
+    facts: AccountFacts,
+    bars: Sequence[BarPoint],
+    acked: dict[tuple[date, str], Decimal],
 ) -> tuple[tuple[Reason, ...], tuple[MeasurementGap, ...], tuple[date, ...]]:
     """불완전 사유 · 측정 공백 · 운영자가 확인한 지난 날(설계 §4.2 · 지시 §4-1)."""
-    acked = {
-        (record.flag_reason, record.trading_date)
-        for record in facts.records
-        if isinstance(record, PastDayAck)
-        and record.trading_date < facts.evaluated_day
-        and record.flag_reason in ACKNOWLEDGEABLE_REASONS
-    }
     reasons: list[Reason] = []
     acknowledged: set[date] = set()
     for flag in facts.incompleteness:
         # SAFETY: 살아 있는 잎의 미해결은 이 길로 사라지지 않는다 — ACKNOWLEDGEABLE_REASONS 셋뿐이다
-        if (flag.reason, flag.trading_date) in acked:
+        if (flag.trading_date, flag.reason) in acked:
             if flag.trading_date is not None:
                 acknowledged.add(flag.trading_date)
             continue
@@ -673,7 +867,6 @@ def _incompleteness(
                 detail="그날 시작의 미실현을 낼 직전 거래일 봉이 없다",
             )
         )
-    reasons.sort(key=lambda reason: (reason.code, reason.detail))
     return (
         tuple(reasons),
         tuple(sorted(set(gaps), key=lambda gap: (gap.trading_date, gap.detail))),

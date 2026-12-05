@@ -77,6 +77,45 @@ def _load(
     return arc.load(path, tenant_config_dir=config_dir)
 
 
+_ACCOUNT_LINES: tuple[tuple[str, Any], ...] = (
+    ("account_env_key", f'"{STOCK_KEY}"'),
+    ("tenants", f'["{TREE}"]'),
+    ("pnl_basis", '"REALIZED"'),
+    ("base_capital_krw", 30000000),
+    ("daily_loss_limit_pct", 10),
+    ("max_drawdown_pct", 10),
+    ("consecutive_loss_limit", 3),
+    ("liquidation_deadline", '"15:30"'),
+    ("max_holding_trading_days", 5),
+)
+
+
+def _text(
+    *,
+    field: tuple[str, str] | None = None,
+    account_extra: str = "",
+    document_extra: str = "",
+    mark_max_age_s: str = "120",
+    repeat_account: bool = False,
+) -> str:
+    """설계 §5 의 문서를 글자로 적는다 — 중복 키와 비유한 수는 dict 로 적을 수 없다."""
+    account = (
+        "".join(
+            f"    {name}: {field[1] if field and field[0] == name else value}\n"
+            for name, value in _ACCOUNT_LINES
+        )
+        + account_extra
+    )
+    return (
+        f'schema: "{arc.SCHEMA}"\n'
+        'effective_from: "2026-12-10"\n'
+        f"mark_max_age_s: {mark_max_age_s}\n"
+        f"{document_extra}"
+        "accounts:\n"
+        f"  stock-mock:\n{account}"
+    ) + (f"  stock-mock:\n{account}" if repeat_account else "")
+
+
 def test_shipped_config_pins_the_operator_approved_amounts() -> None:
     load = arc.load()
 
@@ -193,6 +232,98 @@ def test_percent_limits_use_exact_integer_arithmetic(
     assert limits.daily_loss_limit_krw == expected
     assert limits.max_drawdown_limit_krw == expected
     assert limits.daily_loss_limit_krw == int(limits.daily_loss_limit_krw)
+
+
+@pytest.mark.parametrize("text", [".nan", ".inf", "-.inf"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "base_capital_krw",
+        "daily_loss_limit_pct",
+        "max_drawdown_pct",
+        "consecutive_loss_limit",
+        "max_holding_trading_days",
+    ],
+)
+def test_a_non_finite_number_in_any_account_field_is_schema_invalid(
+    tmp_path: Path, key: str, text: str
+) -> None:
+    load = _load(tmp_path, _text(field=(key, text)))
+
+    assert load.resolve("stock-mock").kind == arc.UNREADABLE
+    assert load.accounts == {}
+    # SAFETY: 스키마 검사가 거부해야 한다 — 산술 예외를 그물이 받아 적으면 사유가 값을 가리킨다
+    assert key in load.unreadable and "InvalidOperation" not in load.unreadable
+
+
+@pytest.mark.parametrize("text", [".nan", ".inf"])
+def test_a_non_finite_mark_max_age_is_schema_invalid(tmp_path: Path, text: str) -> None:
+    load = _load(tmp_path, _text(mark_max_age_s=text))
+
+    assert load.resolve("stock-mock").kind == arc.UNREADABLE
+
+
+@pytest.mark.parametrize(
+    ("duplicate", "shown"),
+    [
+        ("    consecutive_loss_limit: 30\n", "consecutive_loss_limit"),
+        ("    max_holding_trading_days: 500\n", "max_holding_trading_days"),
+        ('    pnl_basis: "HYPOTHETICAL"\n', "pnl_basis"),
+    ],
+    ids=["consecutive-loss-limit", "max-holding-days", "pnl-basis"],
+)
+def test_a_duplicate_account_key_is_unreadable(
+    tmp_path: Path, duplicate: str, shown: str
+) -> None:
+    """같은 키를 두 번 적으면 뒤의 값이 조용히 이긴다 — 읽지 않고 거부한다."""
+    load = _load(tmp_path, _text(account_extra=duplicate))
+
+    assert load.resolve("stock-mock").kind == arc.UNREADABLE
+    assert shown in load.unreadable and "두 번" in load.unreadable
+
+
+def test_a_valid_document_written_as_text_still_loads(tmp_path: Path) -> None:
+    load = _load(tmp_path, _text())
+
+    assert load.unreadable == ""
+    assert load.accounts["stock-mock"].consecutive_loss_limit == 3
+
+
+def test_a_duplicate_top_level_key_is_unreadable(tmp_path: Path) -> None:
+    load = _load(tmp_path, _text(document_extra='effective_from: "2027-01-04"\n'))
+
+    assert load.resolve("stock-mock").kind == arc.UNREADABLE
+    assert "effective_from" in load.unreadable and "두 번" in load.unreadable
+
+
+def test_a_duplicate_alias_is_unreadable(tmp_path: Path) -> None:
+    load = _load(tmp_path, _text(repeat_account=True))
+
+    assert load.resolve("stock-mock").kind == arc.UNREADABLE
+    assert "stock-mock" in load.unreadable and "두 번" in load.unreadable
+
+
+def test_a_duplicate_key_in_a_tenant_tree_manifest_is_unreadable(
+    tmp_path: Path,
+) -> None:
+    config_dir = _trees(tmp_path, {TREE: STOCK_KEY})
+    manifest = config_dir / TREE / arc.RENDER_MANIFEST_NAME
+    manifest.write_text(
+        f'tree_id: "{TREE}"\n'
+        f'account:\n  env_key: "{STOCK_KEY}"\n'
+        f'account:\n  env_key: "{FUTURES_KEY}"\n',
+        encoding="utf-8",
+    )
+    path = tmp_path / "tos_account_risk.yaml"
+    path.write_text(
+        yaml.safe_dump(_document(), allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    load = arc.load(path, tenant_config_dir=config_dir)
+
+    assert load.resolve("stock-mock").kind == arc.UNREADABLE
+    assert arc.RENDER_MANIFEST_NAME in load.unreadable
 
 
 @pytest.mark.parametrize(

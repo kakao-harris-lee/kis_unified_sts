@@ -96,6 +96,25 @@ class _Refused(RuntimeError):
     """문서 · 트리가 설계 §5 를 만족하지 않는다 — :func:`load` 가 사유 문장으로 바꾼다."""
 
 
+class _StrictLoader(yaml.SafeLoader):
+    """어느 깊이에서든 같은 매핑에 같은 키가 두 번 나오면 거부하는 YAML 로더."""
+
+    def construct_mapping(
+        self, node: yaml.MappingNode, deep: bool = False
+    ) -> dict[Any, Any]:
+        seen: set[Any] = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            # SAFETY: 중복 키는 뒤의 값이 조용히 이긴다 — 한도 3 아래에 30 을 적어도 30 으로 읽힌다
+            if key in seen:
+                raise _Refused(
+                    f"같은 매핑에 키 {key!r} 가 두 번 있다"
+                    f"({node.start_mark.line + 1} 행부터)"
+                )
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 @dataclass(frozen=True)
 class AccountLimits:
     """계좌 하나의 한도 — 비율과, 기준 자본에 곱해 굳힌 금액."""
@@ -172,14 +191,8 @@ def load(
     )
     try:
         return _parse(path, config_dir=config_dir, tree_glob=tree_glob)
-    except (
-        _Refused,
-        OSError,
-        ValueError,
-        yaml.YAMLError,
-        session_day.SessionDayError,
-    ) as exc:
-        # SAFETY: 설정 문제를 예외로 올리면 호출자가 삼켜 «한도 없음 = 허용» 이 된다 — 설계 §4.1 은 모든 계좌 UNKNOWN 이다
+    # SAFETY: 설정 내용의 어떤 문제도 예외로 새어 나가면 호출자가 삼켜 «한도 없음 = 허용» 이 된다 — 설계 §4.1 은 모든 계좌 UNKNOWN 이고, 넓게 잡는 쪽이 안전한 방향이다
+    except Exception as exc:
         return ConfigLoad(
             source=str(path),
             accounts={},
@@ -190,7 +203,7 @@ def load(
 
 
 def _parse(path: Path, *, config_dir: Path, tree_glob: str) -> ConfigLoad:
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
     if not isinstance(raw, Mapping):
         raise _Refused("YAML 매핑이 아니다")
     _refuse_unknown_keys(raw, _DOCUMENT_KEYS, where="문서")
@@ -315,6 +328,9 @@ def _as_pct(value: Any, *, where: str) -> Decimal:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise _Refused(f"{where}={value!r} 가 수가 아니다")
     pct = Decimal(str(value))
+    # SAFETY: Decimal nan 은 범위 비교에서 InvalidOperation 을 올리고 inf 는 금액을 정수로 만들 수 없다
+    if not pct.is_finite():
+        raise _Refused(f"{where}={value!r} 가 유한한 수가 아니다")
     if not Decimal(0) < pct <= _HUNDRED:
         raise _Refused(f"{where}={value!r} 가 (0, 100] 밖이다")
     return pct
@@ -386,7 +402,10 @@ def _validate_trees(
 
 
 def _tree_env_key(manifest: Path) -> str:
-    raw = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    try:
+        raw = yaml.load(manifest.read_text(encoding="utf-8"), Loader=_StrictLoader)
+    except _Refused as exc:
+        raise _Refused(f"{manifest}: {exc}") from exc
     if not isinstance(raw, Mapping):
         raise _Refused(f"{manifest}: YAML 매핑이 아니다")
     if "account" not in raw:

@@ -70,7 +70,7 @@ INCOMPLETENESS_REASONS = (
     "UNATTRIBUTED_FILLS",
     ar.PNL_UNKNOWN_DAY,
     "COST_RATE_MISSING",
-    "MARK_STALE",
+    ar.MARK_STALE,
     "DAY_START_MARK_MISSING",
     ar.SESSION_END_CHECK_MISSING,
     "SESSION_END_CHECK_UNKNOWN",
@@ -117,6 +117,18 @@ def _losses(day: date, count: int) -> tuple[ar.ClosedTrade, ...]:
     return tuple(_trade(day, f"09:{5 * i + 5:02d}", -100) for i in range(count))
 
 
+def _closing_bars(trades: Sequence[ar.ClosedTrade]) -> tuple[ar.BarPoint, ...]:
+    """거래가 닫힌 날마다 마감 봉 하나 — 누적 실현은 그 날까지의 합이다."""
+    bars: list[ar.BarPoint] = []
+    cumulative = D(0)
+    for day in sorted({trade.trading_date for trade in trades}):
+        cumulative += sum(
+            (t.pnl_after_costs for t in trades if t.trading_date == day), D(0)
+        )
+        bars.append(ar.BarPoint(day, time(15, 20), cumulative, D(0)))
+    return tuple(bars)
+
+
 def _release(
     day: date, at: str, *, cum: int, unrealized: int, reseed: int
 ) -> ar.MddRelease:
@@ -133,14 +145,14 @@ def _release(
     )
 
 
-def _ack(day: date, reason: str) -> ar.PastDayAck:
+def _ack(day: date, reason: str, krw: int = -12_300) -> ar.PastDayAck:
     return ar.PastDayAck(
         account_alias=ALIAS,
         trading_date=day,
         reason="운영자 확인",
         written_at=WRITTEN_AT,
         flag_reason=reason,
-        realized_krw=D(-12_300),
+        realized_krw=D(krw),
     )
 
 
@@ -261,7 +273,8 @@ def test_drawdown_below_at_and_above_the_limit(
 def test_consecutive_losses_below_at_and_above_the_limit(
     losses: int, count: int, state: str
 ) -> None:
-    facts = _facts(closed_trades=_losses(D2, losses))
+    trades = _losses(D2, losses)
+    facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
 
     result = ar.verdict(facts)
 
@@ -573,14 +586,13 @@ def test_unrealized_spike_does_not_raise_the_peak() -> None:
 
 
 def test_same_bar_ordering_is_resolved_to_the_longest_streak() -> None:
-    facts = _facts(
-        closed_trades=(
-            _trade(D2, "09:05", -100),
-            _trade(D2, "09:10", 500),
-            _trade(D2, "09:10", -100),
-            _trade(D2, "09:10", -100),
-        )
+    trades = (
+        _trade(D2, "09:05", -100),
+        _trade(D2, "09:10", 500),
+        _trade(D2, "09:10", -100),
+        _trade(D2, "09:10", -100),
     )
+    facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
 
     result = ar.verdict(facts)
 
@@ -588,15 +600,47 @@ def test_same_bar_ordering_is_resolved_to_the_longest_streak() -> None:
     assert result.state == ar.NEW_RISK_DENIED
 
 
-def test_zero_pnl_trade_resets_the_count() -> None:
-    facts = _facts(
-        closed_trades=(
-            _trade(D2, "09:05", -100),
-            _trade(D2, "09:10", -100),
-            _trade(D2, "09:15", 0),
-            _trade(D2, "09:20", -100),
-        )
+def test_a_winning_close_in_a_mixed_bar_does_not_cut_the_incoming_streak() -> None:
+    """들어온 수 0 · 손실 1 · 이익 1 인 봉은 1 을 넘긴다 — 뒤의 두 손실로 3 이 된다(지시 §4-3)."""
+    trades = (
+        _trade(D2, "10:00", -100),
+        _trade(D2, "10:00", 100),
+        _trade(D2, "10:05", -100),
+        _trade(D2, "10:10", -100),
     )
+    facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 3
+    assert _codes(result.limit_reasons) == [ar.CONSECUTIVE_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_a_mixed_bar_carry_crosses_into_the_next_trading_day() -> None:
+    """섞인 봉이 그 날의 마지막이면 1 을 넘기고, 다음 날의 두 손실이 잠근다(지시 §4-3 · §4-4)."""
+    trades = (
+        _trade(D1, "15:20", -100),
+        _trade(D1, "15:20", 100),
+        *_losses(D2, 2),
+    )
+    facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 3
+    assert _codes(result.limit_reasons) == [ar.CONSECUTIVE_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_zero_pnl_trade_resets_the_count() -> None:
+    trades = (
+        _trade(D2, "09:05", -100),
+        _trade(D2, "09:10", -100),
+        _trade(D2, "09:15", 0),
+        _trade(D2, "09:20", -100),
+    )
+    facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
 
     result = ar.verdict(facts)
 
@@ -605,7 +649,8 @@ def test_zero_pnl_trade_resets_the_count() -> None:
 
 
 def test_consecutive_loss_lock_holds_after_a_later_winning_close_the_same_day() -> None:
-    facts = _facts(closed_trades=(*_losses(D2, 3), _trade(D2, "10:00", 500)))
+    trades = (*_losses(D2, 3), _trade(D2, "10:00", 500))
+    facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
 
     result = ar.verdict(facts)
 
@@ -615,9 +660,8 @@ def test_consecutive_loss_lock_holds_after_a_later_winning_close_the_same_day() 
 
 
 def test_consecutive_loss_count_restarts_on_the_next_trading_day_after_a_lock() -> None:
-    facts = _facts(
-        evaluated_day=D3, closed_trades=(*_losses(D2, 3), _trade(D3, "09:05", -100))
-    )
+    trades = (*_losses(D2, 3), _trade(D3, "09:05", -100))
+    facts = _facts(evaluated_day=D3, closed_trades=trades, bars=_closing_bars(trades))
 
     result = ar.verdict(facts)
 
@@ -626,9 +670,8 @@ def test_consecutive_loss_count_restarts_on_the_next_trading_day_after_a_lock() 
 
 
 def test_consecutive_loss_count_carries_across_days_without_a_lock() -> None:
-    facts = _facts(
-        evaluated_day=D3, closed_trades=(*_losses(D2, 2), _trade(D3, "09:05", -100))
-    )
+    trades = (*_losses(D2, 2), _trade(D3, "09:05", -100))
+    facts = _facts(evaluated_day=D3, closed_trades=trades, bars=_closing_bars(trades))
 
     result = ar.verdict(facts)
 
@@ -638,7 +681,8 @@ def test_consecutive_loss_count_carries_across_days_without_a_lock() -> None:
 
 
 def test_a_past_days_lock_does_not_deny_the_evaluated_day() -> None:
-    facts = _facts(evaluated_day=D3, closed_trades=_losses(D2, 3))
+    trades = _losses(D2, 3)
+    facts = _facts(evaluated_day=D3, closed_trades=trades, bars=_closing_bars(trades))
 
     result = ar.verdict(facts)
 
@@ -663,8 +707,10 @@ def test_every_incompleteness_reason_yields_unknown(reason: str) -> None:
 
 
 def test_incompleteness_does_not_hide_a_limit_reason() -> None:
+    trades = _losses(D2, 3)
     facts = _facts(
-        closed_trades=_losses(D2, 3),
+        closed_trades=trades,
+        bars=_closing_bars(trades),
         incompleteness=(ar.Incompleteness(reason="LEAF_UNREADABLE", trading_date=D2),),
     )
 
@@ -777,6 +823,55 @@ def test_flat_by_deadline_account_denies_any_open_position_at_the_deadline() -> 
     )
 
 
+def test_flat_by_deadline_account_denies_a_lot_held_past_yesterdays_deadline() -> None:
+    """전 거래일에 진입한 lot 은 오늘 마감 전에도 이미 마감을 넘긴 것이다(지시 §4-6)."""
+    facts = _facts(
+        resolution=_resolution(limits=FUTURES_LIMITS),
+        evaluated_at=time(10, 0),
+        day_closed=False,
+        open_lots=(ar.OpenLot("101W12", D1, 1),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.limit_reasons) == [ar.LIQUIDATION_DEADLINE_EXCEEDED]
+    assert result.limit_reasons[0].measured == 1
+    assert result.limit_reasons[0].limit == 0
+    assert result.numbers.oldest_open_lot_holding_days == 2
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_off_ledger_close_clears_the_overnight_deadline_reason() -> None:
+    facts = _facts(
+        resolution=_resolution(limits=FUTURES_LIMITS),
+        evaluated_at=time(10, 0),
+        open_lots=(ar.OpenLot("101W12", D1, 1),),
+        records=(
+            ar.OffLedgerClose(
+                account_alias=ALIAS,
+                trading_date=D1,
+                reason="브로커 평탄",
+                written_at=WRITTEN_AT,
+                instrument="101W12",
+            ),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.limit_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_a_stock_account_keeps_an_overnight_lot_without_a_deadline_reason() -> None:
+    facts = _facts(evaluated_at=time(10, 0), open_lots=(ar.OpenLot("005930", D1, 1),))
+
+    result = ar.verdict(facts)
+
+    assert result.limit_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
 def test_flat_by_deadline_account_lists_the_holding_cap_too() -> None:
     facts = _facts(
         resolution=_resolution(limits=FUTURES_LIMITS),
@@ -809,11 +904,22 @@ def test_session_override_shift_moves_the_liquidation_deadline() -> None:
     assert shifted.limit_reasons[0].detail == "청산 마감 16:30"
 
 
-def test_a_deadline_shift_that_leaves_the_day_is_refused() -> None:
-    facts = _facts(deadline_shift_s=9 * 3600, open_lots=(ar.OpenLot("005930", D2, 1),))
+def test_a_deadline_shift_that_leaves_the_day_is_unknown_not_an_exception() -> None:
+    facts = _facts(
+        evaluated_day=D5,
+        deadline_shift_s=9 * 3600,
+        open_lots=(ar.OpenLot("005930", D1, 1),),
+    )
 
-    with pytest.raises(ar.AccountRiskInputError):
-        ar.verdict(facts)
+    result = ar.verdict(facts)
+
+    assert result.state == ar.UNKNOWN
+    assert _codes(result.incompleteness_reasons) == [
+        ar.LIQUIDATION_DEADLINE_UNMEASURABLE
+    ]
+    # SAFETY: 마감을 잴 수 없으면 넘긴 것으로 본다 — 모르는 쪽으로 열어 주지 않는다
+    assert _codes(result.limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
+    assert result.exit_allowed is True
 
 
 def test_off_ledger_close_record_clears_the_holding_reason() -> None:
@@ -949,6 +1055,174 @@ def test_past_day_ack_does_not_remove_the_evaluated_days_reason() -> None:
     assert _codes(result.incompleteness_reasons) == [ar.PNL_UNKNOWN_DAY]
 
 
+def _acked_day_facts(krw: int, **overrides: Any) -> ar.AccountFacts:
+    """승인 하나로 D1 의 손익을 채운 계좌 — D1 의 봉은 0, D2 의 봉이 그 값을 받는다."""
+    base = _facts(
+        bars=(_bar(D1, "15:20", 0), _bar(D2, "10:00", 0)),
+        incompleteness=(ar.Incompleteness(reason=ar.PNL_UNKNOWN_DAY, trading_date=D1),),
+        records=(_ack(D1, ar.PNL_UNKNOWN_DAY, krw),),
+    )
+    return replace(base, **overrides)
+
+
+def test_past_day_ack_realized_loss_lands_in_the_drawdown() -> None:
+    """승인 값은 그 날 뒤의 누적 실현에 들어간다 — 그 날의 봉은 그대로다(지시 §4-1).
+
+    D2 의 누적 실현이 −3,000,000 으로 내려가 낙폭이 한도에 닿는다. 그 손실은 D1 의
+    것이므로 D2 의 일 손실 경로에는 들어가지 않는다.
+    """
+    result = ar.verdict(_acked_day_facts(-3_000_000))
+
+    assert result.numbers.drawdown_path_max == D(3_000_000)
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert _codes(result.limit_reasons) == [ar.MAX_DRAWDOWN_LIMIT]
+    assert result.incompleteness_reasons == ()
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+@pytest.mark.parametrize(
+    ("day", "bars"),
+    [
+        (D2, (_bar(D2, "10:00", 0),)),
+        (D3, (_bar(D2, "15:20", 0), _bar(D3, "10:00", 0))),
+        (D3, (_bar(D3, "10:00", 0),)),
+    ],
+    ids=["no-bar-on-the-acked-day", "acked-day-is-days-back", "neither-day-has-bars"],
+)
+def test_an_acked_loss_never_enters_a_later_days_daily_loss_path(
+    day: date, bars: tuple[ar.BarPoint, ...]
+) -> None:
+    facts = _acked_day_facts(-3_000_000, evaluated_day=day, bars=bars)
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.numbers.drawdown_path_max == D(3_000_000)
+    assert _codes(result.limit_reasons) == [ar.MAX_DRAWDOWN_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_a_loss_realized_today_still_fills_the_daily_loss_path_beside_an_ack() -> None:
+    """승인은 시작 누적에만 들어간다 — 오늘 실현한 손실은 그대로 일 손실이다."""
+    facts = _acked_day_facts(
+        -1_000_000,
+        bars=(_bar(D1, "15:20", 0), _bar(D2, "10:00", -3_000_000)),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.daily_loss_path_max == D(3_000_000)
+    assert ar.DAILY_LOSS_LIMIT in _codes(result.limit_reasons)
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_past_day_ack_one_won_below_the_limit_does_not_deny() -> None:
+    result = ar.verdict(_acked_day_facts(-2_999_999))
+
+    assert result.numbers.drawdown_path_max == D(2_999_999)
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert result.limit_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
+def test_each_ack_on_the_same_day_adds_its_own_value() -> None:
+    facts = _acked_day_facts(
+        -1_500_000,
+        incompleteness=(
+            ar.Incompleteness(reason=ar.PNL_UNKNOWN_DAY, trading_date=D1),
+            ar.Incompleteness(reason=ar.SESSION_END_CHECK_MISSING, trading_date=D1),
+        ),
+        records=(
+            _ack(D1, ar.PNL_UNKNOWN_DAY, -1_500_000),
+            _ack(D1, ar.SESSION_END_CHECK_MISSING, -1_500_000),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.drawdown_path_max == D(3_000_000)
+    assert result.numbers.daily_loss_path_max == D(0)
+    assert _codes(result.limit_reasons) == [ar.MAX_DRAWDOWN_LIMIT]
+    assert result.incompleteness_reasons == ()
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_two_acks_for_the_same_day_and_reason_stay_unknown() -> None:
+    facts = _acked_day_facts(
+        -3_000_000,
+        records=(
+            _ack(D1, ar.PNL_UNKNOWN_DAY, -3_000_000),
+            _ack(D1, ar.PNL_UNKNOWN_DAY, -100),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.incompleteness_reasons) == [
+        ar.AMBIGUOUS_PAST_DAY_ACK,
+        ar.PNL_UNKNOWN_DAY,
+    ]
+    # SAFETY: 어느 값인지 모르는 채로 한쪽을 쓰면 낙폭이 틀린다 — 값을 쓰지 않는다
+    assert result.limit_reasons == ()
+    assert result.numbers.drawdown_path_max == D(0)
+    assert result.state == ar.UNKNOWN
+
+
+def test_a_negative_ack_counts_as_the_last_losing_trade_of_that_day() -> None:
+    trades = _losses(D1, 2)
+    facts = _facts(
+        bars=(_bar(D1, "15:20", -200), _bar(D2, "09:05", -200)),
+        closed_trades=trades,
+        incompleteness=(ar.Incompleteness(reason=ar.PNL_UNKNOWN_DAY, trading_date=D1),),
+        records=(_ack(D1, ar.PNL_UNKNOWN_DAY, -100),),
+    )
+
+    result = ar.verdict(facts)
+
+    # SAFETY: 승인 값이 D1 의 세 번째 손실이 되어 D1 이 잠기고, 그래서 D2 는 0 에서 다시 센다
+    assert result.numbers.consecutive_losses == 0
+    assert result.state == ar.OPEN_ALLOWED
+    assert ar.verdict(replace(facts, records=())).numbers.consecutive_losses == 2
+
+
+def test_a_positive_ack_does_not_reset_the_streak() -> None:
+    facts = _facts(
+        bars=(_bar(D1, "15:20", -200), _bar(D2, "15:20", -300)),
+        closed_trades=(*_losses(D1, 2), _trade(D2, "09:05", -100)),
+        incompleteness=(ar.Incompleteness(reason=ar.PNL_UNKNOWN_DAY, trading_date=D1),),
+        records=(_ack(D1, ar.PNL_UNKNOWN_DAY, 500),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 3
+    assert _codes(result.limit_reasons) == [ar.CONSECUTIVE_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_an_ack_before_the_epoch_start_is_dropped_but_still_clears_its_flag() -> None:
+    facts = _acked_day_facts(
+        -3_000_000,
+        evaluated_day=D3,
+        bars=(_bar(D1, "15:20", 0), _bar(D2, "10:00", 0), _bar(D3, "10:00", 0)),
+        records=(
+            _ack(D1, ar.PNL_UNKNOWN_DAY, -3_000_000),
+            ar.EpochReset(
+                account_alias=ALIAS,
+                trading_date=D2,
+                reason="계좌 초기화",
+                written_at=WRITTEN_AT,
+            ),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.drawdown_path_max == D(0)
+    assert result.incompleteness_reasons == ()
+    assert result.state == ar.OPEN_ALLOWED
+
+
 def test_hypothetical_account_is_labelled_and_judged_by_the_same_rules() -> None:
     facts = _facts(
         resolution=_resolution(limits=FUTURES_LIMITS),
@@ -979,6 +1253,78 @@ def test_records_after_the_evaluated_day_are_not_read() -> None:
     assert result.state == ar.NEW_RISK_DENIED
 
 
+def test_a_trade_closed_today_without_a_bar_today_is_unknown() -> None:
+    """그날의 봉이 없으면 일 손실을 잴 수 없다 — 거래가 닫혔는데 0 으로 읽지 않는다."""
+    facts = _facts(
+        bars=(_bar(D1, "15:20", 0),),
+        closed_trades=(_trade(D2, "09:05", -3_100_000),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.incompleteness_reasons) == [ar.DAILY_LOSS_BARS_ABSENT]
+    assert result.incompleteness_reasons[0].measured == 1
+    assert result.numbers.daily_loss_path_max is None
+    assert result.state == ar.UNKNOWN
+
+
+def test_two_bars_with_the_same_day_and_time_are_unknown() -> None:
+    bars = (
+        _bar(D2, "09:05", 0),
+        _bar(D2, "09:05", -1_000_000),
+        _bar(D2, "15:20", -1_000_000),
+    )
+    facts = _facts(bars=bars)
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.incompleteness_reasons) == [ar.DUPLICATE_BAR_KEY]
+    assert result.incompleteness_reasons[0].measured == 1
+    assert result.state == ar.UNKNOWN
+    assert ar.verdict(replace(facts, bars=tuple(reversed(bars)))) == result
+
+
+def test_an_open_lot_entered_after_the_evaluated_day_is_unknown() -> None:
+    facts = _facts(open_lots=(ar.OpenLot("005930", D3, 1),))
+
+    result = ar.verdict(facts)
+
+    # SAFETY: 조용히 버리면 지난 날을 다시 판정할 때 보유가 없는 것처럼 읽힌다
+    assert _codes(result.incompleteness_reasons) == [ar.OPEN_LOT_AFTER_EVALUATED_DAY]
+    assert result.numbers.oldest_open_lot_holding_days is None
+    assert result.state == ar.UNKNOWN
+
+
+def test_a_valid_resolution_without_limits_is_unknown_not_an_exception() -> None:
+    facts = _facts(resolution=_resolution(limits=None))
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.incompleteness_reasons) == [ar.ACCOUNT_LIMITS_ABSENT]
+    assert result.pnl_basis is None
+    assert result.state == ar.UNKNOWN
+
+
+def test_two_releases_at_the_same_point_let_the_later_record_win() -> None:
+    early = replace(
+        _release(D2, "10:00", cum=0, unrealized=0, reseed=0),
+        written_at="2026-12-11T10:00:01+09:00",
+    )
+    late = replace(
+        _release(D2, "10:00", cum=0, unrealized=0, reseed=-1_000_000),
+        written_at="2026-12-11T10:00:02+09:00",
+    )
+    facts = _facts(
+        bars=(_bar(D1, "15:20", 0), _bar(D2, "10:00", 0), _bar(D2, "15:20", 0)),
+        records=(early, late),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.peak == D(-1_000_000)
+    assert ar.verdict(replace(facts, records=(late, early))) == result
+
+
 def _rich_facts() -> ar.AccountFacts:
     return _facts(
         evaluated_day=D3,
@@ -986,6 +1332,7 @@ def _rich_facts() -> ar.AccountFacts:
         bars=(
             _bar(D1, "15:20", 3_000_000),
             _bar(D2, "09:05", 1_000_000),
+            _bar(D2, "09:05", 900_000),
             _bar(D2, "15:20", 1_000_000, None),
             _bar(D3, "09:05", 500_000),
         ),
@@ -1002,6 +1349,10 @@ def _rich_facts() -> ar.AccountFacts:
         measurement_gaps=(ar.MeasurementGap(D1, "합성 공백"),),
         records=(
             _ack(D1, ar.PNL_UNKNOWN_DAY),
+            replace(
+                _release(D2, "10:00", cum=1_000_000, unrealized=0, reseed=900_000),
+                written_at="2026-12-14T09:00:00+09:00",
+            ),
             _release(D2, "10:00", cum=1_000_000, unrealized=0, reseed=1_000_000),
         ),
     )
