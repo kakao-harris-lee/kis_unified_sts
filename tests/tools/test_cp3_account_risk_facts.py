@@ -1815,6 +1815,304 @@ def test_the_stock_unit_value_comes_from_the_execution_config(world: World) -> N
     assert arf.UNIT_VALUE_UNSET in codes(verdict)
 
 
+# --------------------------------------------------------------------------- #
+# 2차 리뷰 — 세션마다의 봉 문서(Q1) · 원장 밖 청산(Q9)
+# --------------------------------------------------------------------------- #
+
+#: 12-09 16:00 KST — 그 날 세션이 15:50 에 끝난 뒤다(``day_closed``).
+AFTER_CLOSE = dt.datetime(2026, 12, 9, 16, 0)
+
+#: 원장 밖 청산 장면의 12-09 종가 — 들고 있으면 1 주당 5,000 의 평가 손실이다.
+FLATTEN_CLOSE_KRW = 95_000
+
+
+def restart_world(world: World) -> str:
+    """12-08 에 장중 재시작한 장면 — 먼저 돈 세션만 자기 봉 문서를 냈다.
+
+    12-07 에 산 1 주를 들고 있고, ``stock-r1`` 은 12-08 09:00 봉(100,000)까지만 내보내고
+    끝났다. 재시작한 ``stock-r2`` 가 본 15:00 종가는 103,000 이었지만 그 문서는 없다 —
+    그 값을 볼 길이 어디에도 없다. 재시작 세션의 이름을 돌려준다.
+    """
+    bars = [
+        Bar(D7, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
+        Bar(D7, "1500"),
+        Bar(D8, "0900"),
+        Bar(D8, "1500"),
+        Bar(D9, "0900"),
+        Bar(D9, "1359"),
+    ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D7, end_check=HOLDING()),
+        day=D7,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
+        day=D8,
+        bars=[Bar(D8, "0900")],
+        prices={"0900": ENTRY_KRW},
+    )
+    restart = write_day(world, day=D8, label=RESTART_SESSION, end_check=HOLDING())
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": LOSS_KRW, "1359": LOSS_KRW},
+    )
+    write_account_config(world, base_capital_krw=20_000)
+    return restart
+
+
+def test_a_restart_session_without_its_own_document_is_unmeasured(world: World) -> None:
+    """봉 문서는 **세션마다** 센다 — 먼저 돈 세션의 문서가 뒤 세션을 가리지 않는다(2차 Q1).
+
+    날로 세면 12-08 은 r1 의 문서가 있어 «쟀다» 가 된다. 그러면 U₀ 가 0 으로 읽혀
+    일 손실이 1,000 으로 보이고, 기준 자본 20,000(한도 2,000)에서 허용이 났다 —
+    r2 의 15:00 종가 103,000 을 알았다면 U₀ 는 3,000, 일 손실은 4,000 으로 한도를 넘는다.
+    """
+    restart = restart_world(world)
+
+    found = facts(world)
+    verdict = ar.verdict(found)
+
+    missing = [
+        flag for flag in found.incompleteness if flag.reason == ar.PNL_UNKNOWN_DAY
+    ]
+    assert [flag.trading_date for flag in missing] == [DAY8]
+    assert restart in missing[0].detail
+    # 코드가 낼 수 있는 값은 여전히 1,000 이다 — 그래서 «허용» 이 아니라 UNKNOWN 이어야 한다.
+    assert found.unrealized_at_day_start == Decimal(0)
+    assert verdict.numbers.daily_loss_path_max == Decimal(1_000)
+    assert verdict.limit_reasons == ()
+    assert verdict.state == ar.UNKNOWN
+    assert codes(verdict) == [ar.PNL_UNKNOWN_DAY]
+
+
+def test_a_session_document_that_cannot_be_read_names_that_session(
+    world: World,
+) -> None:
+    """문서가 있어도 읽히지 않으면 없는 것과 같다 — 조용히 건너뛰지 않는다(2차 Q1)."""
+    restart = restart_world(world)
+    export_bars.document_path(world.bars_dir, restart).write_text(
+        "{ 문서가 아니다", encoding="utf-8"
+    )
+
+    found = facts(world)
+
+    missing = [
+        flag for flag in found.incompleteness if flag.reason == ar.PNL_UNKNOWN_DAY
+    ]
+    assert [flag.trading_date for flag in missing] == [DAY8]
+    assert restart in missing[0].detail
+    assert ar.verdict(found).state == ar.UNKNOWN
+
+
+def test_a_document_with_no_bars_of_this_tenant_is_not_a_measured_session(
+    world: World,
+) -> None:
+    """그 tenant 의 종목이 한 봉도 없는 문서는 그 세션을 재지 못했다(2차 Q1).
+
+    트리 선언을 읽지 못해 종목을 모르는 날과 같은 자리다 — 문서 파일이 있다는 것만으로
+    «쟀다» 로 세면 그 세션이 본 종가가 어디에도 없는데 그 날이 열린다.
+    """
+    restart = restart_world(world)
+    write_marks(
+        world,
+        session=restart,
+        day=D8,
+        bars=[Bar(D8, "1500")],
+        prices={"1500": 103_000},
+        instrument=OTHER_SYMBOL,
+    )
+
+    found = facts(world)
+
+    assert (ar.PNL_UNKNOWN_DAY, DAY8) in reasons(found)
+    assert ar.verdict(found).state == ar.UNKNOWN
+
+
+def flatten(
+    *,
+    trading_date: dt.date = DAY8,
+    lots: tuple[tuple[dt.date, int], ...] = ((DAY8, 1),),
+    instrument: str = SYMBOL,
+) -> ar.OffLedgerClose:
+    """운영자가 쓴 «원장 밖 청산» 기록 하나(모의 계좌 평탄화)."""
+    return ar.OffLedgerClose(
+        account_alias=ALIAS,
+        trading_date=trading_date,
+        reason="mock_flatten",
+        written_at="2026-12-08T16:00:00+09:00",
+        instrument=instrument,
+        lots=lots,
+    )
+
+
+def off_ledger_world(world: World, *, quantity: int = 1) -> World:
+    """브로커는 평탄인데 원장에 lot 이 남은 장면 — 12-08 에 산 주식을 12-09 까지 든다.
+
+    두 날의 종료 점검은 «평탄» 이다(평탄화 · 초기화로 포지션이 원장 밖에서 사라졌다).
+    12-08 마지막 봉은 +500, 12-09 종가는 1 주당 −5,000 이라 lot 을 그대로 세면 기준 자본
+    20,000 의 일 손실 한도 2,000 을 넘는다.
+    """
+    bars = [
+        Bar(
+            D8,
+            "0900",
+            send=("a-buy", "BUY", ENTRY_KRW),
+            ack="1",
+            fill_krw=ENTRY_KRW,
+            qty=quantity,
+        ),
+        Bar(D8, "1500"),
+        Bar(D9, "0900"),
+        Bar(D9, "1359"),
+    ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW + 500},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": FLATTEN_CLOSE_KRW, "1359": FLATTEN_CLOSE_KRW},
+    )
+    write_account_config(world, base_capital_krw=20_000)
+    return world
+
+
+def test_a_correct_off_ledger_close_releases_the_account(world: World) -> None:
+    """수량까지 이름 붙은 «원장 밖 청산» 은 그 lot 을 계좌 판정에서 지운다(설계 §4.4).
+
+    기록이 없으면 원장 1 주 vs 브로커 평탄으로 갈리고(UNKNOWN), 유령 포지션의 평가
+    손실 5,500 이 한도 2,000 을 넘긴다. 기록이 있으면 그 lot 은 기록 날짜부터 없다 —
+    미실현 · 원장 수량 · 낡은 봉 · ``open_lots`` 어디에도 남지 않는다.
+
+    **손익은 지어내지 않는다.** 설계 §4.4 는 그 기록이 그 lot 을 «계좌 판정에서
+    닫는다» 고만 말하고, 초기화의 누적 손익 · 고점 재기준은 §9-4 가 ``EPOCH_RESET`` 에
+    둔다 — 그래서 닫힌 거래도, 그 날의 ``PNL_UNKNOWN_DAY`` 도 생기지 않는다(그 사유를
+    붙이면 §4.4 가 약속한 해제가 영원히 오지 않는다).
+    """
+    off_ledger_world(world)
+
+    without = ar.verdict(facts(world, evaluated_at=AFTER_CLOSE, day_closed=True))
+    assert without.state == ar.UNKNOWN
+    assert ar.SESSION_END_CHECK_MISSING in codes(without)
+    assert without.numbers.daily_loss_path_max == Decimal(5_500)
+    assert ar.DAILY_LOSS_LIMIT in [reason.code for reason in without.limit_reasons]
+
+    found = facts(
+        world, evaluated_at=AFTER_CLOSE, day_closed=True, records=(flatten(),)
+    )
+    verdict = ar.verdict(found)
+
+    assert found.open_lots == ()
+    assert {bar.unrealized for bar in found.bars} == {Decimal(0)}
+    assert found.closed_trades == ()
+    assert {bar.cumulative_realized for bar in found.bars} == {Decimal(0)}
+    assert found.incompleteness == ()
+    assert verdict.numbers.daily_loss_path_max == Decimal(0)
+    assert verdict.limit_reasons == ()
+    assert verdict.state == ar.OPEN_ALLOWED
+
+
+def test_an_off_ledger_close_starts_on_its_own_trading_date(world: World) -> None:
+    """기록 날짜 **앞**의 봉은 그 lot 을 그대로 든다 — 그 날부터 없다(설계 §4.4)."""
+    off_ledger_world(world)
+
+    found = facts(
+        world,
+        evaluated_at=AFTER_CLOSE,
+        day_closed=True,
+        records=(flatten(trading_date=DAY9),),
+    )
+    unrealized = {
+        (bar.trading_date, bar.bar_time): bar.unrealized for bar in found.bars
+    }
+
+    assert unrealized[(DAY8, dt.time(15, 0))] == Decimal(500)
+    assert unrealized[(DAY9, dt.time(9, 0))] == Decimal(0)
+    assert found.unrealized_at_day_start == Decimal(500)
+    assert found.open_lots == ()
+    assert ar.verdict(found).state == ar.OPEN_ALLOWED
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(flatten(lots=((DAY7, 1),)), id="entry-day"),
+        pytest.param(flatten(trading_date=DAY7), id="before-the-lot"),
+        pytest.param(flatten(lots=()), id="no-lot-named"),
+        pytest.param(flatten(instrument=OTHER_SYMBOL), id="other-instrument"),
+        pytest.param(
+            flatten(trading_date=dt.date(2026, 12, 10)), id="after-the-evaluated-day"
+        ),
+    ],
+)
+def test_an_off_ledger_close_that_does_not_name_the_lot_closes_nothing(
+    world: World, record: ar.OffLedgerClose
+) -> None:
+    """진입일 · 종목 · 날짜가 어긋난 기록은 아무것도 닫지 않는다 — A2 와 같은 규칙이다."""
+    off_ledger_world(world)
+
+    found = facts(world, evaluated_at=AFTER_CLOSE, day_closed=True, records=(record,))
+    verdict = ar.verdict(found)
+
+    assert found.open_lots == (
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
+    )
+    assert verdict.numbers.daily_loss_path_max == Decimal(5_500)
+    assert ar.SESSION_END_CHECK_MISSING in codes(verdict)
+    assert verdict.state == ar.UNKNOWN
+
+
+def test_an_off_ledger_close_that_covers_part_of_a_lot_closes_nothing(
+    world: World,
+) -> None:
+    """수량을 다 덮지 못한 기록은 그 lot 을 열린 채 둔다(#1327 · A2 와 같은 규칙)."""
+    off_ledger_world(world, quantity=2)
+
+    found = facts(
+        world,
+        evaluated_at=AFTER_CLOSE,
+        day_closed=True,
+        records=(flatten(lots=((DAY8, 1),)),),
+    )
+    verdict = ar.verdict(found)
+
+    assert found.open_lots == (
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=2),
+    )
+    assert verdict.numbers.daily_loss_path_max == Decimal(11_000)
+    assert verdict.state == ar.UNKNOWN
+
+
+def test_the_injected_board_config_is_rooted_at_this_state_dir(world: World) -> None:
+    """``cfg`` 와 ``state_dir`` 이 갈리면 ``state_dir`` 을 쓴다 — 조용히 한쪽을 고르지 않는다."""
+    round_trip_world(world)
+    elsewhere = sb.BoardConfig(
+        **{**sb.load_config().__dict__, "state_dir": world.state.parent / "nowhere"}
+    )
+
+    found = facts(world, cfg=elsewhere)
+
+    assert found.closed_trades == facts(world).closed_trades
+    assert ar.verdict(found).state == ar.OPEN_ALLOWED
+
+
 def test_a_dated_session_override_shifts_the_liquidation_deadline(world: World) -> None:
     """세션 시각이 밀리는 날에는 청산 마감도 같은 만큼 민다(설계 §4.5 · §9-6)."""
     tree = write_tenant_tree(world)

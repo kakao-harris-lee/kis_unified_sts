@@ -52,24 +52,26 @@ from tools.tos_cp3 import (  # noqa: E402
     status_board,
 )
 from tools.tos_cp3 import session_inputs as si  # noqa: E402
+from tools.tos_cp3.account_risk import (  # noqa: E402
+    BAR_DOCUMENT_CONFLICT,
+    BARS_ROOT_UNREADABLE,
+    CALENDAR_DISAGREES,
+    COLLECT_FAILED,
+    COST_RATE_UNSET,
+    DECISION_BAR_UNKNOWN,
+    LEAF_UNREADABLE,
+    LIVE_LEAF_UNRESOLVED,
+    STATE_ROOT_UNREADABLE,
+    TENANT_DATA_ABSENT,
+    TENANT_TREE_UNREADABLE,
+    UNATTRIBUTED_FILL,
+    UNIT_VALUE_UNSET,
+    UNMATCHED_SELL_FILL,
+)
 
 __all__ = [
-    "BARS_ROOT_UNREADABLE",
-    "BAR_DOCUMENT_CONFLICT",
-    "CALENDAR_DISAGREES",
-    "COLLECT_FAILED",
-    "COST_RATE_UNSET",
-    "DECISION_BAR_UNKNOWN",
     "HYPOTHETICAL",
-    "LEAF_UNREADABLE",
-    "LIVE_LEAF_UNRESOLVED",
     "REALIZED",
-    "STATE_ROOT_UNREADABLE",
-    "TENANT_DATA_ABSENT",
-    "TENANT_TREE_UNREADABLE",
-    "UNATTRIBUTED_FILL",
-    "UNIT_VALUE_UNSET",
-    "UNMATCHED_SELL_FILL",
     "BarDay",
     "BarMark",
     "LeafFacts",
@@ -85,45 +87,6 @@ __all__ = [
     "read_tenant",
     "session_shift_s",
 ]
-
-#: 잎 하나를 통째로 읽지 못했다(설계 §4.2 «읽지 못한 잎») — 그 tenant 의 손실과
-#: 보유가 통째로 빠지므로 날에 묶이지 않는다.
-LEAF_UNREADABLE: Final = "LEAF_UNREADABLE"
-
-#: 살아 있는 잎의 결과가 정해지지 않은 전송 · 부분 체결. 브로커 미접수로 닫힌 것은
-#: 빼고 센다(설계 §4.2). 보관된 잎의 같은 사실은
-#: :data:`account_risk.ARCHIVED_LEAF_UNRESOLVED` 다 — 그쪽만 ``PAST_DAY_ACK`` 로 지워진다.
-LIVE_LEAF_UNRESOLVED: Final = "LIVE_LEAF_UNRESOLVED"
-
-UNMATCHED_SELL_FILL: Final = "UNMATCHED_SELL_FILL"
-UNATTRIBUTED_FILL: Final = "UNATTRIBUTED_FILL"
-COST_RATE_UNSET: Final = "COST_RATE_UNSET"
-
-#: 주문이나 봉을 시간 위에 세울 수 없다 — 결정 기록이 없거나 봉 id 가 모양이 아니다.
-#: 손익의 날은 체결 행이 말하지만 **봉 시각**은 결정 기록만 안다(연속 손실의 순서가
-#: 그 시각이다 — 설계 §4.3).
-DECISION_BAR_UNKNOWN: Final = "DECISION_BAR_UNKNOWN"
-
-#: 한 계좌의 tenant 들이 서로 다른 거래일 달력을 선언한다 — 보유 거래일 수가 갈린다.
-CALENDAR_DISAGREES: Final = "CALENDAR_DISAGREES"
-
-#: 그 tenant 자신의 두 봉 문서가 같은 봉을 다르게 적는다(세션 재시작). 먼저 읽은
-#: 문서를 고르면 파일 이름 순서가 손익을 정한다.
-BAR_DOCUMENT_CONFLICT: Final = "BAR_DOCUMENT_CONFLICT"
-
-#: 읽을 자리 자체가 없다 — 상태 뿌리 · 봉 뿌리 · tenant 트리 · tenant 의 잎 부모.
-#: 비어 있는 것과 없는 것을 가르지 않으면 «손실 0 · 보유 없음» 으로 보인다.
-STATE_ROOT_UNREADABLE: Final = "STATE_ROOT_UNREADABLE"
-BARS_ROOT_UNREADABLE: Final = "BARS_ROOT_UNREADABLE"
-TENANT_TREE_UNREADABLE: Final = "TENANT_TREE_UNREADABLE"
-TENANT_DATA_ABSENT: Final = "TENANT_DATA_ABSENT"
-
-#: «1 포인트가 몇 원인가» 를 설정에서 읽지 못했다 — 손익의 단위를 지어낼 수는 없다.
-UNIT_VALUE_UNSET: Final = "UNIT_VALUE_UNSET"
-
-#: 사실을 모으는 중에 예상 못 한 예외가 났다. 호출자가 삼켜 «한도 없음 = 허용» 이
-#: 되지 않도록 사유로 바꿔 싣는다(A1 의 `CONFIG_UNREADABLE` 과 같은 방향).
-COLLECT_FAILED: Final = "COLLECT_FAILED"
 
 LONG: Final = hypothetical_pnl.LONG
 
@@ -224,6 +187,9 @@ class TenantFacts:
     #: 그 tenant 가 **돈** 거래일 — 잎의 결정 기록과 세션 디렉터리의 합집합이다.
     #: 「돌았는데 봉 문서가 없다」를 「그 날은 아무것도 돌지 않았다」와 가른다.
     session_days: frozenset[date] = frozenset()
+    #: 자기 봉 문서를 **실제로 읽은** 세션의 이름. 날이 아니라 세션으로 센다 — 재시작한
+    #: 날은 먼저 돈 세션의 문서가 뒤 세션의 없는 문서를 가린다(2차 리뷰 Q1).
+    documented_sessions: frozenset[str] = frozenset()
     #: 주식 한 주의 «1 포인트» 가 몇 원인가(``execution.yaml``). 선물은 계약이 말한다.
     unit_value: Decimal | None = None
     #: 리더가 본 문제 — 트리를 읽지 못했다 · 잎 부모가 없다.
@@ -296,6 +262,8 @@ def collect(
 
     파일을 읽지 않는다 — 같은 입력은 같은 출력이고, 디렉터리 순서에 기대지 않는다.
     *records* 는 A4 가 이미 파싱한 운영자 기록 그대로 지나간다(여기서 파일을 읽지 않는다).
+    그 가운데 «원장 밖 청산» 만 재고에 적용한다(:func:`_off_ledger`) — 나머지는 A2 가
+    판정할 때 읽는다.
     """
     moment = (
         evaluated_at.astimezone(status_board.KST)
@@ -349,6 +317,7 @@ def collect(
         )
         _unmeasured_days(
             tenant,
+            evaluated_at=moment,
             evaluated_day=evaluated_day,
             effective_from=effective_from,
             flags=flags,
@@ -357,6 +326,8 @@ def collect(
     kept = [
         close for close in closes if (close.trading_date, close.bar_time) <= eval_key
     ]
+    # SAFETY: «원장 밖 청산» 을 **여기 한 자리에서** 적용한다 — 아래의 미실현 · MARK_STALE · 종료 점검의 원장 수량 · open_lots 가 모두 이 재고를 읽으므로, 한 곳만 고치면 나머지가 유령 포지션을 들고 있다
+    lots = _off_ledger(lots, records, eval_key=eval_key)
     by_key = _marks_by_bar(marks)
     # SAFETY: 시작일 직전 거래일의 봉은 남긴다(지시 5b) — U₀ 를 낼 봉이 그것뿐이고, A2 가 시작일 앞의 봉을 세는 대신 기준값으로만 쓴다
     bars = _bar_path(
@@ -447,16 +418,40 @@ def previous_trading_day(day: date, holidays: Collection[date]) -> date:
 def _unmeasured_days(
     tenant: TenantFacts,
     *,
+    evaluated_at: datetime,
     evaluated_day: date,
     effective_from: date,
     flags: list[account_risk.Incompleteness],
 ) -> None:
-    """돌았는데 봉 문서가 없는 거래일 — 그 날의 손익을 볼 길이 없다(설계 §4.2).
+    """봉 문서를 읽지 못한 **세션** — 그 세션이 본 분들의 손익을 볼 길이 없다(설계 §4.2).
 
-    SAFETY: 그 날을 빼고 넘기면 그 날 닫힌 손실이 사라지거나 다음 날 봉에 붙어 일 손실 한도를 비껴간다
+    날로 세면 재시작한 날 먼저 돈 세션의 문서가 뒤 세션의 없는 문서를 가린다(2차 리뷰
+    Q1) — 그 세션이 본 종가는 어디에도 없는데 그 날은 «쟀다» 로 읽힌다. 아직 끝나지
+    않은 세션은 묻지 않는다(문서는 세션이 끝날 때 나온다 — 묻는 것은 lookahead 다).
+
+    SAFETY: 그 세션을 빼고 넘기면 그 사이 닫힌 손실이 사라지거나 다음 봉에 붙어 일 손실 한도를 비껴간다
     """
+    named: set[date] = set()
+    for session in sorted(
+        tenant.sessions, key=lambda entry: (entry.trading_date, entry.name)
+    ):
+        day = session.trading_date
+        if not (effective_from <= day <= evaluated_day):
+            continue
+        if session.name in tenant.documented_sessions:
+            continue
+        if not session.ended_by(evaluated_at):
+            continue
+        named.add(day)
+        flags.append(
+            account_risk.Incompleteness(
+                reason=account_risk.PNL_UNKNOWN_DAY,
+                trading_date=day,
+                detail=f"{tenant.tenant} 세션 {session.name}: 그 세션의 봉 문서를 읽지 못했다",
+            )
+        )
     documented = {bar_day.trading_date for bar_day in tenant.bar_days}
-    for day in sorted(tenant.session_days - documented):
+    for day in sorted(tenant.session_days - documented - named):
         if effective_from <= day <= evaluated_day:
             flags.append(
                 account_risk.Incompleteness(
@@ -493,6 +488,84 @@ def _before_start(
         for flag in moved
         if flag.trading_date is not None
     ]
+
+
+@dataclass(frozen=True)
+class _LotView(account_risk.OpenLot):
+    """A2 의 짝 규칙에 넣는 lot 하나 — 자기가 재고의 몇 번째인지 들고 돌아온다."""
+
+    index: int = -1
+
+
+def _off_ledger(
+    lots: Sequence[_Lot],
+    records: Sequence[account_risk.OperatorRecord],
+    *,
+    eval_key: tuple[date, time],
+) -> list[_Lot]:
+    """«원장 밖 청산» 이 이름 붙인 lot 을 그 기록의 거래일부터 없는 것으로 본다(설계 §4.4).
+
+    짝은 A2 와 **같은 함수**로 짓는다(:func:`account_risk.off_ledger_closed` ·
+    :func:`account_risk.still_open_lots`) — 규칙이 두 벌이면 한쪽이 닫은 lot 을 다른
+    쪽이 들고 있다고 말한다. 진입일이 틀린 기록과 수량을 다 덮지 못한 기록은 여기서도
+    아무것도 닫지 않는다. A2 는 이미 빠진 lot 에 같은 규칙을 다시 적용하므로(짝이 없어
+    아무것도 닫지 않는다) 두 번 적용되지 않는다.
+
+    청산은 기록의 **거래일 0 시**에 둔다. 그래서 판정 시각보다 뒤에 쓰인 기록은 그
+    시각의 재고를 건드리지 못한다 — A2 가 판정일 뒤의 기록을 버리는 것과 같은 창이다.
+
+    **실현 손익은 넣지 않는다.** 원장 밖에서 사라진 포지션의 체결가는 어디에도 없고,
+    설계 §4.4 는 그 기록이 그 lot 을 «계좌 판정에서 닫는다» 고만 말한다 — 초기화의 누적
+    손익 · 고점을 0 에서 다시 세는 것은 ``EPOCH_RESET`` 의 몫이다(설계 §9-4).
+    """
+    written = [
+        record for record in records if isinstance(record, account_risk.OffLedgerClose)
+    ]
+    closed = account_risk.off_ledger_closed(written)
+    if not closed:
+        return list(lots)
+    when: dict[tuple[str, date], date] = {}
+    for record in written:
+        for entry_day, quantity in record.lots:
+            if quantity <= 0 or entry_day > record.trading_date:
+                continue
+            key = (record.instrument, entry_day)
+            # SAFETY: 한 lot 을 기록 여럿이 나눠 덮으면 다 덮인 날에 닫는다 — 이른 날을 쓰면 아직 덮이지 않은 동안의 미실현이 사라진다
+            when[key] = max(when.get(key, record.trading_date), record.trading_date)
+    open_now = [
+        (index, lot)
+        for index, lot in enumerate(lots)
+        if lot.remaining(eval_key) > _ZERO
+    ]
+    views = [
+        _LotView(
+            instrument=lot.instrument,
+            entry_trading_date=lot.entry_trading_date,
+            quantity=int(lot.remaining(eval_key)),
+            index=index,
+        )
+        for index, lot in open_now
+    ]
+    still = {
+        view.index
+        for view in account_risk.still_open_lots(views, closed)
+        if isinstance(view, _LotView)
+    }
+    out = list(lots)
+    for index, lot in open_now:
+        if index in still:
+            continue
+        out[index] = replace(
+            lot,
+            exits=(
+                *lot.exits,
+                (
+                    (when[(lot.instrument, lot.entry_trading_date)], time.min),
+                    lot.remaining(eval_key),
+                ),
+            ),
+        )
+    return out
 
 
 def _close_order(close: _Close) -> tuple[date, time, str]:
@@ -1266,7 +1339,7 @@ def read_bar_days(
     instruments: frozenset[str],
     price_field: str | None,
     price_scale: int | None,
-) -> tuple[BarDay, ...]:
+) -> tuple[tuple[BarDay, ...], frozenset[str]]:
     """그 tenant **자신의 세션**이 내보낸 봉 문서에서 거래일마다의 봉과 종가.
 
     한 봉 뿌리에는 계좌의 다른 tenant 와 다른 계좌의 문서가 함께 있다. 종목만으로
@@ -1274,9 +1347,14 @@ def read_bar_days(
     다른 쪽의 이익으로 뒤집힌다 — 그래서 *sessions* (세션 디렉터리 이름 = 문서 이름)로
     귀속시킨다. 같은 날을 자기 문서 둘이 담으면(장중 재시작) 봉 id 로 합치고, 같은 id 를
     다르게 적으면 :data:`BAR_DOCUMENT_CONFLICT` 로 드러낸다.
+
+    함께 내는 두 번째 값은 **봉을 하나라도 읽은 세션의 이름**이다. 없는 문서 · 깨진
+    문서 · 그 tenant 의 종목이 아닌 문서(트리 선언을 읽지 못해 종목을 모르는 경우)가
+    모두 그 집합에서 빠지므로, 호출자는 세션마다 «이 날을 쟀는가» 를 물을 수 있다.
     """
     by_day: dict[date, dict[str, Mapping[str, Any]]] = {}
     clashes: dict[date, set[str]] = {}
+    documented: set[str] = set()
     for name in sorted(sessions):
         path = export_bars.document_path(bars_dir, name)
         try:
@@ -1295,6 +1373,7 @@ def read_bar_days(
             mark = bar_mark(raw_event_id, None)
             if mark is None or mark.instrument not in instruments:
                 continue
+            documented.add(name)
             seen = by_day.setdefault(mark.trading_date, {}).setdefault(
                 raw_event_id, bar
             )
@@ -1319,7 +1398,7 @@ def read_bar_days(
                 conflicts=tuple(sorted(conflicts)),
             )
         )
-    return tuple(out)
+    return tuple(out), frozenset(documented)
 
 
 def read_sessions(
@@ -1492,16 +1571,17 @@ def read_tenant(
                 detail=f"{tenant}: 달력({day_report.CALENDAR_FILE})을 읽지 못했다",
             )
         )
+    bar_days, documented = read_bar_days(
+        bars_dir,
+        sessions=frozenset(session.name for session in sessions),
+        instruments=instruments,
+        price_field=price_field,
+        price_scale=price_scale,
+    )
     return TenantFacts(
         tenant=tenant,
         leaves=tuple(leaves),
-        bar_days=read_bar_days(
-            bars_dir,
-            sessions=frozenset(session.name for session in sessions),
-            instruments=instruments,
-            price_field=price_field,
-            price_scale=price_scale,
-        ),
+        bar_days=bar_days,
         sessions=sessions,
         assumptions=assumptions,
         contract=contract,
@@ -1509,6 +1589,7 @@ def read_tenant(
         holidays=holidays,
         deadline_shift_s=shift_s,
         session_days=frozenset(session_days),
+        documented_sessions=documented,
         unit_value=_unit_value(
             (declared.symbol if declared is not None else None) or _newest(instruments),
             market=market,
@@ -1656,7 +1737,11 @@ def collect_account(
                 str(exc),
             )
         try:
-            board = cfg or _board(state_dir, board_config)
+            board = (
+                _board(state_dir, board_config)
+                if cfg is None
+                else _rooted(cfg, state_dir)
+            )
             if not state_dir.is_dir():
                 roots.append(
                     account_risk.Incompleteness(
@@ -1714,8 +1799,15 @@ def collect_account(
 
 def _board(state_dir: Path, board_config: Path) -> status_board.BoardConfig:
     """상태판 설정에 이 호출의 상태 뿌리를 끼운다(``day_report.run`` 과 같은 방법)."""
-    cfg = status_board.load_config(board_config)
-    return status_board.BoardConfig(**{**cfg.__dict__, "state_dir": state_dir})
+    return _rooted(status_board.load_config(board_config), state_dir)
+
+
+def _rooted(cfg: status_board.BoardConfig, state_dir: Path) -> status_board.BoardConfig:
+    """주어진 상태판 설정의 상태 뿌리를 이 호출의 것으로 바꾼다(기록 쪽과 같은 방법).
+
+    SAFETY: 주어진 설정의 다른 뿌리를 그대로 쓰면 잎을 읽는 자리와 세션 · 종료 점검을 찾는 자리가 갈린다 — 한쪽이 비어 있어도 그 계좌는 «거래가 없었다» 로 보인다
+    """
+    return replace(cfg, state_dir=state_dir)
 
 
 def _refused(
