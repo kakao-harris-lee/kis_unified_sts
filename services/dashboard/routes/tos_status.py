@@ -141,6 +141,34 @@ class StatusRiskStageProof(BaseModel):
     without_close_effect: int | None = None
 
 
+class StatusBrokerFlatRelease(BaseModel):
+    """Entry reservations the broker-flat poll released on the board's session day.
+
+    The kernel admits only ``FINAL_QUANTITY_PROOF`` into ``RELEASED``, so the
+    ledger row for one of these looks exactly like a fill-proven release; that
+    this one was a recognized NON-TRADE change lives in the evidence row the
+    board counted (decision record DR-0006 §4-2).
+
+    ``refused`` is the count of attempts that ended **so far** refused by the
+    ledger — the evidence row for a release is written BEFORE the transition, so
+    a refused attempt released nothing and the entry limit may still be held. It
+    is not an outcome: a later poll on the same day can retry and succeed, which
+    is why the CLI labels the whole line "지금까지". What became of the
+    reservation afterwards is not here — the board never opens the ledger.
+
+    ``refused_by_reason`` is the ledger's own refusal sentence counted per
+    distinct reason, and ``refused`` is the authoritative count: two reasons
+    that differ only in a path this tier redacts would merge into one key, so
+    the page must read the count from ``refused`` and never sum the map.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    released: int | None = None
+    refused: int | None = None
+    refused_by_reason: dict[str, int] | None = None
+
+
 class StatusTenant(BaseModel):
     """One CP-3 tenant session on the board's day."""
 
@@ -166,6 +194,8 @@ class StatusTenant(BaseModel):
     issues: list[StatusTenantIssue] | None = None
     exit_evaluability: StatusExitEvaluability | None = None
     risk_stage_proof: StatusRiskStageProof | None = None
+    #: ``None`` on a day with neither a release nor a refusal — not a zero.
+    broker_flat_release: StatusBrokerFlatRelease | None = None
 
 
 class StatusStreak(BaseModel):

@@ -594,3 +594,48 @@ describe('청산 평가와 보유 증명', () => {
     expect(stock).not.toHaveTextContent('이 세션에서 2봉');
   });
 });
+
+describe('잔고 평탄 예약 해제', () => {
+  it('counts the session day so far and says it is not a fill proof', async () => {
+    statusBoard([
+      {
+        name: 'stock-r1-20261125',
+        broker_flat_release: { released: 1, refused: 0, refused_by_reason: {} },
+      },
+    ]);
+    mount();
+    const stock = card('주식 005930');
+    await within(stock).findByText('잔고 평탄으로 예약 해제');
+    expect(stock).toHaveTextContent('이 세션 날짜에 지금까지 1건 · 체결 증명이 아니다');
+    expect(stock).not.toHaveTextContent('원장이 받지 않았다');
+    expect(card('선물 LONG')).not.toHaveTextContent('잔고 평탄');
+  });
+
+  it('reports refused attempts with the ledger reason behind them', async () => {
+    statusBoard([
+      {
+        name: 'stock-r1-20261125',
+        broker_flat_release: {
+          released: 0,
+          refused: 2,
+          refused_by_reason: { 'disk I/O error': 1, '사유 모름': 1 },
+        },
+      },
+    ]);
+    mount();
+    const stock = card('주식 005930');
+    await within(stock).findByText('원장이 받지 않았다');
+    expect(stock).toHaveTextContent('이 세션 날짜에 지금까지 2건');
+    expect(stock).toHaveTextContent('disk I/O error · 사유 모름');
+  });
+
+  it.each([{}, { broker_flat_release: null }])(
+    'leaves the card silent for a day with neither a release nor a refusal',
+    async (row) => {
+      statusBoard([{ name: 'stock-r1-20261125', ...row }]);
+      mount();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(card('주식 005930')).not.toHaveTextContent(/잔고 평탄/);
+    },
+  );
+});

@@ -2201,3 +2201,213 @@ def test_the_two_blocks_are_byte_identical_on_a_second_build(
         for _ in range(2)
     ]
     assert blocks[0] == blocks[1]
+
+
+# --------------------------------------------------------------------------- #
+# 잔고 평탄 예약 해제 — 그 세션 날짜의 «지금까지» (결정 기록 DR-0006 §4-2)
+# --------------------------------------------------------------------------- #
+
+#: 합성 계좌 번호. 런타임의 예약 id 는 ``resv-{계좌}-{종목}-{permit}`` 라 **식별자 안에**
+#: 계좌가 들어 있다 — 이 번호가 상태판 출력에 남으면 공개 화면에 계좌가 실린다.
+FLAT_ACCOUNT = "50123456"
+FLAT_RESERVATION = f"resv-{FLAT_ACCOUNT}-A05611-p1"
+FLAT_MASKED_RESERVATION = f"resv-{sb.flat_release.ACCOUNT_IN_ID_PLACEHOLDER}-A05611-p1"
+
+
+def _flat_release_row(
+    *, trading_date: str = "20261015", reservation: str = FLAT_RESERVATION
+) -> tuple[str, dict]:
+    """런타임 ``posttrade/broker_flat_release.py::_release`` 가 적는 해제 **시도** 행 그대로."""
+    return (
+        sb.flat_release.BROKER_FLAT_RELEASE_KIND,
+        {
+            "reservation_id": reservation,
+            "account": FLAT_ACCOUNT,
+            "instrument": "A05611",
+            "reason": sb.flat_release.BROKER_FLAT_RELEASE_KIND,
+            "command_id": f"broker-flat-release-{reservation}",
+            "trading_date": trading_date,
+            "rcl_writer_epoch": 7,
+            "rcl_last_seq": 42,
+            "first_balance_read_started_ms": 1_000,
+            "confirmation_balance_read_started_ms": 1_600,
+        },
+    )
+
+
+def _flat_refused_row(
+    *, detail: str, reservation: str = FLAT_RESERVATION
+) -> tuple[str, dict]:
+    """원장이 그 시도를 받지 않은 판정 행. ``trading_date`` 칸이 **없다** — 앞 해제 행이 날을 말한다."""
+    return (
+        sb.flat_release.BROKER_FLAT_RELEASE_HELD_KIND,
+        {
+            "account": FLAT_ACCOUNT,
+            "instrument": "A05611",
+            "verdict": sb.flat_release.RCL_REFUSED_VERDICT,
+            "reservation_id": reservation,
+            "command_id": f"broker-flat-release-{reservation}",
+            "detail": detail,
+        },
+    )
+
+
+def _flat(cfg: sb.BoardConfig) -> tuple[dict | None, str]:
+    """D1015 long 세션의 해제 블록과 그 상태판 본문."""
+    board = _board(cfg, D1015)
+    return _session(board, "long-20261015")["store"]["broker_flat_release"], (
+        sb.render_text(board)
+    )
+
+
+FLAT_RELEASE_SRC = (
+    Path(__file__).resolve().parents[2]
+    / "tos/runtime/src/tos_runtime/posttrade/broker_flat_release.py"
+)
+
+
+def test_the_flat_release_kinds_mirror_the_runtime_constants():
+    source = FLAT_RELEASE_SRC.read_text(encoding="utf-8")
+    assert (
+        f'BROKER_FLAT_RELEASE_KIND = "{sb.flat_release.BROKER_FLAT_RELEASE_KIND}"'
+        in source
+    )
+    assert (
+        f'BROKER_FLAT_RELEASE_HELD_KIND = "{sb.flat_release.BROKER_FLAT_RELEASE_HELD_KIND}"'
+        in source
+    )
+    assert f'RCL_REFUSED = "{sb.flat_release.RCL_REFUSED_VERDICT}"' in source
+
+
+def test_a_day_without_a_flat_release_row_says_nothing(cfg: sb.BoardConfig):
+    """해제도 거부도 없는 날은 줄을 늘리지 않는다 — «0 건» 은 묻지도 않은 질문의 답이다."""
+    block, text = _flat(cfg)
+    assert block is None
+    assert sb.FLAT_RELEASE_LABEL not in text
+
+
+def test_a_released_reservation_is_counted_for_the_session_day(
+    state: Path, cfg: sb.BoardConfig
+):
+    """해제 한 건과, 그것이 체결 증명이 아니라는 말이 한 줄에 함께 난다."""
+    _append_rows(state, "long-A05611", [(600, _flat_release_row())])
+    block, text = _flat(cfg)
+    assert block == {"released": 1, "refused": 0, "refused_by_reason": {}}
+    assert (
+        f"    {sb.FLAT_RELEASE_LABEL}: 해제 1건"
+        f" — {sb.flat_release.FLAT_RELEASE_NOTE}"
+    ) in text
+    assert "FINAL_QUANTITY_PROOF" in text
+
+
+def test_a_refusal_retried_and_released_the_same_day_is_one_release(
+    state: Path, cfg: sb.BoardConfig
+):
+    """거부 뒤 같은 날 다시 시도해 풀렸으면 해제 한 건이다 — 거부 줄은 남지 않는다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [
+            (600, _flat_release_row()),
+            (601, _flat_refused_row(detail="disk I/O error")),
+            (602, _flat_release_row()),
+        ],
+    )
+    block, text = _flat(cfg)
+    assert block == {"released": 1, "refused": 0, "refused_by_reason": {}}
+    assert "원장 거부로 아직 안 풀림" not in text
+
+
+def test_a_refused_attempt_shows_its_count_and_reason_without_the_account(
+    state: Path, cfg: sb.BoardConfig
+):
+    """거부 사유는 예약 식별자를 그대로 인용한다 — 그 안의 계좌가 화면에 남으면 안 된다."""
+    detail = f"reservation '{FLAT_RESERVATION}' is actually held at seq 42"
+    _append_rows(
+        state,
+        "long-A05611",
+        [(600, _flat_release_row()), (601, _flat_refused_row(detail=detail))],
+    )
+    board = _board(cfg, D1015)
+    block = _session(board, "long-20261015")["store"]["broker_flat_release"]
+    masked = f"reservation '{FLAT_MASKED_RESERVATION}' is actually held at seq 42"
+    assert block == {
+        "released": 0,
+        "refused": 1,
+        "refused_by_reason": {masked: 1},
+    }
+    text = sb.render_text(board)
+    assert (
+        f"    {sb.FLAT_RELEASE_LABEL}: 해제 0건"
+        f" · 원장 거부로 아직 안 풀림 1건(«{masked}» 1건)"
+        f" — {sb.flat_release.FLAT_RELEASE_NOTE}"
+    ) in text
+    assert FLAT_ACCOUNT not in text
+    assert FLAT_ACCOUNT not in json.dumps(board, ensure_ascii=False, default=str)
+
+
+def test_a_refusal_without_a_detail_is_counted_as_an_unknown_reason(
+    state: Path, cfg: sb.BoardConfig
+):
+    """사유 칸이 없는 거부도 세어야 한다 — 사유가 없다고 거부가 없던 것이 아니다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [
+            (600, _flat_release_row()),
+            (
+                601,
+                (
+                    sb.flat_release.BROKER_FLAT_RELEASE_HELD_KIND,
+                    {
+                        "account": FLAT_ACCOUNT,
+                        "instrument": "A05611",
+                        "verdict": sb.flat_release.RCL_REFUSED_VERDICT,
+                        "command_id": f"broker-flat-release-{FLAT_RESERVATION}",
+                    },
+                ),
+            ),
+        ],
+    )
+    block, text = _flat(cfg)
+    assert block == {
+        "released": 0,
+        "refused": 1,
+        "refused_by_reason": {sb.FLAT_RELEASE_NO_DETAIL: 1},
+    }
+    assert f"원장 거부로 아직 안 풀림 1건(«{sb.FLAT_RELEASE_NO_DETAIL}» 1건)" in text
+
+
+def test_a_release_of_an_earlier_trading_day_is_not_counted_today(
+    state: Path, cfg: sb.BoardConfig
+):
+    """잎은 세션을 누적한다 — 어제 풀린 예약을 오늘 줄에 세우면 운영자가 오늘을 잘못 읽는다."""
+    earlier = f"resv-{FLAT_ACCOUNT}-A05611-p0"
+    _append_rows(
+        state,
+        "long-A05611",
+        [(600, _flat_release_row(trading_date="20261014", reservation=earlier))],
+    )
+    block, text = _flat(cfg)
+    assert block is None
+    assert sb.FLAT_RELEASE_LABEL not in text
+    _append_rows(state, "long-A05611", [(601, _flat_release_row())])
+    assert _flat(cfg)[0] == {"released": 1, "refused": 0, "refused_by_reason": {}}
+
+
+def test_a_refusal_of_an_earlier_trading_day_is_not_counted_today(
+    state: Path, cfg: sb.BoardConfig
+):
+    """거부 행에는 거래일 칸이 없다 — 날은 같은 명령의 앞 해제 행이 말한다."""
+    earlier = f"resv-{FLAT_ACCOUNT}-A05611-p0"
+    _append_rows(
+        state,
+        "long-A05611",
+        [
+            (600, _flat_release_row(trading_date="20261014", reservation=earlier)),
+            (601, _flat_refused_row(detail="disk I/O error", reservation=earlier)),
+        ],
+    )
+    block, text = _flat(cfg)
+    assert block is None
+    assert sb.FLAT_RELEASE_LABEL not in text
