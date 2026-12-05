@@ -15,6 +15,11 @@
 * 그 세션 날짜의 잔고 평탄 예약 해제 — 풀린 예약 수와, 원장이 거부해 **아직** 풀리지
   않은 시도의 수·사유(:func:`_flat_release_day`). 돌고 있는 날이면 뒤 폴이 다시 시도할 수
   있으므로 «지금까지» 의 수다. 해제는 체결 증명이 아니다(결정 기록 DR-0006).
+* **계좌마다의 계좌 위험 판정** — 판의 맨 위 블록(설계
+  ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.6-2). 판정 · 기준 · 사유 ·
+  수치는 ``sts tos account-risk verdict`` 와 **같은 문서**에서 고르고
+  (:func:`account_risk_block`), 1단계는 표시 전용이라 세션에 적용되지 않고 이 판의
+  종료 코드도 움직이지 않는다(:func:`run`).
 * 생산자 지연(journal ``as_of_ms`` − 분 마감) p50/p90 과 생산자 카운터.
 * 상주 paper 세션(``paper-sessions`` · ``paper-ops`` pid) 상태와 그 세션의
   ``MARKETFEED_PASS_OVERRUN`` · 권한 행.
@@ -57,7 +62,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -67,6 +72,9 @@ if str(REPO_ROOT) not in sys.path:
 from tools.tos_cp3 import flat_release  # noqa: E402
 from tools.tos_cp3 import session_day as sd  # noqa: E402
 from tools.tos_cp3 import session_inputs as si  # noqa: E402
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from tools.tos_cp3 import account_risk_config
 
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "tos_status_board.yaml"
 KST = ZoneInfo("Asia/Seoul")
@@ -123,6 +131,21 @@ FLAT_RELEASE_LABEL = "잔고 평탄 예약 해제(이 세션 날짜 · 지금까
 #: 거부 행에 ``detail`` 이 없을 때 세는 자리 — 「사유가 없었다」가 아니라 「그 행이 적지
 #: 않았다」다. 일지의 같은 자리와 같은 낱말을 쓴다.
 FLAT_RELEASE_NO_DETAIL = "사유 모름"
+
+#: 계좌 위험 블록의 이름표와 그 아래 한 줄(설계 §4.6-2 — 「상태판 맨 위에 사유와
+#: 수치를 보인다」). 1단계는 **표시 전용**이다: 이 판정은 세션에 아무것도 적용하지
+#: 않고(2단계가 별도 승인을 받는다), 어느 상태에서도 청산을 막지 않는다(설계 §4.1).
+ACCOUNT_RISK_LABEL = "계좌 위험"
+ACCOUNT_RISK_STAGE_NOTE = (
+    "1단계 · 표시 전용 — 세션에 적용하지 않는다 · 청산은 어느 상태에서도 막지 않는다"
+)
+#: 설정에 그 tenant 의 계좌 항목이 없다 — 설계 §4.1 의 ``NOT_CONFIGURED`` 이고
+#: 「숨은 우회가 아니라 보이는 스위치」 다. 화면도 같은 낱말을 쓴다.
+ACCOUNT_RISK_NOT_CONFIGURED = "계좌 위험 미설정"
+#: 한 줄에 적는 불완전 사유의 수. 나머지는 수로만 센다 — 사유마다 자유 텍스트
+#: ``detail`` 이 붙어 전부 적으면 한 줄이 화면을 덮는다. 전문은 ``verdict`` 명령과
+#: ``/tos`` 의 패널이 그대로 보인다.
+ACCOUNT_RISK_REASON_HEAD = 2
 AUTHORITY_KINDS: tuple[str, ...] = (
     AUTHORITY_WITNESS_LOST_KIND,
     *STANDING_APPROVAL_KINDS.values(),
@@ -1737,14 +1760,134 @@ def cron_lines(cfg: BoardConfig, date_iso: str) -> dict[str, str]:
     return out
 
 
+@dataclass(frozen=True)
+class AccountRiskPaths:
+    """계좌 위험 판정이 읽을 네 자리. ``None`` 은 **그 모듈의 기본값**이다.
+
+    상태판은 경로를 스스로 고르지 않는다 — 네 자리 모두 ``sts tos account-risk
+    verdict`` 와 같은 규약으로 풀리고(설정 · tenant 트리 · 봉 뿌리 · 계약 규격),
+    봉 뿌리는 거기서도 ``$TOS_OPERATOR_PROJECTION_DIR`` 이다. 상태 뿌리만 여기
+    없다: 그것은 상태판 설정(``BoardConfig.state_dir``)이 이미 말한다.
+    """
+
+    config_path: Path | None = None
+    config_dir: Path | None = None
+    bars_dir: Path | None = None
+    execution_config: Path | None = None
+
+
+def account_risk_block(
+    cfg: BoardConfig,
+    *,
+    paths: AccountRiskPaths,
+    now: _dt.datetime,
+    tenants: Iterable[str | None] = (),
+) -> dict[str, Any]:
+    """계좌마다의 지금 판정 — ``account-risk verdict --json`` 의 문서를 **그대로**.
+
+    상태판은 계좌 위험을 스스로 세지 않는다. 설정에서 별칭을 읽고 계좌마다
+    :func:`tools.tos_cp3.account_risk_records.evaluate` 를 한 번 부른 뒤 그
+    ``verdict_document`` 를 싣는다 — CLI · 내보내기 · API · 화면의 수가 한 자리에서
+    나오게(지시 §5). ``tenants`` 는 그 날 돈 tenant 들이고, 어느 계좌도 자기 목록에
+    담지 않은 것이 «계좌 위험 미설정» 이다.
+
+    **판정 시각은 늘 지금**이다(``--at`` 없는 ``verdict`` 와 같다). 그래서 지난 날짜의
+    상태판에도 오늘의 판정이 실리고, 어느 날의 판정인지는 줄마다의 ``evaluated_day`` ·
+    ``evaluated_at`` 이 말한다 — 지난 날을 그 날의 봉으로 다시 내는 길은 ``verdict
+    --at`` 하나뿐이다.
+
+    수입을 함수 안에서 늦게 한다: 계좌 위험 쪽 모듈이 모두 이 모듈을 import 하므로
+    (``BoardConfig`` · ``KST``) 위에서 가져오면 순환한다. ``evaluate`` 자신이 사실
+    수집 모듈을 같은 이유로 늦게 가져온다.
+    """
+    from tools.tos_cp3 import account_risk_config as arc
+
+    config_dir = (
+        arc.DEFAULT_TENANT_CONFIG_DIR if paths.config_dir is None else paths.config_dir
+    )
+    load = arc.load(paths.config_path, tenant_config_dir=config_dir)
+    if load.unreadable:
+        # SAFETY: 읽지 못한 설정을 «계좌 없음» 으로 그리면 한도 없는 허용과 구별되지 않는다 — 설계 §4.1 은 그때 모든 계좌가 UNKNOWN 이다
+        return {"error": load.unreadable, "accounts": [], "unconfigured_tenants": []}
+    claimed = {t for limits in load.accounts.values() for t in limits.tenants}
+    return {
+        "error": None,
+        "accounts": [
+            _account_risk_row(
+                alias,
+                cfg=cfg,
+                paths=paths,
+                config_dir=config_dir,
+                now=now,
+                load=load,
+            )
+            for alias in sorted(load.accounts)
+        ],
+        "unconfigured_tenants": sorted({t for t in tenants if t and t not in claimed}),
+    }
+
+
+def _account_risk_row(
+    alias: str,
+    *,
+    cfg: BoardConfig,
+    paths: AccountRiskPaths,
+    config_dir: Path,
+    now: _dt.datetime,
+    load: account_risk_config.ConfigLoad,
+) -> dict[str, Any]:
+    """계좌 하나의 판정 문서. 무엇이 나든 **그 계좌만** ``UNKNOWN`` 이 된다."""
+    from tools.tos_cp3 import account_risk as ar
+    from tools.tos_cp3 import account_risk_records as arr
+
+    try:
+        facts, judged, found = arr.evaluate(
+            alias,
+            evaluated_at=now,
+            state_dir=cfg.state_dir,
+            config_dir=config_dir,
+            bars_dir=paths.bars_dir,
+            cfg=cfg,
+            config_path=paths.config_path,
+            execution_config=paths.execution_config,
+        )
+    # SAFETY: 한 계좌의 예외가 올라가면 상태판과 내보내기가 통째로 멎고, 그 침묵은 화면에서 «한도 안» 과 구별되지 않는다
+    except Exception as exc:
+        failed = ar.AccountFacts(
+            alias=alias,
+            resolution=load.resolve(alias),
+            evaluated_day=now.date(),
+            evaluated_at=now.time(),
+            day_closed=False,
+            incompleteness=(
+                ar.Incompleteness(
+                    reason=ar.COLLECT_FAILED, detail=f"{type(exc).__name__}: {exc}"
+                ),
+            ),
+        )
+        return arr.verdict_document(
+            ar.verdict(failed), failed, arr.RecordsRead(path="")
+        )
+    return arr.verdict_document(judged, facts, found)
+
+
 def build_board(
     cfg: BoardConfig,
     *,
     day: _dt.date,
     today: _dt.date,
     proc_root: Path = Path("/proc"),
+    account_risk: AccountRiskPaths | None = None,
+    now: _dt.datetime | None = None,
 ) -> dict[str, Any]:
-    """상태판 문서. pid 생존은 ``day == today`` 일 때만 본다 — 지난 날짜의 pid 는 의미가 없다."""
+    """상태판 문서. pid 생존은 ``day == today`` 일 때만 본다 — 지난 날짜의 pid 는 의미가 없다.
+
+    ``account_risk`` 를 주지 않으면 계좌 위험을 **재지 않는다**(그 칸이 ``null``) —
+    계좌마다 그 tenant 의 잎을 다시 읽는 일이므로, 그것을 부르는 자리(``run`` ·
+    ``export-status``)가 경로를 쥐고 들어온다. ``now`` 는 ``day`` · ``today`` 와 같은
+    손잡이다: 계좌 판정은 **지금**의 것이라 날짜가 아니라 시각까지 필요하다.
+    """
+    now = _dt.datetime.now(KST) if now is None else now
     live_root: Path | None = proc_root if day == today else None
     day_key = day.strftime("%Y%m%d")
     date_iso = day.isoformat()
@@ -1810,10 +1953,22 @@ def build_board(
     return {
         "date": date_iso,
         "state_dir": str(cfg.state_dir),
-        "generated_kst": _dt.datetime.now(KST).isoformat(timespec="seconds"),
+        "generated_kst": now.isoformat(timespec="seconds"),
         "tenant_sessions": [_session_json(s) for s in on_day],
         "cron": cron_lines(cfg, date_iso),
         "paper": paper,
+        # 계좌마다의 지금 판정, 또는 재지 않았으면 ``null``. 그 날 돈 tenant 를 함께
+        # 넘긴다 — 어느 계좌도 담지 않은 tenant 가 «계좌 위험 미설정» 이다.
+        "account_risk": (
+            None
+            if account_risk is None
+            else account_risk_block(
+                cfg,
+                paths=account_risk,
+                now=now,
+                tenants=[s.runner.tree_id for s in on_day],
+            )
+        ),
         "history": [
             _history_row(s)
             for s in sorted(history + on_day, key=lambda s: (s.day, s.label))
@@ -1955,6 +2110,64 @@ def _fmt_flat_release(block: Mapping[str, Any]) -> str:
     return f"{FLAT_RELEASE_LABEL}: {body} — {flat_release.FLAT_RELEASE_NOTE}"
 
 
+def _fmt_account_reason(reason: Mapping[str, Any]) -> str:
+    """사유 하나 — 코드와, 있으면 측정값·한도. ``detail`` 은 적지 않는다.
+
+    불완전 사유의 ``detail`` 은 잎 경로 · 예외 메시지 같은 자유 텍스트라 한 줄에
+    전부 적으면 상태판이 그 문장들로 덮인다. 전문은 ``sts tos account-risk verdict``
+    와 ``/tos`` 의 패널에 그대로 있다.
+    """
+    parts = [str(reason.get("code"))]
+    if reason.get("measured") is not None:
+        parts.append(f"측정 {reason['measured']}")
+    if reason.get("limit") is not None:
+        parts.append(f"한도 {reason['limit']}")
+    return " ".join(parts)
+
+
+def _fmt_account_risk(row: Mapping[str, Any]) -> str:
+    """계좌 하나를 한 줄로 — 판정 · 기준 · 사유 · 수치 · 기록.
+
+    수를 하나도 새로 세지 않는다: 전부 ``verdict_document`` 가 낸 값 그대로다.
+    """
+    numbers = row.get("numbers") or {}
+    parts = [
+        f"판정 {row.get('evaluated_day')} {row.get('evaluated_at')} KST",
+        f"기준 {row.get('pnl_basis') or '없음'}",
+    ]
+    parts += [f"한도 {_fmt_account_reason(r)}" for r in row.get("limit_reasons") or []]
+    flags = list(row.get("incompleteness_reasons") or [])
+    if flags:
+        head = " · ".join(
+            _fmt_account_reason(r) for r in flags[:ACCOUNT_RISK_REASON_HEAD]
+        )
+        rest = len(flags) - ACCOUNT_RISK_REASON_HEAD
+        parts.append(f"불완전 {head}" + (f" (그 밖 {rest}건)" if rest > 0 else ""))
+    parts += [
+        f"일 손실 {_fmt_amount(numbers.get('daily_loss_path_max_krw'))}",
+        f"낙폭 {_fmt_amount(numbers.get('drawdown_path_max_krw'))}",
+        f"고점 {_fmt_amount(numbers.get('peak_krw'))}",
+        f"연속 손실 {numbers.get('consecutive_losses')}",
+        # 열린 lot 이 없으면 «없음» 이고, 0 거래일이 아니다.
+        "가장 오래된 lot "
+        + (
+            "없음"
+            if numbers.get("oldest_open_lot_holding_days") is None
+            else f"{numbers['oldest_open_lot_holding_days']} 거래일"
+        ),
+        f"MDD 해제 {numbers.get('mdd_release_count')}회",
+        f"측정 공백 {len(row.get('measurement_gaps') or [])}건",
+        f"기록 {(row.get('records') or {}).get('count')}줄"
+        f"(읽지 못한 줄 {len((row.get('records') or {}).get('faults') or [])})",
+    ]
+    return f"  {row.get('account_alias')}  [{row.get('state')}] " + " · ".join(parts)
+
+
+def _fmt_amount(value: Any) -> str:
+    """금액 · 셈 하나 — 없는 값은 «없음» 이다(0 과 같은 칸이 되지 않게)."""
+    return "없음" if value is None else str(value)
+
+
 def _short(value: str | None, n: int = 12) -> str:
     return value[:n] if value else "—"
 
@@ -1969,6 +2182,22 @@ def render_text(board: Mapping[str, Any]) -> str:
     add(
         f"판정: {verdict} (막힘 {len(blocks)} · 확인 {len(warns)}) · 생성 {board['generated_kst']}"
     )
+    account_risk = board.get("account_risk")
+    if account_risk is not None:
+        add("")
+        add(f"■ {ACCOUNT_RISK_LABEL} ({ACCOUNT_RISK_STAGE_NOTE})")
+        if account_risk["error"]:
+            # 별칭은 설정이 말한다 — 그것을 읽지 못했으면 어느 계좌를 적을 수도 없다.
+            add(
+                f"  설정을 읽지 못해 모든 계좌가 UNKNOWN 이다 — {account_risk['error']}"
+            )
+        for row in account_risk["accounts"]:
+            add(_fmt_account_risk(row))
+        if account_risk["unconfigured_tenants"]:
+            tenants = " · ".join(account_risk["unconfigured_tenants"])
+            add(f"  {ACCOUNT_RISK_NOT_CONFIGURED} — {tenants}")
+        if account_risk["accounts"]:
+            add("  사유 전문: sts tos account-risk verdict --account <별칭>")
     add("")
     add("■ CP-3 tenant 세션")
     if not board["tenant_sessions"]:
@@ -2174,12 +2403,28 @@ def run(
     as_json: bool = False,
     proc_root: Path = Path("/proc"),
 ) -> tuple[str, int]:
-    """(출력, 종료코드). 막힘이 있으면 1, 없으면 0."""
+    """(출력, 종료코드). 막힘이 있으면 1, 없으면 0.
+
+    **계좌 위험은 이 종료 코드를 움직이지 않는다.** 이 판의 «막힘» 은 「그 세션의
+    실행을 믿을 수 없다」 는 뜻이다(:func:`tenant_issues` — ABORT · 부팅 실패 · 사라진
+    런타임 · 비정상 rc · 읽지 못한 저장소 · digest 불일치). ``NEW_RISK_DENIED`` 는 그
+    종류가 아니다: 1단계는 세션에 아무것도 적용하지 않으므로 그 계좌의 세션들은 그대로
+    돌고 있고, 그것을 막힘으로 세면 판정 줄과 띠의 색 · 내보내기의 ``blocked`` 수가
+    「돌지 못했다」 를 가리킨다. 계좌 하나의 판정을 종료 코드로 받아야 하는 자리에는
+    ``sts tos account-risk verdict`` 가 있다(그쪽은 ``NEW_RISK_DENIED`` · ``UNKNOWN``
+    을 1 로 낸다 — :data:`account_risk_records.VERDICT_EXIT_CODES`).
+    """
     cfg = load_config(config_path)
     if state_dir is not None:
         cfg = BoardConfig(**{**cfg.__dict__, "state_dir": expand_path(state_dir)})
     day = _dt.date.fromisoformat(date) if date else today_kst()
-    board = build_board(cfg, day=day, today=today_kst(), proc_root=proc_root)
+    board = build_board(
+        cfg,
+        day=day,
+        today=today_kst(),
+        proc_root=proc_root,
+        account_risk=AccountRiskPaths(),
+    )
     text = (
         json.dumps(board, ensure_ascii=False, indent=2, default=str) + "\n"
         if as_json

@@ -95,6 +95,134 @@ export interface TosStatusTenant {
   broker_flat_release?: TosStatusBrokerFlatRelease | null;
 }
 
+/**
+ * One reason an account verdict carries (design §4.2 · §4.3).
+ *
+ * `measured` and `limit` are a KRW amount as a decimal STRING, or a plain count
+ * as a number — exactly as the host wrote them, so no round trip through a
+ * float can move the last won. `detail` is the host's own sentence (a leaf, a
+ * trading date, an exception); the page prints it rather than writing a second
+ * explanation that would drift from it.
+ */
+export interface TosStatusAccountRiskReason {
+  code?: string | null;
+  measured?: string | number | null;
+  limit?: string | number | null;
+  detail?: string | null;
+}
+
+/**
+ * The display figures of one account verdict.
+ *
+ * Every amount is the maximum over the CLOSED-BAR PATH since the start day (or
+ * the last MDD release), never a reading of «now»: a drawdown that touched the
+ * limit at 10:00 and recovered by 10:05 keeps the account denied, which is why
+ * the figure is defined that way (design §4.2).
+ */
+export interface TosStatusAccountRiskNumbers {
+  daily_loss_path_max_krw?: string | null;
+  drawdown_path_max_krw?: string | null;
+  peak_krw?: string | null;
+  consecutive_losses?: number | null;
+  /** `null` is «열린 lot 이 없다», which is not a zero. */
+  oldest_open_lot_holding_days?: number | null;
+  mdd_release_count?: number | null;
+  /** Non-null means a late fill moved a past figure; the record still rules. */
+  peak_reseed_drift_krw?: string | null;
+  acknowledged_past_days?: string[] | null;
+}
+
+/** A stretch with a position but no bars — shown, but it does not deny. */
+export interface TosStatusAccountRiskGap {
+  trading_date?: string | null;
+  detail?: string | null;
+}
+
+/** One operator-record line that could not be read. `line` 0 is the file. */
+export interface TosStatusAccountRiskFault {
+  line?: number | null;
+  detail?: string | null;
+}
+
+/**
+ * The operator records the verdict read, and the lines it could not.
+ *
+ * The records file's own path is NOT here: the route drops it, because the
+ * exporter has already replaced it with a placeholder and «<경로>» on screen
+ * tells the operator nothing.
+ */
+export interface TosStatusAccountRiskRecords {
+  count?: number | null;
+  faults?: TosStatusAccountRiskFault[] | null;
+}
+
+/**
+ * One account's verdict — the host's `tos-account-risk-verdict/1` document,
+ * key for key with `sts tos account-risk verdict --json` (brief §5).
+ *
+ * Stage 1 is DISPLAY ONLY: nothing here is applied to a session, and
+ * `exit_allowed` is true in every state — this design adds no refusal to
+ * closing a position (design §4.1).
+ *
+ * `evaluated_day`/`evaluated_at` are the verdict's own moment — «now» when the
+ * board was built, NOT the board's `date`. A board rendered for a past day
+ * still carries today's verdict, and these two fields are what say so.
+ */
+export interface TosStatusAccountRiskVerdict {
+  schema?: string | null;
+  account_alias?: string | null;
+  /** `OPEN_ALLOWED` · `NEW_RISK_DENIED` · `UNKNOWN` · `NOT_CONFIGURED`. */
+  state?: string | null;
+  evaluated_day?: string | null;
+  evaluated_at?: string | null;
+  day_closed?: boolean | null;
+  /** `REALIZED` (broker fills) or `HYPOTHETICAL`; the two are never added. */
+  pnl_basis?: string | null;
+  exit_allowed?: boolean | null;
+  limit_reasons?: TosStatusAccountRiskReason[] | null;
+  incompleteness_reasons?: TosStatusAccountRiskReason[] | null;
+  numbers?: TosStatusAccountRiskNumbers | null;
+  measurement_gaps?: TosStatusAccountRiskGap[] | null;
+  records?: TosStatusAccountRiskRecords | null;
+}
+
+/**
+ * The board's account-risk block: one verdict per configured account.
+ *
+ * `error` is set when the config itself could not be read, and then `accounts`
+ * is EMPTY while every account is unknown — the aliases live in that same file,
+ * so a reader that could not open it cannot name them. «계좌 없음» would read
+ * as «한도가 없다 = 허용» (design §4.1).
+ *
+ * `unconfigured_tenants` ran on the board's day and no configured account
+ * claims them — «계좌 위험 미설정». Deleting an account entry is a deliberate
+ * switch-off, and this is where it becomes visible rather than silent.
+ */
+export interface TosStatusAccountRisk {
+  error?: string | null;
+  accounts?: TosStatusAccountRiskVerdict[] | null;
+  unconfigured_tenants?: string[] | null;
+}
+
+/** The four states, in the operator's words (design §4.1). */
+export const ACCOUNT_RISK_STATE_LABELS: Record<string, string> = {
+  OPEN_ALLOWED: '신규 진입 허용',
+  NEW_RISK_DENIED: '신규 진입 거부',
+  UNKNOWN: '판정 불가',
+  NOT_CONFIGURED: '계좌 위험 미설정',
+};
+
+/**
+ * The state as a badge word, falling back to the raw code.
+ *
+ * A state this page has never seen keeps its code rather than being drawn as
+ * one of the four — guessing would be a claim about an account's risk.
+ */
+export function accountRiskStateLabel(state: string | null | undefined): string {
+  if (!state) return '알 수 없음';
+  return ACCOUNT_RISK_STATE_LABELS[state] ?? state;
+}
+
 export interface TosStatusStreak {
   label?: string | null;
   days?: number | null;
@@ -153,6 +281,12 @@ export interface TosStatusDocument {
   tenants?: TosStatusTenant[] | null;
   clean_streak?: TosStatusStreak[] | null;
   paper?: TosStatusPaper | null;
+  /**
+   * Absent (`null`/`undefined`) when the export did not measure account risk at
+   * all — an older document. That is NOT «계좌 위험 미설정», which is an account
+   * list that claims no tenant; `AccountRiskPanel` words the two apart.
+   */
+  account_risk?: TosStatusAccountRisk | null;
   issues?: TosStatusIssue[] | null;
   /** Counted by the exporter from the same list the page renders. */
   blocked?: number | null;
