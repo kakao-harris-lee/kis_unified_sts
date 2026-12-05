@@ -112,7 +112,8 @@ class _StrictLoader(yaml.SafeLoader):
                     f"({node.start_mark.line + 1} 행부터)"
                 )
             seen.add(key)
-        return super().construct_mapping(node, deep=deep)
+        mapping: dict[Any, Any] = super().construct_mapping(node, deep=deep)
+        return mapping
 
 
 @dataclass(frozen=True)
