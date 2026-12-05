@@ -2367,3 +2367,69 @@ def test_a_dated_session_override_shifts_the_liquidation_deadline(world: World) 
 
     assert found.deadline_shift_s == 3_600
     assert ar.verdict(found).state == ar.OPEN_ALLOWED
+
+
+# --------------------------------------------------------------------------- #
+# 읽는 횟수 — 수집 한 번은 같은 자리를 두 번 읽지 않는다(#1333)
+# --------------------------------------------------------------------------- #
+
+
+def _counting(module: Any, name: str, seen: list[str]) -> Any:
+    """그 리더가 어느 경로로 불렸는지 적는 감시자 — 읽기 자체는 그대로 한다."""
+    original = getattr(module, name)
+
+    def wrapped(path: Path, *args: Any, **kwargs: Any) -> Any:
+        seen.append(str(path))
+        return original(path, *args, **kwargs)
+
+    return wrapped
+
+
+def test_one_collection_reads_each_session_dir_and_each_leaf_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """수집 한 번에 세션 디렉터리도 잎의 시세 저장소도 **한 번씩**이다(#1333).
+
+    tenant 마다 세션 뿌리를 다시 훑고 잎마다 저장소를 세 번 열면 비용이 (거래일 수 ×
+    tenant 수) 로 늘어, 세션 종료 내보내기가 제 제한시간에 잘린다 — 잘리면 낡은 문서가
+    자기 ``evaluated_at`` 을 단 채 남아 운영자에게 지금의 판정으로 보인다.
+    """
+    canary = spec_of(CANARY_TENANT, symbol=OTHER_SYMBOL)
+    round_trip_world(world, tenants=[TENANT, CANARY_TENANT])
+    write_tenant_tree(world, spec=canary)
+    write_tenant_leaf(
+        world, [Bar(D9, "0900")], tenant=CANARY_TENANT, instrument=OTHER_SYMBOL
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9, label=CANARY_SESSION, spec=canary),
+        day=D9,
+        bars=[Bar(D9, "0900")],
+        prices={"0900": ENTRY_KRW},
+        instrument=OTHER_SYMBOL,
+    )
+    sessions: list[str] = []
+    snapshots: list[str] = []
+    records: list[str] = []
+    monkeypatch.setattr(
+        sb, "read_tenant_session", _counting(sb, "read_tenant_session", sessions)
+    )
+    monkeypatch.setattr(
+        arf.si, "read_snapshots", _counting(arf.si, "read_snapshots", snapshots)
+    )
+    monkeypatch.setattr(
+        arf.si,
+        "live_decision_records",
+        _counting(arf.si, "live_decision_records", records),
+    )
+
+    found = facts(world)
+
+    assert ar.verdict(found).state == ar.OPEN_ALLOWED
+    assert len(sessions) == 3 and sorted(set(sessions)) == sorted(sessions)
+    leaves = [
+        str(leaf_path(world, tenant=TENANT, instrument=SYMBOL, tag=None)),
+        str(leaf_path(world, tenant=CANARY_TENANT, instrument=OTHER_SYMBOL, tag=None)),
+    ]
+    assert sorted(snapshots) == sorted(leaves)
+    assert sorted(records) == sorted(leaves)

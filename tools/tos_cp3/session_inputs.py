@@ -1165,11 +1165,18 @@ def scope_live_decisions(
     )
 
 
-def live_decision_records(data_dir: Path) -> list[dict[str, Any]]:
-    """One record per live decision, in B1b's trace shape."""
+def live_decision_records(
+    data_dir: Path, *, snapshots: Sequence[Snapshot] | None = None
+) -> list[dict[str, Any]]:
+    """One record per live decision, in B1b's trace shape.
+
+    *snapshots* is this leaf's :func:`read_snapshots` result when the caller has
+    already read it; left out, it is read here, as every caller before got it.
+    """
     blocks = read_decision_blocks(data_dir)
     ticks = read_decision_ticks(data_dir)
-    snapshots = read_snapshots(data_dir)
+    if snapshots is None:
+        snapshots = read_snapshots(data_dir)
     _assert_one_instrument(snapshots)
     by_snapshot = {snapshot.snapshot_id: snapshot for snapshot in snapshots}
     records: list[dict[str, Any]] = []
