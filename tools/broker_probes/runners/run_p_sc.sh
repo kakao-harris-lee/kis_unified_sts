@@ -168,8 +168,9 @@ FLAT=$(printf '%s\n' "$OUT" | sed -n 's/^PSC_FLAT_AT_END=//p' | tail -1)
 
 # A non-zero exit FIRST, and before the token is believed: the probe can print
 # a clean verdict and still die writing the artifact (run.py rc 5), and a
-# SafetyViolation (rc 3) leaves no artifact at all. Same rule run_p8.sh applies
-# to P8_STOP= and run_p_ca.sh to HELD=.
+# SafetyViolation (rc 3) stops the run mid-way — its artifact, when the probe
+# got far enough to leave one, records which order may still be resting
+# (#1313). Same rule run_p8.sh applies to P8_STOP= and run_p_ca.sh to HELD=.
 if [ "$rc" -ne 0 ]; then
   VERDICT="STOP: the probe exited $rc (PSC_STOP=${STOP:-<none>}) — its classification is not trustworthy, and an order may be unaccounted for"
 else

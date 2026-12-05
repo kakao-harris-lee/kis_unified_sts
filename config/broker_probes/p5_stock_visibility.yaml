@@ -1,0 +1,25 @@
+# P-5 주식 갈래 — «쉬는 매수» 로 인정할 지정가 오프셋의 하한.
+#
+# 왜 YAML 인가: 이 값은 «얼마나 띄워야 체결되지 않는 주문인가» 즉 한도다.
+# CLAUDE.md 비협상 규칙("thresholds, symbols, risk values ... belong in YAML/env/
+# config files, not hardcoded branches") 대상이고, 하한을 코드에 적으면 설정값과
+# 하한이 두 곳으로 흩어진 「두 번째 하드코딩 경계」가 된다 — P-SC 가 pace_s 옆에
+# pace_s_floor 를 같은 파일에 두는 것과 같은 이유다
+# (config/broker_probes/stock_cancel_probe.yaml::limits.pace_s_floor).
+#
+# 기본값은 **없다**. 키가 빠지거나 양수가 아니면 프로브는 아무것도 보내지 않고
+# 거부한다(tools/broker_probes/probes_order.py::load_min_price_offset_pct).
+#
+# 운행 값 자체는 CLI 인자 `--price-offset-pct` 다(실제 측정은 P-SC trial a 와 같은
+# 25.0 을 쓴다). 이 파일은 그 인자의 **하한**만 정한다 — 둘을 섞지 않는다.
+
+schema_version: 1
+
+resting_buy:
+  # SAFETY: 이 값 미만의 --price-offset-pct 는 터치에 붙거나 넘는 매수 지정가를 만들어 체결된다 — 공유 모의 계좌에 주식이 남고 측정 대신 사고가 된다(0 이나 음수를 주면 즉시 전량 체결될 수 있다)
+  #
+  # 5.0 의 근거: 같은 모의 계좌의 P-SC 가 터치를 **넘어가는** marketable 매수를
+  # +5.0% 로 둔다(stock_cancel_probe.yaml::trials.b.price_offset_pct). 즉 이
+  # 저장소가 이미 「호가창을 건너가는 거리」로 쓰고 있는 폭이 5% 이고, 그보다
+  # 가까운 오프셋을 「쉬는 주문」이라고 부를 근거는 이 저장소에 없다.
+  min_price_offset_pct: 5.0

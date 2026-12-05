@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -12,6 +13,8 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
+
+import yaml
 
 from tools.broker_probes.common import (
     MOCK_BASE_URL,
@@ -24,6 +27,7 @@ from tools.broker_probes.common import (
     ProbeError,
     ProbeRun,
     Retries,
+    SafetyViolation,
     assert_mock_host,
     assert_mock_trading_tr,
     assert_no_live_futures_config,
@@ -51,6 +55,9 @@ from tools.broker_probes.common import (
 )
 from tools.broker_probes.registry import ProbeSpec, get
 
+# SAFETY: 이 계좌의 주식 주문 조회를 읽는 독법 셋 — 끝까지 걸었는가(walk_pages: 연속 요청마다 tr_cont='N', 끝은 응답 tr_cont 헤더가 정한다) · 이 행에 아직 체결될 수량이 있는가(row_has_working_quantity) · 조회 질의(ORDER_PARAMS) — 을 mock_flatten · mock_flat_check · P-SC 와 공유한다 (#948); 여기서 두 번째 사본을 만들면 한 도구가 «끝났다/닫혔다» 로 읽는 것을 다른 도구가 «더 있다/살아 있다» 로 읽어 호가창에 남은 프로브 주문의 경고가 조용히 사라진다
+from tools.tos_cp3.ops import mock_flat_check as ccld
+
 KST = ZoneInfo("Asia/Seoul")
 
 _FUT_ORDER_PATH = "/uapi/domestic-futureoption/v1/trading/order"
@@ -64,6 +71,10 @@ _FUT_PRICE_PATH = "/uapi/domestic-futureoption/v1/quotations/inquire-price"
 _STOCK_PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
 
 _EXECUTION_CONFIG = Path(__file__).resolve().parents[2] / "config" / "execution.yaml"
+
+_P5_STOCK_CONFIG_REL = "config/broker_probes/p5_stock_visibility.yaml"
+
+_P5_STOCK_CONFIG = Path(__file__).resolve().parents[2] / _P5_STOCK_CONFIG_REL
 
 _STOCK_QUOTE_UNIT_FIELD = "aspr_unit"
 
@@ -144,8 +155,17 @@ def _odno_encoding(raw: str) -> dict[str, Any]:
     return encoding
 
 
+_QUERY_ROW_FIELD_CCNL = "output1[].odno (inquire-ccnl row)"
+
+_QUERY_ROW_FIELD_CCLD = "output1[].odno (inquire-daily-ccld row)"
+
+
 def record_odno_wire_format(
-    run: ProbeRun, submitted: list[str], rows: list[dict[str, Any]]
+    run: ProbeRun,
+    submitted: list[str],
+    rows: list[dict[str, Any]],
+    *,
+    query_row_field: str = _QUERY_ROW_FIELD_CCNL,
 ) -> None:
     """Record how each broker surface encoded an ODNO in THIS run."""
     existing = run.measurements.get(_ODNO_FORMAT_KEY)
@@ -158,7 +178,7 @@ def record_odno_wire_format(
     record: dict[str, Any] = {
         "paired": bool(submit_samples and row_samples),
         "submit_response_field": "output.ODNO (order accept response)",
-        "query_row_field": "output1[].odno (inquire-ccnl row)",
+        "query_row_field": query_row_field,
         "submit_response_samples": [_odno_encoding(s) for s in submit_samples[:3]],
         "query_row_samples": [_odno_encoding(s) for s in row_samples[:3]],
         "identity_matching": (
@@ -1160,6 +1180,345 @@ _ROW_SIDE_FIELD = "sll_buy_dvsn_cd"
 _SIDE_BUY = "02"
 
 
+_CCLD_WALK_COMPLETE = "COMPLETE_WALK"
+_CCLD_WALK_INCOMPLETE = "READ_DID_NOT_COMPLETE"
+
+_CCLD_SURFACE = (
+    f"주식일별주문체결조회 {_STOCK_DAILY_CCLD_TR_MOCK} "
+    f"({_STOCK_DAILY_CCLD_PATH}), CCLD_DVSN=00 전체, INQR_DVSN=00 역순"
+)
+
+_CCLD_END_OF_SET_RULE = (
+    "tools/tos_cp3/ops/mock_flat_check.py::walk_pages — tr_cont='N' on every "
+    "continuation request and the broker's RESPONSE tr_cont header decides the end "
+    "of the set. A page without that header, a page that claims more without a "
+    "continuation key, keys that do not advance, rt_cd!=0 and our own page cap are "
+    "all 'the set did not end here', never 'the set ended'. This is the same reading "
+    "mock_flat_check and mock_flatten apply to this account (#948), not a second copy."
+)
+
+_CCLD_ODNO_NOT_COMPARABLE = "ODNO_NOT_COMPARABLE"
+
+
+def _today_kst() -> str:
+    """Today's trading date in KST, as the inquiry spells it."""
+    return datetime.now(KST).strftime("%Y%m%d")
+
+
+def _stock_ccld_params(
+    client: MockTradingClient, symbol: str, day: str, *, fk: str = "", nk: str = ""
+) -> dict[str, Any]:
+    """The tenants' own 주식일별주문체결조회 query, from their own param table."""
+    return {
+        "CANO": client.creds.cano,
+        "ACNT_PRDT_CD": client.creds.acnt_prdt_cd,
+        "INQR_STRT_DT": day,
+        "INQR_END_DT": day,
+        "PDNO": symbol,
+        **ccld.ORDER_PARAMS,
+        "CTX_AREA_FK100": fk,
+        "CTX_AREA_NK100": nk,
+    }
+
+
+def _stock_ccld_walk(
+    client: MockTradingClient, symbol: str, *, max_pages: int
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Today's 주식일별주문체결조회 rows for ``symbol``, ended where the BROKER ends it.
+
+    ``evidence["complete"]`` is the only licence to read an absent row as absent;
+    anything else leaves the question unanswered, with the shared reader's verbatim
+    reason in ``not_readable_because``.
+    """
+    budget = max(int(max_pages), 1)
+    day = _today_kst()
+    requested: list[str] = []
+
+    def _build_params(fk: str, nk: str) -> dict[str, Any]:
+        requested.append(nk)
+        return _stock_ccld_params(client, symbol, day, fk=fk, nk=nk)
+
+    evidence: dict[str, Any] = {
+        "surface": _CCLD_SURFACE,
+        "end_of_set_rule": _CCLD_END_OF_SET_RULE,
+        "page_budget": budget,
+        "complete": False,
+    }
+    try:
+        rows = ccld.walk_pages(
+            client,
+            path=_STOCK_DAILY_CCLD_PATH,
+            tr_id=_STOCK_DAILY_CCLD_TR_MOCK,
+            build_params=_build_params,
+            what=f"{symbol} daily-ccld orders",
+            max_pages=budget,
+        )
+    except SafetyViolation:
+        # SAFETY: 인터록 위반은 읽기 실패로 바꾸지 않는다 — SafetyViolation 은 ProbeError 의 하위라 아래 절이 삼키고, 그러면 exit 3 이 「못 읽었다」로 둔갑한다
+        raise
+    except (ccld.BalanceUnreadable, *ccld.broker_transport_errors()) as exc:
+        evidence["outcome"] = _CCLD_WALK_INCOMPLETE
+        evidence["pages_requested"] = len(requested)
+        evidence["not_readable_because"] = transport_excerpt(exc)
+        return [], evidence
+    evidence["outcome"] = _CCLD_WALK_COMPLETE
+    evidence["complete"] = True
+    evidence["pages_requested"] = len(requested)
+    evidence["rows_seen"] = len(rows)
+    return rows, evidence
+
+
+def _stock_ccld_page(
+    client: MockTradingClient, symbol: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The newest page alone (역순) — the cheap read the latency poll takes."""
+    try:
+        status, parsed, _ms, text, headers = client.trading_get_with_headers(
+            _STOCK_DAILY_CCLD_PATH,
+            _STOCK_DAILY_CCLD_TR_MOCK,
+            params=_stock_ccld_params(client, symbol, _today_kst()),
+        )
+    except SafetyViolation:
+        # SAFETY: 아래 절이 ProbeError 를 삼키므로 그 하위인 인터록 위반도 「답을 못 받았다」가 되어 폴링이 조용히 계속된다
+        raise
+    except ccld.broker_transport_errors() as exc:
+        return [], {"answered": False, "not_answered_because": transport_excerpt(exc)}
+    kind = classify_answer(status, parsed, text)
+    if kind is not None or status != 200 or rt_cd_of(parsed) != "0":
+        return [], {
+            "answered": False,
+            "not_answered_because": call_evidence(
+                status_kind=kind or "NOT_A_POSITIVE_ANSWER",
+                http_status=status,
+                parsed=parsed,
+                text=text,
+            ),
+        }
+    page = parsed.get("output1")
+    rows = (
+        [row for row in page if isinstance(row, dict)] if isinstance(page, list) else []
+    )
+    return rows, {
+        "answered": True,
+        "rows_returned": len(rows),
+        "more_pending": ccld.header_value(headers, "tr_cont")
+        in ccld.TR_CONT_MORE_CODES,
+    }
+
+
+def _comparable_key(placed: Placed) -> str | None:
+    """``placed``'s ODNO as a row key, or ``None`` when it is not comparable at all.
+
+    An accept whose ODNO cannot be canonicalised leaves an unanswerable question,
+    not a failure: the caller must still cancel what it placed and close its client.
+    """
+    try:
+        return placed.key
+    except SafetyViolation:
+        # SAFETY: 인터록 위반은 「비교 불가」로 적지 않는다 — ProbeError 하위라 아래 절이 삼키면 거부가 조용한 UNDETERMINED 가 된다
+        raise
+    except ProbeError:
+        return None
+
+
+def _stock_row_present(rows: list[dict[str, Any]], key: str) -> bool:
+    """Does any row of this read carry ``key`` as its ODNO?"""
+    return any(_ccld_row_key(row) == key for row in rows)
+
+
+def _stock_order_still_live(
+    client: MockTradingClient, symbol: str, key: str | None, *, max_pages: int
+) -> tuple[bool | None, dict[str, Any]]:
+    """Does ``key`` still have working quantity? ``None`` when the read did not answer."""
+    if key is None:
+        return None, {
+            "outcome": _CCLD_ODNO_NOT_COMPARABLE,
+            "reading": "the accept response's ODNO is not a comparable order "
+            "number, so no row can be matched to it — liveness is UNDETERMINED",
+        }
+    rows, evidence = _stock_ccld_walk(client, symbol, max_pages=max_pages)
+    if not evidence.get("complete"):
+        return None, evidence
+    parents = ccld.cancel_parent_odnos(rows)
+    mine = [row for row in rows if _ccld_row_key(row) == key]
+    evidence["matched_rows"] = len(mine)
+    return (
+        any(ccld.row_has_working_quantity(row, cancel_parents=parents) for row in mine),
+        evidence,
+    )
+
+
+_CLEANUP_NOT_SENDABLE = "CANCEL_NOT_SENDABLE"
+
+_CLEANUP_SAFETY_REFUSED = "CANCEL_REFUSED_BY_SAFETY_GATE"
+
+_CLEANUP_STOCK_LIVENESS_NOTE = (
+    "The stock arm's liveness lookup runs on 주식일별주문체결조회, and cleanup "
+    "consumes it fail-OPEN: a surface that under-reports a working order silences "
+    "the error that says a probe order is still resting on a shared mock account. "
+    "So this lookup walks the set to the end under mock_flat_check.walk_pages (the "
+    "broker's tr_cont header decides the end), refuses to answer on any incomplete "
+    "or unreadable walk (REJECTED_LIVENESS_UNDETERMINED rather than "
+    "NOTHING_TO_CANCEL_NO_LIVE_ROW), is never consulted for a throttled cancel, and "
+    "reads «still working» only through mock_flat_check.row_has_working_quantity — "
+    "the same readings mock_flatten and P-SC use, so a cancel cannot be closed by "
+    "one tool and live for another (#948)."
+)
+
+
+def _cancel_stock_one(
+    client: MockTradingClient,
+    run: ProbeRun,
+    placed: Placed,
+    qty: int,
+    *,
+    symbol: str,
+    max_pages: int,
+    phase: str,
+) -> str:
+    """Cancel one stock order this probe placed; same dispositions as :func:`_cancel_one`."""
+    live: bool | None = None
+    liveness: dict[str, Any] = {}
+    throttled = False
+    result: dict[str, Any] = {}
+    key = _comparable_key(placed)
+    for attempt in range(1, _CLEANUP_ATTEMPTS + 1):
+        try:
+            status, result, text, _ms, _body = client.cancel_stock_verbose(
+                orgn_odno=placed.odno,
+                krx_fwdg_ord_orgno=placed.krx_fwdg_ord_orgno,
+                remaining_qty=qty,
+            )
+        except SafetyViolation:
+            # SAFETY: 인터록 위반을 「보낼 수 없는 취소」로 적으면 소프트 에러로 끝나 exit 0 이 된다 — 거부는 그대로 올리고 남은 정리는 호출자의 finally 가 한다
+            raise
+        except ProbeError as exc:
+            run.observe(
+                cleanup_cancel=placed.odno,
+                phase=phase,
+                ok=False,
+                disposition=_CLEANUP_NOT_SENDABLE,
+                not_sendable_because=str(exc),
+                krx_fwdg_ord_orgno_present=bool(placed.krx_fwdg_ord_orgno.strip()),
+            )
+            run.error(
+                f"CLEANUP NOT SENDABLE for {placed.odno}: {exc} — this probe cannot "
+                "cancel its own order through this harness. Cancel it by hand."
+            )
+            return _CLEANUP_NOT_SENDABLE
+        except Exception as exc:  # noqa: BLE001 - cleanup must never mask results
+            run.error(
+                f"CLEANUP EXCEPTION for {placed.odno}: {type(exc).__name__}: {exc}"
+            )
+            return _CLEANUP_EXCEPTION
+        if rt_cd_of(result) == "0":
+            run.observe(
+                cleanup_cancel=placed.odno,
+                phase=phase,
+                ok=True,
+                msg=result.get("msg1"),
+                disposition=_CLEANUP_CANCELLED,
+                attempt=attempt,
+            )
+            return _CLEANUP_CANCELLED
+        throttled = is_rate_limited(status, result, text)
+        if not throttled:
+            live, liveness = _stock_order_still_live(
+                client, symbol, key, max_pages=max_pages
+            )
+            if live is False:
+                run.observe(
+                    cleanup_cancel=placed.odno,
+                    phase=phase,
+                    ok=False,
+                    msg=result.get("msg1"),
+                    disposition=_CLEANUP_NOTHING_TO_CANCEL,
+                    attempt=attempt,
+                    liveness_evidence=liveness,
+                    liveness_source=(
+                        "the daily-ccld walk answered rt_cd=0 to the end of the set "
+                        "and no row for this ODNO still had working quantity — "
+                        "nothing was left to cancel"
+                    ),
+                )
+                return _CLEANUP_NOTHING_TO_CANCEL
+        if attempt < _CLEANUP_ATTEMPTS:
+            time.sleep(_CLEANUP_RETRY_S * attempt)
+            continue
+        if throttled:
+            disposition = _CLEANUP_THROTTLED
+        elif live:
+            disposition = _CLEANUP_STILL_LIVE
+        else:
+            disposition = _CLEANUP_LIVENESS_UNKNOWN
+        run.observe(
+            cleanup_cancel=placed.odno,
+            phase=phase,
+            ok=False,
+            msg=result.get("msg1"),
+            disposition=disposition,
+            attempt=attempt,
+            liveness_evidence=liveness or {"outcome": "NOT_CONSULTED_THROTTLED"},
+        )
+        run.error(
+            f"CLEANUP FAILED — stock order {placed.odno} may still be resting. "
+            f"Cancel it manually: {result.get('msg1')}"
+        )
+        return disposition
+    return _CLEANUP_LIVENESS_UNKNOWN  # pragma: no cover - loop always returns
+
+
+def _cleanup_stock(
+    client: MockTradingClient | None,
+    run: ProbeRun,
+    placed: list[Placed],
+    qty: int,
+    *,
+    symbol: str,
+    max_pages: int,
+) -> dict[str, str]:
+    """Cancel every stock order the probe still has resting, one entry per ODNO."""
+    dispositions: dict[str, str] = {}
+    if client is None or not placed:
+        return dispositions
+    pending: dict[str, Placed] = {}
+    for item in placed:
+        if item.odno and item.odno not in pending:
+            pending[item.odno] = item
+    refused: SafetyViolation | None = None
+    for odno, item in pending.items():
+        try:
+            dispositions[odno] = _cancel_stock_one(
+                client,
+                run,
+                item,
+                qty,
+                symbol=symbol,
+                max_pages=max_pages,
+                phase="cleanup",
+            )
+        except SafetyViolation as exc:
+            # SAFETY: 인터록 위반을 여기서 삼키면 exit 3 이 소프트 에러가 된다 — 남은 주문은 계속 취소하고(그 호출은 막힌 것이 아닐 수 있다) 루프가 끝난 뒤 올린다
+            dispositions[odno] = _CLEANUP_SAFETY_REFUSED
+            run.error(
+                f"CLEANUP REFUSED BY A SAFETY GATE for {odno}: {exc} — it may still "
+                "be resting. Cancel it by hand."
+            )
+            refused = refused or exc
+        except Exception as exc:  # noqa: BLE001 - one order must not skip the rest
+            # SAFETY: 한 주문의 실패가 루프를 끝내면 그 뒤의 쉬는 주문들이 취소 시도조차 없이 호가창에 남는다
+            dispositions[odno] = _CLEANUP_EXCEPTION
+            run.error(
+                f"CLEANUP EXCEPTION for {odno}: {type(exc).__name__}: {exc} — it may "
+                "still be resting. Cancel it by hand."
+            )
+    run.measure("cleanup_liveness_note", _CLEANUP_STOCK_LIVENESS_NOTE)
+    run.measure("cleanup_dispositions", dispositions)
+    if refused is not None:
+        raise refused
+    return dispositions
+
+
 def _row_matches_this_trial(
     row: dict[str, Any], *, symbol: str, qty: int, price: TickPrice
 ) -> tuple[bool, list[str], list[str]]:
@@ -1423,17 +1782,391 @@ def probe_p2(args: argparse.Namespace) -> ProbeRun:
     return run
 
 
+_P5_SURFACE_KEY = "measured_surface"
+
+_P5_STOCK_CANDIDATE_KEY = "stock_accept_to_visible_candidate"
+
+_P5_STOCK_CENSOR_ABSENT = "ABSENT_AFTER_COMPLETE_WALK"
+_P5_STOCK_CENSOR_TRUNCATED = "ABSENT_BUT_READ_TRUNCATED"
+_P5_STOCK_CENSOR_FULL_WALK_ONLY = "VISIBLE_ONLY_ON_THE_FULL_WALK"
+
+_P5_STOCK_GRANULARITY_NOTE = (
+    "Each sample carries up to one poll interval of additive error, so a derived "
+    "bound must exceed max_observed + poll_granularity_ms. poll_granularity_ms is "
+    "the EFFECTIVE interval max(--poll-ms, --pace-s): the pacer floors polling, so a "
+    "smaller --poll-ms did not happen and recording it would understate the error "
+    "and therefore the bound (runbook §8.3)."
+)
+
+_P5_STOCK_PAGINATION_NOTE = (
+    "Each visibility poll reads ONE page in 역순 (INQR_DVSN=00), where an order "
+    "seconds old sits, and records that page's row count plus more_pending — the "
+    "broker's own tr_cont header, so 'page 1 was the whole set' is the broker's "
+    "statement, not an assumption. Before any trial is called censored the set is "
+    "walked to the end within --max-pages under the SHARED end-of-set rule "
+    "(mock_flat_check.walk_pages; see any censored trial's final_walk.end_of_set_rule). "
+    f"An absent row is reported as {_P5_STOCK_CENSOR_ABSENT} only when that walk "
+    f"completed, as {_P5_STOCK_CENSOR_TRUNCATED} when it did not — with the shared "
+    "reader's verbatim not_readable_because — because a row unseen on an incomplete "
+    "read is NOT a row that is not visible (ADR-002-004 BC-INV-004), and as "
+    f"{_P5_STOCK_CENSOR_FULL_WALK_ONLY} when the full walk found what the polled "
+    "page missed: visible, but at an unknown time, so no sample is taken."
+)
+
+_P5_STOCK_SCOPE_NOTE = (
+    "KIS 모의투자 stock only (CLASS-D, Non-Live). This number is the accept → "
+    "주식일별주문체결조회 exposure delay the CP-3 stock tenants' "
+    "uncertain_send_settle_ms is derived from "
+    "(docs/plans/2026-12-04-tos-reservation-release-amendment.md §5). It is NOT a "
+    "futures measurement: the futures arm reads inquire-ccnl, a different surface "
+    "under a different TR, and reports B_broker_query_consistency_candidate. Do not "
+    "write this value into the futures dimension of the capability profile, and do "
+    "not read a mock number as a 실전 capability (BC-INV-009)."
+)
+
+
+def load_min_price_offset_pct(path: Path | None = None) -> float:
+    """The floor below which a stock ``--price-offset-pct`` is not a resting order."""
+    target = path or _P5_STOCK_CONFIG
+    try:
+        raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ProbeError(
+            f"P-5's stock arm needs {_P5_STOCK_CONFIG_REL}: {exc}"
+        ) from exc
+    block = raw.get("resting_buy") if isinstance(raw, dict) else None
+    value = block.get("min_price_offset_pct") if isinstance(block, dict) else None
+    # SAFETY: .nan 은 어떤 비교에도 False 를 내므로 하한으로 두면 아래의 «오프셋 < 하한» 검사가 모든 오프셋을 통과시킨다 — 체결되는 지정가가 조용히 나간다
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ProbeError(
+            f"{_P5_STOCK_CONFIG_REL}::resting_buy.min_price_offset_pct must be a "
+            f"positive finite number (got {value!r}). There is no code default — "
+            "the floor lives beside the value it bounds."
+        )
+    return float(value)
+
+
+def _require_resting_offset(args: argparse.Namespace) -> float:
+    """Refuse a stock offset that would place a fillable BUY. Nothing is sent."""
+    floor_pct = load_min_price_offset_pct()
+    offset = float(args.price_offset_pct)
+    # SAFETY: nan < floor 은 False 라 하한 검사를 그대로 통과한다 — 뒤의 가격 계산도 nan 이 되어 호가단위 스냅까지 흘러간다
+    if not math.isfinite(offset):
+        raise ProbeError(
+            f"--price-offset-pct {args.price_offset_pct} is not a finite number, so "
+            "no resting price can be derived from it and no comparison against the "
+            f"{_P5_STOCK_CONFIG_REL}::resting_buy.min_price_offset_pct floor means "
+            "anything. Nothing was sent."
+        )
+    if offset < floor_pct:
+        raise ProbeError(
+            f"--price-offset-pct {args.price_offset_pct} is below the {floor_pct} "
+            f"floor {_P5_STOCK_CONFIG_REL}::resting_buy.min_price_offset_pct sets "
+            "for a resting stock BUY. At or above the touch the order FILLS, which "
+            "buys shares on an account the CP-3 stock tenants share instead of "
+            "measuring a resting order's visibility. Nothing was sent."
+        )
+    return floor_pct
+
+
+def _stock_resting_price(
+    client: MockTradingClient, args: argparse.Namespace
+) -> tuple[TickPrice, float]:
+    """A tick-valid BUY limit proven to sit BELOW the touch, or a refusal."""
+    last, tick = client.stock_quote(args.symbol)
+    target = last * (1.0 - float(args.price_offset_pct) / 100.0)
+    if target <= 0:
+        raise ProbeError(
+            f"a BUY {args.price_offset_pct}% below {last} is not a positive price "
+            f"for {args.symbol}; check --price-offset-pct"
+        )
+    price = snap_to_tick(target, tick, side="BUY", marketable=False)
+    # SAFETY: 스냅 뒤에도 터치 아래라는 것을 보내기 전에 확인한다 — 거친 호가단위에서 올라붙으면 즉시 체결돼 측정이 아니라 매수가 된다
+    if not price.value < last:
+        raise ProbeError(
+            f"the tick-snapped resting price {price.wire} is not strictly below the "
+            f"quoted last price {last} for {args.symbol} (tick {tick.size} — "
+            f"{tick.source}), so it could fill. Nothing was sent; raise "
+            "--price-offset-pct."
+        )
+    return price, last
+
+
+def _p5_dry_run_plan(args: argparse.Namespace) -> str:
+    """What P-5 would send, per arm, without contacting the broker."""
+    if args.asset == "stock":
+        return (
+            f"{args.samples} resting stock LIMIT BUY orders of {args.quantity} "
+            f"({_STOCK_ORDER_PATH}), polling inquire-daily-ccld "
+            f"({_STOCK_DAILY_CCLD_TR_MOCK}) every "
+            f"{effective_interval_ms(args.poll_ms, args)}ms, cancelling each"
+        )
+    return (
+        f"{args.samples} resting orders, polling inquire-ccnl every "
+        f"{effective_interval_ms(args.poll_ms, args)}ms"
+    )
+
+
+def _p5_stock_surface(client: MockTradingClient) -> dict[str, Any]:
+    """Which account surfaces the stock arm's t0 and t1 were read from."""
+    return {
+        "asset": "stock",
+        "order_path": _STOCK_ORDER_PATH,
+        "order_tr_id": client.tr_ids["stock_krx_buy_mock"],
+        "inquiry_path": _STOCK_DAILY_CCLD_PATH,
+        "inquiry_tr_id": _STOCK_DAILY_CCLD_TR_MOCK,
+        "cancel_path": _STOCK_CANCEL_PATH,
+        "cancel_tr_id": _STOCK_CANCEL_TR_MOCK,
+        "tenant_inquiry_ref": (
+            "config/tos_runtime/cp3-setup-d-stock-*/fill_observer.yaml::"
+            "order_inquiry_tr_id — the same TR and path the stock tenants read, so "
+            "t1 is measured on the surface the consumer actually polls"
+        ),
+        "inquiry_query_ref": (
+            "tools/tos_cp3/ops/mock_flat_check.py::ORDER_PARAMS — the query is the "
+            "ops tools' own, not a second copy"
+        ),
+        "end_of_set_rule": _CCLD_END_OF_SET_RULE,
+    }
+
+
+def _probe_p5_stock(
+    run: ProbeRun,
+    client: MockTradingClient,
+    args: argparse.Namespace,
+    *,
+    floor_pct: float,
+) -> ProbeRun:
+    """P-5's stock arm — accept (ODNO) to first appearance on 주식일별주문체결조회."""
+    resting: list[Placed] = []
+    samples: list[float] = []
+    run.measure(_P5_SURFACE_KEY, _p5_stock_surface(client))
+    run.measure("scope", _P5_STOCK_SCOPE_NOTE)
+    try:
+        price, last = _stock_resting_price(client, args)
+        run.measure(
+            "limit_price_tick",
+            price.describe()
+            | {
+                "quoted_last_price": last,
+                "below_touch": True,
+                "min_price_offset_pct": floor_pct,
+                "min_price_offset_source": (
+                    f"{_P5_STOCK_CONFIG_REL}::resting_buy.min_price_offset_pct"
+                ),
+            },
+        )
+        for trial in range(args.samples):
+            body = client.stock_order_body(
+                args.symbol, args.quantity, price, order_type="limit"
+            )
+            try:
+                placed, status, raw, _text, _ms = client.submit_stock_verbose(
+                    body, side="BUY"
+                )
+            except SafetyViolation:
+                # SAFETY: 인터록 거부는 「보냈는지 모른다」가 아니라 「보내지 않았다」다 — ProbeError 하위라 아래 절이 삼키면 exit 3 이 exit 0 의 소프트 에러가 되고, 쉬는 주문이 있다고 거짓 경고한다
+                raise
+            except ccld.broker_transport_errors() as exc:
+                run.error(
+                    f"trial {trial}: the stock order POST got no answer "
+                    f"({transport_excerpt(exc)}). This probe does NOT know whether "
+                    "the broker accepted it, so an order with an ODNO it never saw "
+                    "may be RESTING on this account — it cannot be cancelled from "
+                    "here. Check 주식일별주문체결조회 by hand before anything else "
+                    "runs on this account."
+                )
+                break
+            if placed is None:
+                _record_stock_submit_not_placed(run, trial, status, raw)
+                break
+            resting.append(placed)
+            seen_at, polls, page_reads = _poll_for_stock_row(run, client, placed, args)
+            if seen_at is None:
+                _record_stock_censor(
+                    run, client, placed, args, trial=trial, polls=polls
+                )
+            else:
+                latency_ms = (seen_at - placed.sent_at_monotonic) * 1000.0
+                samples.append(latency_ms)
+                run.observe(
+                    trial=trial,
+                    odno=placed.odno,
+                    latency_ms=round(latency_ms, 2),
+                    polls=polls,
+                    page_reads=page_reads,
+                )
+            disposition = _cancel_stock_one(
+                client,
+                run,
+                placed,
+                args.quantity,
+                symbol=args.symbol,
+                max_pages=args.max_pages,
+                phase="trial",
+            )
+            if disposition in (_CLEANUP_CANCELLED, _CLEANUP_NOTHING_TO_CANCEL):
+                resting.remove(placed)
+            if disposition == _CLEANUP_NOTHING_TO_CANCEL:
+                run.error(
+                    f"trial {trial}: ODNO {placed.odno} was gone before this probe "
+                    "cancelled it — a resting order placed --price-offset-pct away "
+                    "from the touch should not vanish, so it may have FILLED and "
+                    f"left {args.quantity} share(s) held on this shared mock "
+                    "account. Check the holding by hand before the next run."
+                )
+            if disposition != _CLEANUP_CANCELLED:
+                # SAFETY: 취소가 확인되지 않은 채 다음 시행을 보내면 --samples 만큼의 쉬는 주문이나 매수가 공유 모의 계좌에 쌓인다 — 한 번이라도 못 치웠으면 거기서 멎는다
+                run.measure(
+                    "series_stopped",
+                    {
+                        "trial": trial,
+                        "odno": placed.odno,
+                        "cancel_disposition": disposition,
+                        "trials_requested": args.samples,
+                        "trials_attempted": trial + 1,
+                        "reading": (
+                            "this trial's cancel was not confirmed, so the series "
+                            "stopped rather than placing another order on an "
+                            "account that may already carry an uncancelled one. "
+                            "Whatever is still resting is cancelled by the cleanup "
+                            "below; read cleanup_dispositions."
+                        ),
+                    },
+                )
+                break
+            time.sleep(args.inter_trial_s)
+        censored = len([o for o in run.observations if o.get("censored")])
+        run.measure(
+            _P5_STOCK_CANDIDATE_KEY,
+            summarize_latencies(
+                samples,
+                margin_pct=args.margin_pct,
+                label="stock_accept_to_visible_ms",
+            )
+            | {
+                "censored_trials": censored,
+                "censoring_note": (
+                    "n counts UNCENSORED samples only. With censored_trials > 0 the "
+                    "maximum here is a LOWER bound on the true maximum — each "
+                    "censored trial is an exposure delay longer than "
+                    "--visibility-timeout-s, or one this read could not establish. "
+                    "Do not derive a bound while censored_trials > 0."
+                ),
+            },
+        )
+        run.measure("poll_granularity_ms", effective_interval_ms(args.poll_ms, args))
+        run.measure("granularity_note", _P5_STOCK_GRANULARITY_NOTE)
+        run.measure("pagination_note", _P5_STOCK_PAGINATION_NOTE)
+        run.measure("censored_trials", censored)
+    finally:
+        try:
+            _cleanup_stock(
+                client,
+                run,
+                resting,
+                args.quantity,
+                symbol=args.symbol,
+                max_pages=args.max_pages,
+            )
+        finally:
+            client.close()
+    return run
+
+
+def _record_stock_submit_not_placed(
+    run: ProbeRun, trial: int, status: int, raw: dict[str, Any]
+) -> None:
+    """A submit that produced no usable ODNO — a rejection, or something worse."""
+    if rt_cd_of(raw) == "0":
+        run.error(
+            f"trial {trial}: the broker answered rt_cd=0 (http={status}, "
+            f"msg={raw.get('msg1')!r}) but the response carried no ODNO. This is "
+            "NOT a rejection: the order may be LIVE under a number this probe "
+            "never saw and cannot cancel. Check 주식일별주문체결조회 by hand."
+        )
+        return
+    run.error(
+        f"trial {trial}: stock submit rejected http={status} "
+        f"rt_cd={raw.get('rt_cd')} msg={raw.get('msg1')}"
+    )
+
+
+def _poll_for_stock_row(
+    run: ProbeRun,
+    client: MockTradingClient,
+    placed: Placed,
+    args: argparse.Namespace,
+) -> tuple[float | None, int, list[dict[str, Any]]]:
+    """Poll the newest page of the inquiry until ``placed`` appears or time runs out."""
+    deadline = time.monotonic() + args.visibility_timeout_s
+    page_reads: list[dict[str, Any]] = []
+    polls = 0
+    key = _comparable_key(placed)
+    while time.monotonic() < deadline:
+        polls += 1
+        rows, evidence = _stock_ccld_page(client, args.symbol)
+        record_odno_wire_format(
+            run, [placed.odno], rows, query_row_field=_QUERY_ROW_FIELD_CCLD
+        )
+        if key is not None and _stock_row_present(rows, key):
+            return time.monotonic(), polls, page_reads
+        page_reads.append({"poll": polls} | evidence)
+        time.sleep(args.poll_ms / 1000.0)
+    return None, polls, page_reads
+
+
+def _record_stock_censor(
+    run: ProbeRun,
+    client: MockTradingClient,
+    placed: Placed,
+    args: argparse.Namespace,
+    *,
+    trial: int,
+    polls: int,
+) -> None:
+    """Classify and record a trial whose row the polled page never showed. Never dropped."""
+    key = _comparable_key(placed)
+    rows, walk = _stock_ccld_walk(client, args.symbol, max_pages=args.max_pages)
+    if key is not None and _stock_row_present(rows, key):
+        reason = _P5_STOCK_CENSOR_FULL_WALK_ONLY
+    elif key is None:
+        reason = _CCLD_ODNO_NOT_COMPARABLE
+    elif walk.get("complete"):
+        reason = _P5_STOCK_CENSOR_ABSENT
+    else:
+        reason = _P5_STOCK_CENSOR_TRUNCATED
+    run.observe(
+        trial=trial,
+        censored=True,
+        odno=placed.odno,
+        polls=polls,
+        censor_reason=reason,
+        final_walk=walk,
+    )
+    run.error(
+        f"trial {trial}: ODNO {placed.odno} never appeared on the polled page within "
+        f"{args.visibility_timeout_s}s ({reason}) — this is a CENSORED sample and "
+        "must not be dropped when computing the maximum"
+    )
+
+
 def probe_p5(args: argparse.Namespace) -> ProbeRun:
     """P-5 OPEN_ORDER_QUERY — order-accept to query-visible convergence latency."""
     spec = get("P-5")
     _require_symbol(args)
+    floor_pct = _require_resting_offset(args) if args.asset == "stock" else 0.0
     run, client = _setup(spec, args)
     if client is None:
-        run.observe(
-            would_send=f"{args.samples} resting orders, polling inquire-ccnl every "
-            f"{effective_interval_ms(args.poll_ms, args)}ms"
-        )
+        run.observe(would_send=_p5_dry_run_plan(args))
         return run
+    if args.asset == "stock":
+        return _probe_p5_stock(run, client, args, floor_pct=floor_pct)
     odnos: list[str] = []
     samples: list[float] = []
     try:

@@ -30,20 +30,15 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 그 측정을 **재현 가능하고 안전하게** 수행하는 절차다.
 
 **하는 것**: 모의투자(MOCK_VTS) 계좌에서 16건의 프로브를 실행해 JSON 증거
-아티팩트를 만든다. 실전(REAL_PROD)은 **조회 전용 4건**(N-16·N-18·P-BAL·P-R5-PRE)과,
-**실자금 주문 1건(`P-R5`, §5.7)**이다.
-
-> ⚠ **`P-R5`는 이 런북의 예외다.** 이 문서의 이전 판은 "실전은 조회 전용뿐"이라고
-> 무조건적으로 서술했고, wave-3b D-2가 `futures_fill_check_timeout_seconds`의
-> 실환경 교정을 요구하기 전까지 그것은 사실이었다. 그 교정은 실환경 측정 없이
-> 불가능하고, 그 측정은 실주문 없이 불가능하다. 예외는 **한 건이며 §5.7에 격리**돼
-> 있고, 그 절차를 읽지 않고 실행하는 것이 이 런북 전체에서 가장 위험한 행위다.
+아티팩트를 만든다. 실전(REAL_PROD)은 **조회 전용 4건**(N-16·N-18·P-BAL·P-R5-PRE)뿐이다.
+`P-R5`(실전 실주문)는 **영구 거부 — 실행할 수 없다**(2026-12-04, 루트 CLAUDE.md
+비협상 규칙, §5.7). 실전 주문 계열은 구조적으로 불가능하다.
 
 **하지 않는 것**:
 
 - INSTANCE YAML·VERIFICATION-PROFILE 자동 기입 (프로브는 파일을 쓰지 않는다)
 - 값의 발명 — 관측되지 않은 것은 `null`로 남기고 UNKNOWN을 유지한다
-- **`P-R5`를 제외한** 실전 주문 계열 접촉 (그 외에는 구조적으로 불가능 — §2.3)
+- 실전 주문 계열 접촉 (`P-R5` 포함 전부 불가능 — §2.3 · §5.7)
 - MOCK 관측의 REAL 외삽 (ADR-002-004 §13.14 / BC-INV-009 — 샌드박스 증거는
   그 자체로 live capability를 성립시키지 않는다)
 
@@ -90,7 +85,7 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 
 | # | 강제 | 구현 | 우회 가능? |
 |---|---|---|---|
-| 1 | 주문 계열은 모의 호스트만 (**`P-R5` 제외 — 항목 9**) | `assert_mock_host()` — `openapi.koreainvestment.com` 거부 | 불가 (플래그 없음) |
+| 1 | 주문 계열은 모의 호스트만 (`P-R5`는 항목 9의 무조건 거부) | `assert_mock_host()` — `openapi.koreainvestment.com` 거부 | 불가 (플래그 없음) |
 | 2 | 주문 TR은 `V` 접두만 | `assert_mock_trading_tr()` — `TTT*`/`STTN*`/`CTF*` 거부 | 불가 |
 | 3 | live 선물 설정 무장 시 주문 프로브 거부 | `assert_no_live_futures_config()` | 불가 |
 | 4 | `--confirm` 없이는 브로커 무접촉 | `requires_confirm` + `dry_run_banner()` | — (기본값이 안전) |
@@ -98,7 +93,7 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 | 6 | 시크릿·계좌 마스킹 | `redact()` — 아티팩트·로그 전수 | — |
 | 7 | 토큰 캐시 격리 | `results/.token_cache` 기본값 | `--token-cache-dir`로 명시적 변경만 |
 | 8 | P-11 체결은 이중 확인 | `--confirm` **및** `--allow-fill` | — |
-| 9 | **실전 주문(`P-R5`)은 5중 게이트 + 하드 상한** | `assert_real_order_confirmation()`(축약 불가 플래그) · `assert_account_fingerprint()` · `RunBudget.authorize()`(주문당·누적 명목금액·표본·수량) · `assert_market_open()` · 1단계 아티팩트 재검증 | **상한은 플래그로 올릴 수 없다** — §5.7.2 |
+| 9 | **실전 주문(`P-R5`)은 코드가 없고 진입점이 거부** (2026-12-04) | 실전 주문·정정취소 전송 코드는 저장소에서 퇴역했고, `probe_real_order()` 는 첫 문장의 `SafetyViolation` 으로 거부 — 자격증명·토큰·HTTP보다 앞, dry-run 포함 | **불가** — 되살릴 플래그·설정·환경변수 없음 (§5.7) |
 
 강제 5의 allowlist는 **모듈별**이다: `probes_real.py::ALLOWLIST` 4건(N-16·N-18) +
 `probes_balance.py::ALLOWLIST` 3건(P-BAL — 잔고 조회 TR 3종뿐, `/order` 경로 0건) +
@@ -106,8 +101,8 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 시세·주문체결조회, `/order` 경로 0건) + `probes_venue_limits.py::ALLOWLIST` 2건
 (`P-VL` — 선물옵션 시세·주문가능뿐, `/order` 경로 0건). 항목 추가는 상수 편집 =
 리뷰 대상 변경이다.
-네 모듈 중 **`probes_real_order.py` 를 뺀 셋**은 POST/PUT/PATCH/DELETE 경로가
-**존재하지 않으며**, 그 부재가 `tests/tools/test_broker_probes_pvl.py`와
+네 모듈 모두 POST/PUT/PATCH/DELETE 경로가 **존재하지 않으며**
+(`probes_real_order.py` 는 2026-12-04 에 주문 코드를 퇴역해 지금은 GET 전용이다), 그 부재가 `tests/tools/test_broker_probes_pvl.py`와
 `tests/tools/test_broker_probes_balance.py`와
 `tests/tools/test_broker_probes_real_order.py`에서 **모듈 AST 대조로 강제**된다(주석이
 아니라 테스트). **세 파일**은 각각 `probes_venue_limits.py`·`probes_balance.py`·
@@ -115,16 +110,21 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 임포트하면 주문 경로가 그 모듈의 임포트
 그래프에 들어온다.
 
-> **`probes_real_order.py`는 이 규칙의 예외이며, 그래서 별도 모듈이다.**
-> 실전 GET 전용 모듈(`probes_real.py`)의 구조적 속성은 주문 경로의 **부재**다
-> ("There is no POST helper in this module" — 그 파일의 docstring). 실주문 경로를
-> 거기에 넣으면 그 속성이 영구히 사라지므로, 위험한 능력은 **파일명에 드러나는 별도
-> 모듈**로 격리했다. 그 격리가 유지되는지는
-> `test_get_only_real_module_has_no_mutating_http_method_literal` 등이 AST로 지킨다.
-> `probes_real_order.py` 안에서도 1단계(`P-R5-PRE`)는 GET 전용 클라이언트만 쓰고
-> 주문 본문을 **구성조차 하지 않으며**, 그 사실은 주문 본문 빌더를 예외 발생
-> 함수로 치환한 뒤 1단계가 완주하는지로 검증된다
-> (`test_stage1_never_constructs_an_order_body`).
+> **`probes_real_order.py`는 한때 이 규칙의 예외였다.** 실주문 경로를 실전 GET
+> 전용 모듈(`probes_real.py` — "There is no POST helper in this module")에 넣으면
+> 그 속성이 사라지므로 위험한 능력을 별도 모듈로 격리했었다. 2026-12-04 에 그 능력
+> (`RealOrderClient`·주문 본문 빌더·예산 게이트·체결 판정)을 저장소에서 지웠고, 남은
+> `P-R5-PRE` 는 GET 전용 `PreflightClient` 만 쓴다. 격리가 유지되는지는
+> `test_get_only_real_module_has_no_mutating_http_method_literal` 이 `probes_real.py`
+> 와 `probes_real_order.py` 두 모듈의 소스에서 변경 메서드 문자열 리터럴을 찾고,
+> 허용 목록 두 시험이 두 모듈의 허용 목록에 주문 경로·`U` 로 끝나는 TR 이 없고 POST 가
+> 거부됨을 지킨다. `tools/broker_probes/*.py` 소스에 실전 선물 주문·정정취소 키
+> (`futures_order_*_real`·`futures_cancel_*_real`, 주간·야간)와 그 TR 리터럴
+> (`TTTO1101U`·`TTTO1103U`·`STTN1101U`·`STTN1103U`)이 없다는 것은
+> `test_no_module_in_the_package_references_a_real_futures_order_tr` 가 지키고,
+> `PreflightClient.get` 이 허용 목록 밖 호출을 전송 전에 거부하는 것은
+> `test_preflight_get_refuses_a_call_off_the_allowlist_before_any_send` 가 지킨다.
+> 이 시험들은 문자열·AST 대조이므로 키를 조립해 만드는 우회까지 막지는 않는다.
 
 > **`P-VL`은 이 AST 규칙을 전건 만족하는 세 번째 모듈이다.** GET 전용이고
 > `probes_order`·`probes_real_order` 를 **임포트하지 않는다**(허용목록 2건,
@@ -163,11 +163,32 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
 P-11 전용 인자 2건: `--stock-order-type {market,limit}`(기본 **market**) ·
 `--balance-timeout-s`(기본 **120**, 공유 `--visibility-timeout-s` 30초와 별개).
 
+P-5 의 `--asset stock` 은 **선물 갈래와 다른 조회면**을 잰다 — 주식 지정가 1주를
+걸고 `inquire-daily-ccld`(`VTTC0081R`, CP-3 주식 tenant 가 읽는 그 면)에 행이
+처음 보이기까지의 지연이고, 산출은 `measurements.stock_accept_to_visible_candidate`
+로 따로 적힌다(`B_broker_query_consistency_candidate` 는 선물 갈래 전용 —
+프로파일의 선물 차원에 주식 값을 쓰지 말 것). `--price-offset-pct` 는 **하루
+가격제한폭(±30%) 안**에 머물 값을 줘야 하고(P-SC trial a 와 같은 근거 —
+`config/broker_probes/stock_cancel_probe.yaml`), 아래로는
+`config/broker_probes/p5_stock_visibility.yaml::resting_buy.min_price_offset_pct`
+(현재 **5.0**) 미만이면 프로브가 **아무것도 보내지 않고 거부**한다 — 그보다
+가까운 지정가는 쉬는 주문이 아니라 체결이다. 제한폭을 벗어나면 브로커가 거부하고
+그 시행은 측정 없이 끝난다. 한 시행의 취소가 확인되지 않으면 그 자리에서 **시리즈가
+멎고**(`measurements.series_stopped`) 남은 주문만 정리한다 — `--samples` 를 끝까지
+돌지 않은 run 은 실패가 아니라 그 설계다.
+
+⚠ **주식 tenant 세션이 같은 모의 계좌에서 도는 시간에는 돌리지 말 것** — 이 프로브의
+주문 행이 tenant 의 미확정 송신 판정(`_judge_released`)을 건드린다. `--symbol` 은
+**그 시간에 도는 어떤 tenant 도 거래하지 않는 종목**이어야 한다. 위 표의 `005930`
+예시는 세 주식 tenant 가 쓰는 종목(005930 · 000660 · 005380)에 들어 있으므로, 그
+세션들이 멈춘 뒤에만 그대로 쓸 수 있다(현행 종목은
+`config/tos_stock_tenants/TENANTS.yaml` 에서 확인).
+
 | ID | 차원 | 종류 | 환경 | 명령 | 소요 | 위험 | 주문 발생 |
 |---|---|---|---|---|---|---|---|
 | **P-1** | ORDER_IDENTITY | SPEC_CROSSCHECK | NONE | `python -m tools.broker_probes.run P-1` | ~0 (offline) | LOW | 아니오 |
 | **P-2** | SUBMISSION_IDEMPOTENCY | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-2 --confirm` | ~5 min | HIGH | 예 |
-| **P-5** | OPEN_ORDER_QUERY | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-5 --confirm` | ~20 min at N=100 | HIGH | 예 |
+| **P-5** | OPEN_ORDER_QUERY | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-5 --confirm` (선물) · `python -m tools.broker_probes.run P-5 --asset stock --symbol 005930 --price-offset-pct 25 --confirm` (주식) | ~20 min at N=100 (선물) · ~25 min at N=100 (주식, `--pace-s 2`) | HIGH | 예 |
 | **P-5b** | OPEN_ORDER_QUERY | QUERY | MOCK_VTS | `python -m tools.broker_probes.run P-5b --confirm` | ~2 min | LOW | 아니오 |
 | **P-8** | REPLACE_OR_AMEND | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-8 --confirm` | ~10 min | HIGH | 예 |
 | **P-11** | POSITIONS_BALANCES_MARGIN | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-11 --asset stock --symbol 005930 --confirm --allow-fill` | ~15 min | HIGH | 예 |
@@ -184,7 +205,7 @@ P-11 전용 인자 2건: `--stock-order-type {market,limit}`(기본 **market**) 
 | **P-NMPR** | MARKET_INSTRUMENT_CONSTRAINTS | ORDER | MOCK_VTS | `python -m tools.broker_probes.run P-NMPR --confirm --asset futures` | ~2 min | HIGH | 예 |
 | **P-BAL** | POSITIONS_BALANCES_MARGIN | REAL_READ_ONLY | REAL_PROD / MOCK_VTS (`--env`) | `python -m tools.broker_probes.run P-BAL --asset stock --env real --confirm` | ~1 min | LOW | 아니오 |
 | **P-R5-PRE** | OPEN_ORDER_QUERY | REAL_READ_ONLY | REAL_PROD | `python -m tools.broker_probes.run P-R5-PRE --symbol <mini> --expect-account-fingerprint <hex> --confirm` | 5 GET (~10 s) | MEDIUM | 아니오 |
-| **P-R5** | OPEN_ORDER_QUERY | ORDER | REAL_PROD | **§5.7 전용 절차** (`--i-understand-this-places-real-orders`) | ~5 min at N=3 | **HIGH — 실자금** | **예 (실전)** |
+| **P-R5** | OPEN_ORDER_QUERY | ORDER | REAL_PROD | **영구 거부 — 실행할 수 없다** (§5.7) | n/a | HIGH | 아니오 |
 | **N-19** | CORPORATE_ADMINISTRATIVE_EVENTS | SPEC_CROSSCHECK | NONE | (스크립트 아님 — 명세 대조 · 산출 `docs/plans/2026-09-10-tos-p02-n19-ca-spec-collation.md`) | ~2-3 h 데스크워크 | LOW | 아니오 |
 | **P-CA** | CORPORATE_ADMINISTRATIVE_EVENTS | MANUAL (GET 전용) | MOCK_VTS / REAL_PROD (`--env`) | `python -m tools.broker_probes.run P-CA --asset stock --symbol <종목> --event-class <class> --effective-time <ISO> [--payable-time <ISO>] [--reference-check] --confirm` (2026-09-10 구현 착지 — **§5.8**) | 이벤트 창 전후 폴링 · 운영자 7-시각 기록 | LOW | 아니오 |
 | **P-VL** | MARKET_INSTRUMENT_CONSTRAINTS | QUERY (GET 전용) | MOCK_VTS | `python -m tools.broker_probes.run P-VL --asset futures --symbol <현재 잎> --confirm` (**§5.9**) | GET 4 + 토큰 1 (~10 s) | LOW | 아니오 |
@@ -198,10 +219,9 @@ P-11 전용 인자 2건: `--stock-order-type {market,limit}`(기본 **market**) 
 > 시작하지 않아 `--coverage`의 정본 12 / census 4 카운트를 **바꾸지 않는다**. 캠페인
 > 집계에서 "24건 실행"을 "정본 전건 실행"으로 읽지 말 것.
 >
-> **⚠ `P-R5`는 이 표에서 유일하게 실전 계좌에 주문을 내는 프로브다.** 다른 모든
-> `주문 발생 = 예` 행은 **모의투자 전용**이며 `assert_mock_host()`로 구조적으로
-> 강제된다. `P-R5`만 그 규칙 밖에 있으므로, 실행 전 **§5.7**을 전부 읽는다.
-> 절대 `--confirm`만으로 실행되지 않는다(**§5.7.2**의 5중 게이트).
+> **`P-R5`는 영구 거부다 — 실행할 수 없다**(2026-12-04, 루트 CLAUDE.md 비협상 규칙).
+> 이 표의 `주문 발생 = 예` 행은 전부 **모의투자 전용**이며 `assert_mock_host()`로
+> 구조적으로 강제된다. `P-R5`는 어떤 플래그로도 실행되지 않는다(**§5.7**).
 >
 > **P-BAL의 표상 `환경`은 두 값을 가질 수 있는 유일한 프로브다.** `registry.py`의
 > `environment`는 기본 대상인 `REAL_PROD`이지만, 아티팩트의 `environment`는
@@ -215,7 +235,7 @@ P-11 전용 인자 2건: `--stock-order-type {market,limit}`(기본 **market**) 
 |---|---|
 | P-1 | 클라이언트 주문번호 필드 존부 — 우리가 안 보낸다는 사실은 broker가 안 준다는 증거가 **아니다**. 판정은 N-17 |
 | P-2 | 동일 본문 2회 전송 → ODNO 2개면 dedup 없음. 1개면 창 길이를 **구간**으로 브래킷 |
-| P-5 | 주문 수락(t0) → 조회 가시(t1) 수렴 지연. `B_broker_query_consistency`의 유일한 원천 |
+| P-5 | 주문 수락(t0) → 조회 가시(t1) 수렴 지연. `--asset futures`(기본, `inquire-ccnl`)는 `B_broker_query_consistency`의 유일한 원천이고, `--asset stock`(`inquire-daily-ccld` `VTTC0081R`)은 CP-3 주식 tenant 의 `uncertain_send_settle_ms` 도출용으로 `stock_accept_to_visible_candidate` 에 **따로** 적힌다(DR-0005 §5). 두 값은 서로 다른 조회면이라 교환 불가 |
 | P-5b | 연속조회 키가 실제로 전진하는가 (Q-OOQ-1 — 런타임은 항상 1페이지만 읽는다) |
 | P-8 | `RVSE_CNCL_DVSN_CD="01"` 정정의 신/구 ODNO 관계와 **중첩 구간**(비원자성 = 보호 중첩 위험). 정리 단계에서 **원주문 취소가 `정정/취소할 수량이 없습니다`로 거부되는 것은 실패가 아니라 관측이다** — 정정이 원주문 잔량을 가져갔다는 뜻이며, 폴 해상도(`poll_granularity_ms`)보다 강한 replace 증거로 `original_quantity_consumed_by_amend`에 기록된다. 단, 이 격하의 인가 조건은 **문언이 아니라 구조**이며 3중이다: (i) 조회면이 **`rt_cd=0`으로 긍정 응답** — 이 브로커는 빈 결과를 `rt_cd='7'`+`KIOK0560`으로 표기하므로(`P-BAL-20260731T114344Z`) `output1`만 보면 거부를 "없음"으로 오독한다, (ii) **연속조회 키를 끝까지 걸어 책 전체를 확인** — 같은 면이 `P-5b-20260731T014917Z`에서 15행/page·continuation=true로 실측됐으므로 1페이지 읽기는 16번째 주문을 구조적으로 못 본다(`liveness_evidence.outcome`·`pages_walked` 기록), (iii) **스로틀 거부는 liveness를 조회하지 않고 재시도** — 엔진에 도달하지 않았으므로 주문은 정의상 살아 있다. 셋 중 하나라도 불충족이면 종전대로 `errors`에 남아 `NOT_MEASURED`가 된다. 또한 `original_not_cancellable_after_amend`는 **구조적 사실만** 진술하며 원인을 지목하지 않는다 — 체결도 동일 관측을 만들고 P-8은 체결면을 조회하지 않는다(`amend_consumption_note`) |
 | P-11 | 체결 → 잔고 반영 지연. **주식 전용**(모의는 선물 잔고 미제공 — `client.py:1026` NOTE + 가드 `:1031-1033`). **기본 시장가**(`--stock-order-type market`, `ORD_DVSN=01`) — 지정가는 모의에서 체결되지 않았다(§5.2 주석). 잔고 baseline은 **제출 전**에 읽는다(시장가는 ms 내 체결 → 제출 후 baseline은 자기 체결을 이미 포함, §5.5). 체결 여부는 잔고와 **독립**으로 읽기전용 주식일별주문체결조회(`VTTC0081R`)가 확정하며 `fill_case`는 4상태다. 폴 간격이 `--pace-s`로 하한되므로 산출은 "반영 ≤ 실효 폴 1간격"의 **상한**이지 점추정이 아니다(§8.3) |
@@ -230,8 +250,8 @@ P-11 전용 인자 2건: `--stock-order-type {market,limit}`(기본 **market**) 
 | N-17 | 공식 명세 대조 — 주문 요청 필드·TIF·정정취소 값집합 (**§7**) |
 | N-18 | 실전 조회 3건: program-trade 행 상한 / SOX 표기 / 야간 코드 응답 |
 | P-BAL | 잔고 조회의 **페이지 크기**와 연속조회 키 거동, 그리고 truncation 위험의 **3값 판정**. 런타임은 잔고를 1페이지만 읽고(`client.py:931-932`·`:1055-1056`) 그 사실을 감지할 수단이 없다. 소비자 `services/trading/broker_verification.py`는 잔고에 없는 포지션을 `remove_position(reason="broker_absent")`로 **파괴**한다(`:187-190`) — 지금까지 그 인과는 **추론뿐**이었고 페이지 크기는 한 번도 측정되지 않았다. **1페이지 k행은 페이지 크기 k가 아니다** — `page_size_lower_bound`만 성립 |
-| P-R5-PRE | **P-R5의 선행 관문(GET 전용, 위험 0)**. 계좌 지문 일치 / 실전 **trading** TR 도달성(시세 TR 성공은 trading 자격증명의 증거가 **아니다** — 캠페인 wave-3) / 주문가능금액 / 현재 포지션 / 당일 기존 주문 / 세션 상태 / 터치·일일 가격제한폭·틱·승수를 한 번에 확립한다. 산출은 `preflight_verdict` 단일 문자열이며 **`READY_FOR_STAGE_2`만** 2단계를 허가한다. **중단(ABORT)도 결과다** — 아티팩트를 남긴다 |
-| P-R5 | **실전 환경의 P-5.** 수락(t0)→조회 가시(t1) 지연을 모의 P-5와 **동일한 계산**으로 측정해 비교 가능하게 만든다. 존재 이유는 `config/execution.yaml::futures_fill_check_timeout_seconds`(1.0s)와 모의 p50 2632.9ms의 모순이며, 그 모순은 **실환경 측정 없이는 해소 불가**다(wave-3b D-2가 이 프로브를 명시적으로 지목). 부수 산출 2건: **submit 클래스** 페이싱 브래킷(P-13은 query 클래스만 측정 — 외삽 금지)과 실전 **페이지 크기** 1회 관측. n은 설계상 작다(실노출 비용) → `candidate_only` + 소표본 |
+| P-R5-PRE | **실전 계좌 상태의 GET 전용 조회(위험 0)** — 과거 P-R5 선행 관문이었으나 2단계는 영구 거부(§5.7). 계좌 지문 일치 / 실전 **trading** TR 도달성(시세 TR 성공은 trading 자격증명의 증거가 **아니다** — 캠페인 wave-3) / 주문가능금액 / 현재 포지션 / 당일 기존 주문 / 세션 상태 / 터치·일일 가격제한폭·틱·승수를 한 번에 확립한다. 산출은 `preflight_verdict` 단일 문자열이며 `READY_FOR_STAGE_2`도 아무것도 허가하지 않는다(판정 낱말만 유지). **중단(ABORT)도 결과다** — 아티팩트를 남긴다 |
+| P-R5 | **영구 거부 — 실행되지 않는다(§5.7).** 설계 의도만 남긴다: **실전 환경의 P-5.** 수락(t0)→조회 가시(t1) 지연을 모의 P-5와 **동일한 계산**으로 측정해 비교 가능하게 만든다. 존재 이유는 `config/execution.yaml::futures_fill_check_timeout_seconds`(1.0s)와 모의 p50 2632.9ms의 모순이며, 그 모순은 **실환경 측정 없이는 해소 불가**다(wave-3b D-2가 이 프로브를 명시적으로 지목). 부수 산출 2건: **submit 클래스** 페이싱 브래킷(P-13은 query 클래스만 측정 — 외삽 금지)과 실전 **페이지 크기** 1회 관측. n은 설계상 작다(실노출 비용) → `candidate_only` + 소표본 |
 | P-VL | 가격제한폭 **의미론**: 기준가격이 전일 **정산가**인지(`futs_sdpr` vs `futs_prdy_clpr`), 관측 band 가 시행세칙 제56조 산식(기준가격×비율 · 상한가 **내림** / 하한가 **올림**)을 재현하는지, 브로커 호가가 등록 틱의 배수인지. **호가수량한도는 주지 않는다** — `ord_psbl_qty` 는 공식 명세상 「주문가능수량」으로 예수금·증거금 **과 그 레그의 가격·방향·주문유형 파라미터**의 함수다(`probes_real_order.py::_preflight_instrument_state` 의 `interpretation` 키 — 「약어가 아니라 심볼로 인용한다」, 아래 §5.9 참조). ⚠ 이 레포에 `ord_psbl_qty` 관측은 **아직 없다** — P-R5-PRE 08-03 은 예수금 레그(`CTRP6550R`)에서 **그 전에** ABORT 했다(설계 v2 §4.3). 호가수량한도(별표 17의2 제1호 — **미니 정규 10,000 / 전체 정규 2,000**, `--symbol` 의 상품에 따라 다른 행)는 주문을 넣어 거부 코드를 받아야 보인다. 틱도 상품별이다 — 미니 0.02 · 전체 0.05(`config/execution.yaml`), 그리고 **배포된 paper 정책의 `tick_size: 5` 는 미니 잎과 불일치**하므로 프로브가 둘을 나란히 적고 판정하지 않는다. 1차 출처는 **규정 문서**이고 이 프로브는 **보강**이다(CP-3 결정 9 (a)). 2/3단계 확대는 기준종목 도달 사건에 달려 있어 프로브가 일으킬 수 없다 — 관측되면 기록, 아니면 미관측. 처분은 한 단어 상태가 아니라 **판정에서 파생된 자기 서술 복합 토큰**이다(설계 v2 §5 — 프로파일 `:4432` 꼴). L1·L2 PASS 면 `BAND_SEMANTICS_OBSERVED_ON_MOCK__TICK_FROM_REGULATION_NOT_BROKER__QUANTITY_CAP_RULE_VALUE_BROKER_UNCONFIRMED`; L2 가 통과하지 못하면 **band 축이 OBSERVED 를 주장할 수 없다** |
 | P-NMPR | [필수] 2필드 빈 문자열 vs 명시 코드 A/B — 수락/거부와 등가성 직접 판정. B-arm(빈 값) 거부 = 수정 전 런타임이 계약 위반이었음을 확정 (N-17 소견 2). **수락 동수는 등가성이 아니다** — 조회면이 두 필드를 되돌려주지 않으면 "blank == 01/0"은 UNKNOWN으로 남는다 |
 | P-SC | **주식 모의 취소가 조회면에서 어떤 모양으로 오는가** — 원주문 행의 `cncl_yn='Y'` 인가, `orgn_odno` 가 원주문을 가리키는 **별도 행**인가, 둘 다인가. 브로커 프로파일 `capabilities.replace_semantics._kis.replace_probe_2026_07_31.orgn_odno_wire_form.reading` 이 「정정으로 생성된 행에서 이 필드가 실제로 원주문 ODNO 를 담는지는 **확인하지 않았다** — 추정 금지」라고 적은 그 필드의 첫 측정이다. **판정 5값**이고 `NEITHER_OBSERVED`(조회면이 답했고 둘 다 없었다)와 `UNDETERMINED`(조회면이 답하지 못했다)는 **다른 값**이다 — #948 순서 2·3 과 #980 이 전자를 후자로 읽으면 fail-open 이 된다. 부수 산출: 취소 ack **뒤** 체결이 더 붙는가(60 s 창 1회 관측 — 0건은 `0 ms` 가 **아니라** 미확립, P-FQP 와 같은 규율) · 모의에서 부분체결을 만들 수 있는가(P-11 실측상 기대값은 `NOT_PRODUCIBLE__NO_FILL` 이고 그것도 기록 대상). 실주문 0 · 한도 전량 YAML (`config/broker_probes/stock_cancel_probe.yaml`) |
@@ -297,7 +317,7 @@ P-11 전용 인자 2건: `--stock-order-type {market,limit}`(기본 **market**) 
   `B_venue_constraint_loss_detect`)를 **커버한 것처럼 기록하지 말 것.**
   `python -m tools.broker_probes.run --coverage`가 이 사실을 기계적으로 출력한다.
 - ⚠ **`B_broker_query_consistency`는 이제 환경이 다른 두 원천을 갖는다.**
-  P-5는 `MOCK_VTS`, `P-R5`는 `REAL_PROD`다. **한 키에 두 환경의 값을 섞어 쓰면 안 된다** —
+  P-5는 `MOCK_VTS`, `P-R5`는 `REAL_PROD`다(`P-R5`는 영구 거부라 현재 실전 원천은 없다 — §5.7). **한 키에 두 환경의 값을 섞어 쓰면 안 된다** —
   상속 금지는 양방향이다(§8.4 · ADR-002-004 §13.14 / BC-INV-009). 어느 환경의 값을
   선언면에 쓰는지, 혹은 환경별로 분리 기입해야 하는지는 **승인 사슬의 판단**이며 이
   런북의 권한이 아니다. 인용 시 아티팩트의 `environment`와
@@ -344,7 +364,7 @@ P-11 전용 인자 2건: `--stock-order-type {market,limit}`(기본 **market**) 
 | P-NMPR | `capabilities.command_construction_and_wire_semantics.required_and_default_field_semantics` (+ `.duplicate_unknown_and_omitted_field_behavior`) | 존재 — N-17 재매핑분과 **동일 기입면** (§9.1 #8) |
 | P-BAL | `capabilities.position_balance_margin.evidence_refs` (+ `.status`) | 존재 — **전용 슬롯 부재** (§9.4) |
 | P-R5-PRE | — (**없음**) | 선행 관문은 능력 관측이 아니다 — 기입면을 주장하지 않는다 |
-| P-R5 | `capabilities.open_order_query.eventual_consistency_bound_ms` / `.status` / `.pagination`, `capabilities.rate_limits.hard_limits` | 존재 — **단, 환경이 P-5·P-5b·P-13과 다르다**(⚠ 아래) |
+| P-R5 (영구 거부 — 이 경로로 값이 들어오지 않는다, §5.7) | `capabilities.open_order_query.eventual_consistency_bound_ms` / `.status` / `.pagination`, `capabilities.rate_limits.hard_limits` | 존재 — **단, 환경이 P-5·P-5b·P-13과 다르다**(⚠ 아래) |
 
 > ⚠ **`P-R5`는 기존 기입면을 쓰지만 값의 환경이 다르다.** 위 4개 필드는 지금까지
 > `MOCK_VTS` 관측만 받아 왔고, `P-R5`가 처음으로 `REAL_PROD` 관측을 같은 이름 위로
@@ -474,7 +494,7 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
 ### 5.5 사고 시 대응
 
 > **이 절은 모의투자 프로브 기준이다.** 실전 계좌에서 주문이 남거나 체결된 경우
-> (=`P-R5`)는 대응이 다르고 더 급하다 — **§5.7.6**을 볼 것.
+> (=`P-R5`)는 프로브가 영구 거부이므로 이 경로로 주문이 남을 수 없다 — **§5.7**.
 
 - **미체결 잔여**: 프로브는 `finally`에서 자기가 만든 주문을 취소하고, 실패하면
   ODNO를 찍고 `errors[]`에 남긴다. `CLEANUP FAILED`가 보이면 **HTS/MTS로 수동 취소**
@@ -524,10 +544,19 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
   덧붙여 폴 간격은 `--pace-s`로 하한되므로 첫 폴에서 이미 반영된 반영은
   `measurements.resolution_floor`가 **탐지 하한**으로 표시한다 — 그 값(~1100 ms)을
   측정된 지연으로 bound에 넣지 말 것(§8.3)
-- **`SafetyViolation`**: 아티팩트를 쓰지 않고 exit 3. 관측이 일어나지 않았으므로
-  기록할 것이 없다는 뜻이다 — 재시도하지 말고 **원인을 먼저 밝힌다**
+- **`SafetyViolation`**: exit 3. 재시도하지 말고 **원인을 먼저 밝힌다**
 - **exit code**: 0 정상 / 2 미지 프로브 / 3 안전 위반 / 4 선행조건 미충족 /
   5 실행 실패(**아티팩트는 남는다** — 조용한 실패를 "미실행"으로 오인하지 않기 위함)
+- **exit 3·4 의 아티팩트**(#1313): 프로브가 **자기 런을 만든 뒤** 거부되면 그 런을
+  그대로 쓰고(`errors` 에 `SafetyViolation: …`/`ProbeError: …` 추가, 따라서
+  `NOT_MEASURED`) 산출물 경로를 stderr 에 한 줄 더 찍는다 — 정리 취소가 게이트에
+  막혀도 **어느 주문이 쉬고 있을 수 있는지**가 남아야 하기 때문이다. «주문이 쉬고
+  있을 수 있다» 는 stderr 문구는 `--confirm` 실행에만 붙는다. 주문 프로브의 `_setup`
+  (P-2 · P-5 · P-5b · P-8 · P-11 · P-EXT · P-FQP · P-NMPR · P-SC)과 P-R5 preflight ·
+  P-CA 는 런을 **자격증명 · 인터록 검사 전에** 만들므로, 그 거부도 dry-run 까지
+  `NOT_MEASURED` 아티팩트를 남긴다(러너 아래에서는 증거 디렉터리로 복사된다 — 완료된
+  관측이 아니다). 아티팩트가 없는 것은 런을 만들기 전의 거부뿐이다: 인자 하한 ·
+  종목 인자 누락 · P-R5 의 첫 줄 영구 거부
 
 ### 5.6 P-BAL 실행 절차 (잔고 페이지네이션) — 대상 3종
 
@@ -664,12 +693,39 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
 
 ---
 
-### 5.7 ⚠⚠ P-R5 실행 절차 — **실전 계좌 · 실자금 주문** (2단계 필수)
+### 5.7 P-R5 — 영구 거부 (실행할 수 없다, 2026-12-04, 루트 CLAUDE.md 비협상 규칙)
 
-> **이 절은 이 런북에서 유일하게 실자금이 걸린 절차다.** 다른 모든 주문 프로브는
-> `assert_mock_host()`로 모의투자에 구조적으로 묶여 있고, 다른 모든 실전 프로브는
-> GET + allowlist로 조회에만 묶여 있다. **P-R5는 둘 다 아니다.**
-> 읽지 않고 실행하지 말 것.
+`P-R5`(실전 계좌 2단계 실주문)는 **어떤 조건에서도 실행되지 않으며, 주문 코드는
+2026-12-04 에 퇴역해 저장소에 없다.** 통제는 «코드가 없다 + 진입점이 거부한다» 다.
+`probes_real_order.py::probe_real_order`는 첫 문장에서 `SafetyViolation`을 내며
+(exit 3, 아티팩트 없음), `--confirm`·`config/futures_live.yaml` 값·환경변수 어느 것도
+이 거부를 풀지 못한다. 자격증명 조회·토큰 캐시·HTTP보다 앞서 거부하므로 dry-run도
+거부한다. 옛 2단계 인자(`--i-understand-this-places-real-orders`·`--stage1-artifact`·
+`--max-notional-krw` 등)는 파서에서 지워졌으므로 옛 명령은 거부 메시지 이전에
+argparse 의 «unrecognized arguments»(0 이 아닌 종료 코드)로 끝난다. `probe_real_order`
+함수와 레지스트리의 `P-R5` 항목은 이 id 로 실전 주문 경로를 다시 만들지 못하게 하는
+자리로 남는다.
+
+**왜**: 루트 `CLAUDE.md` 비협상 규칙 — 실전 선물 계좌에는 입금하지 않으며 실전 선물
+주문을 내지 않는다. 1단계의 주문가능금액 0 ABORT는 «입금 대기»가 아니라 **종결 판정**
+이다. 이 규칙은 설정이 아니라 코드 부재이며, 되돌리려면 주문 코드를 새로 써야 하고 그것은 비협상 규칙 위반이다.
+
+**대신**: 주문 접수→조회 가시 지연·submit 클래스 페이싱·페이지 크기는 **모의 `P-5`**
+(및 `P-5b`·`P-13`)의 모의 측정에서 유도한 상한을 쓴다. 실체결이 필요한 측정도 모의
+유도 상한으로 대체한다. 모의 값은 실전 값으로 기입하지 않는다(§8.4).
+
+**남은 것 — `P-R5-PRE`(GET 전용 실전 조회)**:
+
+```bash
+set -a; . ./.env.real; set +a
+python -m tools.broker_probes.run P-R5-PRE --symbol <mini 근월물> \
+  --expect-account-fingerprint <운영자가 그날 확인한 값> \
+  --token-cache-dir ~/.cache/kis-probes/real-futures --confirm
+```
+
+`preflight_verdict`는 `READY_FOR_STAGE_2`여도 **2단계를 허가하지 않는다**(2단계가
+없다). 판정 낱말과 아티팩트 키는 기존 그대로이며, 이 아티팩트는 그 시점의 계좌 상태
+조회 기록일 뿐이다. 주문가능금액 0 ABORT는 종결이다.
 
 > **⚠⚠ 미해소 불일치 — 실전 선물 계좌 지문. P-R5-PRE 실행 전 운영자 확인 필수.**
 >
@@ -678,7 +734,7 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
 >
 > | 값 | 좌표 | 어떤 종류의 표면에서 왔는가 |
 > |---|---|---|
-> | `00bcc5b3a87b` | 본 런북 5곳(`:538` §5.6 소싱표 · `:655` 아래 조건 3 · `:733`/`:774` 커맨드 예시 · `:751` 아티팩트 필드) + 실행 아티팩트(`N-16-20260729T132547Z.json:40` 등) + INSTANCE draft(`KIS-BROKER-CAPABILITY-PROFILE-draft.yaml` — REAL_PROD 문서의 N-16 아티팩트 등재 `account_fingerprint` 2곳; 이 파일은 행번호 드리프트가 잦아 필드명으로 인용한다) + 캠페인 README 2026-07-31 Plan A census 4지문(`README.md:475`) | **프로브 실행 산출**(아티팩트 `credentials.account_fingerprint`)과 그 전재 |
+> | `00bcc5b3a87b` | 본 런북 5곳(`:538` §5.6 소싱표 · 2026-12-04 에 지운 §5.7 실행 절차 안의 조건 3 · 커맨드 예시 2곳 · 아티팩트 필드) + 실행 아티팩트(`N-16-20260729T132547Z.json:40` 등) + INSTANCE draft(`KIS-BROKER-CAPABILITY-PROFILE-draft.yaml` — REAL_PROD 문서의 N-16 아티팩트 등재 `account_fingerprint` 2곳; 이 파일은 행번호 드리프트가 잦아 필드명으로 인용한다) + 캠페인 README 2026-07-31 Plan A census 4지문(`README.md:475`) | **프로브 실행 산출**(아티팩트 `credentials.account_fingerprint`)과 그 전재 |
 > | `8304d859b87f` | 캠페인 README `:575`(2026-08-04 운영자 결정 기록, "`.env.real` 배선 일치 2026-08-04 재검증") | **운영자 문언**의 전재 |
 > | `39a004459922` | 캠페인 README `2026-09-11-p02-t3-campaign/README.md:124-125`(2026-09-23 19:13 운영자 키 교체 기록 — **모의 선물** 앱키) | **운영자 문언**의 전재. 2026-10-08 `secret_fingerprint` 로 `.env.mock` 에서 재계산해 일치 확인 |
 > | ⛔ `cf6e5f9480ad` | PR #881 README §4.3 초판(2026-10-08) — **철회됨** | **어떤 키의 지문도 아니다.** dotenv 값의 **단일 인용부호를 벗기지 않은** 즉석 one-liner 가 `'<앱키>'`(38자)를 해시한 산물이다. 올바른 값은 위 `39a004459922`(36자). 교훈: 지문은 **커밋된 `secret_fingerprint`** 로만 만들고, 벡터 테스트로 방법을 고정한다(`test_secret_fingerprint_pins_its_method_with_a_known_vector`) |
@@ -695,211 +751,6 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
 > `ABORT_ACCOUNT_FINGERPRINT_MISMATCH`(`tools/broker_probes/probes_real_order.py:321`)로
 > 스스로 중단하며, **그 중단은 오류가 아니라 이 불일치가 아직 살아 있다는 신호다** —
 > 플래그 값을 바꿔가며 재시도하지 말고 운영자에게 되돌린다.
-
-#### 5.7.0 절대 선행 조건 (하나라도 미충족 → 실행 금지)
-
-| # | 조건 | 확인 방법 |
-|---|---|---|
-| 1 | **실전 라이브 선물 매매가 무장 해제 상태** | `config/futures_live.yaml::enabled == false` **그리고** Redis `futures:live:suspended` 상태 확인. 아래 ⚠ 참조 |
-| 2 | **소싱할 env 파일 = `.env.real`** (`KIS_FUTURES_*`가 실전 키; Plan A 이전 문서는 `.env.paper`라 했으나 2026-07-31 분리됨) | §wave-3 census + Plan A: 실전 선물 앱키는 `.env.real`(원본은 `.env.paper`)의 `KIS_FUTURES_*`에 있다. `.env`/`.env.mock`의 선물 키는 **모의**다 — 모의 키로 실행하면 `EGW02004`로 거부되고 실주문은 나가지 않지만, 그것은 **운이지 설계가 아니다** |
-| 3 | **계좌 지문 `00bcc5b3a87b`** (신규 실전 선물 계좌) | `--expect-account-fingerprint 00bcc5b3a87b`. 지문은 프로브가 스스로 추론하지 않는다 — 플래그로 주지 않으면 거부한다 |
-| 4 | **포지션이 완전히 비어 있다** — 단 **"자금이 있다"는 정책상 충족 불가**(2026-08-03 갱신) | **비어 있음**: 1단계가 라이브로 판정한다(`assert_flat_account`). 이 계좌의 초기 접촉은 빈 잔고를 돌려준 야간 GET 1회였다. **자금**: 무증거금 운영자 지시(`CLAUDE.md:36`)로 이 실전 선물 계좌에는 증거금을 **의도적으로 넣지 않는다.** 1단계는 주문가능금액이 0이면 `ABORT_ORDER_AVAILABLE_ZERO_OR_UNREADABLE`을 내고 코드가 그것을 **terminal verdict**로 명시한다(`tools/broker_probes/probes_real_order.py:324` 상수 정의 · `:616-626` 발화부, 커밋 `7389f727`) — "입금 대기" 상태가 아니다. ⇒ **이 조건은 실행 전제가 아니라, 2단계(실주문)가 정책상 영구 도달 불가임의 근거다.** 금액이 *판독 불가*(genuine zero가 아님)일 때만 배선을 고쳐 1단계를 재실행한다 |
-| 5 | **선물 정규장 08:45–15:45 KST, 종료까지 ≥30분** | 1단계가 판정한다. **강행 플래그는 없다**(§5.4의 `--ignore-session-window`는 조회 전용 개념이다) |
-| 6 | **1단계 아티팩트를 사람이 읽고 승인** | §5.7.3 |
-
-> ⚠ **이 프로브는 런타임의 live-mode 가드를 우회한다.** `shared/execution/live_mode_guard.py`가
-> 읽는 `config/futures_live.yaml::enabled`와 Redis `futures:live:suspended`는
-> **트레이딩 런타임 내부의 게이트**다. P-R5는 런타임 밖의 도구이므로 그 게이트를
-> 통과하지 않는다. 프로브는 방어적으로 `assert_no_live_futures_config()`를 호출해
-> `enabled: true`면 스스로 거부하지만, **Redis 플래그는 보지 않는다.**
-> 따라서 **라이브 선물이 무장된 상태에서 이 프로브를 실행하면 한 계좌에 주문 소스가
-> 둘이 된다** — 프로브가 낸 주문을 런타임이 자기 것으로 오인하거나, 런타임의 포지션을
-> 프로브의 "포지션 없음" 전제가 깨뜨린다. 무장 상태 확인은 **운영자의 책임**이다.
-
-#### 5.7.1 자본 노출 계산 (실행 전에 직접 계산할 것)
-
-`--max-notional-krw`에 넣을 값은 아래 산식으로 **직접 계산**한다. 기본값은 없다 —
-기본값이 있는 상한은 아무도 선택하지 않은 상한이다.
-
-```text
-1 trial 명목금액 = max(터치, 지정가) × multiplier_krw_per_point × 수량
-
-mini (kospi200_mini, config/execution.yaml:271-276):
-  multiplier_krw_per_point = 50,000
-  tick_size_points         = 0.02       (tick_value_krw = 1,000)
-  symbol_prefix            = "A05"
-
-KOSPI200 ≈ 350.00 포인트를 대표값으로 두면 (repo 픽스처 기준,
-tests/unit/collector/test_krx_daily_futures.py:124 계열):
-
-  명목금액 = 350.00 × 50,000 × 1 = 17,500,000 KRW   ← 체결 시 노출되는 계약가치
-  1틱 역행  = 0.02 × 50,000       =      1,000 KRW   ← 체결 후 1틱 불리하게 움직일 때
-  5% 이격 지정가 = 350.00 × 0.95  =     332.50 포인트 (0.02의 배수 — 그대로 유효)
-
-full (kospi200_full) 은 multiplier 250,000 = mini의 5배:
-  명목금액 = 350.00 × 250,000 × 1 = 87,500,000 KRW
-  → 그래서 프로브는 **등록된 최소 승수 계약만** 허용하고, full 심볼을 주면
-    ABORT_NOT_SMALLEST_REGISTERED_CONTRACT로 거부한다.
-```
-
-- **실제 노출은 "체결되면"에만 발생한다.** 프로브는 터치에서 **5% 떨어진 미체결
-  지정가**를 내고 측정 직후 취소한다. 5% 역행은 KOSPI200에서 서킷브레이커가 먼저
-  걸리는 크기다. 그래도 **0이 아니다** — 그래서 체결은 데이터가 아니라 **안전 사건**으로
-  취급되고 즉시 전체 중단이다.
-- **동시 노출은 구조적으로 1계약이다**: 다음 주문은 이전 주문의 취소가 **검증된 뒤에만**
-  계획된다. `--max-cumulative-notional-krw`가 제한하는 것은 **누적 회전액**이며
-  동시 노출이 아니다(아티팩트가 이 구분을 명시한다).
-- **증거금은 명목금액이 아니다.** 위 값은 계약가치이고, 실제로 묶이는 증거금은 그보다
-  훨씬 작다. `--max-notional-krw`는 **계약가치 상한**으로 세우고, 증거금 여력 판정은
-  1단계의 `order_available`(`ord_psbl_tota`)과 `order_available_quantity`
-  (`ord_psbl_qty`)를 보고 운영자가 한다.
-- 실행 직전 **1단계 아티팩트의 `resting_plan.notional_krw`를 그대로 읽어** 상한을
-  정하는 것이 가장 정확하다. 위 350.00은 대표값이지 그날의 터치가 아니다.
-
-#### 5.7.2 5중 게이트 (하나라도 없으면 주문은 나가지 않는다)
-
-1. `--confirm` — 캠페인 공통 게이트
-2. `--i-understand-this-places-real-orders` — **이 프로브 전용, 축약 불가**.
-   argparse의 접두어 축약이 이 파서에서 **끈다**(`allow_abbrev = False`), 그래서
-   `--i-understand`는 `unrecognized arguments`로 실패한다. 근육기억으로 `--confirm`만
-   치면 dry-run으로 떨어진다
-3. `--expect-account-fingerprint <hex>` — 불일치 시 중단
-4. `--max-notional-krw <krw>` — 기본값 없음, 없으면 중단
-5. `--stage1-artifact <path>` — 신선한(기본 30분, 하드 상한 1시간) `READY_FOR_STAGE_2`
-   1단계 아티팩트. **2단계는 그 파일을 신뢰하지 않고 모든 단정을 라이브로 다시 취한다**
-
-추가 하드 상한(플래그로 **올릴 수 없다**): `--quantity` 1 · `--samples` ≤ 10 ·
-`--order-class-ramp-attempts` ≤ 4 · `--cancel-retry-attempts` ≤ 5 ·
-`--stage1-max-age-s` ≤ 3600 · `--max-pages` ≤ 10.
-
-#### 5.7.3 실행 — 1단계 (GET 전용, 위험 0). **먼저 이것만 돌리고 읽는다**
-
-```bash
-# 실전 자격증명 전용 셸에서
-set -a; . ./.env.real; set +a           # KIS_FUTURES_* = 실전 선물 키 (Plan A, 2026-07-31)
-
-python -m tools.broker_probes.run P-R5-PRE \
-  --symbol A05609 \
-  --expect-account-fingerprint 00bcc5b3a87b \
-  --token-cache-dir ~/.cache/kis-probes/real-futures \
-  --confirm
-```
-
-`--symbol`은 그날의 **mini 근월물 코드**로 바꾼다(prefix `A05`). full(`A01`/`101`)을
-주면 프로브가 거부한다. 근월물 확인은 Redis DB1 `futures:contract:latest`의
-`front_symbol`(P5 컨트랙트 read-model, calendar 소스)이 가장 빠르다 — 위 예시의
-`A05609`를 그대로 쓰지 말 것(작성 시점에도 그것은 **차월물**이었다. 2026-07-31 기준
-front=`A05608` 만기 08-13).
-
-**2단계가 정당해지기 위해 1단계 아티팩트가 보여야 하는 것 — 전건:**
-
-| 필드 | 요구 값 | 왜 |
-|---|---|---|
-| `measurements.preflight_verdict` | **정확히** `READY_FOR_STAGE_2` | 다른 어떤 문자열도 2단계가 거부한다 |
-| `errors` | `[]` | 하나라도 있으면 2단계가 거부한다 |
-| `mode` / `environment` | `live` / `REAL_PROD` | dry-run은 계좌에 대해 아무것도 관측하지 않았다 |
-| `credentials.account_fingerprint` | `00bcc5b3a87b` | 원 계좌번호는 아티팩트에 **절대** 들어가지 않는다 |
-| `credentials.app_key_fingerprint` | 12자 hex | 2026-10-08 신설(`common.py::secret_fingerprint`). **모든 프로브**의 아티팩트에 들어간다 — `describe()` 가 공유 표면이다. 앱키 자체는 들어가지 않고 `sha256(앱키)[:12]` 만. 빈 키는 `""` (없는 키의 지문은 팬텀). 용도는 「이 프로브의 키가 상주 paper 세션의 키와 같은가」를 **증거만으로** 재확인하는 것(설계 §4.2 선행조건) |
-| `measurements.trading_tr_reachable.rt_cd` | `"0"` | **실전 trading TR이 응답했다는 증거**. 시세 TR 성공은 이 증거가 아니다 — 실전 도메인은 모의 앱키의 시세 TR에도 정상 응답한다(캠페인 wave-3 부수 관측) |
-| `measurements.order_available.order_available_krw` | 0보다 큼 | 0이거나 읽히지 않으면 1단계가 중단한다 |
-| `measurements.positions.held_rows` | `[]` | 포지션이 있으면 체결 귀속이 불가능해진다 |
-| `measurements.preexisting_open_orders.row_count` | `0` | 당일 주문 이력이 있으면 취소 검증과 체결 귀속이 무너진다 |
-| `measurements.contract.resolved_multiplier_krw_per_point` | 등록 최소값(현재 50,000) | 최소 계약만 허용. `multiplier_ratio_to_largest`가 `50000/250000`로 기록된다 |
-| `measurements.tick_corroboration.corroborated` | `true` | 선물 시세 TR은 **호가단위를 응답하지 않는다** — 그래서 틱은 레지스트리에서 오고, broker가 호가한 값들이 그 틱의 배수인지로 **교차검증**한다. `false`면 레지스트리가 반증된 것이므로 실행 금지 |
-| `measurements.resting_plan` | `distance_pct_from_touch` ≥ `min_distance_pct_required`, `resting_price`가 `daily_band` 안 | 2단계가 쓸 가격이 미리 검증된 상태로 기록된다 |
-| `measurements.market_session.open` | `true`, `seconds_remaining` ≥ 1800 | 종료 후에는 취소가 수락되지 않는다 |
-
-> **1단계는 하루 한 번만 깨끗하게 돈다.** `preexisting_open_orders`가 **당일 주문 행이
-> 하나라도 있으면 중단**하므로, 2단계를 한 번 돌린 뒤 같은 날 1단계를 다시 돌리면
-> 반드시 중단된다. 이것은 결함이 아니라 의도다 — 조회 행 스키마에는 취소 가능 여부를
-> 알려주는 상태 필드가 없어서(2026-07-31 의미론 #2: `qty>0`인 6행 중 5행이 취소 거부,
-> 취소 가능 0건) "남아 있는 주문"과 "끝난 주문"을 행만 보고 구분할 방법이 없다.
-> 실자금 프로브에서 그 모호성은 중단 사유다. **하루 1 세션**으로 계획할 것.
-
-#### 5.7.4 실행 — 2단계 (실주문). 1단계를 읽고 승인한 **뒤에만**
-
-```bash
-# 같은 셸, 1단계 직후 (아티팩트 신선도 기본 30분)
-python -m tools.broker_probes.run P-R5 \
-  --symbol A05609 \
-  --expect-account-fingerprint 00bcc5b3a87b \
-  --stage1-artifact tools/broker_probes/results/P-R5-PRE-<STAMP>Z.json \
-  --max-notional-krw 20000000 \
-  --samples 3 \
-  --order-class-ramp-attempts 2 \
-  --token-cache-dir ~/.cache/kis-probes/real-futures \
-  --confirm \
-  --i-understand-this-places-real-orders
-```
-
-- `--max-notional-krw 20000000`은 §5.7.1의 17,500,000에 약간의 헤드룸을 둔 값이다.
-  **그날의 터치로 다시 계산할 것** — 지수가 크게 오르면 이 값이 먼저 걸려 중단된다
-  (그것이 올바른 방향의 실패다).
-- **dry-run으로 형태만 먼저 볼 수 있다**: 위 명령에서 `--confirm`과
-  `--i-understand-this-places-real-orders`를 빼면 소켓을 열지 않고 라이브 모드가
-  요구하는 것들을 출력한다.
-- 실행 중 나가는 주문은 **매 trial: 시세 1 → 주문 1 → 가시성 폴 n → 취소 1 → 취소 검증
-  조회 1**이며, 모든 호출이 `--pace-s`(기본 1.1s)로 간격이 강제된다.
-
-#### 5.7.5 산출물과 정직성 규율
-
-- `B_broker_query_consistency_candidate_real` — 모의 P-5와 **동일한 계산**(t0 = pacer가
-  전송을 릴리스한 순간, t1 = 우리 ODNO가 조회에 처음 보인 순간, 양쪽 ODNO를
-  `odno_key()`로 정규화). 그래서 두 환경의 숫자가 비교 가능하다.
-- **`candidate_only`이고 소표본이다.** 표본 적정성은 Bounds-Approver의 판단이며
-  프로브의 것이 아니다. n이 작은 것은 설계이지 결함이 아니다 — 표본 1개가 실노출 1건이다.
-- **환경 간 상속 금지는 양방향이다.** 이 아티팩트의 값은 `REAL_PROD` 관측이며 모의
-  선언면에 쓰면 안 되고, 모의 캠페인의 값을 여기에 써도 안 된다. 아티팩트의
-  `measurements.scope_and_transfer`가 이를 명시한다.
-- `order_class_rate_observation` — **submit 클래스만**. 램프는 submit 간격만 좁히고
-  취소는 항상 정상 페이싱으로 낸다(스로틀된 취소가 곧 주문 잔존이므로). 따라서
-  **submit 값을 cancel 클래스로 외삽하지 말 것** — P-13의 query 값을 주문 클래스로
-  외삽하지 말라는 규칙(§5.3, 2026-07-31 의미론 #3)과 같은 이유다. 산출은 **구간**이며
-  점추정이 아니고 승인값이 아니다.
-- `real_page_size` — `walk_terminated_by_our_max_pages`가 `true`면 **총 행수는 미확립**이다
-  (브로커가 끝을 알린 게 아니라 우리가 멈췄다). 모의의 15행/페이지는 모의 관측이며
-  여기에 상속되지 않는다.
-- `futures_fill_check_timeout_seconds` 는 **이 프로브가 바꾸지 않는다.**
-  아티팩트의 `runtime_calibration_target`이 측정값과 함께 그 사실을 적는다 — 값 변경은
-  별도로 리뷰되는 커밋이고, 어떤 값이어야 하는지는 런타임 체결 정책의 결정이지
-  프로브가 내놓는 숫자가 아니다.
-- **중단(ABORT)도 결과다.** 중단된 실행은 빈 파일이 아니라 `measurements.verdict`에
-  `ABORT_*` 이름과 `errors[]`에 사유를 담은 아티팩트를 남긴다. `errors`가 비지 않으므로
-  `provenance_class`는 자동으로 `NOT_MEASURED`가 되고, 그 실행의 어떤 숫자도 인용
-  대상이 아니다. 중단 자체는 보존되는 증거다.
-
-#### 5.7.6 사고 대응 — **취소 실패 / 체결 발생**
-
-**즉시 확인**: 프로브는 `errors[]`와 stderr에 ODNO를 찍는다. 다음 두 문자열을 찾는다.
-
-- `ABORT_CANCEL_FAILED_ORDER_MAY_BE_RESTING` 또는 `⚠ UNRESOLVED REAL ORDERS: <ODNO>`
-  → **실전 계좌에 주문이 남아 있을 수 있다.**
-  1. **재시도하지 말 것.** 프로브는 이미 bounded retry(기본 3회, 하드 상한 5회)를
-     소진하고 나머지 trial을 **전부 포기**했다. 같은 프로브를 다시 돌리는 것은
-     주문 소스를 하나 더 만드는 일이다.
-  2. **HTS/MTS로 해당 ODNO를 수동 취소한다.** 브로커의 취소 응답만이 취소 가능 여부의
-     권위다(2026-07-31 의미론 #2) — 조회 화면의 잔량 숫자로 판단하지 말 것.
-  3. 취소가 안 되면 **이미 체결된 것**이므로 아래 체결 절차로 넘어간다.
-  4. 처리 결과를 아티팩트 옆에 기록한다. `errors[]`는 지우지 않는다.
-- `ABORT_FILL_DETECTED`
-  → **체결됐다. 계좌에 포지션이 있다.**
-  1. 프로브는 그 지점에서 **더 이상 주문을 내지 않고** 멈췄다. 이것이 설계다.
-  2. **수동 청산한다.** 프로브는 청산 기능을 갖고 있지 않다(청산은 다른 능력이고
-     다른 안전 논거가 필요하다).
-  3. 아티팩트의 `errors[]`에 체결 행(`tot_ccld_qty`·`qty`·`avg_idx`·`odno`)이 축자로
-     남아 있다. 그것을 그대로 보고한다.
-  4. **왜 체결됐는지 규명하기 전에 재실행 금지.** 터치에서 5% 떨어진 지정가가 체결됐다면
-     이격 계산·틱·가격제한폭 중 하나에 대한 우리 이해가 틀렸다는 뜻이다.
-- `ABORT_FILL_STATE_UNKNOWN`
-  → 우리 주문 행에서 체결수량 필드를 **읽을 수 없었다**. 실자금에서 "모르겠다"는
-  "체결 안 됐다"로 접히지 않는다. 계좌를 직접 확인하고 행을 축자로 보고한다.
-- `SafetyViolation` (exit 3, 아티팩트 없음)
-  → 하네스 오용이다(권한 플래그 누락 / 잘못된 호스트 / 모의 TR). 관측이 일어나지
-  않았으므로 기록할 것이 없다. 재시도 전에 **원인을 밝힌다**.
-
-**세션 종료 시 운영자 체크리스트**: ① 계좌 포지션 0 확인 ② 당일 잔존 주문 0 확인
-③ 실전 자격증명 셸 **종료**(§5.4 규칙 5 — 실전 자격증명이 남은 셸에서 모의 프로브를
-돌리지 않는다) ④ 아티팩트를 §6.3대로 승인 패키지로 복사.
 
 ---
 
@@ -1103,8 +954,7 @@ L2 는 비율 {8, 15, 20}%(별표 14 제1호 주가지수선물거래 — 두 �
 
 L1 이 거부·필드 부재·틱 불일치로 멈추면 `VenueLimitAbort` 가 `run.error` 로
 기록되고 런은 **정상 반환**된다 — 즉 **exit 0 에 아티팩트가 남는다**. §5.5 exit
-code 표의 「5 실행 실패」 경로가 아니고, `ProbeError` 의 exit 4(아티팩트 없음)도
-아니다. FAIL 판정은 모두 `run.error` 로도 적히므로 `errors == []` 는 「어떤 레그도
+code 표의 「5 실행 실패」 경로가 아니고, `ProbeError` 의 exit 4 도 아니다. FAIL 판정은 모두 `run.error` 로도 적히므로 `errors == []` 는 「어떤 레그도
 실패하지 않았다」를 뜻하고 `provenance_class: MEASURED` 가 그 뜻을 갖는다.
 
 경로·`artifact_id`·`UNAPPROVED_CANDIDATE` 규율은 §6.1 과 동일하다. 두 샘플은 **각각
@@ -1145,7 +995,7 @@ UNSUPPORTED` 1회 기록 + 예약 유지), #948 순서 2·3 과 #980 은 추측 
 | 거래일 09:00-15:20 KST | `assert_session_window()` — 휴장일은 `config/tos_runtime/paper/calendar.yaml` 의 `holidays`(`tools/tos_cp3/session_day.py` 가 유일한 판독기), 창은 YAML `session.window`. 늦은 창은 `--late-window`와 YAML `session.window.late_end`를 함께 지정할 때만 열리며, 종료 시각은 15:30 KST 이하여야 한다. 거래일 판정은 **두 단계**다(#1149): 달력이 거부하지 않은 날은 KIS 국내휴장일조회(`CTCA0903R`, GET 전용·하루 1회 캐시 — `tools/tos_cp3/ops/market_open.py`, CP-3 cron tenant 게이트와 같은 캐시)에 묻고 `opnd_yn=N` 이면 거부한다. 달력에 **적히지 않은** 휴장일(예: 2027-01-01 신정)에 닫힌 시장으로 MOCK 주문을 보내지 않기 위해서다. KIS 를 읽지 못하면 달력 규칙(주말·적힌 휴장일)만으로 판정하고, 아티팩트의 `session_gate.market_open` 이 어느 쪽이 답했는지 남긴다 |
 | 늦은 창은 시행 A 만 · 운행 시간만큼의 여유 | `assert_late_window()` — `--late-window` 는 (1) `--trial a` 외의 선택을 거부하고(B 는 체결을 쓰고 S 는 1주를 산다 — 남은 몇 분 안에 되돌릴 수 없다), (2) 「지금 + 이 설정이 필요한 운행 시간」이 `session.window.late_end` 를 넘으면 거부한다. 그 시간은 설정에서 도출한다(`Config.run_duration_s` = 켜진 시행 수 × `observation.cancel_window_s` + `limits.cleanup.cancel_attempts` × `retry_s`) — 코드 상수가 아니다. 둘 다 **브로커 호출 0회**의 로컬 거부이고, 자격증명을 쓰는 `assert_session_window()` 보다 먼저 돈다 |
 | 계좌가 비어 있음 | `assert_flat_start()` — 대상 종목 보유 0 **과** 미결 주문 0 을 GET 으로 증명해야 시작한다. 잔고는 연속조회 키를 걸어 페이지를 넘긴다(1페이지만 읽으면 2페이지 보유가 「미보유」로 읽힌다 — P-BAL 실측). 읽기가 **답하지 못하면**(페이지 캡·거부·스로틀·꽉 찬 페이지) 그것도 거부다. 시행 B 뒤 시행 S 앞에서 이 확인이 실패하면(B 가 체결·미결 행을 남겼다) S 는 `trial_s_skipped.reason=not_flat_after_b` 로 **건너뛴다** — `probe_error` 가 아니다. 주문은 하나도 더 나가지 않고 정리는 평소대로 돈다 |
-| 주문 호출 예산 | `OrderBudget` — YAML `limits.max_order_calls`. 배포값은 A·B·S 시행 8회와 정리 취소 3회, 되팔기 예비 2회를 합한 13회다. 한 운행의 주문성 POST 상한은 선택에 따라 `--trial a`·`b` 6회, `both` 12회, `s` 8회, `all` 13회(= 예산 전부)다. 초과 시도는 `SafetyViolation`(아티팩트 없음, exit 3) |
+| 주문 호출 예산 | `OrderBudget` — YAML `limits.max_order_calls`. 배포값은 A·B·S 시행 8회와 정리 취소 3회, 되팔기 예비 2회를 합한 13회다. 한 운행의 주문성 POST 상한은 선택에 따라 `--trial a`·`b` 6회, `both` 12회, `s` 8회, `all` 13회(= 예산 전부)다. 초과 시도는 `SafetyViolation`(exit 3 — 런은 이미 만들어져 있으므로 §5.5 대로 아티팩트가 남는다) |
 | 정리 | `_cleanup()` 이 `finally` 에서 돈다 — 남은 주문 취소 → 체결분 **시장가** 되팔기 → 잔고 GET 으로 flat 확인. 자기 결과를 기록하고 예외를 올리지 않는다(정리 traceback 이 측정 결과를 덮어쓰면 운영자는 계좌 상태를 알 수 없게 된다) |
 
 #### 명령
@@ -1577,7 +1427,7 @@ python -m tools.broker_probes.run P-BAL --asset stock --env real
 
 ⛔ 표시한 셋은 **더 이상 존재하지 않는다** — 레거시 런타임 제거(2026-11, L1–L7)와 명세 코퍼스
 은퇴(2026-11-13)로 사라졌다(`git log --diff-filter=D`). 본문에서 그 파일을 행 번호로 인용하는
-문단(§5.6 P-BAL 의 동기 · §5.7.6 의 `_normalize_odno`)은 **측정 당시의 기록**이고, 오늘의
+문단(§5.6 P-BAL 의 동기 · 지워진 §5.7.6 이 인용하던 `_normalize_odno`)은 **측정 당시의 기록**이고, 오늘의
 소비자를 설명하지 않는다. 프로브 자체는 그대로 돈다 — 프로브는 그 모듈들을 import 하지 않는다.
 
 | 축약 | 실제 경로 |
