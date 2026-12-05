@@ -414,19 +414,19 @@ def _document(
         "price_scale": contract.price_scale,
         "assumptions": list(ASSUMPTIONS),
         "cost_assumptions": {
-            "commission_rate": None
-            if costs.commission_rate is None
-            else _num(costs.commission_rate),
-            "sell_tax_rate": None
-            if costs.sell_tax_rate is None
-            else _num(costs.sell_tax_rate),
+            "commission_rate": (
+                None if costs.commission_rate is None else _num(costs.commission_rate)
+            ),
+            "sell_tax_rate": (
+                None if costs.sell_tax_rate is None else _num(costs.sell_tax_rate)
+            ),
             "slippage": None if costs.slippage is None else _num(costs.slippage),
             "sources": costs.sources,
         },
         # 비용 후 값이 빼지 **못한** 비용 — 비어 있으면 가정의 비용을 모두 뺀 수다.
-        "after_costs_excludes": []
-        if costs.slippage is not None
-        else [EXCLUDE_SLIPPAGE_UNSET],
+        "after_costs_excludes": (
+            [] if costs.slippage is not None else [EXCLUDE_SLIPPAGE_UNSET]
+        ),
         # 세션이 끝났는지 — 화면이 «확정» 과 «평가» 를 가르는 근거다.
         "session_ended": session_ended,
         "trades": trades,

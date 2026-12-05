@@ -38,9 +38,11 @@ def load_cost_assumptions(config_path: Path, spec_key: str) -> CostAssumptions:
         slippage=_rate(assumptions.get("hypothetical_slippage")),
         sources={
             "commission_rate": f"{source}{block}.{spec_key}.commission_rate",
-            "sell_tax_rate": f"{source}cost_assumptions.stock_sell_tax_rate"
-            if stock
-            else "해당 없음",
+            "sell_tax_rate": (
+                f"{source}cost_assumptions.stock_sell_tax_rate"
+                if stock
+                else "해당 없음"
+            ),
             "slippage": f"{source}cost_assumptions.hypothetical_slippage",
         },
         sell_tax_applicable=stock,
