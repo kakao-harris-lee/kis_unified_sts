@@ -1,0 +1,434 @@
+"""계좌 판정의 **합성 자리** — ``evaluate`` 와 ``sts tos account-risk verdict``.
+
+[#1330](https://github.com/kakao-harris-lee/kis_unified_sts/issues/1330) 1 번: 설정 ·
+운영자 기록 · 사실 · 판정을 한 번에 꿰는 자리 하나와 그것을 보이는 명령.
+
+합성 호스트(잎 · 세션 · 봉 문서 · 트리 · 설정)는 :mod:`tests.tools.test_cp3_account_risk_facts`
+의 builder 를 그대로 쓴다 — 한 저장소 모양을 두 벌로 두지 않는다. CLI 는 ``--execution-config``
+손잡이가 없으므로 그 쪽 시험만 **출하 ``config/execution.yaml`` 이 아는 종목**(005930)으로
+세운다. 실 상태 디렉터리 · 실제 시세는 읽지 않는다.
+
+재현: ``PYTHONPATH=.:tos/src:tos/runtime/src python -m pytest
+tests/tools/test_cp3_account_risk_evaluate.py -q``
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+import tests.tools.test_cp3_account_risk_facts as leaves
+from tools.tos_cp3 import account_risk as ar
+from tools.tos_cp3 import account_risk_records as arr
+
+ALIAS = leaves.ALIAS
+EVALUATED = leaves.EVALUATED
+AT = EVALUATED.isoformat()
+
+#: 출하 `config/execution.yaml` 이 계약 규격을 아는 주식 종목 하나(모의 tenant 의 것).
+MOCK_SYMBOL = "005930"
+MOCK_TENANT = f"cp3-setup-d-stock-{MOCK_SYMBOL}"
+MOCK_PRICE = 70_000
+
+world = leaves.world
+
+
+def quiet_world(world: leaves.World) -> leaves.World:
+    """거래 없이 봉만 있는 두 날 — 한도에 닿을 것이 없다."""
+    bars = [
+        leaves.Bar(leaves.D8, "1500"),
+        leaves.Bar(leaves.D9, "0900"),
+        leaves.Bar(leaves.D9, "1359"),
+    ]
+    leaves.write_tenant_tree(world)
+    leaves.write_tenant_leaf(world, bars)
+    for day, minutes in ((leaves.D8, ["1500"]), (leaves.D9, ["0900", "1359"])):
+        leaves.write_marks(
+            world,
+            session=leaves.write_day(world, day=day),
+            day=day,
+            bars=bars,
+            prices=dict.fromkeys(minutes, leaves.ENTRY_KRW),
+        )
+    leaves.write_account_config(world)
+    return world
+
+
+def shipped_world(world: leaves.World) -> leaves.World:
+    """같은 장면을 출하 설정이 아는 종목으로 — CLI 가 그 ``execution.yaml`` 을 읽는다."""
+    spec = leaves.spec_of(MOCK_TENANT, symbol=MOCK_SYMBOL)
+    bars = [
+        leaves.Bar(leaves.D8, "1500"),
+        leaves.Bar(leaves.D9, "0900"),
+        leaves.Bar(leaves.D9, "1359"),
+    ]
+    leaves.write_tenant_tree(world, spec=spec)
+    leaves.write_tenant_leaf(world, bars, tenant=MOCK_TENANT, instrument=MOCK_SYMBOL)
+    for day, minutes in ((leaves.D8, ["1500"]), (leaves.D9, ["0900", "1359"])):
+        leaves.write_marks(
+            world,
+            session=leaves.write_day(world, day=day, spec=spec),
+            day=day,
+            bars=bars,
+            prices=dict.fromkeys(minutes, MOCK_PRICE),
+            instrument=MOCK_SYMBOL,
+        )
+    leaves.write_account_config(world, tenants=[MOCK_TENANT])
+    return world
+
+
+def held_shipped_world(world: leaves.World) -> leaves.World:
+    """같은 종목을 12-08 에 사서 12-09 까지 든다 — 보유 상한 1 거래일에 걸린다."""
+    spec = leaves.spec_of(MOCK_TENANT, symbol=MOCK_SYMBOL)
+    bars = [
+        leaves.Bar(
+            leaves.D8,
+            "0900",
+            send=("a-buy", "BUY", MOCK_PRICE),
+            ack="1",
+            fill_krw=MOCK_PRICE,
+        ),
+        leaves.Bar(leaves.D8, "1500"),
+        leaves.Bar(leaves.D9, "0900"),
+        leaves.Bar(leaves.D9, "1359"),
+    ]
+    leaves.write_tenant_tree(world, spec=spec)
+    leaves.write_tenant_leaf(world, bars, tenant=MOCK_TENANT, instrument=MOCK_SYMBOL)
+    for day, minutes in (
+        (leaves.D8, ["0900", "1500"]),
+        (leaves.D9, ["0900", "1359"]),
+    ):
+        leaves.write_marks(
+            world,
+            session=leaves.write_day(
+                world, day=day, spec=spec, end_check=leaves.HOLDING(1)
+            ),
+            day=day,
+            bars=bars,
+            prices=dict.fromkeys(minutes, MOCK_PRICE),
+            instrument=MOCK_SYMBOL,
+        )
+    leaves.write_account_config(
+        world, tenants=[MOCK_TENANT], max_holding_trading_days=1
+    )
+    return world
+
+
+def judged(
+    world: leaves.World,
+    *,
+    alias: str = ALIAS,
+    evaluated_at: dt.datetime = EVALUATED,
+    config_path: Path | None = None,
+) -> tuple[ar.AccountFacts, ar.AccountVerdict, arr.RecordsRead]:
+    return arr.evaluate(
+        alias,
+        evaluated_at=evaluated_at,
+        state_dir=world.state,
+        config_dir=world.trees,
+        bars_dir=world.bars_dir,
+        config_path=world.config if config_path is None else config_path,
+        execution_config=world.execution,
+    )
+
+
+def invoke(*args: str) -> object:
+    from click.testing import CliRunner
+
+    from cli.main import cli
+
+    return CliRunner().invoke(cli, ["tos", "account-risk", *args])
+
+
+def paths_of(world: leaves.World) -> list[str]:
+    return [
+        "--state-dir",
+        str(world.state),
+        "--account-risk-config",
+        str(world.config),
+        "--tenant-config-dir",
+        str(world.trees),
+        "--bars-dir",
+        str(world.bars_dir),
+    ]
+
+
+# --- evaluate — 상태 넷 -----------------------------------------------------
+
+
+def test_evaluate_reaches_open_allowed_over_synthetic_leaves(
+    world: leaves.World,
+) -> None:
+    """합성 잎에서 설정 · 기록 · 사실 · 판정이 한 번에 꿰인다."""
+    quiet_world(world)
+
+    facts, verdict, found = judged(world)
+
+    assert facts.evaluated_day == leaves.DAY9
+    assert facts.incompleteness == ()
+    assert found.records == ()
+    assert found.faults == ()
+    assert verdict.state == ar.OPEN_ALLOWED
+    assert verdict.limit_reasons == ()
+    # 같은 사실에서 A2 를 직접 불러도 같은 판정이다 — 합성이 더 세는 것은 없다.
+    assert ar.verdict(facts) == verdict
+
+
+def test_evaluate_reaches_new_risk_denied_on_the_daily_loss(
+    world: leaves.World,
+) -> None:
+    """손실 왕복 하나가 한도에 닿는 계좌 — 기준 자본 10,000 원의 10% = 1,000 원."""
+    leaves.round_trip_world(
+        world, exit_krw=leaves.ENTRY_KRW - 2_000, base_capital_krw=10_000
+    )
+
+    facts, verdict, _found = judged(world)
+
+    assert facts.closed_trades == (
+        ar.ClosedTrade(leaves.DAY9, dt.time(10, 0), Decimal(-2_000)),
+    )
+    assert [reason.code for reason in verdict.limit_reasons] == [
+        ar.DAILY_LOSS_LIMIT,
+        ar.MAX_DRAWDOWN_LIMIT,
+    ]
+    assert verdict.numbers.daily_loss_path_max == Decimal(2_000)
+    assert verdict.state == ar.NEW_RISK_DENIED
+
+
+def test_a_record_fault_is_unknown_through_evaluate(world: leaves.World) -> None:
+    """읽지 못한 줄은 사실의 불완전 표지가 된다 — 건너뛰면 해제를 못 본 판정이 «허용» 이다."""
+    quiet_world(world)
+    path = arr.records_path(ALIAS, state_dir=world.state)
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken\n", encoding="utf-8")
+
+    facts, verdict, found = judged(world)
+
+    assert [fault.line_no for fault in found.faults] == [1]
+    assert [flag.reason for flag in facts.incompleteness] == [
+        ar.OPERATOR_RECORD_UNREADABLE
+    ]
+    assert [reason.code for reason in verdict.incompleteness_reasons] == [
+        ar.OPERATOR_RECORD_UNREADABLE
+    ]
+    assert str(path) in verdict.incompleteness_reasons[0].detail
+    assert verdict.state == ar.UNKNOWN
+
+
+def test_evaluate_reaches_not_configured_for_an_unlisted_account(
+    world: leaves.World,
+) -> None:
+    quiet_world(world)
+
+    _facts, verdict, found = judged(world, alias="futures-synthetic")
+
+    assert verdict.state == ar.NOT_CONFIGURED
+    assert verdict.limit_reasons == ()
+    assert verdict.incompleteness_reasons == ()
+    assert found.records == ()
+
+
+def test_a_config_that_cannot_be_read_is_unknown_not_an_exception(
+    world: leaves.World,
+) -> None:
+    quiet_world(world)
+
+    _facts, verdict, _found = judged(world, config_path=world.state / "absent.yaml")
+
+    assert verdict.state == ar.UNKNOWN
+    assert [reason.code for reason in verdict.incompleteness_reasons] == [
+        ar.CONFIG_UNREADABLE
+    ]
+
+
+def test_evaluate_passes_the_records_it_read_into_the_verdict(
+    world: leaves.World,
+) -> None:
+    """파일의 기록이 판정에 닿는다 — 원장 밖 청산 한 줄이 유령 포지션을 지운다."""
+    leaves.off_ledger_world(world)
+    before = judged(world, evaluated_at=leaves.AFTER_CLOSE)[1]
+    assert before.state == ar.UNKNOWN
+
+    arr.append(leaves.flatten(), path=arr.records_path(ALIAS, state_dir=world.state))
+
+    facts, verdict, found = judged(world, evaluated_at=leaves.AFTER_CLOSE)
+
+    assert len(found.records) == 1
+    assert facts.records == found.records
+    assert verdict.limit_reasons == ()
+    assert verdict.state == ar.OPEN_ALLOWED
+
+
+def test_an_alias_that_is_not_a_plain_name_is_a_refusal_not_a_verdict(
+    world: leaves.World,
+) -> None:
+    """부름의 잘못은 ``UNKNOWN`` 이 아니라 거부다 — 별칭이 파일 이름이다."""
+    quiet_world(world)
+
+    with pytest.raises(arr.RecordRefused, match="별칭"):
+        judged(world, alias="../escape")
+
+
+# --- verdict 명령 -----------------------------------------------------------
+
+
+def test_the_verdict_command_prints_the_state_and_the_numbers(
+    world: leaves.World,
+) -> None:
+    shipped_world(world)
+
+    result = invoke("verdict", "--account", ALIAS, "--at", AT, *paths_of(world))
+
+    assert result.exit_code == 0, result.output
+    assert f"계좌 {ALIAS} · {ar.OPEN_ALLOWED}" in result.output
+    assert "판정 2026-12-09 14:00 KST · 기준 REALIZED" in result.output
+    assert "수치 — 일 손실 0 · 낙폭 0 · 고점 0 · 연속 손실 0" in result.output
+    assert "가장 오래된 lot 없음 거래일 · MDD 해제 0 회" in result.output
+    assert "기록 — " in result.output and "0 줄" in result.output
+
+
+def test_the_verdict_command_json_carries_every_shown_value(
+    world: leaves.World,
+) -> None:
+    shipped_world(world)
+
+    result = invoke(
+        "verdict", "--account", ALIAS, "--at", AT, "--json", *paths_of(world)
+    )
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.output)
+    assert document["schema"] == arr.VERDICT_SCHEMA
+    assert document["account_alias"] == ALIAS
+    assert document["state"] == ar.OPEN_ALLOWED
+    assert document["evaluated_day"] == "2026-12-09"
+    assert document["evaluated_at"] == "14:00"
+    assert document["exit_allowed"] is True
+    assert document["limit_reasons"] == []
+    assert document["incompleteness_reasons"] == []
+    assert document["numbers"]["daily_loss_path_max_krw"] == "0"
+    assert document["numbers"]["drawdown_path_max_krw"] == "0"
+    assert document["numbers"]["oldest_open_lot_holding_days"] is None
+    assert document["measurement_gaps"] == []
+    assert document["records"] == {
+        "path": str(arr.records_path(ALIAS, state_dir=world.state)),
+        "count": 0,
+        "faults": [],
+    }
+    # SAFETY: 계좌 번호가 문서에 섞이면 공개 저장소 · 화면으로 흐른다
+    assert "account_no" not in result.output
+
+
+def test_the_verdict_command_exits_one_when_new_risk_is_denied(
+    world: leaves.World,
+) -> None:
+    """`status` 의 «막힘 → 1» 과 같은 방향(`status_board.run`)."""
+    held_shipped_world(world)
+
+    result = invoke("verdict", "--account", ALIAS, "--at", AT, *paths_of(world))
+
+    assert result.exit_code == 1, result.output
+    assert ar.NEW_RISK_DENIED in result.output
+    assert f"한도 — {ar.HOLDING_LIMIT_EXCEEDED} · 측정 2 · 한도 1" in result.output
+
+
+def test_the_verdict_command_exits_one_on_unknown_and_names_the_fault(
+    world: leaves.World,
+) -> None:
+    shipped_world(world)
+    path = arr.records_path(ALIAS, state_dir=world.state)
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken\n", encoding="utf-8")
+
+    result = invoke("verdict", "--account", ALIAS, "--at", AT, *paths_of(world))
+
+    assert result.exit_code == 1, result.output
+    assert ar.UNKNOWN in result.output
+    assert f"{path}:1" in result.output
+
+
+def test_the_verdict_command_exits_zero_for_an_unconfigured_account(
+    world: leaves.World,
+) -> None:
+    shipped_world(world)
+
+    result = invoke(
+        "verdict", "--account", "futures-synthetic", "--at", AT, *paths_of(world)
+    )
+
+    assert result.exit_code == 0, result.output
+    assert ar.NOT_CONFIGURED in result.output
+
+
+def test_a_verdict_at_an_unreadable_moment_is_refused(world: leaves.World) -> None:
+    shipped_world(world)
+
+    result = invoke("verdict", "--account", ALIAS, "--at", "어제", *paths_of(world))
+
+    assert result.exit_code == 2, result.output
+    assert "ISO 시각이 아니다" in result.output
+
+
+def test_the_verdict_command_writes_nothing(world: leaves.World) -> None:
+    """읽기 전용이다 — 기록 파일도 디렉터리도 만들지 않는다."""
+    shipped_world(world)
+
+    result = invoke("verdict", "--account", ALIAS, "--at", AT, *paths_of(world))
+
+    assert result.exit_code == 0, result.output
+    assert not arr.records_path(ALIAS, state_dir=world.state).parent.exists()
+
+
+# --- records --faults (복구 경로) -------------------------------------------
+
+
+def test_the_records_faults_listing_names_the_path_line_and_reason(
+    world: leaves.World, tmp_path: Path
+) -> None:
+    """고칠 줄만 보인다 — 파일 경로 · 줄 번호 · 사유(런북 §7.12)."""
+    path = arr.records_path(ALIAS, state_dir=world.state)
+    path.parent.mkdir(parents=True)
+    good = ar.EpochReset(
+        account_alias=ALIAS,
+        trading_date=leaves.DAY8,
+        reason="합성",
+        written_at="2026-12-08T16:00:00+09:00",
+    )
+    path.write_text(f"{arr.to_line(good)}\n{{broken\n", encoding="utf-8")
+
+    result = invoke(
+        "records", "--account", ALIAS, "--faults", "--state-dir", str(world.state)
+    )
+
+    assert result.exit_code == 1, result.output
+    assert f"{path}:2 JSON 이 아니다" in result.output
+    assert arr.KINDS[2] not in result.output
+    assert "런북 §7.12" in result.output
+
+
+def test_the_records_faults_json_lists_faults_without_the_records(
+    world: leaves.World,
+) -> None:
+    path = arr.records_path(ALIAS, state_dir=world.state)
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken\n", encoding="utf-8")
+
+    result = invoke(
+        "records",
+        "--account",
+        ALIAS,
+        "--faults",
+        "--json",
+        "--state-dir",
+        str(world.state),
+    )
+
+    assert result.exit_code == 1, result.output
+    document = json.loads(result.output)
+    assert document["records"] == []
+    assert document["faults"][0]["path"] == str(path)
+    assert document["faults"][0]["line"] == 1

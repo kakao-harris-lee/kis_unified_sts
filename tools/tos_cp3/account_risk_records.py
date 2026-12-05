@@ -1,7 +1,12 @@
-"""운영자 기록을 쓰는 명령과 읽는 쪽 — A4.
+"""운영자 기록을 쓰는 명령과 읽는 쪽, 그리고 판정 하나를 내는 자리 — A4.
 
 설계 ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.4 · §6, 작업 지시
 ``docs/plans/2026-12-05-tos-r2-3-briefs.md`` §4-5 · §4-6.
+
+:func:`evaluate` 이 **하나의 합성 자리**다 — 설정 · 기록 · 사실 · 판정을 한 번에 꿰어
+``(AccountFacts, AccountVerdict, RecordsRead)`` 를 낸다. 표면(A5)과 ``verdict`` 명령이
+그것을 부르고, 값을 재서 쓰는 기록(``MDD_RELEASE`` · ``OFF_LEDGER_CLOSE --from-ledger``)도
+같은 판정에서 수치를 가져온다 — 운영자가 손으로 옮겨 적는 수치는 없다.
 
 기록은 **추가 전용 JSON Lines** 다 — 계좌 별칭마다 한 파일, 기록마다 한 줄,
 ``O_APPEND`` 로 한 번에 쓴다. 지난 줄은 다시 쓰지 않는다: 판정은 과거의 기록을
@@ -53,21 +58,38 @@ __all__ = [
     "RecordRefused",
     "RecordsRead",
     "SCHEMA",
+    "VERDICT_EXIT_CODES",
+    "VERDICT_SCHEMA",
     "append",
     "broker_flat_state",
     "build_epoch_reset",
     "build_mdd_release",
     "build_off_ledger_close",
     "build_past_day_ack",
+    "evaluate",
     "main",
     "read",
     "records_path",
     "refuse_if_unreadable",
     "to_line",
+    "verdict_document",
     "write_record",
 ]
 
 SCHEMA: Final = "tos-account-risk-records/1"
+
+#: ``verdict`` 가 ``--json`` 으로 내는 문서의 스키마.
+VERDICT_SCHEMA: Final = "tos-account-risk-verdict/1"
+
+#: 상태마다의 종료 코드 — ``status`` 의 «막힘 → 1» 규약과 같은 방향이다
+#: (``tools/tos_cp3/status_board.py`` 의 ``run``: ``1 if blocked else 0``).
+#: 거부는 2 다(:func:`main`).
+VERDICT_EXIT_CODES: Mapping[str, int] = {
+    account_risk.OPEN_ALLOWED: 0,
+    account_risk.NOT_CONFIGURED: 0,
+    account_risk.NEW_RISK_DENIED: 1,
+    account_risk.UNKNOWN: 1,
+}
 
 #: 상태 루트(``config/tos_status_board.yaml::state_dir``) 아래의 자리. 호스트 경로를
 #: 코드에 박지 않는다 — 루트는 상태판 설정이 말하고 ``--state-dir`` 가 덮는다.
@@ -218,6 +240,122 @@ def read(alias: str, *, state_dir: Path) -> RecordsRead:
         except RecordRefused as exc:
             faults.append(Fault(str(path), line_no, str(exc)))
     return RecordsRead(path=str(path), records=tuple(records), faults=tuple(faults))
+
+
+def evaluate(
+    alias: str,
+    *,
+    evaluated_at: datetime,
+    state_dir: Path,
+    config_dir: Path = account_risk_config.DEFAULT_TENANT_CONFIG_DIR,
+    bars_dir: Path | None = None,
+    cfg: status_board.BoardConfig | None = None,
+    config_path: Path | None = None,
+    day_closed: bool = False,
+    execution_config: Path | None = None,
+) -> tuple[account_risk.AccountFacts, account_risk.AccountVerdict, RecordsRead]:
+    """계좌 하나의 판정을 **한 명령으로** 다시 낸다 — 설정 · 기록 · 사실 · 판정의 합성.
+
+    순서는 설정 읽기 · 그 계좌 풀기(A1) → 운영자 기록 읽기(:func:`read`) → 그 기록을
+    넘겨 사실 수집(A3 의 ``collect_account``, 설정은 그쪽이 같은 로더로 다시 읽는다) →
+    :func:`account_risk.verdict`. **읽지 못한 줄은 불완전 표지로 사실에 실린다** —
+    건너뛰면 해제 · 승인을 못 본 판정이 «한도 안» 으로 읽힌다.
+
+    자료의 어떤 문제에도 예외를 올리지 않는다 — 읽지 못한 설정 · 못 읽은 잎 · 없는 봉
+    뿌리는 모두 ``UNKNOWN`` 과 사유다(A1 의 ``ConfigLoad.unreadable`` · A3 의
+    ``COLLECT_FAILED``). :class:`RecordRefused` 는 자료가 아닌 **부름의 잘못**(별칭이
+    파일 이름 모양이 아니다)일 때만 나온다.
+
+    A3 는 이 모듈을 import 하지 않는다(사실 수집은 운영자 기록 IO 와 무관하다). 그래서
+    합성은 여기 한 방향으로만 서고, 수입은 부를 때 늦게 한다 — 기록을 읽기만 하는 쪽이
+    일지 · 상태판 리더 전부를 끌지 않는다(:func:`broker_flat_state` 와 같은 규약).
+    """
+    from tools.tos_cp3 import account_risk_facts
+
+    found = read(alias, state_dir=state_dir)
+    optional: dict[str, Any] = {}
+    if execution_config is not None:
+        optional["execution_config"] = execution_config
+    facts = account_risk_facts.collect_account(
+        alias,
+        evaluated_at=evaluated_at,
+        state_dir=state_dir,
+        config_dir=config_dir,
+        bars_dir=bars_dir,
+        cfg=cfg,
+        config_path=config_path,
+        records=found.records,
+        day_closed=day_closed,
+        **optional,
+    )
+    # SAFETY: 못 읽은 줄을 사유로 싣지 않으면 해제 · 승인을 못 본 판정이 «한도 안» 으로 읽힌다
+    if found.faults:
+        facts = replace(
+            facts, incompleteness=(*facts.incompleteness, *found.incompleteness)
+        )
+    return facts, account_risk.verdict(facts), found
+
+
+def verdict_document(
+    verdict: account_risk.AccountVerdict,
+    facts: account_risk.AccountFacts,
+    found: RecordsRead,
+) -> dict[str, Any]:
+    """판정 하나를 JSON 문서로. 계좌 번호는 담지 않는다 — 별칭과 수치뿐이다."""
+    numbers = verdict.numbers
+    return {
+        "schema": VERDICT_SCHEMA,
+        "account_alias": verdict.alias,
+        "state": verdict.state,
+        "evaluated_day": verdict.evaluated_day.isoformat(),
+        "evaluated_at": facts.evaluated_at.strftime("%H:%M"),
+        "day_closed": facts.day_closed,
+        "pnl_basis": verdict.pnl_basis,
+        "exit_allowed": verdict.exit_allowed,
+        "limit_reasons": [_reason_json(r) for r in verdict.limit_reasons],
+        "incompleteness_reasons": [
+            _reason_json(r) for r in verdict.incompleteness_reasons
+        ],
+        "numbers": {
+            "daily_loss_path_max_krw": _amount_json(numbers.daily_loss_path_max),
+            "drawdown_path_max_krw": _amount_json(numbers.drawdown_path_max),
+            "peak_krw": _amount_json(numbers.peak),
+            "consecutive_losses": numbers.consecutive_losses,
+            "oldest_open_lot_holding_days": numbers.oldest_open_lot_holding_days,
+            "mdd_release_count": numbers.mdd_release_count,
+            "peak_reseed_drift_krw": _amount_json(numbers.peak_reseed_drift),
+            "acknowledged_past_days": [
+                day.isoformat() for day in numbers.acknowledged_past_days
+            ],
+        },
+        "measurement_gaps": [
+            {"trading_date": gap.trading_date.isoformat(), "detail": gap.detail}
+            for gap in numbers.measurement_gaps
+        ],
+        "records": {
+            "path": found.path,
+            "count": len(found.records),
+            "faults": [_fault_json(fault) for fault in found.faults],
+        },
+    }
+
+
+def _reason_json(reason: account_risk.Reason) -> dict[str, Any]:
+    return {
+        "code": reason.code,
+        "measured": _amount_json(reason.measured),
+        "limit": _amount_json(reason.limit),
+        "detail": reason.detail,
+    }
+
+
+def _amount_json(value: Decimal | int | None) -> str | int | None:
+    """금액은 글자, 셈은 수, 없는 값은 ``null`` — 기록 줄과 같은 표현이다."""
+    return str(value) if isinstance(value, Decimal) else value
+
+
+def _fault_json(fault: Fault) -> dict[str, Any]:
+    return {"path": fault.path, "line": fault.line_no, "detail": fault.detail}
 
 
 def to_line(record: account_risk.OperatorRecord) -> str:
@@ -848,14 +986,20 @@ def _add_paths(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="tenant 트리 디렉터리 (기본: config/tos_runtime)",
     )
+    parser.add_argument(
+        "--bars-dir",
+        type=Path,
+        default=None,
+        help="내보낸 봉 문서 뿌리 (기본: $TOS_OPERATOR_PROJECTION_DIR)",
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sts tos account-risk",
         description=(
-            "계좌 위험 운영자 기록 — 네 종류를 추가 전용 JSON Lines 로 쓰고 읽는다. "
-            "쓰기는 기본 dry-run 이다."
+            "계좌 위험 — 판정을 읽고(verdict · records) 운영자 기록 네 종류를 추가 전용 "
+            "JSON Lines 로 쓴다. 쓰기는 기본 dry-run 이다."
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -864,10 +1008,24 @@ def _parser() -> argparse.ArgumentParser:
     listing.add_argument("--account", required=True, help="계좌 별칭")
     listing.add_argument("--json", dest="as_json", action="store_true")
     listing.add_argument(
+        "--faults",
+        dest="faults_only",
+        action="store_true",
+        help="읽지 못한 줄만 — 파일 경로 · 줄 번호 · 사유(복구 절차는 런북 §7.12)",
+    )
+    listing.add_argument(
         "--state-dir",
         default=None,
         help="상태 루트 (기본: config/tos_status_board.yaml 의 state_dir)",
     )
+
+    judged = commands.add_parser("verdict", help="그 계좌의 지금 판정 (읽기 전용)")
+    judged.add_argument("--account", required=True, help="계좌 별칭")
+    judged.add_argument(
+        "--at", default=None, help="판정 시각 ISO (시간대 없으면 KST · 기본: 지금)"
+    )
+    judged.add_argument("--json", dest="as_json", action="store_true")
+    _add_paths(judged)
 
     record = commands.add_parser("record", help="기록 하나를 쓴다")
     kinds = record.add_subparsers(dest="kind", required=True)
@@ -940,26 +1098,120 @@ def _board(state_dir: str | None) -> status_board.BoardConfig:
 def _listing(args: argparse.Namespace) -> tuple[str, int]:
     alias = str(args.account)
     found = read(alias, state_dir=_board(args.state_dir).state_dir)
+    faults_only = bool(getattr(args, "faults_only", False))
     if args.as_json:
         document = {
             "schema": SCHEMA,
             "account_alias": alias,
             "path": found.path,
-            "records": [json.loads(to_line(record)) for record in found.records],
-            "faults": [
-                {"line": fault.line_no, "detail": fault.detail}
-                for fault in found.faults
-            ],
+            "records": (
+                []
+                if faults_only
+                else [json.loads(to_line(record)) for record in found.records]
+            ),
+            "faults": [_fault_json(fault) for fault in found.faults],
         }
         return json.dumps(document, ensure_ascii=False, indent=2) + "\n", _code(found)
-    lines = [f"계좌 {alias} · {found.path} · 기록 {len(found.records)} 줄"]
-    lines += [f"  {to_line(record)}" for record in found.records]
+    lines = [
+        f"계좌 {alias} · {found.path} · 기록 {len(found.records)} 줄 · "
+        f"읽지 못한 줄 {len(found.faults)}"
+    ]
+    if not faults_only:
+        lines += [f"  {to_line(record)}" for record in found.records]
     lines += [f"  읽지 못한 줄 — {fault.text}" for fault in found.faults]
     if found.faults:
         lines.append(
-            f"  → 이 계좌는 {account_risk.OPERATOR_RECORD_UNREADABLE} 로 UNKNOWN 이다"
+            f"  → 이 계좌는 {account_risk.OPERATOR_RECORD_UNREADABLE} 로 UNKNOWN 이고 "
+            "어느 종류도 쓰지 못한다 — 고치는 절차는 런북 §7.12"
         )
     return "\n".join(lines) + "\n", _code(found)
+
+
+def _verdict(args: argparse.Namespace) -> tuple[str, int]:
+    """그 계좌의 지금 판정 — 아무것도 쓰지 않는다."""
+    alias = str(args.account)
+    cfg = _board(args.state_dir)
+    facts, judged, found = evaluate(
+        alias,
+        evaluated_at=_at(args.at),
+        state_dir=cfg.state_dir,
+        config_dir=args.tenant_config_dir
+        or account_risk_config.DEFAULT_TENANT_CONFIG_DIR,
+        bars_dir=args.bars_dir,
+        cfg=cfg,
+        config_path=args.account_risk_config,
+    )
+    code = VERDICT_EXIT_CODES[judged.state]
+    if args.as_json:
+        document = verdict_document(judged, facts, found)
+        return json.dumps(document, ensure_ascii=False, indent=2) + "\n", code
+    return _verdict_text(judged, facts, found), code
+
+
+def _verdict_text(
+    judged: account_risk.AccountVerdict,
+    facts: account_risk.AccountFacts,
+    found: RecordsRead,
+) -> str:
+    numbers = judged.numbers
+    lines = [
+        f"계좌 {judged.alias} · {judged.state} · 판정 {judged.evaluated_day} "
+        f"{facts.evaluated_at:%H:%M} KST · 기준 {judged.pnl_basis or '없음'}"
+    ]
+    lines += [f"  한도 — {_reason_text(reason)}" for reason in judged.limit_reasons]
+    lines += [
+        f"  불완전 — {_reason_text(reason)}" for reason in judged.incompleteness_reasons
+    ]
+    lines.append(
+        f"  수치 — 일 손실 {_text(numbers.daily_loss_path_max)}"
+        f" · 낙폭 {_text(numbers.drawdown_path_max)}"
+        f" · 고점 {_text(numbers.peak)}"
+        f" · 연속 손실 {numbers.consecutive_losses}"
+        f" · 가장 오래된 lot {_text(numbers.oldest_open_lot_holding_days)} 거래일"
+        f" · MDD 해제 {numbers.mdd_release_count} 회"
+        f" · 고점 드리프트 {_text(numbers.peak_reseed_drift)}"
+    )
+    lines += [
+        f"  측정 공백 — {gap.trading_date} {gap.detail}"
+        for gap in numbers.measurement_gaps
+    ]
+    if numbers.acknowledged_past_days:
+        days = " · ".join(day.isoformat() for day in numbers.acknowledged_past_days)
+        lines.append(f"  확인한 지난 날 — {days}")
+    lines.append(
+        f"  기록 — {found.path} · {len(found.records)} 줄 · "
+        f"읽지 못한 줄 {len(found.faults)}"
+    )
+    lines += [f"    읽지 못한 줄 — {fault.text}" for fault in found.faults]
+    return "\n".join(lines) + "\n"
+
+
+def _reason_text(reason: account_risk.Reason) -> str:
+    parts = [reason.code]
+    if reason.measured is not None:
+        parts.append(f"측정 {reason.measured}")
+    if reason.limit is not None:
+        parts.append(f"한도 {reason.limit}")
+    if reason.detail:
+        parts.append(reason.detail)
+    return " · ".join(parts)
+
+
+def _text(value: Decimal | int | None) -> str:
+    return "없음" if value is None else str(value)
+
+
+def _at(value: str | None) -> datetime:
+    """판정 시각 — 기본은 지금(KST). 시간대가 없는 글자는 KST 로 읽는다."""
+    if value is None:
+        return datetime.now(status_board.KST)
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError as exc:
+        raise RecordRefused(f"--at {value!r} 가 ISO 시각이 아니다") from exc
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=status_board.KST)
+    return moment.astimezone(status_board.KST)
 
 
 def _code(found: RecordsRead) -> int:
@@ -1034,11 +1286,23 @@ def _record(args: argparse.Namespace) -> tuple[str, int]:
     return note + write_record(built, path=path, write=bool(args.write)), 0
 
 
+def _dispatch(args: argparse.Namespace) -> tuple[str, int]:
+    if args.command == "records":
+        return _listing(args)
+    if args.command == "verdict":
+        return _verdict(args)
+    return _record(args)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """성공 ``0``, 읽지 못한 줄이 있으면 ``1``, 거부 ``2``."""
+    """성공 ``0``, 막힌 판정 · 읽지 못한 줄은 ``1``, 거부 ``2``.
+
+    ``verdict`` 의 ``1`` 은 ``NEW_RISK_DENIED`` · ``UNKNOWN`` 이다
+    (:data:`VERDICT_EXIT_CODES` — ``status`` 의 «막힘 → 1» 과 같은 방향).
+    """
     args = _parser().parse_args(argv)
     try:
-        text, code = _listing(args) if args.command == "records" else _record(args)
+        text, code = _dispatch(args)
     except RecordRefused as exc:
         print(f"account-risk refused: {exc}", file=sys.stderr)
         return 2
