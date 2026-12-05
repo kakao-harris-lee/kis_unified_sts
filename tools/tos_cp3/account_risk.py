@@ -350,6 +350,9 @@ class AccountFacts:
     deadline_shift_s: int = 0
     closed_trades: Sequence[ClosedTrade] = ()
     bars: Sequence[BarPoint] = ()
+    #: 직전 거래일 마지막 봉 **직후**의 재고로 잰 미실현(설계 §4.2 · A3 가 잰다). 그 봉의
+    #: 미실현과 다른 점은 그 키에서 «원장 밖 청산» 이 닫은 lot 뿐이다 — 그 lot 은 그
+    #: 봉까지는 정말 들고 있었지만 다음 날의 **시작** 재고에는 없다(#1331).
     unrealized_at_day_start: Decimal | None = None
     #: 원장이 말하는 미결 lot **그대로** — «원장 밖 청산» 기록은 적용되지 않았다.
     #: 그 적용은 :func:`verdict` 한 자리뿐이다(:func:`off_ledger_closed` ·
@@ -451,11 +454,7 @@ def verdict(facts: AccountFacts) -> AccountVerdict:
     )
 
     daily_loss = _daily_loss_max(
-        bars,
-        facts.evaluated_day,
-        facts.unrealized_at_day_start,
-        epoch_start,
-        acks,
+        bars, facts.evaluated_day, facts.unrealized_at_day_start, acks
     )
     peak, drawdown = _peak_and_drawdown(bars, release)
     consecutive = _consecutive_losses(
@@ -900,36 +899,35 @@ def _daily_loss_max(
     bars: Sequence[BarPoint],
     day: date,
     unrealized_at_day_start: Decimal | None,
-    epoch_start: date,
     acks: Sequence[tuple[tuple[date, time], Decimal]] = (),
 ) -> Decimal | None:
     """그날 닫힌 봉마다 −(그날 실현 + U − U₀) 의 최대값(설계 §4.2).
 
+    기준은 **직전 거래일의 마지막 봉** 하나다: 누적 실현은 그 봉의 것을 쓰고, 미실현도
+    그 봉의 것을 쓴다(그 봉의 표지를 못 읽었으면 사실이 준 ``U₀`` 로 떨어진다). 그래서
+    그날의 손실은 «그 봉부터 지금 봉까지 줄어든 (누적 + 미실현)» 이고, 둘을 다른 봉에서
+    가져오면 그 차이가 그대로 손실로 읽힌다. 이 구간에 그 봉이 없으면(구간이 시작하는
+    날) 누적은 0 에서, 미실현은 사실의 ``U₀`` 에서 센다 — 그 ``U₀`` 는 그 봉 **직후**의
+    재고로 재므로(A3) 초기화 전에 닫힌 lot 은 들어 있지 않고, 정말 이월한 lot 의 밤새
+    움직임은 온전히 들어 있다(#1331).
+
     승인(``PAST_DAY_ACK``)은 그 날 **어느 봉인지 모르는** 손익이라 키가 그 날의 끝이다 —
-    시작 누적을 재는 봉(앞날의 마지막 봉)은 그 금액을 품지 못하므로 그 봉의 키부터
-    오늘 0 시 사이의 승인 금액을 여기서 더한다. 그 봉이 없거나 며칠 앞이어도 같다.
+    기준 봉은 그 금액을 품지 못하므로 그 봉의 키부터 오늘 0 시 사이의 승인 금액을 여기서
+    더한다. 그 봉이 없거나 며칠 앞이어도 같다.
 
-    «원장 밖 청산» 금액은 **여기서 더하지 않는다**. 그 금액과 lot 이 U 에서 사라지는
-    자리는 같은 봉(그 키 **뒤**의 첫 봉)이므로 누적 + U 는 키를 지나며 이어진다 —
-    시작 누적에만 금액을 넣으면 그 lot 의 키 시점 미실현만큼 다음 날의 일 손실이
-    **작게** 나온다(#1331 둘째 HIGH). 넣지 않으면 다음 날에 남는 것은 실제 차이
-    (금액 − 키 시점 미실현)뿐이다.
-
-    구간이 **시작하는 날**은 그 날의 첫 봉에서 센다(설계 §9-4 — 누적도 미실현도 0 에서).
-    앞 구간의 마지막 봉을 기준으로 삼으면 그 봉의 미실현이 이 구간의 첫 날 손익으로
-    들어온다 — 초기화 전에 닫은 lot 의 키 시점 미실현이 그렇게 새는 자리였다.
-
-    SAFETY: 기준은 누적과 미실현을 **같은 봉**에서 가져온다 — 한쪽만 옮기면 그 차이가 그 날의 손실로 읽힌다
+    «원장 밖 청산» 금액은 **여기서 더하지 않는다**. 그 금액은 그 키 **뒤**의 첫 봉부터
+    누적에 들고 그 lot 의 미실현은 그 키의 봉까지 남으므로, 기준 봉이 그 키의 봉이면
+    둘이 맞물려 다음 날에 남는 것은 실제 차이(금액 − 그 키의 미실현)뿐이다. 시작 누적에
+    금액까지 넣으면 그 미실현만큼 다음 날의 일 손실이 **작게** 나온다(#1331).
     """
     if unrealized_at_day_start is None:
         return None
     before = [bar for bar in bars if bar.trading_date < day]
     opening = before[-1].cumulative_realized if before else _ZERO
-    if day == epoch_start:
-        reference = _epoch_day_reference(bars, day)
-        if reference is None:
-            return None
-        opening, unrealized_at_day_start = reference
+    start = unrealized_at_day_start
+    if before and before[-1].unrealized is not None:
+        # SAFETY: 기준 봉의 미실현을 그 봉에서 가져온다 — 사실의 U₀ 는 그 봉 직후의 재고라 그 키에서 닫힌 lot 만큼 어긋난다
+        start = before[-1].unrealized
     # SAFETY: 지난 날에 끝난 승인 손익이 시작 누적에 빠지면 다른 날의 손실로 오늘을 거부한다
     since = _bar_key(before[-1]) if before else (date.min, time.min)
     opening += sum(
@@ -939,23 +937,9 @@ def _daily_loss_max(
     for bar in bars:
         if bar.trading_date != day or bar.unrealized is None:
             continue
-        value = -(
-            (bar.cumulative_realized - opening)
-            + bar.unrealized
-            - unrealized_at_day_start
-        )
+        value = -((bar.cumulative_realized - opening) + bar.unrealized - start)
         worst = value if worst is None else max(worst, value)
     return None if worst is None else max(worst, _ZERO)
-
-
-def _epoch_day_reference(
-    bars: Sequence[BarPoint], day: date
-) -> tuple[Decimal, Decimal] | None:
-    """구간이 시작하는 날의 기준 — 표지가 있는 그 날 **첫 봉**의 (누적 실현, 미실현)."""
-    for bar in bars:
-        if bar.trading_date == day and bar.unrealized is not None:
-            return bar.cumulative_realized, bar.unrealized
-    return None
 
 
 def _peak_and_drawdown(
@@ -1030,16 +1014,14 @@ def _consecutive_losses(
         ),
         key=lambda trade: (trade.trading_date, trade.bar_time),
     )
-    blocks: dict[date, tuple[int, time]] = {}
+    keys: dict[date, list[time]] = {}
     for loss in record_losses:
         if not epoch_start <= loss.trading_date <= evaluated_day:
             continue
-        size, until = blocks.get(loss.trading_date, (0, time.max))
-        # SAFETY: 한 날의 기록 손실 여럿은 한 덩이로 — 가장 이른 키 앞이면 어느 것도 그 자리에 있을 수 있다
-        blocks[loss.trading_date] = (size + 1, min(until, loss.bar_time))
+        keys.setdefault(loss.trading_date, []).append(loss.bar_time)
     count = 0
     lock_day: date | None = None
-    days = sorted({*(t.trading_date for t in kept), *blocks})
+    days = sorted({*(t.trading_date for t in kept), *keys})
     for day in days:
         if lock_day is not None:
             count, lock_day = 0, None
@@ -1050,9 +1032,9 @@ def _consecutive_losses(
                 key=lambda trade: trade.bar_time,
             )
         ]
-        bar_times = [t.bar_time for t in kept if t.trading_date == day]
-        size, until = blocks.get(day, (0, time.max))
-        count, locked = _day_streak(count, groups, bar_times, size, until, limits)
+        bar_times = sorted({t.bar_time for t in kept if t.trading_date == day})
+        windows = [sum(1 for at in bar_times if at <= key) for key in keys.get(day, ())]
+        count, locked = _day_streak(count, groups, windows, limits)
         if locked:
             lock_day = day
     # SAFETY: 지난 날에 잠긴 수를 그대로 두면 다음 거래일이 0 에서 다시 세는 규칙이 깨진다
@@ -1073,22 +1055,48 @@ def _bar_group(trades: Iterable[ClosedTrade]) -> tuple[int, int]:
 def _day_streak(
     carried: int,
     groups: Sequence[tuple[int, int]],
-    bar_times: Sequence[time],
-    block: int,
-    until: time,
+    windows: Sequence[int],
     limits: account_risk_config.AccountLimits,
 ) -> tuple[int, bool]:
-    """그 날을 지난 뒤의 (연속 손실 수, 잠겼는가) — 기록 손실은 가장 나쁜 자리에 둔다."""
-    if block == 0:
+    """그 날을 지난 뒤의 (연속 손실 수, 잠겼는가) — 기록 손실은 가장 나쁜 자리에 둔다.
+
+    *windows* 는 기록 손실마다 «놓일 수 있는 마지막 자리» 다 — 그 키보다 늦지 않은 봉의
+    수(승인은 그 날 전체라 봉 수 그대로). 손실끼리는 구분이 없으므로 **자리마다 몇 개를
+    놓는지**만 고르면 되고, 그 벡터가 실제 배치로 풀리는 조건은 «자리 *g* 까지 놓은 수가
+    창이 *g* 에서 끝나는 손실 수보다 적지 않다» 하나다(창이 짧은 것부터 쓰면 되므로
+    충분하고, 그 손실은 *g* 뒤에 놓을 수 없으므로 필요하다). 그래서 (놓은 수, 지금 수)를
+    상태로 자리 순서대로 훑으면 **가능한 모든 배치**를 정확히 세고(상태 수 ≤ 손실 수 ×
+    한도), 날의 걸음이 상태만의 함수이므로 그 가운데 가장 나쁜 결과가 최대값이다.
+    """
+    if not windows:
         return _walk_day(carried, groups, limits)
-    places = 1 + sum(1 for at in dict.fromkeys(bar_times) if at <= until)
-    results = [
-        _walk_day(carried, [*groups[:at], (block, 0), *groups[at:]], limits)
-        for at in range(places)
-    ]
-    locked = [count for count, lock in results if lock]
-    # SAFETY: 잠글 수 있는 자리가 하나라도 있으면 잠근다 — 모르는 순서를 유리한 쪽으로 읽지 않는다
-    return (max(locked), True) if locked else (max(c for c, _ in results), False)
+    total = len(windows)
+    # 자리 g 에 놓기를 마친 뒤에는 창이 g 에서 끝나는 손실이 모두 놓여 있어야 한다.
+    due = [sum(1 for last in windows if last <= g) for g in range(len(groups) + 1)]
+    states = {(0, carried)}
+    locked: list[int] = []
+    for position in range(len(groups) + 1):
+        moved: set[tuple[int, int]] = set()
+        for placed, count in states:
+            for add in range(total - placed + 1):
+                # SAFETY: 창이 이 자리에서 끝나는 손실을 넘기면 키 뒤의 자리를 허용한 것이 된다
+                if placed + add < due[position]:
+                    continue
+                after, lock = _walk_day(count, [(add, 0)] if add else (), limits)
+                if lock:
+                    locked.append(after)
+                    continue
+                if position < len(groups):
+                    after, lock = _walk_day(after, [groups[position]], limits)
+                    if lock:
+                        locked.append(after)
+                        continue
+                moved.add((placed + add, after))
+        states = moved
+    # SAFETY: 잠글 수 있는 배치가 하나라도 있으면 잠근다 — 모르는 순서를 유리한 쪽으로 읽지 않는다
+    if locked:
+        return max(locked), True
+    return max(count for placed, count in states if placed == total), False
 
 
 def _walk_day(

@@ -708,11 +708,12 @@ def test_a_close_written_after_the_bell_leaves_only_its_difference(
 ) -> None:
     """장 끝난 뒤 지난 날짜로 쓴 청산 — 다음 날에 남는 것은 표지와의 **차이**뿐이다.
 
-    12-03 15:00 봉의 평가 손실이 −2,000 이고 그 봉에 키가 놓인다. A3 는 그 봉까지 lot 을
-    든 채로 재므로 12-04 의 U₀ 는 −2,000 이고(유령), 금액은 그 키 뒤의 봉부터 누적에
-    들어간다 — 둘이 같은 자리에서 움직이니 금액이 표지와 같으면 12-04 의 일 손실은 0,
-    500 더 나쁘면 500 이다. 금액을 시작 누적에 함께 넣던 때는 둘 다 0 으로 읽혀 그
-    차이가 어느 날에도 보이지 않았다(#1331 둘째 HIGH).
+    12-03 15:00 봉의 평가 손실이 −2,000 이고 그 봉에 키가 놓인다. 그 봉까지는 lot 을
+    들고 있었으므로 봉의 미실현은 −2,000 이고, A3 가 그 봉 **직후**의 재고로 재는 U₀ 는
+    0 이다(유령이 없다). 금액은 그 키 뒤의 봉부터 누적에 들어가고 기준은 그 봉의 누적 +
+    미실현이므로, 금액이 표지와 같으면 12-04 의 일 손실은 0, 500 더 나쁘면 500 이다.
+    금액을 시작 누적에 함께 넣던 때는 둘 다 0 으로 읽혀 차이가 어느 날에도 보이지
+    않았다(#1331 둘째 HIGH).
     """
     clock(dt.datetime(2026, 12, 4, 8, 0))
     past_host(
@@ -753,7 +754,8 @@ def test_a_close_written_after_the_bell_leaves_only_its_difference(
     clock(PAST_EVALUATED)
     facts, verdict, _found = judged(world, evaluated_at=PAST_EVALUATED)
 
-    assert facts.unrealized_at_day_start == Decimal(-2_000)
+    assert facts.unrealized_at_day_start == Decimal(0)
+    assert facts.bars[1].unrealized == Decimal(-2_000)
     assert verdict.numbers.daily_loss_path_max == daily
     assert verdict.numbers.drawdown_path_max == drawdown
 

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -2086,6 +2086,75 @@ def test_an_off_ledger_close_starts_after_its_own_bar(world: World) -> None:
         ar.MAX_DRAWDOWN_LIMIT,
     ]
     assert verdict.state == ar.NEW_RISK_DENIED
+
+
+def test_the_day_start_unrealized_drops_a_lot_closed_at_that_bar(
+    world: World,
+) -> None:
+    """``U₀`` 는 직전 거래일 마지막 봉 **직후**의 재고로 잰다(#1331 셋째 HIGH).
+
+    12-08 15:00 봉의 미실현은 +500 이다(그 봉까지는 정말 들고 있었다). 그 봉의 키에
+    청산을 적으면 12-09 의 **시작** 재고에는 그 lot 이 없으므로 ``U₀`` 는 0 이다. 그
+    유령을 지니고 오면 그 다음 날의 일 손실이 ±500 만큼 틀린다.
+
+    12-09 의 일 손실은 기준 봉(12-08 15:00)의 누적 + 미실현에서 센다: 금액 +500 은
+    그 봉의 표지와 같으므로 0 이고, 금액 0 이면 500 이다.
+    """
+    off_ledger_world(world)
+    at_the_bar = flatten(trading_date=DAY8, bar_time=dt.time(15, 0))
+
+    found = facts(
+        world,
+        evaluated_at=AFTER_CLOSE,
+        day_closed=True,
+        records=(replace(at_the_bar, realized_krw=Decimal(500)),),
+    )
+    short = facts(
+        world,
+        evaluated_at=AFTER_CLOSE,
+        day_closed=True,
+        records=(replace(at_the_bar, realized_krw=Decimal(0)),),
+    )
+
+    assert found.unrealized_at_day_start == Decimal(0)
+    assert found.bars[1].unrealized == Decimal(500)
+    assert ar.verdict(found).numbers.daily_loss_path_max == Decimal(0)
+    assert ar.verdict(short).numbers.daily_loss_path_max == Decimal(500)
+
+
+def test_a_reset_after_a_day_before_close_starts_from_zero(world: World) -> None:
+    """초기화 날은 0 · 0 · 0 이다 — 앞 구간의 금액도 표지도 넘어오지 않는다(#1331).
+
+    12-08 15:00(그 날 마지막 봉, 미실현 **+500**)에 −1,000 으로 닫고 12-09 를 초기화
+    날짜로 적었다. 금액은 구간 잘림으로, 표지는 ``U₀`` 에서 빠지므로 12-09 는 아무것도
+    지니고 오지 않는다. 유령이 남으면 이익 표지가 없던 500 손실로 읽혔다.
+    """
+    off_ledger_world(world)
+
+    found = facts(
+        world,
+        evaluated_at=AFTER_CLOSE,
+        day_closed=True,
+        records=(
+            replace(
+                flatten(trading_date=DAY8, bar_time=dt.time(15, 0)),
+                realized_krw=Decimal(-1_000),
+            ),
+            ar.EpochReset(
+                account_alias=ALIAS,
+                trading_date=DAY9,
+                reason="모의 계좌 초기화 — 합성",
+                written_at="2026-12-09T08:00:00+09:00",
+            ),
+        ),
+    )
+    verdict = ar.verdict(found)
+
+    assert found.unrealized_at_day_start == Decimal(0)
+    assert verdict.numbers.daily_loss_path_max == Decimal(0)
+    assert verdict.numbers.drawdown_path_max == Decimal(0)
+    assert verdict.numbers.consecutive_losses == 0
+    assert verdict.state == ar.OPEN_ALLOWED
 
 
 @pytest.mark.parametrize(

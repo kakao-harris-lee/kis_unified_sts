@@ -1312,7 +1312,9 @@ def test_a_release_on_facts_with_a_gap_is_refused() -> None:
 def test_a_release_timed_after_the_write_would_have_hidden_the_drawdown() -> None:
     """HIGH-2 거부가 막는 것 — 11:30 에 쓰고 15:30 을 적으면 11:00 의 낙폭이 가려진다."""
     bars = (
-        _bar(D2, "15:20", 0),
+        # U₀ 는 직전 거래일 마지막 봉의 미실현이다(설계 §4.2) — 어제 이미 −7,000,000 을
+        # 들고 있었으므로 그 날의 일 손실은 0 이고 이 시험은 낙폭만 본다.
+        _bar(D2, "15:20", 0, -7_000_000),
         _bar(D3, "10:00", 0, -3_100_000),
         _bar(D3, "11:00", 0, -7_000_000),
     )

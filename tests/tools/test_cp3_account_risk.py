@@ -709,6 +709,80 @@ def test_a_record_loss_is_placed_at_the_worst_spot_of_its_own_day() -> None:
     assert result.state == ar.NEW_RISK_DENIED
 
 
+def test_two_record_losses_move_to_their_own_keys_not_one_block() -> None:
+    """한 날의 기록 손실 둘은 **각자의 키**까지 따로 움직인다(#1331 셋째 HIGH).
+
+    키는 10:00 과 14:00 이고 원장은 이익 11:00 · 손실 13:00 · 손실 13:30 이다. 두 손실을
+    한 덩이로 묶어 이른 키(10:00) 앞에만 두면 L(기록) W L L = 2 로 통과했다. 따로 두면
+    앞의 것은 이익 앞, 뒤의 것은 13:30 뒤에 놓여 W 뒤로 L L L = 3 이 되어 잠긴다.
+    """
+    trades = (
+        _trade(D2, "11:00", 50),
+        _trade(D2, "13:00", -100),
+        _trade(D2, "13:30", -100),
+    )
+    facts = _facts(
+        closed_trades=trades,
+        evaluated_at=time(14, 1),
+        bars=_closing_bars(trades),
+        records=(
+            _off_ledger("005930", D2, ((D1, 1),), at="10:00", realized_krw=D(-10)),
+            _off_ledger("005930", D2, ((D1, 1),), at="14:00", realized_krw=D(-10)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.consecutive_losses == 3
+    assert _codes(result.limit_reasons) == [ar.CONSECUTIVE_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def _brute_day_streak(
+    carried: int,
+    groups: Sequence[tuple[int, int]],
+    windows: Sequence[int],
+    limits: arc.AccountLimits,
+) -> tuple[int, bool]:
+    """시험만의 기준자 — 가능한 배치를 하나씩 모두 세어 가장 나쁜 결과를 고른다."""
+    outcomes = []
+    for spots in product(*(range(last + 1) for last in windows)):
+        sequence: list[tuple[int, int]] = []
+        for index, group in enumerate(groups):
+            placed = sum(1 for spot in spots if spot == index)
+            if placed:
+                sequence.append((placed, 0))
+            sequence.append(group)
+        tail = sum(1 for spot in spots if spot == len(groups))
+        if tail:
+            sequence.append((tail, 0))
+        outcomes.append(ar._walk_day(carried, sequence, limits))
+    locked = [count for count, lock in outcomes if lock]
+    if locked:
+        return max(locked), True
+    return max(count for count, _ in outcomes), False
+
+
+def test_the_worst_placement_matches_a_brute_force_count() -> None:
+    """작은 경우를 모두 열거한 값과 같다 — 상태 훑기가 최대값을 놓치지 않는다(#1331)."""
+    rng = random.Random(20261206)
+    checked = 0
+
+    for _ in range(400):
+        groups = [
+            (rng.randint(0, 2), rng.randint(0, 1)) for _ in range(rng.randint(0, 3))
+        ]
+        windows = [rng.randint(0, len(groups)) for _ in range(rng.randint(1, 3))]
+        carried = rng.randint(0, 2)
+
+        assert ar._day_streak(carried, groups, windows, STOCK_LIMITS) == (
+            _brute_day_streak(carried, groups, windows, STOCK_LIMITS)
+        ), (carried, groups, windows)
+        checked += 1
+
+    assert checked == 400
+
+
 def test_a_record_loss_does_not_invent_a_lock_when_no_spot_reaches_it() -> None:
     """가장 나쁜 자리를 골라도 한도에 못 미치면 잠그지 않는다 — 수만 가장 크게 센다.
 
@@ -1182,12 +1256,13 @@ def test_a_past_dated_close_leaves_the_slippage_in_todays_daily_loss() -> None:
 def _slippage_facts(mark: int, amount: int) -> ar.AccountFacts:
     """D1 의 마지막 봉(15:20)에 키를 둔 청산 — 그 봉의 미실현이 *mark* 다.
 
-    A3 는 그 봉까지 lot 을 든 채로 재므로 D2 의 U₀ 도 *mark* 다. 금액은 그 키 **뒤**의
-    봉부터 누적에 들어가니, 누적 + U 는 키를 지나며 이어지고 D2 에 남는 것은 실제 차이
-    (금액 − mark)뿐이다(#1331 둘째 HIGH).
+    그 봉까지는 lot 을 들고 있었으므로 봉의 미실현은 *mark* 이고, A3 가 그 봉 **직후**의
+    재고로 재는 U₀ 에는 그 lot 이 없다(0). 금액은 그 키 **뒤**의 봉부터 누적에 들어가니,
+    기준 봉의 누적 + 미실현에서 보면 D2 에 남는 것은 실제 차이(금액 − mark)뿐이다
+    (#1331 둘째 · 셋째 HIGH).
     """
     return _facts(
-        unrealized_at_day_start=D(mark),
+        unrealized_at_day_start=D(0),
         bars=(
             _bar(D1, "15:20", 0, D(mark)),
             _bar(D2, "09:05", 0),
@@ -1233,7 +1308,9 @@ def test_the_days_whole_loss_is_still_measured_after_a_release_and_a_close() -> 
     facts = _facts(
         evaluated_day=D4,
         evaluated_at=time(10, 1),
-        unrealized_at_day_start=D(-2_000),
+        # 그 lot 은 D3 15:20 봉까지 들고 있었고(봉의 미실현 −2,000) 그 키에서 닫혔다 —
+        # 그래서 그 봉 직후의 재고로 재는 U₀ 는 0 이다(A3).
+        unrealized_at_day_start=D(0),
         bars=(
             _bar(D2, "15:20", 0),
             _bar(D3, "10:00", 0, D(-3_100_000)),
@@ -1251,6 +1328,33 @@ def test_the_days_whole_loss_is_still_measured_after_a_release_and_a_close() -> 
     result = ar.verdict(facts)
 
     assert result.numbers.daily_loss_path_max == D(3_000_500)
+    assert _codes(result.limit_reasons) == [ar.DAILY_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_the_first_day_counts_the_overnight_gap_of_a_carried_lot() -> None:
+    """시작일에도 이월 포지션의 밤새 낙차를 센다(#1331 셋째 HIGH).
+
+    시작일 직전 거래일(12-09)의 마지막 봉에서 미실현이 +1,000,000 이던 lot 이 시작일
+    첫 봉에 −2,100,000 이 되면 그 날의 손실은 3,100,000 이다. 시작일을 그 날 첫 봉에서
+    세면 이 낙차가 0 으로 읽혔다 — 구간의 첫 날이라고 해서 U₀ 가 없는 것은 아니다
+    (A3 가 시작일 직전 봉을 남기는 이유다).
+    """
+    before_start = date(2026, 12, 9)
+    facts = _facts(
+        evaluated_day=D1,
+        evaluated_at=time(10, 1),
+        unrealized_at_day_start=D(1_000_000),
+        bars=(
+            _bar(before_start, "15:20", 0, D(1_000_000)),
+            _bar(D1, "09:01", 0, D(-2_100_000)),
+        ),
+        open_lots=(ar.OpenLot("005930", before_start, 1),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.daily_loss_path_max == D(3_100_000)
     assert _codes(result.limit_reasons) == [ar.DAILY_LOSS_LIMIT]
     assert result.state == ar.NEW_RISK_DENIED
 
@@ -1345,12 +1449,14 @@ def _reset_day_facts(close_day: date, at: str, mark: int = 0) -> ar.AccountFacts
     """12-15 초기화 장면 — 그 앞뒤에 «원장 밖 청산» 하나(#1331 MEDIUM-1).
 
     봉은 D3 15:20 · D4 09:01 · D4 09:59 이고 누적은 모두 0 이다. *mark* 는 초기화
-    **앞** 구간의 마지막 봉(D3 15:20)의 미실현이고 U₀ 도 그 값이다 — 초기화 날은 그
-    값을 지니고 오지 않는다(설계 §9-4). 초기화는 D4 날짜다.
+    **앞** 구간 마지막 봉(D3 15:20)의 미실현이다. 그 봉의 키에서 청산이 일어난 경우
+    (``close_day`` 가 D3)에는 A3 가 그 봉 **직후**의 재고로 재므로 U₀ 는 0 이고, 청산이
+    초기화 날짜면 그 lot 을 아직 든 채이므로 U₀ 는 *mark* 다.
     """
+    closed_at_day_start = (close_day, time.fromisoformat(at)) == (D3, time(15, 20))
     return _facts(
         evaluated_day=D4,
-        unrealized_at_day_start=D(mark),
+        unrealized_at_day_start=D(0) if closed_at_day_start else D(mark),
         bars=(
             _bar(D3, "15:20", 0, D(mark)),
             _bar(D4, "09:01", 0),
@@ -1394,18 +1500,49 @@ def test_a_close_dated_the_day_before_the_reset_starts_from_zero() -> None:
 
 
 @pytest.mark.parametrize("mark", [-2_000, 2_000])
-def test_the_reset_day_does_not_carry_the_last_marks_unrealized(mark: int) -> None:
-    """초기화 날은 그 날의 **첫 봉**에서 센다 — 앞 구간의 미실현이 어느 쪽이든 0 이다.
+def test_the_reset_day_does_not_carry_the_closed_lots_unrealized(mark: int) -> None:
+    """초기화 날은 앞 구간의 것을 아무것도 지니고 오지 않는다 — 표지가 어느 쪽이든 0 이다.
 
     평탄화한 날의 마지막 봉에는 lot 이 아직 있으므로(그 키 뒤에야 사라진다) 그 봉의
-    미실현은 ±2,000 일 수 있다. 그 값을 U₀ 로 지니고 오면 초기화 날의 일 손실이 그만큼
-    틀린다 — 손실이면 가려지고(0), 이익이면 없던 2,000 손실이 생긴다(#1331 둘째 HIGH).
+    미실현은 ±2,000 일 수 있다. 그 봉 **직후**의 재고로 재는 U₀ 에는 그 lot 이 없고
+    (A3), 금액은 구간 잘림으로 빠진다. 유령을 지니고 오면 표지가 손실이면 실제 손실을
+    가리고 이익이면 없던 2,000 손실을 만든다(#1331 셋째 HIGH).
     """
     result = ar.verdict(_reset_day_facts(D3, "15:20", mark=mark))
 
     assert result.numbers.daily_loss_path_max == D(0)
     assert result.numbers.drawdown_path_max == D(0)
     assert result.state == ar.OPEN_ALLOWED
+
+
+def test_the_reset_day_counts_a_lot_that_is_really_carried_over() -> None:
+    """정말 이월한 lot 의 밤새 움직임은 초기화 날에 온전히 센다(#1331 셋째 HIGH).
+
+    12-14 마지막 봉의 미실현이 +1,000,000 인 lot 을 그대로 들고 12-15 를 맞아 첫 봉에서
+    −2,100,000 이 되면, 그 날의 손실은 3,100,000 으로 한도(3,000,000)를 넘는다. 초기화
+    날을 그 날 첫 봉에서 세면 이 낙차가 사라졌다.
+    """
+    facts = _facts(
+        evaluated_day=D4,
+        evaluated_at=time(9, 5),
+        unrealized_at_day_start=D(1_000_000),
+        bars=(_bar(D3, "15:20", 0, D(1_000_000)), _bar(D4, "09:01", 0, D(-2_100_000))),
+        open_lots=(ar.OpenLot("005930", D2, 1),),
+        records=(
+            ar.EpochReset(
+                account_alias=ALIAS,
+                trading_date=D4,
+                reason="모의 계좌 초기화",
+                written_at=WRITTEN_AT,
+            ),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.numbers.daily_loss_path_max == D(3_100_000)
+    assert _codes(result.limit_reasons) == [ar.DAILY_LOSS_LIMIT]
+    assert result.state == ar.NEW_RISK_DENIED
 
 
 def test_one_ack_clears_both_unknown_flags_of_that_day() -> None:
@@ -1918,7 +2055,9 @@ def test_exit_is_allowed_in_every_state_and_reason_combination() -> None:
                 rng,
                 (
                     _bar(D4, "15:20", 3_000_000 if drawdown else 0),
-                    _bar(D5, "15:20", 0),
+                    # U₀ 는 직전 거래일 마지막 봉의 미실현이다(설계 §4.2) — 그 봉과
+                    # 어긋난 값을 주면 사실이 아니다.
+                    _bar(D5, "15:20", 0, D(3_000_000) if daily else D(0)),
                     _bar(D6, "09:05", 0),
                 ),
             ),

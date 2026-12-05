@@ -332,11 +332,12 @@ def collect(
     lots = _off_ledger(ledger_lots, records, eval_key=eval_key)
     by_key = _marks_by_bar(marks)
     # SAFETY: 시작일 직전 거래일의 봉은 남긴다(지시 5b) — U₀ 를 낼 봉이 그것뿐이고, A2 가 시작일 앞의 봉을 세는 대신 기준값으로만 쓴다
-    bars = _bar_path(
+    bars, day_start = _bar_path(
         by_key,
         _closes_by_key(kept, effective_from),
         lots,
         from_day=min(effective_from, previous_trading_day(effective_from, holidays)),
+        day_start_day=previous_trading_day(evaluated_day, holidays),
         mark_max_age_s=resolution.mark_max_age_s,
     )
     # SAFETY: A2 에 넘기는 미결 lot 은 «원장 밖 청산» 을 적용하지 **않은** 원장 그대로다 — 두 층이 각자 적용하면 (종목, 진입일) 이 같은 lot 이 둘일 때 서로 다른 lot 을 닫아 남은 lot 의 보유 기한이 사라진다(#1330)
@@ -383,7 +384,7 @@ def collect(
             if close.pnl is not None and close.trading_date >= effective_from
         ),
         bars=bars,
-        unrealized_at_day_start=_day_start_unrealized(bars, evaluated_day, holidays),
+        unrealized_at_day_start=day_start,
         open_lots=tuple(
             account_risk.OpenLot(
                 instrument=lot.instrument,
@@ -1024,9 +1025,10 @@ def _bar_path(
     lots: Sequence[_Lot],
     *,
     from_day: date,
+    day_start_day: date | None,
     mark_max_age_s: int | None,
-) -> tuple[account_risk.BarPoint, ...]:
-    """*from_day* 부터의 닫힌 봉마다 (누적 실현, 미실현).
+) -> tuple[tuple[account_risk.BarPoint, ...], Decimal | None]:
+    """*from_day* 부터의 닫힌 봉마다 (누적 실현, 미실현), 그리고 ``U₀``.
 
     판정 시각보다 뒤의 봉은 :func:`collect` 이 ``close_ms`` 로 이미 걸렀다 — 봉 키로
     한 번 더 거르면 두 경계가 생기고, 어긋났을 때 어느 쪽이 맞는지 알 수 없다.
@@ -1034,7 +1036,13 @@ def _bar_path(
     한 종목의 그 분 봉만 없을 때는 **마지막으로 아는 종가를 끌고 온다**(지시 5c) —
     ``mark_max_age_s`` 안의 것만. 그보다 낡으면 그 봉의 미실현은 ``None`` 이고,
     오늘이면 A2 가 `UNREALIZED_ABSENT`, 지난 날이면 측정 공백이 된다.
+
+    ``U₀`` 는 *day_start_day* 의 마지막 봉 **직후**의 재고로 잰다(설계 §4.2 · #1331).
+    그 봉의 미실현은 그 키에서 «원장 밖 청산» 이 닫은 lot 을 아직 세지만(그 봉까지는
+    정말 들고 있었다) 다음 날의 **시작** 미실현에는 그 lot 이 없다 — 유령을 지니고 오면
+    그 몫이 다음 날의 일 손실에서 빠지거나(손실 표지) 없던 손실로 더해진다(이익 표지).
     """
+    carried: Decimal | None = None
     out: list[account_risk.BarPoint] = []
     last: dict[str, tuple[int, Decimal]] = {}
     for key in sorted(by_key):
@@ -1051,6 +1059,8 @@ def _bar_path(
                 quotes[instrument] = close
         if key[0] < from_day:
             continue
+        if key[0] == day_start_day:
+            carried = _unrealized(lots, _after(key[0], key[1]), quotes)
         cumulative = sum((pnl for close_key, pnl in closes if close_key <= key), _ZERO)
         out.append(
             account_risk.BarPoint(
@@ -1060,7 +1070,7 @@ def _bar_path(
                 unrealized=_unrealized(lots, key, quotes),
             )
         )
-    return tuple(out)
+    return tuple(out), carried
 
 
 def _unrealized(
@@ -1084,20 +1094,6 @@ def _unrealized(
         )
         total += move * remaining * lot.unit_value
     return total
-
-
-def _day_start_unrealized(
-    bars: Sequence[account_risk.BarPoint],
-    evaluated_day: date,
-    holidays: Collection[date],
-) -> Decimal | None:
-    """**직전 거래일** 마지막 봉에서의 미실현 ``U₀``(설계 §4.2).
-
-    SAFETY: 그 날이 아닌 더 앞의 봉을 쓰면 그 사이 움직인 평가손익이 그날의 손실에서 빠진다 — 직전 거래일 봉이 없으면 U₀ 는 없고, A2 가 DAILY_LOSS_BASIS_ABSENT 로 UNKNOWN 을 낸다
-    """
-    previous = previous_trading_day(evaluated_day, holidays)
-    on_previous = [bar for bar in bars if bar.trading_date == previous]
-    return on_previous[-1].unrealized if on_previous else None
 
 
 def _holding_gaps(
