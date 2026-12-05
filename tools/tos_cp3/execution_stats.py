@@ -60,9 +60,7 @@ def stop_execution(
     query_failed: bool,
 ) -> str | None:
     """손절 발화와 전송 및 체결 관측을 게이트 판정값으로 변환한다."""
-    if type(ordered_qty) is bool or (
-        ordered_qty is not None and ordered_qty <= 0
-    ):
+    if type(ordered_qty) is bool or (ordered_qty is not None and ordered_qty <= 0):
         raise ValueError("ordered_qty must be positive")
     if type(filled_qty) is bool or (filled_qty is not None and filled_qty < 0):
         raise ValueError("filled_qty must be nonnegative")

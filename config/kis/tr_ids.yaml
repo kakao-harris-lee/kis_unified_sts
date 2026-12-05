@@ -24,16 +24,13 @@ kis_tr_ids:
 
   # 국내선물옵션 (KOSPI200 선물 / mini)
   futures:
+    # SAFETY: 주문·취소에 실계좌 TR 을 적지 않는다 — 이 표에서 실전 선물 주문이 구성되는 것을 막는다.
     # 주문 제출
     order:
       day_mock: "VTTO1101U"
-      day_real: "TTTO1101U"
-      night_real: "STTN1101U"
     # 주문 취소
     cancel:
       day_mock: "VTTO1103U"
-      day_real: "TTTO1103U"
-      night_real: "STTN1103U"
     # 체결 조회
     inquire:
       day_mock: "VTTO5201R"
