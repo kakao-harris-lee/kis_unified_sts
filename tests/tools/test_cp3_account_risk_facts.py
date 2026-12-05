@@ -1,13 +1,17 @@
 """``tools/tos_cp3/account_risk_facts.py`` — 계좌 하나의 사실 수집(A3).
 
 설계 ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.2 · §4.5, 작업 지시
-``docs/plans/2026-12-05-tos-r2-3-briefs.md`` §3 · §4 · §5.
+``docs/plans/2026-12-05-tos-r2-3-briefs.md`` §3 · §4 · §5, 그리고 PR #1329 1차 리뷰의
+네 HIGH · 세 MEDIUM 재현 장면.
 
-입력은 전부 **합성**이다 — tmp_path 에 손으로 쓴 잎(세 저장소) · 내보낸 봉 문서 ·
-세션 로그 · 지어낸 트리 선언 · 합성 비용 설정이다. 잎 · 트리 · 세션 · 봉 문서를 쓰는
-것은 :mod:`tests.tools.test_cp3_day_report` 의 builder 를 그대로 쓴다(한 저장소 모양을
-두 벌로 두지 않는다). 종목 코드 · 가격 · 수량은 실제 시세와 무관한 둥근 값이고, 실
-상태 디렉터리는 읽지 않는다.
+입력은 전부 **합성**이다 — tmp_path 에 손으로 쓴 잎(세 저장소) · 세션 로그 · 내보낸 봉
+문서 · 지어낸 트리 선언 · 합성 비용 설정이다. 잎 · 트리 · 세션 · 봉 문서를 쓰는 것은
+:mod:`tests.tools.test_cp3_day_report` 의 builder 를 그대로 쓴다(한 저장소 모양을 두
+벌로 두지 않는다). 종목 코드 · 가격 · 수량은 실제 시세와 무관한 둥근 값이고, 실 상태
+디렉터리는 읽지 않는다.
+
+봉 문서는 **세션 이름으로만** 그 tenant 것이 된다(:func:`write_day`) — 세션 없이 문서만
+두는 모양은 실제 저장소에 없다.
 
 재현(지시 §5): ``PYTHONPATH=.:tos/src:tos/runtime/src python -m pytest
 tests/tools/test_cp3_account_risk_facts.py -q``
@@ -43,24 +47,47 @@ from tools.tos_cp3 import export_bars, hypothetical_pnl
 from tools.tos_cp3 import status_board as sb
 
 SYMBOL = "000001"
+OTHER_SYMBOL = "000002"
 TENANT = f"cp3-setup-d-stock-{SYMBOL}"
-CANARY_TENANT = f"cp3-setup-d-stock-{SYMBOL}-canary"
+CANARY_TENANT = f"cp3-setup-d-stock-{OTHER_SYMBOL}"
 FUTURES_TENANT = "cp3-setup-d-long"
+SHORT_TENANT = "cp3-setup-d-short"
 FUTURES_INSTRUMENT = "A00001"
 
 STOCK_KEY = "SYNTHETIC_STOCK_ACCOUNT_NO"
 FUTURES_KEY = "SYNTHETIC_FUTURES_ACCOUNT_NO"
 ALIAS = "stock-mock"
 
+SESSION = "stock-r1"
+RESTART_SESSION = "stock-r2"
+CANARY_SESSION = "stock-c1"
+LONG_SESSION = "long"
+SHORT_SESSION = "short"
+
 EFFECTIVE_FROM = dt.date(2026, 12, 7)
-D4, D8, D9 = "20261204", "20261208", "20261209"
-DAY8, DAY9 = dt.date(2026, 12, 8), dt.date(2026, 12, 9)
+D4, D7, D8, D9 = "20261204", "20261207", "20261208", "20261209"
+DAY4, DAY7, DAY8, DAY9 = (
+    dt.date(2026, 12, 4),
+    dt.date(2026, 12, 7),
+    dt.date(2026, 12, 8),
+    dt.date(2026, 12, 9),
+)
 #: 12-09 14:00 KST — 10:00 봉은 닫혔고 13:59 봉은 방금 닫혔다(마감 14:00:00).
+#: 그 날의 세션은 15:50 에 끝나므로 **아직 끝나지 않았다**.
 EVALUATED = dt.datetime(2026, 12, 9, 14, 0)
 
 ENTRY_KRW = 100_000
 EXIT_KRW = 101_000
 LOSS_KRW = 99_000
+
+#: 종료 점검 기록 — 평탄(보유 0) · 안 평탄(보유 n) · 기록 없음.
+FLAT = (dr.END_CHECK_FLAT, 0)
+NO_RECORD: tuple[str, int | None] | None = None
+
+
+def HOLDING(quantity: int = 1) -> tuple[str, int | None]:
+    return (dr.END_CHECK_NOT_FLAT, quantity)
+
 
 #: 합성 비용 설정. 율이 0 이면 «미설정» 이 아니라 «뺄 비용이 없다» 다 — 손으로 센
 #: 손익이 비용 전과 같아서 다른 시험이 읽기 쉬워진다. 비용이 실제로 빠지는지는
@@ -72,7 +99,7 @@ stock_contract_spec:
     tick_size_points: 1
     tick_value_krw: 1
     commission_rate: {commission}
-    symbol_prefix: "0000"
+    symbol_prefix: "{prefix}"
 futures_contract_spec:
   synthetic_futures:
     multiplier_krw_per_point: 50000
@@ -115,40 +142,47 @@ def world(tmp_path: Path) -> World:
     )
     out.state.mkdir(parents=True)
     out.trees.mkdir(parents=True)
+    (out.bars_dir / export_bars.BARS_SUBDIR).mkdir(parents=True)
+    out.sessions.mkdir(parents=True)
     write_execution(out)
     return out
 
 
 def write_execution(
-    world: World, *, commission: str = "0.0", tax: str | None = "0.0"
+    world: World,
+    *,
+    commission: str = "0.0",
+    tax: str | None = "0.0",
+    prefix: str = "0000",
 ) -> None:
     """합성 ``execution.yaml``. ``tax=None`` 이면 비용 가정 블록이 아예 없다(미설정)."""
-    text = EXECUTION_YAML.format(commission=commission)
+    text = EXECUTION_YAML.format(commission=commission, prefix=prefix)
     if tax is not None:
         text += COST_ASSUMPTIONS_YAML.format(tax=tax)
     world.execution.write_text(text, encoding="utf-8")
 
 
-def write_tenant_tree(
-    world: World,
-    *,
+def spec_of(
     tenant: str = TENANT,
+    *,
     symbol: str | None = SYMBOL,
     market: str = "stock",
-    env_key: str = STOCK_KEY,
     direction: str = "LONG",
+) -> TreeSpec:
+    return TreeSpec(
+        tree_id=tenant,
+        market=market,
+        symbol=symbol,
+        environment="MOCK_VTS" if market == "stock" else "SYNTHETIC",
+        direction=direction,
+    )
+
+
+def write_tenant_tree(
+    world: World, *, spec: TreeSpec | None = None, env_key: str = STOCK_KEY
 ) -> Path:
     """트리 하나 — ``write_tree`` 가 쓴 선언에 계좌 env 키만 더한다."""
-    tree = write_tree(
-        world.trees,
-        TreeSpec(
-            tree_id=tenant,
-            market=market,
-            symbol=symbol,
-            environment="MOCK_VTS" if market == "stock" else "SYNTHETIC",
-            direction=direction,
-        ),
-    )
+    tree = write_tree(world.trees, spec or spec_of())
     manifest = tree / "RENDER.yaml"
     manifest.write_text(
         manifest.read_text(encoding="utf-8") + f'account:\n  env_key: "{env_key}"\n',
@@ -171,18 +205,24 @@ def write_account_config(world: World, **overrides: Any) -> Path:
         "max_holding_trading_days": 5,
     }
     account.update(overrides)
+    document: dict[str, Any] = {
+        "schema": arc.SCHEMA,
+        "effective_from": EFFECTIVE_FROM.isoformat(),
+        "mark_max_age_s": 120,
+        "accounts": {ALIAS: account},
+    }
+    document.update(overrides.pop("document", {}))
     world.config.write_text(
-        yaml.safe_dump(
-            {
-                "schema": arc.SCHEMA,
-                "effective_from": EFFECTIVE_FROM.isoformat(),
-                "mark_max_age_s": 120,
-                "accounts": {ALIAS: account},
-            },
-            allow_unicode=True,
-        ),
-        encoding="utf-8",
+        yaml.safe_dump(document, allow_unicode=True), encoding="utf-8"
     )
+    return world.config
+
+
+def write_config_document(world: World, **document: Any) -> Path:
+    """문서 수준 값(``effective_from`` · ``mark_max_age_s``)을 바꿔 다시 쓴다."""
+    raw = yaml.safe_load(world.config.read_text(encoding="utf-8"))
+    raw.update(document)
+    world.config.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
     return world.config
 
 
@@ -209,19 +249,52 @@ def write_tenant_leaf(
     )
 
 
+def write_day(
+    world: World,
+    *,
+    day: str,
+    label: str = SESSION,
+    spec: TreeSpec | None = None,
+    tag: str | None = None,
+    end_check: tuple[str, int | None] | None = FLAT,
+) -> str:
+    """그 날 끝난 세션 하나 — 이름을 돌려준다(그 세션이 내보낸 봉 문서의 이름이다).
+
+    실제 저장소에서 봉 문서는 세션이 낸다. 그래서 시험도 세션을 먼저 만든다 — 그러지
+    않으면 리더가 그 문서를 남의 것으로 보고 읽지 않는다(1차 리뷰 HIGH-2).
+    """
+    resolved = spec or spec_of()
+    session = write_session(
+        world.sessions,
+        label=label,
+        day=day,
+        spec=resolved,
+        leaf=leaf_path(
+            world,
+            tenant=resolved.tree_id,
+            instrument=resolved.symbol or FUTURES_INSTRUMENT,
+            tag=tag,
+        ),
+        outcome="ended",
+    )
+    if end_check is not None:
+        write_end_check(session, end_check[0], end_check[1])
+    return session.name
+
+
 def write_marks(
     world: World,
     *,
+    session: str,
     day: str,
     bars: list[Bar],
     prices: dict[str, int],
     instrument: str = SYMBOL,
-    label: str = "synthetic",
 ) -> Path:
-    """그 날의 내보낸 봉 문서 — 종가는 ``prices`` 에 적은 분만 실린다."""
+    """그 세션이 내보낸 봉 문서 — 종가는 ``prices`` 에 적은 분만 실린다."""
     return write_bars_document(
         world.bars_dir,
-        f"{label}-{day}",
+        session,
         instrument,
         [bar for bar in bars if bar.day == day],
         {},
@@ -232,10 +305,10 @@ def write_marks(
 def write_decision_marks(
     world: World,
     *,
+    session: str,
     day: str,
     entries: list[tuple[str, str | None, int | None]],
     instrument: str = FUTURES_INSTRUMENT,
-    label: str = "long",
 ) -> Path:
     """결정 종류까지 적은 봉 문서 — 가상 손익(``hypothetical_pnl``)이 읽는 모양.
 
@@ -243,12 +316,12 @@ def write_decision_marks(
     않는다(일지는 그 키를 쓰지 않는다). 가상 손익은 그 셋으로 진입·청산을 가르므로
     여기서만 그 모양을 쓴다.
     """
-    path = world.bars_dir / export_bars.BARS_SUBDIR / f"{label}-{day}.json"
+    path = export_bars.document_path(world.bars_dir, session)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
             {
-                "session": f"{label}-{day}",
+                "session": session,
                 "bars": [
                     {
                         "raw_event_id": f"{instrument}:1m:{day}T{minute}00+0900",
@@ -298,19 +371,29 @@ def facts(
     records: tuple[ar.OperatorRecord, ...] = (),
     day_closed: bool = False,
     config_path: Path | None = None,
+    state_dir: Path | None = None,
+    bars_dir: Path | None = None,
 ) -> ar.AccountFacts:
     return arf.collect_account(
         ALIAS,
         evaluated_at=evaluated_at,
-        state_dir=world.state,
+        state_dir=world.state if state_dir is None else state_dir,
         config_dir=world.trees,
-        bars_dir=world.bars_dir,
+        bars_dir=world.bars_dir if bars_dir is None else bars_dir,
         cfg=cfg,
         config_path=world.config if config_path is None else config_path,
         records=records,
         day_closed=day_closed,
         execution_config=world.execution,
     )
+
+
+def codes(verdict: ar.AccountVerdict) -> list[str]:
+    return [reason.code for reason in verdict.incompleteness_reasons]
+
+
+def reasons(found: ar.AccountFacts) -> set[tuple[str, dt.date | None]]:
+    return {(flag.reason, flag.trading_date) for flag in found.incompleteness}
 
 
 # --------------------------------------------------------------------------- #
@@ -325,15 +408,27 @@ ROUND_TRIP_BARS = [
 
 
 def round_trip_world(world: World, *, exit_krw: int = EXIT_KRW, **config: Any) -> World:
-    """기준 장면 하나 — 트리 · 잎 · 두 날의 봉 문서 · 설정."""
+    """기준 장면 하나 — 트리 · 잎 · 두 날의 세션과 봉 문서 · 설정."""
     bars = QUIET_BARS + [
         Bar(D9, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
         Bar(D9, "1000", send=("a-sell", "SELL", exit_krw), ack="2", fill_krw=exit_krw),
     ]
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    write_marks(world, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
-    write_marks(world, day=D9, bars=bars, prices={"0900": ENTRY_KRW, "1000": exit_krw})
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1000": exit_krw},
+    )
     write_account_config(world, **config)
     return world
 
@@ -396,8 +491,7 @@ def test_an_unreadable_leaf_is_unknown_not_a_missing_tenant(world: World) -> Non
     verdict = ar.verdict(facts(world))
 
     assert verdict.state == ar.UNKNOWN
-    codes = [reason.code for reason in verdict.incompleteness_reasons]
-    assert arf.LEAF_UNREADABLE in codes
+    assert arf.LEAF_UNREADABLE in codes(verdict)
     assert "000009" in "".join(
         reason.detail for reason in verdict.incompleteness_reasons
     )
@@ -418,11 +512,18 @@ def test_an_archived_leaf_closes_a_lot_the_live_leaf_sells(world: World) -> None
     write_tenant_leaf(world, live)
     write_marks(
         world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
         day=D8,
         bars=archived + live,
         prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
     )
-    write_marks(world, day=D9, bars=live, prices={"0900": ENTRY_KRW, "1000": EXIT_KRW})
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=live,
+        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW},
+    )
     write_account_config(world)
 
     found = facts(world)
@@ -443,14 +544,34 @@ def test_a_close_in_one_tenant_closes_a_lot_opened_in_another(world: World) -> N
         Bar(D8, "1500"),
         Bar(D9, "1000", send=("b-sell", "SELL", EXIT_KRW), ack="2", fill_krw=EXIT_KRW),
     ]
+    canary = spec_of(CANARY_TENANT, symbol=SYMBOL)
     write_tenant_tree(world)
-    write_tenant_tree(world, tenant=CANARY_TENANT)
+    write_tenant_tree(world, spec=canary)
     write_tenant_leaf(world, bought)
     write_tenant_leaf(world, sold, tenant=CANARY_TENANT)
     write_marks(
-        world, day=D8, bars=bought + sold, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW}
+        world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
+        day=D8,
+        bars=bought,
+        prices={"0900": ENTRY_KRW},
     )
-    write_marks(world, day=D9, bars=sold, prices={"1000": EXIT_KRW})
+    write_marks(
+        world,
+        session=write_day(
+            world, day=D8, label=CANARY_SESSION, spec=canary, end_check=HOLDING()
+        ),
+        day=D8,
+        bars=sold,
+        prices={"1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9, label=CANARY_SESSION, spec=canary),
+        day=D9,
+        bars=sold,
+        prices={"1000": EXIT_KRW},
+    )
     write_account_config(world, tenants=[TENANT, CANARY_TENANT])
 
     found = facts(world)
@@ -484,9 +605,16 @@ def test_two_lots_closed_by_one_sell_are_one_trade(world: World) -> None:
     ]
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    write_marks(world, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
     write_marks(
         world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
         day=D9,
         bars=bars,
         prices={"0900": ENTRY_KRW, "0930": ENTRY_KRW, "1000": EXIT_KRW},
@@ -518,9 +646,8 @@ def test_a_close_whose_cost_rate_is_unset_counts_zero_and_is_not_a_trade(
 
     assert found.closed_trades == ()
     assert found.bars[-1].cumulative_realized == Decimal(0)
-    reasons = {(flag.reason, flag.trading_date) for flag in found.incompleteness}
-    assert (ar.PNL_UNKNOWN_DAY, DAY9) in reasons
-    assert (arf.COST_RATE_UNSET, None) in reasons
+    assert (ar.PNL_UNKNOWN_DAY, DAY9) in reasons(found)
+    assert (arf.COST_RATE_UNSET, None) in reasons(found)
     assert ar.verdict(found).state == ar.UNKNOWN
 
 
@@ -538,16 +665,26 @@ def test_a_partial_fill_in_a_live_leaf_is_unknown(world: World) -> None:
     ]
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    write_marks(world, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
-    write_marks(world, day=D9, bars=bars, prices={"0900": ENTRY_KRW})
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW},
+    )
     write_account_config(world)
 
     verdict = ar.verdict(facts(world))
 
     assert verdict.state == ar.UNKNOWN
-    assert arf.LIVE_LEAF_UNRESOLVED in [
-        reason.code for reason in verdict.incompleteness_reasons
-    ]
+    assert arf.LIVE_LEAF_UNRESOLVED in codes(verdict)
 
 
 def test_the_same_unresolved_send_in_an_archived_leaf_is_acknowledgeable(
@@ -570,21 +707,33 @@ def test_the_same_unresolved_send_in_an_archived_leaf_is_acknowledgeable(
     write_tenant_leaf(world, live)
     write_marks(
         world,
+        session=write_day(world, day=D8),
         day=D8,
         bars=archived + live,
         prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
     )
-    write_marks(world, day=D9, bars=live, prices={"0900": ENTRY_KRW})
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=live,
+        prices={"0900": ENTRY_KRW},
+    )
     write_account_config(world)
 
     found = facts(world)
 
-    assert ar.ARCHIVED_LEAF_UNRESOLVED in {flag.reason for flag in found.incompleteness}
+    assert (ar.ARCHIVED_LEAF_UNRESOLVED, DAY8) in reasons(found)
     assert ar.ARCHIVED_LEAF_UNRESOLVED in ar.ACKNOWLEDGEABLE_REASONS
     assert arf.LIVE_LEAF_UNRESOLVED not in ar.ACKNOWLEDGEABLE_REASONS
 
 
-def held_world(world: World, *, today_prices: dict[str, int] | None = None) -> World:
+def held_world(
+    world: World,
+    *,
+    today_prices: dict[str, int] | None = None,
+    today: bool = True,
+) -> World:
     """12-08 에 산 lot 을 아직 들고 있는 장면 — 오늘의 종가를 시험이 고른다."""
     bars = [
         Bar(D8, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
@@ -597,20 +746,23 @@ def held_world(world: World, *, today_prices: dict[str, int] | None = None) -> W
     write_tenant_leaf(world, bars)
     write_marks(
         world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
         day=D8,
         bars=bars,
         prices={"0900": ENTRY_KRW, "1000": ENTRY_KRW, "1500": ENTRY_KRW},
     )
-    write_marks(
-        world,
-        day=D9,
-        bars=bars,
-        prices=(
-            {"0900": ENTRY_KRW, "1359": ENTRY_KRW}
-            if today_prices is None
-            else today_prices
-        ),
-    )
+    if today:
+        write_marks(
+            world,
+            session=write_day(world, day=D9),
+            day=D9,
+            bars=bars,
+            prices=(
+                {"0900": ENTRY_KRW, "1359": ENTRY_KRW}
+                if today_prices is None
+                else today_prices
+            ),
+        )
     write_account_config(world)
     return world
 
@@ -629,13 +781,50 @@ def test_a_held_lot_is_marked_to_every_closed_bar(world: World) -> None:
 
 
 def test_a_bar_without_a_price_today_is_unknown(world: World) -> None:
-    """든 종목의 오늘 봉에 종가가 없으면 미실현을 낼 수 없다 — 그 계좌는 UNKNOWN 이다."""
+    """든 종목의 오늘 봉에 종가가 없으면 미실현을 낼 수 없다 — 그 계좌는 UNKNOWN 이다.
+
+    09:00 종가는 ``mark_max_age_s``(120초)보다 훨씬 낡아 13:59 봉으로 끌고 올 수 없다.
+    """
     verdict = ar.verdict(facts(held_world(world, today_prices={"0900": ENTRY_KRW})))
 
     assert verdict.state == ar.UNKNOWN
-    assert ar.UNREALIZED_ABSENT in [
-        reason.code for reason in verdict.incompleteness_reasons
+    assert ar.UNREALIZED_ABSENT in codes(verdict)
+
+
+def test_a_minute_without_a_price_carries_the_last_close_forward(world: World) -> None:
+    """바로 앞 분의 종가는 끌고 온다 — 한 분 빠진 것으로 그 날이 막히지 않는다(지시 5c)."""
+    bars = [
+        Bar(D8, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
+        Bar(D8, "1500"),
+        Bar(D9, "1358"),
+        Bar(D9, "1359"),
     ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        # 13:59 봉은 문서에 있는데 종가가 없다 — 13:58 의 100,500 을 끌고 온다.
+        prices={"1358": 100_500},
+    )
+    write_account_config(world)
+
+    found = facts(world)
+
+    assert found.bars[-2:] == (
+        ar.BarPoint(DAY9, dt.time(13, 58), Decimal(0), Decimal(500)),
+        ar.BarPoint(DAY9, dt.time(13, 59), Decimal(0), Decimal(500)),
+    )
+    assert ar.verdict(found).state == ar.OPEN_ALLOWED
 
 
 def test_a_bar_without_a_price_on_a_past_day_is_a_gap_not_a_refusal(
@@ -644,16 +833,28 @@ def test_a_bar_without_a_price_on_a_past_day_is_a_gap_not_a_refusal(
     """지난 날의 빈 미실현은 측정 공백이다 — 판정을 막지 않는다(설계 §4.2 마지막 줄)."""
     bars = [
         Bar(D8, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
-        Bar(D8, "1000"),
+        Bar(D8, "1130"),
         Bar(D8, "1500"),
         Bar(D9, "0900"),
         Bar(D9, "1359"),
     ]
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    # 12-08 10:00 봉은 문서에 있는데 종가가 없다.
-    write_marks(world, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
-    write_marks(world, day=D9, bars=bars, prices={"0900": ENTRY_KRW, "1359": ENTRY_KRW})
+    # 12-08 11:30 봉은 문서에 있는데 종가가 없고, 09:00 종가는 끌고 올 만큼 가깝지 않다.
+    write_marks(
+        world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1359": ENTRY_KRW},
+    )
     write_account_config(world)
 
     verdict = ar.verdict(facts(world))
@@ -671,8 +872,20 @@ def test_a_stale_mark_while_holding_is_unknown(world: World) -> None:
     ]
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    write_marks(world, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
-    write_marks(world, day=D9, bars=bars, prices={"0900": ENTRY_KRW})
+    write_marks(
+        world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW},
+    )
     write_account_config(world)
 
     verdict = ar.verdict(facts(world))
@@ -688,16 +901,7 @@ def test_a_stale_mark_while_holding_is_unknown(world: World) -> None:
 
 def test_an_open_lot_with_no_bar_today_is_not_open_allowed(world: World) -> None:
     """오늘 봉이 아예 없는 날 든 포지션은 허용으로 나오지 않는다 — 공백도 함께 보인다."""
-    bars = [
-        Bar(D8, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
-        Bar(D8, "1500"),
-    ]
-    write_tenant_tree(world)
-    write_tenant_leaf(world, bars)
-    write_marks(world, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
-    write_account_config(world)
-
-    found = facts(world)
+    found = facts(held_world(world, today=False))
     verdict = ar.verdict(found)
 
     assert verdict.state == ar.UNKNOWN
@@ -706,44 +910,63 @@ def test_an_open_lot_with_no_bar_today_is_not_open_allowed(world: World) -> None
 
 def test_a_completed_session_without_an_end_check_is_unknown(world: World) -> None:
     """마지막으로 끝난 주식 세션에 종료 점검 기록이 없다 — 없는 기록은 일치가 아니다(§9-7)."""
-    round_trip_world(world)
-    world.sessions.mkdir(parents=True)
-    write_session(
-        world.sessions,
-        label="stock-r1",
+    bars = QUIET_BARS + ROUND_TRIP_BARS
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D8, end_check=NO_RECORD),
         day=D8,
-        spec=TreeSpec(
-            tree_id=TENANT, market="stock", symbol=SYMBOL, environment="MOCK_VTS"
-        ),
-        leaf=leaf_path(world, tenant=TENANT, instrument=SYMBOL, tag=None),
-        outcome="ended",
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
     )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW},
+    )
+    write_account_config(world)
 
-    verdict = ar.verdict(facts(world, cfg=board_config(world)))
+    verdict = ar.verdict(facts(world))
 
     assert verdict.state == ar.UNKNOWN
-    assert ar.SESSION_END_CHECK_MISSING in [
-        reason.code for reason in verdict.incompleteness_reasons
-    ]
+    assert ar.SESSION_END_CHECK_MISSING in codes(verdict)
 
 
 def test_an_end_check_that_agrees_with_the_ledger_raises_nothing(world: World) -> None:
     """기록이 «평탄» 이고 원장도 평탄이면 사유가 붙지 않는다."""
-    round_trip_world(world)
-    world.sessions.mkdir(parents=True)
-    session = write_session(
-        world.sessions,
-        label="stock-r1",
-        day=D8,
-        spec=TreeSpec(
-            tree_id=TENANT, market="stock", symbol=SYMBOL, environment="MOCK_VTS"
-        ),
-        leaf=leaf_path(world, tenant=TENANT, instrument=SYMBOL, tag=None),
-        outcome="ended",
-    )
-    write_end_check(session, dr.END_CHECK_FLAT, holding_qty=0)
+    assert ar.verdict(facts(round_trip_world(world))).state == ar.OPEN_ALLOWED
 
-    assert ar.verdict(facts(world, cfg=board_config(world))).state == ar.OPEN_ALLOWED
+
+def test_a_session_that_ends_after_the_evaluated_moment_is_not_checked(
+    world: World,
+) -> None:
+    """오늘 15:50 에 끝나는 세션은 14:00 판정에서 아직 끝나지 않았다 — 기록을 묻지 않는다."""
+    bars = QUIET_BARS + ROUND_TRIP_BARS
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9, end_check=NO_RECORD),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW},
+    )
+    write_account_config(world)
+
+    verdict = ar.verdict(facts(world))
+
+    assert verdict.state == ar.OPEN_ALLOWED
+    assert ar.SESSION_END_CHECK_MISSING not in codes(verdict)
 
 
 def test_nothing_after_the_evaluated_moment_is_read(
@@ -761,29 +984,51 @@ def test_nothing_after_the_evaluated_moment_is_read(
     )
     later.state.mkdir(parents=True)
     later.trees.mkdir(parents=True)
+    (later.bars_dir / export_bars.BARS_SUBDIR).mkdir(parents=True)
+    later.sessions.mkdir(parents=True)
     write_execution(later)
     bars = (
         QUIET_BARS
         + ROUND_TRIP_BARS
+        # 판정 시각 뒤의 체결과 봉. 읽으면 짝 없는 매도가 사유를 만들고(14:00 에는 닫을
+        # lot 이 없다) 뒤이은 매수가 미결 lot 과 봉을 하나씩 늘린다.
         + [
-            # 판정 시각 뒤의 매수와 봉 — 읽으면 미결 lot 과 봉이 하나씩 늘어난다.
             Bar(
                 D9,
                 "1500",
-                send=("a-late", "BUY", ENTRY_KRW),
+                send=("a-late-sell", "SELL", EXIT_KRW),
+                ack="8",
+                fill_krw=EXIT_KRW,
+            ),
+            Bar(
+                D9,
+                "1530",
+                send=("a-late-buy", "BUY", ENTRY_KRW),
                 ack="9",
                 fill_krw=ENTRY_KRW,
-            )
+            ),
         ]
     )
     write_tenant_tree(later)
     write_tenant_leaf(later, bars)
-    write_marks(later, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
     write_marks(
         later,
+        session=write_day(later, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        later,
+        session=write_day(later, day=D9),
         day=D9,
         bars=bars,
-        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW, "1500": ENTRY_KRW},
+        prices={
+            "0900": ENTRY_KRW,
+            "1000": EXIT_KRW,
+            "1500": EXIT_KRW,
+            "1530": ENTRY_KRW,
+        },
     )
     write_account_config(later)
 
@@ -815,24 +1060,43 @@ def test_data_before_the_effective_date_only_seeds_open_lots(world: World) -> No
     ]
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    write_marks(world, day=D4, bars=bars, prices={"0900": ENTRY_KRW})
-    write_marks(world, day=D8, bars=bars, prices={"1500": ENTRY_KRW})
-    write_marks(world, day=D9, bars=bars, prices={"0900": ENTRY_KRW, "1359": ENTRY_KRW})
+    write_marks(
+        world,
+        session=write_day(world, day=D4, end_check=HOLDING()),
+        day=D4,
+        bars=bars,
+        prices={"0900": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
+        day=D8,
+        bars=bars,
+        prices={"1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1359": ENTRY_KRW},
+    )
     write_account_config(world)
 
     found = facts(world)
 
     assert found.closed_trades == ()
-    assert {bar.trading_date for bar in found.bars} == {DAY8, DAY9}
+    # 12-04 봉은 시작일 직전 거래일이라 U₀ 용으로 남지만(지시 5b) 누적 실현은 0 이다.
+    assert {bar.trading_date for bar in found.bars} == {DAY4, DAY8, DAY9}
+    assert {bar.cumulative_realized for bar in found.bars} == {Decimal(0)}
     assert found.open_lots == (
-        ar.OpenLot(
-            instrument=SYMBOL, entry_trading_date=dt.date(2026, 12, 4), quantity=1
-        ),
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY4, quantity=1),
     )
 
 
 def test_the_facts_do_not_depend_on_the_tenant_order(world: World) -> None:
     """같은 입력은 같은 출력이다 — tenant 를 어느 순서로 읽어도 묶음이 같다."""
+    canary = spec_of(CANARY_TENANT, symbol=SYMBOL)
     bought = [
         Bar(D8, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW)
     ]
@@ -841,16 +1105,34 @@ def test_the_facts_do_not_depend_on_the_tenant_order(world: World) -> None:
         Bar(D9, "1000", send=("b-sell", "SELL", EXIT_KRW), ack="2", fill_krw=EXIT_KRW),
     ]
     write_tenant_tree(world)
-    write_tenant_tree(world, tenant=CANARY_TENANT)
+    write_tenant_tree(world, spec=canary)
     write_tenant_leaf(world, bought)
     write_tenant_leaf(world, sold, tenant=CANARY_TENANT)
     write_marks(
-        world, day=D8, bars=bought + sold, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW}
+        world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
+        day=D8,
+        bars=bought,
+        prices={"0900": ENTRY_KRW},
     )
-    write_marks(world, day=D9, bars=sold, prices={"1000": EXIT_KRW})
+    write_marks(
+        world,
+        session=write_day(
+            world, day=D8, label=CANARY_SESSION, spec=canary, end_check=HOLDING()
+        ),
+        day=D8,
+        bars=sold,
+        prices={"1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9, label=CANARY_SESSION, spec=canary),
+        day=D9,
+        bars=sold,
+        prices={"1000": EXIT_KRW},
+    )
     write_account_config(world, tenants=[TENANT, CANARY_TENANT])
-    load = arc.load(world.config, tenant_config_dir=world.trees)
-    resolution = load.resolve(ALIAS)
+    resolution = arc.load(world.config, tenant_config_dir=world.trees).resolve(ALIAS)
     read = [
         arf.read_tenant(
             tenant,
@@ -858,6 +1140,7 @@ def test_the_facts_do_not_depend_on_the_tenant_order(world: World) -> None:
             evaluated_day=DAY9,
             tree_dir=world.trees / tenant,
             bars_dir=world.bars_dir,
+            cfg=board_config(world),
             execution_config=world.execution,
         )
         for tenant in (TENANT, CANARY_TENANT)
@@ -883,8 +1166,20 @@ def test_a_sell_with_no_lot_to_close_is_unknown(world: World) -> None:
     ]
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    write_marks(world, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
-    write_marks(world, day=D9, bars=bars, prices={"1000": EXIT_KRW})
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"1000": EXIT_KRW},
+    )
     write_account_config(world)
 
     found = facts(world)
@@ -914,16 +1209,15 @@ def test_an_order_whose_decision_bar_is_unknown_is_unknown(world: World) -> None
         ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY9, quantity=1),
     )
     assert verdict.state == ar.UNKNOWN
-    assert arf.DECISION_BAR_UNKNOWN in [
-        reason.code for reason in verdict.incompleteness_reasons
-    ]
+    assert arf.DECISION_BAR_UNKNOWN in codes(verdict)
 
 
 def test_tenants_that_declare_different_calendars_are_flagged(world: World) -> None:
     """한 계좌의 두 tenant 가 다른 달력을 선언하면 휴장일은 교집합이고 사유가 붙는다."""
+    canary = spec_of(CANARY_TENANT, symbol=OTHER_SYMBOL)
     bars = QUIET_BARS + ROUND_TRIP_BARS
     write_tenant_tree(world)
-    other = write_tenant_tree(world, tenant=CANARY_TENANT)
+    other = write_tenant_tree(world, spec=canary)
     (other / dr.CALENDAR_FILE).write_text(
         'calendar_version: "synthetic-2"\n'
         'holidays:\n  - "2026-12-25"\n  - "2026-12-31"\n'
@@ -931,9 +1225,31 @@ def test_tenants_that_declare_different_calendars_are_flagged(world: World) -> N
         encoding="utf-8",
     )
     write_tenant_leaf(world, bars)
-    write_tenant_leaf(world, [Bar(D9, "0900")], tenant=CANARY_TENANT)
-    write_marks(world, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
-    write_marks(world, day=D9, bars=bars, prices={"0900": ENTRY_KRW, "1000": EXIT_KRW})
+    write_tenant_leaf(
+        world, [Bar(D9, "0900")], tenant=CANARY_TENANT, instrument=OTHER_SYMBOL
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9, label=CANARY_SESSION, spec=canary),
+        day=D9,
+        bars=[Bar(D9, "0900")],
+        prices={"0900": ENTRY_KRW},
+        instrument=OTHER_SYMBOL,
+    )
     write_account_config(world, tenants=[TENANT, CANARY_TENANT])
 
     found = facts(world)
@@ -971,56 +1287,532 @@ def test_a_config_that_cannot_be_read_makes_the_account_unknown(world: World) ->
 
     assert found.bars == () and found.closed_trades == ()
     assert verdict.state == ar.UNKNOWN
-    assert [reason.code for reason in verdict.incompleteness_reasons] == [
-        ar.CONFIG_UNREADABLE
-    ]
+    assert codes(verdict) == [ar.CONFIG_UNREADABLE]
+
+
+def futures_world(
+    world: World, *, tenants: list[str], documents: list[str], **config: Any
+) -> World:
+    """선물 가상 손익 장면 — LONG · SHORT 가 같은 월물을 다룬다.
+
+    *documents* 에 적은 tenant 만 자기 봉 문서를 낸다(문서가 없는 tenant 의 날은
+    측정되지 않은 날이다).
+    """
+    bars = [Bar(D8, "0900"), Bar(D8, "1500"), Bar(D9, "0900"), Bar(D9, "1000")]
+    exit_kind = sorted(hypothetical_pnl.EXIT_KINDS)[0]
+    plan = {
+        FUTURES_TENANT: (
+            LONG_SESSION,
+            "LONG",
+            [("0900", None, 400), ("1000", None, 400)],
+        ),
+        SHORT_TENANT: (
+            SHORT_SESSION,
+            "SHORT",
+            [
+                ("0900", hypothetical_pnl.ENTRY_KIND, 400),
+                ("1000", exit_kind, 402),
+            ],
+        ),
+    }
+    for tenant in tenants:
+        label, direction, today = plan[tenant]
+        spec = spec_of(tenant, symbol=None, market="futures", direction=direction)
+        write_tenant_tree(world, spec=spec, env_key=FUTURES_KEY)
+        write_tenant_leaf(world, bars, tenant=tenant, instrument=FUTURES_INSTRUMENT)
+        yesterday = write_day(world, day=D8, label=label, spec=spec)
+        session = write_day(world, day=D9, label=label, spec=spec)
+        if tenant in documents:
+            write_decision_marks(
+                world,
+                session=yesterday,
+                day=D8,
+                entries=[("0900", None, 400), ("1500", None, 400)],
+            )
+            write_decision_marks(world, session=session, day=D9, entries=today)
+    write_account_config(
+        world,
+        account_env_key=FUTURES_KEY,
+        tenants=tenants,
+        pnl_basis=arf.HYPOTHETICAL,
+        **config,
+    )
+    return world
 
 
 def test_a_hypothetical_futures_account_counts_the_simulated_round_trip(
     world: World,
 ) -> None:
     """선물 계좌는 가상 손익으로 같은 규칙을 계산하고 ``HYPOTHETICAL`` 로 표시한다."""
+    found = facts(
+        futures_world(world, tenants=[SHORT_TENANT], documents=[SHORT_TENANT])
+    )
+    verdict = ar.verdict(found)
+
+    # SHORT 가 400 에 들어가 402 에 닫았다 — 2 포인트 × 50,000원/포인트 손실, 비용률 0.
+    assert found.closed_trades == (
+        ar.ClosedTrade(DAY9, dt.time(10, 0), Decimal(-100_000)),
+    )
+    assert verdict.pnl_basis == arf.HYPOTHETICAL
+    assert verdict.state == ar.OPEN_ALLOWED
+
+
+def test_each_tenant_reads_only_its_own_bar_documents(world: World) -> None:
+    """같은 월물을 다루는 LONG · SHORT 가 서로의 문서를 읽지 않는다(1차 리뷰 HIGH-2).
+
+    문서를 종목만으로 고르면 SHORT 의 −100,000 이 LONG 의 +100,000 과 지워져 손실이
+    사라지거나(두 문서가 다 있을 때) 없던 이익이 생긴다(SHORT 문서만 있을 때).
+    """
+    found = facts(
+        futures_world(
+            world,
+            tenants=[FUTURES_TENANT, SHORT_TENANT],
+            documents=[FUTURES_TENANT, SHORT_TENANT],
+            base_capital_krw=1_000_000,
+        )
+    )
+    verdict = ar.verdict(found)
+
+    assert found.closed_trades == (
+        ar.ClosedTrade(DAY9, dt.time(10, 0), Decimal(-100_000)),
+    )
+    assert verdict.numbers.daily_loss_path_max == Decimal(100_000)
+    assert verdict.state == ar.NEW_RISK_DENIED
+    assert ar.DAILY_LOSS_LIMIT in [reason.code for reason in verdict.limit_reasons]
+
+
+def test_a_tenant_without_its_own_document_is_an_unmeasured_day(world: World) -> None:
+    """세션은 돌았는데 자기 봉 문서가 없는 날 — 남의 문서로 손익을 지어내지 않는다."""
+    found = facts(
+        futures_world(
+            world,
+            tenants=[FUTURES_TENANT, SHORT_TENANT],
+            documents=[SHORT_TENANT],
+        )
+    )
+
+    assert found.closed_trades == (
+        ar.ClosedTrade(DAY9, dt.time(10, 0), Decimal(-100_000)),
+    )
+    assert (ar.PNL_UNKNOWN_DAY, DAY9) in reasons(found)
+    assert ar.verdict(found).state == ar.UNKNOWN
+
+
+def test_two_documents_of_one_tenant_that_disagree_are_flagged(world: World) -> None:
+    """장중 재시작으로 같은 봉을 두 문서가 다르게 적었다 — 하나를 고르지 않는다."""
+    bars = QUIET_BARS + ROUND_TRIP_BARS
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    first = write_day(world, day=D9)
+    restart = write_day(world, day=D9, label=RESTART_SESSION)
+    write_marks(
+        world,
+        session=first,
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW},
+    )
+    write_marks(
+        world,
+        session=restart,
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW + 3_000, "1000": EXIT_KRW},
+    )
+    write_account_config(world)
+
+    found = facts(world)
+
+    assert (arf.BAR_DOCUMENT_CONFLICT, DAY9) in reasons(found)
+    assert ar.verdict(found).state == ar.UNKNOWN
+
+
+# --------------------------------------------------------------------------- #
+# 1차 리뷰 — 네 HIGH 의 재현 장면
+# --------------------------------------------------------------------------- #
+
+
+def test_u_zero_comes_only_from_the_previous_trading_day(world: World) -> None:
+    """U₀ 는 **직전 거래일** 봉에서만 나온다(1차 리뷰 HIGH-1).
+
+    12-07 에 산 1 주를 들고 있고 12-08 은 세션이 돌았는데 봉 문서가 없다. 더 앞(12-07)
+    봉의 미실현을 U₀ 로 쓰면 그 사이 움직인 평가손익이 그날의 손실에서 빠진다 —
+    기준 자본 20,000(한도 2,000)에서 실제 일 손실 3,000 이 1,000 으로 보였다.
+    """
     bars = [
+        Bar(D7, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
+        Bar(D7, "1500"),
         Bar(D8, "0900"),
         Bar(D8, "1500"),
         Bar(D9, "0900"),
-        Bar(D9, "1000"),
+        Bar(D9, "1359"),
     ]
-    write_tenant_tree(
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
         world,
-        tenant=FUTURES_TENANT,
-        symbol=None,
-        market="futures",
-        env_key=FUTURES_KEY,
+        session=write_day(world, day=D7, end_check=HOLDING()),
+        day=D7,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
     )
-    write_tenant_leaf(world, bars, tenant=FUTURES_TENANT, instrument=FUTURES_INSTRUMENT)
-    write_decision_marks(
-        world, day=D8, entries=[("0900", None, 400), ("1500", None, 400)]
-    )
-    write_decision_marks(
+    # 12-08 은 세션만 있고 봉 문서가 없다 — 그 날의 종가(103,000)를 볼 길이 없다.
+    write_day(world, day=D8, end_check=HOLDING())
+    write_marks(
         world,
+        session=write_day(world, day=D9),
         day=D9,
-        entries=[
-            ("0900", hypothetical_pnl.ENTRY_KIND, 400),
-            ("1000", sorted(hypothetical_pnl.EXIT_KINDS)[0], 401),
-        ],
+        bars=bars,
+        prices={"0900": LOSS_KRW, "1359": LOSS_KRW},
     )
-    write_account_config(
-        world,
-        account_env_key=FUTURES_KEY,
-        tenants=[FUTURES_TENANT],
-        pnl_basis=arf.HYPOTHETICAL,
-    )
+    write_account_config(world, base_capital_krw=20_000)
 
     found = facts(world)
     verdict = ar.verdict(found)
 
-    # 1 포인트 × 50,000원/포인트, 비용률 0.
-    assert found.closed_trades == (
-        ar.ClosedTrade(DAY9, dt.time(10, 0), Decimal(50_000)),
+    assert found.unrealized_at_day_start is None
+    assert (ar.PNL_UNKNOWN_DAY, DAY8) in reasons(found)
+    assert verdict.state == ar.UNKNOWN
+    assert ar.DAILY_LOSS_BASIS_ABSENT in codes(verdict)
+
+
+def test_every_ended_session_of_the_last_day_needs_a_record(world: World) -> None:
+    """장중 재시작한 날은 **끝난 세션 모두**에 종료 점검이 있어야 한다(1차 리뷰 HIGH-3).
+
+    하나만 보면 이름 순서가 어느 세션을 볼지 정하고, 기록 없는 재시작 세션이 조용히
+    지나간다.
+    """
+    bars = QUIET_BARS + ROUND_TRIP_BARS
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
     )
-    assert verdict.pnl_basis == arf.HYPOTHETICAL
+    write_day(world, day=D8, label=RESTART_SESSION, end_check=NO_RECORD)
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW},
+    )
+    write_account_config(world)
+
+    verdict = ar.verdict(facts(world))
+
+    assert verdict.state == ar.UNKNOWN
+    missing = [
+        reason
+        for reason in verdict.incompleteness_reasons
+        if reason.code == ar.SESSION_END_CHECK_MISSING
+    ]
+    assert RESTART_SESSION in missing[0].detail
+
+
+def test_the_end_check_is_read_even_without_an_injected_board_config(
+    world: World,
+) -> None:
+    """``cfg`` 를 주지 않으면 설정에서 찾는다 — 건너뛰는 모드는 없다(1차 리뷰 HIGH-4a)."""
+    bars = QUIET_BARS + [
+        Bar(D8, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
+        Bar(D9, "1359"),
+    ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    # 원장은 1 주를 들고 있는데 기록은 «평탄» 이라고 말한다.
+    write_marks(
+        world,
+        session=write_day(world, day=D8, end_check=FLAT),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"1359": ENTRY_KRW},
+    )
+    write_account_config(world)
+
+    verdict = ar.verdict(facts(world))
+
+    assert verdict.state == ar.UNKNOWN
+    assert ar.SESSION_END_CHECK_MISSING in codes(verdict)
+
+
+def loss_world(world: World) -> World:
+    """어제 −10,000 을 실현하고 오늘은 평탄 — 기준 자본 50,000 이면 낙폭 한도 초과."""
+    bars = [
+        Bar(D8, "0900"),
+        Bar(D8, "1000", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
+        Bar(D8, "1100", send=("a-sell", "SELL", 90_000), ack="2", fill_krw=90_000),
+        Bar(D8, "1500"),
+        Bar(D9, "0900"),
+    ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1000": ENTRY_KRW, "1100": 90_000, "1500": 90_000},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": 90_000},
+    )
+    write_account_config(world, base_capital_krw=50_000, consecutive_loss_limit=5)
+    return world
+
+
+def test_a_bars_root_that_cannot_be_resolved_is_unknown_not_a_flat_path(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """봉 뿌리를 찾지 못하면 빈 봉 경로가 아니라 사유다(1차 리뷰 HIGH-4b)."""
+    loss_world(world)
+    monkeypatch.delenv(export_bars.PROJECTION_DIR_ENV, raising=False)
+
+    with_bars = ar.verdict(facts(world))
+    without = ar.verdict(
+        arf.collect_account(
+            ALIAS,
+            evaluated_at=EVALUATED,
+            state_dir=world.state,
+            config_dir=world.trees,
+            config_path=world.config,
+            execution_config=world.execution,
+        )
+    )
+
+    assert with_bars.state == ar.NEW_RISK_DENIED
+    assert [reason.code for reason in with_bars.limit_reasons] == [
+        ar.MAX_DRAWDOWN_LIMIT
+    ]
+    assert without.state == ar.UNKNOWN
+    assert codes(without) == [arf.BARS_ROOT_UNREADABLE]
+
+
+def test_a_state_root_that_is_not_there_is_unknown(world: World) -> None:
+    """상태 뿌리가 없으면 «거래가 없었다» 가 아니다(1차 리뷰 HIGH-4c)."""
+    loss_world(world)
+
+    verdict = ar.verdict(facts(world, state_dir=world.state / "nope"))
+
+    assert verdict.state == ar.UNKNOWN
+    assert arf.STATE_ROOT_UNREADABLE in codes(verdict)
+
+
+def test_a_listed_tenant_with_no_data_directory_is_unknown_unless_it_never_ran(
+    world: World,
+) -> None:
+    """세션은 돌았는데 잎 부모가 없으면 사유다. 한 번도 돈 적 없으면 아니다(HIGH-4d)."""
+    canary = spec_of(CANARY_TENANT, symbol=OTHER_SYMBOL)
+    round_trip_world(world, tenants=[TENANT, CANARY_TENANT])
+    write_tenant_tree(world, spec=canary)
+
+    never_ran = ar.verdict(facts(world))
+
+    write_day(world, day=D8, label=CANARY_SESSION, spec=canary)
+
+    ran_once = ar.verdict(facts(world))
+
+    assert never_ran.state == ar.OPEN_ALLOWED
+    assert ran_once.state == ar.UNKNOWN
+    assert arf.TENANT_DATA_ABSENT in codes(ran_once)
+
+
+def test_an_unexpected_failure_while_reading_is_unknown(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """데이터 탓 예외는 호출자에게 올라가지 않는다 — 사유로 바뀐다(지시 LOW)."""
+    round_trip_world(world)
+
+    def boom(*_args: Any, **_kwargs: Any) -> arf.TenantFacts:
+        raise RuntimeError("합성 — 읽다 멈췄다")
+
+    monkeypatch.setattr(arf, "read_tenant", boom)
+    verdict = ar.verdict(facts(world))
+
+    assert verdict.state == ar.UNKNOWN
+    assert codes(verdict) == [arf.COLLECT_FAILED]
+
+
+def test_a_malformed_bar_id_does_not_escape_as_an_exception(world: World) -> None:
+    """모양이 아닌 봉 id 는 그 봉을 세우지 못할 뿐 예외가 되지 않는다."""
+    round_trip_world(world)
+    document = export_bars.document_path(world.bars_dir, f"{SESSION}-{D9}")
+    raw = json.loads(document.read_text(encoding="utf-8"))
+    raw["bars"].append({"raw_event_id": f"{SYMBOL}:1m:{D9}T9999xx+0900", "fields": {}})
+    document.write_text(json.dumps(raw), encoding="utf-8")
+
+    verdict = ar.verdict(facts(world))
+
     assert verdict.state == ar.OPEN_ALLOWED
+
+
+# --------------------------------------------------------------------------- #
+# 1차 리뷰 — MEDIUM 셋
+# --------------------------------------------------------------------------- #
+
+
+def test_a_dated_flag_before_the_effective_date_becomes_a_gap(world: World) -> None:
+    """세는 구간 앞의 날에 묶인 사유는 측정 공백이다(지시 5a).
+
+    승인 기록으로 지울 수 없는 사유가 그 날에 묶이면 그 계좌는 영원히 UNKNOWN 이 된다.
+    """
+    archived = [
+        Bar(D4, "0900", send=("p-1", "BUY", ENTRY_KRW), ack="1", qty=2, partial_qty="1")
+    ]
+    live = QUIET_BARS + ROUND_TRIP_BARS
+    write_tenant_tree(world)
+    write_tenant_leaf(world, archived, tag="r1")
+    write_tenant_leaf(world, live)
+    write_marks(
+        world,
+        session=write_day(world, day=D4, tag="r1"),
+        day=D4,
+        bars=archived,
+        prices={"0900": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=live,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=live,
+        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW},
+    )
+    write_account_config(world)
+
+    found = facts(world)
+
+    assert found.incompleteness == ()
+    assert DAY4 in {gap.trading_date for gap in found.measurement_gaps}
+    assert ar.verdict(found).state == ar.OPEN_ALLOWED
+
+
+def test_a_live_leaf_unresolved_send_stays_a_flag_before_the_effective_date(
+    world: World,
+) -> None:
+    """``LIVE_LEAF_UNRESOLVED`` 는 **지금의 상태**다 — 날이 앞이어도 남는다(지시 5a)."""
+    bars = [
+        Bar(
+            D4, "0900", send=("p-1", "BUY", ENTRY_KRW), ack="1", qty=2, partial_qty="1"
+        ),
+        Bar(D8, "1500"),
+        Bar(D9, "0900"),
+    ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D4),
+        day=D4,
+        bars=bars,
+        prices={"0900": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW},
+    )
+    write_account_config(world)
+
+    verdict = ar.verdict(facts(world))
+
+    assert verdict.state == ar.UNKNOWN
+    assert arf.LIVE_LEAF_UNRESOLVED in codes(verdict)
+
+
+def test_a_lot_carried_into_the_first_counted_day_still_has_a_basis(
+    world: World,
+) -> None:
+    """시작일 직전 거래일의 봉은 남겨 U₀ 를 낸다 — 그 앞의 실현은 세지 않는다(지시 5b)."""
+    bars = [
+        Bar(
+            D8,
+            "0900",
+            send=("a-buy", "BUY", ENTRY_KRW),
+            ack="1",
+            fill_krw=ENTRY_KRW,
+            qty=2,
+        ),
+        Bar(D8, "1000", send=("a-sell", "SELL", EXIT_KRW), ack="2", fill_krw=EXIT_KRW),
+        Bar(D8, "1500"),
+        Bar(D9, "0900"),
+        Bar(D9, "1359"),
+    ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D8, end_check=HOLDING()),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW, "1500": ENTRY_KRW + 500},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW + 500, "1359": ENTRY_KRW + 500},
+    )
+    write_account_config(world)
+    write_config_document(world, effective_from=DAY9.isoformat())
+
+    found = facts(world)
+    verdict = ar.verdict(found)
+
+    # 12-08 의 왕복(+1,000)은 시작일 앞이라 세지 않지만, 그 날 마지막 봉의 미실현은 U₀ 다.
+    assert found.closed_trades == ()
+    assert found.unrealized_at_day_start == Decimal(500)
+    assert {bar.cumulative_realized for bar in found.bars} == {Decimal(0)}
+    assert verdict.numbers.drawdown_path_max == Decimal(0)
+    assert verdict.state == ar.OPEN_ALLOWED
+
+
+def test_the_stock_unit_value_comes_from_the_execution_config(world: World) -> None:
+    """«1 포인트가 몇 원인가» 는 설정이 말한다 — 읽지 못하면 지어내지 않는다(지시 LOW)."""
+    write_execution(world, prefix="999")
+    held_world(world)
+
+    verdict = ar.verdict(facts(world))
+
+    assert verdict.state == ar.UNKNOWN
+    assert arf.UNIT_VALUE_UNSET in codes(verdict)
 
 
 def test_a_dated_session_override_shifts_the_liquidation_deadline(world: World) -> None:
@@ -1042,8 +1834,20 @@ def test_a_dated_session_override_shifts_the_liquidation_deadline(world: World) 
     )
     bars = QUIET_BARS + ROUND_TRIP_BARS
     write_tenant_leaf(world, bars)
-    write_marks(world, day=D8, bars=bars, prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW})
-    write_marks(world, day=D9, bars=bars, prices={"0900": ENTRY_KRW, "1000": EXIT_KRW})
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1000": EXIT_KRW},
+    )
     write_account_config(world)
 
     found = facts(world)

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
@@ -54,26 +54,34 @@ from tools.tos_cp3 import (  # noqa: E402
 from tools.tos_cp3 import session_inputs as si  # noqa: E402
 
 __all__ = [
+    "BARS_ROOT_UNREADABLE",
+    "BAR_DOCUMENT_CONFLICT",
     "CALENDAR_DISAGREES",
+    "COLLECT_FAILED",
     "COST_RATE_UNSET",
     "DECISION_BAR_UNKNOWN",
     "HYPOTHETICAL",
     "LEAF_UNREADABLE",
     "LIVE_LEAF_UNRESOLVED",
     "REALIZED",
+    "STATE_ROOT_UNREADABLE",
+    "TENANT_DATA_ABSENT",
+    "TENANT_TREE_UNREADABLE",
     "UNATTRIBUTED_FILL",
+    "UNIT_VALUE_UNSET",
     "UNMATCHED_SELL_FILL",
     "BarDay",
     "BarMark",
     "LeafFacts",
-    "SessionEndCheck",
+    "SessionFacts",
     "TenantFacts",
     "bar_mark",
     "collect",
     "collect_account",
     "discover_leaves",
+    "previous_trading_day",
     "read_bar_days",
-    "read_end_checks",
+    "read_sessions",
     "read_tenant",
     "session_shift_s",
 ]
@@ -99,15 +107,30 @@ DECISION_BAR_UNKNOWN: Final = "DECISION_BAR_UNKNOWN"
 #: 한 계좌의 tenant 들이 서로 다른 거래일 달력을 선언한다 — 보유 거래일 수가 갈린다.
 CALENDAR_DISAGREES: Final = "CALENDAR_DISAGREES"
 
+#: 그 tenant 자신의 두 봉 문서가 같은 봉을 다르게 적는다(세션 재시작). 먼저 읽은
+#: 문서를 고르면 파일 이름 순서가 손익을 정한다.
+BAR_DOCUMENT_CONFLICT: Final = "BAR_DOCUMENT_CONFLICT"
+
+#: 읽을 자리 자체가 없다 — 상태 뿌리 · 봉 뿌리 · tenant 트리 · tenant 의 잎 부모.
+#: 비어 있는 것과 없는 것을 가르지 않으면 «손실 0 · 보유 없음» 으로 보인다.
+STATE_ROOT_UNREADABLE: Final = "STATE_ROOT_UNREADABLE"
+BARS_ROOT_UNREADABLE: Final = "BARS_ROOT_UNREADABLE"
+TENANT_TREE_UNREADABLE: Final = "TENANT_TREE_UNREADABLE"
+TENANT_DATA_ABSENT: Final = "TENANT_DATA_ABSENT"
+
+#: «1 포인트가 몇 원인가» 를 설정에서 읽지 못했다 — 손익의 단위를 지어낼 수는 없다.
+UNIT_VALUE_UNSET: Final = "UNIT_VALUE_UNSET"
+
+#: 사실을 모으는 중에 예상 못 한 예외가 났다. 호출자가 삼켜 «한도 없음 = 허용» 이
+#: 되지 않도록 사유로 바꿔 싣는다(A1 의 `CONFIG_UNREADABLE` 과 같은 방향).
+COLLECT_FAILED: Final = "COLLECT_FAILED"
+
 LONG: Final = hypothetical_pnl.LONG
 
 #: 설정의 ``pnl_basis`` 두 값(설계 §5). ``REALIZED`` 는 브로커 체결, ``HYPOTHETICAL``
 #: 은 주문이 나가지 않는 tenant 의 «체결됐다면» 손익이다.
 REALIZED: Final = "REALIZED"
 HYPOTHETICAL: Final = "HYPOTHETICAL"
-
-#: 주식 한 주의 «1 포인트» 는 1 원이다 — 선물만 계약 배수를 곱한다.
-_STOCK_UNIT_VALUE = Decimal(1)
 
 #: 봉 시각을 모르는 청산 · 진입을 세우는 자리 — 청산은 그 거래일의 끝, 진입은 시작이다.
 #: 오늘의 청산이 끝으로 가면 판정 시각보다 뒤라 측정 경로에서 빠지고 그 포지션은 보유로
@@ -134,16 +157,32 @@ class BarMark:
 
 
 @dataclass(frozen=True)
-class SessionEndCheck:
-    """끝난 세션 하나의 브로커 종료 점검(런북 §7.2-f-2).
+class SessionFacts:
+    """그 tenant 의 세션 하나 — 이름 · 거래일 · 끝난 시각 · 브로커 종료 점검.
 
-    ``outcome`` 이 ``None`` 이면 **기록이 없다** — 설계 §4.2 의 «없는 기록은 일치가
-    아니다» 다.
+    ``name`` 은 세션 디렉터리 이름이고 **그 세션이 내보낸 봉 문서의 이름**이기도 하다
+    (:func:`tools.tos_cp3.export_bars.document_path`) — 봉 문서를 그 tenant 것으로
+    귀속시키는 유일한 끈이다. ``outcome`` 이 ``None`` 이면 종료 점검 **기록이 없다**
+    (설계 §4.2 «없는 기록은 일치가 아니다»).
     """
 
+    name: str
     trading_date: date
+    #: ``=== END run`` 줄의 시각(KST). ``None`` 이면 아직 끝나지 않은 세션이다.
+    ended_at: datetime | None = None
+    #: END 줄은 있는데 그 시각을 읽지 못했다.
+    ended_unknown: bool = False
     outcome: str | None = None
     holding_qty: int | None = None
+
+    def ended_by(self, moment: datetime) -> bool:
+        """그 판정 시각에 이 세션은 이미 끝났나.
+
+        SAFETY: 끝난 시각을 읽지 못한 세션은 끝난 것으로 본다 — 안 끝난 것으로 보면 그 세션의 종료 점검을 아예 보지 않는다
+        """
+        return self.ended_unknown or (
+            self.ended_at is not None and self.ended_at <= moment
+        )
 
 
 @dataclass(frozen=True)
@@ -165,6 +204,8 @@ class BarDay:
     trading_date: date
     bars: tuple[Mapping[str, Any], ...] = ()
     marks: tuple[BarMark, ...] = ()
+    #: 그 tenant 의 두 문서가 다르게 적은 봉 id — 종가는 ``None`` 이 되고 사유가 붙는다.
+    conflicts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -174,15 +215,19 @@ class TenantFacts:
     tenant: str
     leaves: tuple[LeafFacts, ...] = ()
     bar_days: tuple[BarDay, ...] = ()
-    end_checks: tuple[SessionEndCheck, ...] = ()
+    sessions: tuple[SessionFacts, ...] = ()
     assumptions: costs.CostAssumptions | None = None
     contract: hypothetical_pnl.Contract | None = None
     direction: str | None = None
     holidays: frozenset[date] | None = None
     deadline_shift_s: int | None = None
-    #: 그 tenant 의 세션이 봉을 남긴 거래일 — 「세션이 돌았는데 봉 문서가 없다」를
-    #: 「그 날은 아무것도 돌지 않았다」와 가르는 데 쓴다.
+    #: 그 tenant 가 **돈** 거래일 — 잎의 결정 기록과 세션 디렉터리의 합집합이다.
+    #: 「돌았는데 봉 문서가 없다」를 「그 날은 아무것도 돌지 않았다」와 가른다.
     session_days: frozenset[date] = frozenset()
+    #: 주식 한 주의 «1 포인트» 가 몇 원인가(``execution.yaml``). 선물은 계약이 말한다.
+    unit_value: Decimal | None = None
+    #: 리더가 본 문제 — 트리를 읽지 못했다 · 잎 부모가 없다.
+    flags: tuple[account_risk.Incompleteness, ...] = ()
     #: 비용률이 적힌 설정. 가상 손익이 그 비용을 **자기가** 다시 읽으므로 넘겨야 한다.
     execution_config: Path = day_report.EXECUTION_CONFIG
 
@@ -205,7 +250,7 @@ class _Lot:
     entry_bar_time: time
     quantity: Decimal
     entry_price: Decimal | None
-    unit_value: Decimal
+    unit_value: Decimal | None
     direction: str
     exits: tuple[tuple[tuple[date, time], Decimal], ...] = ()
 
@@ -226,12 +271,13 @@ def bar_mark(raw_event_id: str, close: Decimal | None) -> BarMark | None:
     stamp = export_symbols._kst_bar_time(raw_event_id)
     close_ms = status_board.bar_close_ms(raw_event_id)
     instrument = raw_event_id.split(si._RAW_EVENT_ID_SEPARATOR, 1)[0]
-    if iso is None or stamp is None or close_ms is None or not instrument:
+    bar_time = None if stamp is None else _quiet_hhmm(stamp)
+    if iso is None or bar_time is None or close_ms is None or not instrument:
         return None
     return BarMark(
         instrument=instrument,
         trading_date=date.fromisoformat(iso),
-        bar_time=session_day.parse_hhmm(stamp, where=raw_event_id),
+        bar_time=bar_time,
         close_ms=close_ms,
         close=close,
     )
@@ -278,6 +324,8 @@ def collect(
     marks: list[BarMark] = []
 
     holidays, shift_s = _calendar(tenants, flags)
+    for tenant in tenants:
+        flags.extend(tenant.flags)
     if limits.pnl_basis == HYPOTHETICAL:
         for tenant in tenants:
             tenant_closes, tenant_lots = _hypothetical(
@@ -291,7 +339,7 @@ def collect(
             lots.extend(tenant_lots)
     else:
         # SAFETY: FIFO 는 계좌의 **모든** tenant 의 잎을 한 번에 맞춘다(설계 §4.2) — tenant 마다 따로 맞추면 한 종목을 두 tenant 가 다루는 날 한쪽의 청산이 짝을 찾지 못한다
-        closes, lots = _realized(tenants, flags=flags)
+        closes, lots = _realized(tenants, eval_key=eval_key, flags=flags)
     for tenant in tenants:
         marks.extend(
             mark
@@ -299,12 +347,25 @@ def collect(
             for mark in bar_day.marks
             if mark.close_ms <= evaluated_ms
         )
+        _unmeasured_days(
+            tenant,
+            evaluated_day=evaluated_day,
+            effective_from=effective_from,
+            flags=flags,
+        )
 
     kept = [
         close for close in closes if (close.trading_date, close.bar_time) <= eval_key
     ]
     by_key = _marks_by_bar(marks)
-    bars = _bar_path(by_key, _closes_by_key(kept, effective_from), lots, effective_from)
+    # SAFETY: 시작일 직전 거래일의 봉은 남긴다(지시 5b) — U₀ 를 낼 봉이 그것뿐이고, A2 가 시작일 앞의 봉을 세는 대신 기준값으로만 쓴다
+    bars = _bar_path(
+        by_key,
+        _closes_by_key(kept, effective_from),
+        lots,
+        from_day=min(effective_from, previous_trading_day(effective_from, holidays)),
+        mark_max_age_s=resolution.mark_max_age_s,
+    )
     open_lots = [lot for lot in lots if lot.remaining(eval_key) > _ZERO]
 
     for tenant in tenants:
@@ -312,7 +373,7 @@ def collect(
             tenant,
             limits=limits,
             lots=lots,
-            evaluated_day=evaluated_day,
+            evaluated_at=moment,
             evaluated_ms=evaluated_ms,
             mark_max_age_s=resolution.mark_max_age_s,
             eval_key=eval_key,
@@ -320,9 +381,14 @@ def collect(
         )
     gaps.extend(
         _holding_gaps(
-            lots, by_key, holidays, effective_from=effective_from, until=evaluated_day
+            lots,
+            {key[0] for key in by_key},
+            holidays,
+            effective_from=effective_from,
+            until=evaluated_day,
         )
     )
+    gaps.extend(_before_start(flags, effective_from))
 
     return account_risk.AccountFacts(
         alias=alias,
@@ -343,7 +409,7 @@ def collect(
             if close.pnl is not None and close.trading_date >= effective_from
         ),
         bars=bars,
-        unrealized_at_day_start=_day_start_unrealized(bars, evaluated_day),
+        unrealized_at_day_start=_day_start_unrealized(bars, evaluated_day, holidays),
         open_lots=tuple(
             account_risk.OpenLot(
                 instrument=lot.instrument,
@@ -365,6 +431,68 @@ def collect(
         ),
         records=tuple(records),
     )
+
+
+def previous_trading_day(day: date, holidays: Collection[date]) -> date:
+    """*day* 바로 앞의 거래일 — 주말과 선언된 휴장일을 건너뛴다."""
+    found = date.fromordinal(day.toordinal() - 1)
+    # SAFETY: 열흘이면 연휴를 넘는다. 끝없이 거슬러 가지 않고 멈추는 쪽이 낫다 — 그 날 봉이 없으면 U₀ 가 없고, A2 가 DAILY_LOSS_BASIS_ABSENT 로 UNKNOWN 을 낸다
+    for _ in range(10):
+        if session_day.is_trading_day(found, holidays):
+            return found
+        found = date.fromordinal(found.toordinal() - 1)
+    return found
+
+
+def _unmeasured_days(
+    tenant: TenantFacts,
+    *,
+    evaluated_day: date,
+    effective_from: date,
+    flags: list[account_risk.Incompleteness],
+) -> None:
+    """돌았는데 봉 문서가 없는 거래일 — 그 날의 손익을 볼 길이 없다(설계 §4.2).
+
+    SAFETY: 그 날을 빼고 넘기면 그 날 닫힌 손실이 사라지거나 다음 날 봉에 붙어 일 손실 한도를 비껴간다
+    """
+    documented = {bar_day.trading_date for bar_day in tenant.bar_days}
+    for day in sorted(tenant.session_days - documented):
+        if effective_from <= day <= evaluated_day:
+            flags.append(
+                account_risk.Incompleteness(
+                    reason=account_risk.PNL_UNKNOWN_DAY,
+                    trading_date=day,
+                    detail=f"{tenant.tenant}: 세션은 돌았는데 봉 문서가 없다",
+                )
+            )
+
+
+def _before_start(
+    flags: list[account_risk.Incompleteness], effective_from: date
+) -> list[account_risk.MeasurementGap]:
+    """시작일 앞의 날에 묶인 사유를 측정 공백으로 옮긴다(지시 5a).
+
+    세는 구간 밖의 날은 판정을 막지 못한다 — 승인 기록으로 지울 수 없는 사유가 그 날에
+    묶이면 그 계좌는 영원히 UNKNOWN 이 된다. ``LIVE_LEAF_UNRESOLVED`` 는 **지금의
+    상태**를 말하므로 날과 무관하게 남는다.
+    """
+    moved = [
+        flag
+        for flag in flags
+        if flag.trading_date is not None
+        and flag.trading_date < effective_from
+        and flag.reason != LIVE_LEAF_UNRESOLVED
+    ]
+    for flag in moved:
+        flags.remove(flag)
+    return [
+        account_risk.MeasurementGap(
+            trading_date=flag.trading_date,
+            detail=f"시작일 앞 — {flag.reason}: {flag.detail}",
+        )
+        for flag in moved
+        if flag.trading_date is not None
+    ]
 
 
 def _close_order(close: _Close) -> tuple[date, time, str]:
@@ -414,7 +542,10 @@ def _leaf_order_key(entry: tuple[str, LeafFacts]) -> tuple[bool, int, bool, str,
 
 
 def _realized(
-    tenants: Sequence[TenantFacts], *, flags: list[account_risk.Incompleteness]
+    tenants: Sequence[TenantFacts],
+    *,
+    eval_key: tuple[date, time],
+    flags: list[account_risk.Incompleteness],
 ) -> tuple[list[_Close], list[_Lot]]:
     """브로커 체결에서 — 종목마다 **잎과 tenant 를 넘어** 맞춘 FIFO(``perf.match_symbols``).
 
@@ -432,12 +563,13 @@ def _realized(
     for order, (tenant_name, leaf) in enumerate(ordered):
         records_by_order[order] = leaf.records
         tenant_by_order[order] = tenant_name
-        reports.append(
-            replace(
-                leaf.report,
-                fills=[replace(fill, leaf_order=order) for fill in leaf.report.fills],
-            )
-        )
+        # SAFETY: 판정 시각 뒤의 체결은 FIFO 에 **들어가기 전에** 자른다 — 뒤에서 걸러 내면 그 체결이 연 lot 과 그것이 만든 사유가 남는다
+        kept_fills = [
+            replace(fill, leaf_order=order)
+            for fill in leaf.report.fills
+            if _fill_within(fill, leaf.records, eval_key)
+        ]
+        reports.append(replace(leaf.report, fills=kept_fills))
 
     def assumptions_of(order: int) -> costs.CostAssumptions:
         tenant = by_name.get(tenant_by_order.get(order, ""))
@@ -446,6 +578,10 @@ def _realized(
 
     def owner(order: int) -> str:
         return tenant_by_order.get(order, "")
+
+    def unit_of(order: int) -> Decimal | None:
+        tenant = by_name.get(tenant_by_order.get(order, ""))
+        return None if tenant is None else tenant.unit_value
 
     closes: list[_Close] = []
     lots: list[_Lot] = []
@@ -505,13 +641,42 @@ def _realized(
                     entry_bar_time=entry_time or _UNKNOWN_ENTRY_TIME,
                     quantity=buy.quantity,
                     entry_price=buy.price,
-                    unit_value=_STOCK_UNIT_VALUE,
+                    unit_value=unit_of(buy.leaf_order),
                     direction=LONG,
                     exits=tuple(sorted(consumed.get(buy_key, []))),
                 )
             )
         _fifo_flags(report, symbol=symbol, flags=flags)
     return closes, lots
+
+
+def _fill_within(
+    fill: perf.Fill, records: Sequence[dict[str, Any]], eval_key: tuple[date, time]
+) -> bool:
+    """그 체결이 판정 시각까지의 것인가.
+
+    봉 시각을 모르는 체결은 **남긴다** — 그 날의 것일 수 있고, 빼면 그 날 닫힌 손실이
+    사라진다. 남으면 :data:`DECISION_BAR_UNKNOWN` 이 계좌를 UNKNOWN 으로 둔다.
+    """
+    iso = day_report._iso(fill.trading_date)
+    if iso is None:
+        return True
+    day = date.fromisoformat(iso)
+    if day > eval_key[0]:
+        return False
+    stamp = export_symbols._kst_bar_time(
+        export_symbols._bar_at_or_before(list(records), fill.order_seq)
+    )
+    if stamp is None:
+        return True
+    return (day, _quiet_hhmm(stamp) or _UNKNOWN_ENTRY_TIME) <= eval_key
+
+
+def _quiet_hhmm(stamp: str) -> time | None:
+    try:
+        return session_day.parse_hhmm(stamp, where="bar_time")
+    except session_day.SessionDayError:
+        return None
 
 
 def _fifo_flags(
@@ -598,7 +763,7 @@ def _fill_bar_time(
             )
         )
         return None
-    return session_day.parse_hhmm(stamp, where=str(raw_event_id))
+    return _quiet_hhmm(stamp)
 
 
 def _quiet_day(day_key: str) -> date | None:
@@ -614,20 +779,12 @@ def _hypothetical(
     day_closed: bool,
     flags: list[account_risk.Incompleteness],
 ) -> tuple[list[_Close], list[_Lot]]:
-    """가상 손익에서 — 결정 봉 종가로 짝지은 왕복(``hypothetical_pnl``)."""
+    """가상 손익에서 — 결정 봉 종가로 짝지은 왕복(``hypothetical_pnl``).
+
+    돌았는데 봉 문서가 없는 날은 :func:`_unmeasured_days` 가 두 기준 모두에 대해 센다.
+    """
     closes: list[_Close] = []
     lots: list[_Lot] = []
-    documented = {bar_day.trading_date for bar_day in tenant.bar_days}
-    for day in sorted(tenant.session_days - documented):
-        if day <= evaluated_day:
-            # SAFETY: 세션이 돌았는데 봉 문서가 없으면 그 날의 가상 손익을 볼 길이 없다 — 0 으로 두면 손실이 조용히 사라진다
-            flags.append(
-                account_risk.Incompleteness(
-                    reason=account_risk.PNL_UNKNOWN_DAY,
-                    trading_date=day,
-                    detail=f"{tenant.tenant}: 세션은 돌았는데 봉 문서가 없다",
-                )
-            )
     for bar_day in sorted(tenant.bar_days, key=lambda entry: entry.trading_date):
         if bar_day.trading_date > evaluated_day:
             continue
@@ -742,38 +899,62 @@ def _closes_by_key(
 
 def _marks_by_bar(
     marks: Iterable[BarMark],
-) -> dict[tuple[date, time], dict[str, Decimal | None]]:
-    """봉 키마다 종목별 종가. 같은 키 · 종목에 값이 갈리면 ``None`` 이다."""
-    seen: dict[tuple[date, time], dict[str, set[Decimal]]] = {}
+) -> dict[tuple[date, time], dict[str, tuple[int, Decimal | None]]]:
+    """봉 키마다 종목별 ``(마감 ms, 종가)``. 같은 키 · 종목에 값이 갈리면 ``None`` 이다."""
+    seen: dict[tuple[date, time], dict[str, tuple[int, set[Decimal]]]] = {}
     for mark in marks:
         key = (mark.trading_date, mark.bar_time)
-        bucket = seen.setdefault(key, {}).setdefault(mark.instrument, set())
+        close_ms, values = seen.setdefault(key, {}).setdefault(
+            mark.instrument, (mark.close_ms, set())
+        )
         if mark.close is not None:
-            bucket.add(mark.close)
+            values.add(mark.close)
+        seen[key][mark.instrument] = (min(close_ms, mark.close_ms), values)
     # SAFETY: 한 봉의 종가가 둘로 갈리면 어느 쪽인지 모른다 — 하나를 고르면 디렉터리 순서가 미실현을 정한다
     return {
         key: {
-            instrument: next(iter(values)) if len(values) == 1 else None
-            for instrument, values in instruments.items()
+            instrument: (
+                close_ms,
+                next(iter(values)) if len(values) == 1 else None,
+            )
+            for instrument, (close_ms, values) in instruments.items()
         }
         for key, instruments in seen.items()
     }
 
 
 def _bar_path(
-    by_key: Mapping[tuple[date, time], Mapping[str, Decimal | None]],
+    by_key: Mapping[tuple[date, time], Mapping[str, tuple[int, Decimal | None]]],
     closes: Sequence[tuple[tuple[date, time], Decimal]],
     lots: Sequence[_Lot],
-    effective_from: date,
+    *,
+    from_day: date,
+    mark_max_age_s: int | None,
 ) -> tuple[account_risk.BarPoint, ...]:
-    """시작일부터의 닫힌 봉마다 (누적 실현, 미실현).
+    """*from_day* 부터의 닫힌 봉마다 (누적 실현, 미실현).
 
     판정 시각보다 뒤의 봉은 :func:`collect` 이 ``close_ms`` 로 이미 걸렀다 — 봉 키로
     한 번 더 거르면 두 경계가 생기고, 어긋났을 때 어느 쪽이 맞는지 알 수 없다.
+
+    한 종목의 그 분 봉만 없을 때는 **마지막으로 아는 종가를 끌고 온다**(지시 5c) —
+    ``mark_max_age_s`` 안의 것만. 그보다 낡으면 그 봉의 미실현은 ``None`` 이고,
+    오늘이면 A2 가 `UNREALIZED_ABSENT`, 지난 날이면 측정 공백이 된다.
     """
     out: list[account_risk.BarPoint] = []
+    last: dict[str, tuple[int, Decimal]] = {}
     for key in sorted(by_key):
-        if key[0] < effective_from:
+        quotes: dict[str, Decimal | None] = {}
+        for instrument, (close_ms, close) in by_key[key].items():
+            if close is not None:
+                last[instrument] = (close_ms, close)
+            quotes[instrument] = close
+        bar_ms = max(close_ms for close_ms, _ in by_key[key].values())
+        for instrument, (seen_ms, close) in last.items():
+            if quotes.get(instrument) is not None:
+                continue
+            if mark_max_age_s is not None and bar_ms - seen_ms <= mark_max_age_s * 1000:
+                quotes[instrument] = close
+        if key[0] < from_day:
             continue
         cumulative = sum((pnl for close_key, pnl in closes if close_key <= key), _ZERO)
         out.append(
@@ -781,7 +962,7 @@ def _bar_path(
                 trading_date=key[0],
                 bar_time=key[1],
                 cumulative_realized=cumulative,
-                unrealized=_unrealized(lots, key, by_key[key]),
+                unrealized=_unrealized(lots, key, quotes),
             )
         )
     return tuple(out)
@@ -799,7 +980,7 @@ def _unrealized(
         if remaining <= _ZERO:
             continue
         close = closes.get(lot.instrument)
-        if close is None or lot.entry_price is None:
+        if close is None or lot.entry_price is None or lot.unit_value is None:
             return None
         move = (
             close - lot.entry_price
@@ -811,16 +992,22 @@ def _unrealized(
 
 
 def _day_start_unrealized(
-    bars: Sequence[account_risk.BarPoint], evaluated_day: date
+    bars: Sequence[account_risk.BarPoint],
+    evaluated_day: date,
+    holidays: Collection[date],
 ) -> Decimal | None:
-    """직전 거래일 마지막 봉에서의 미실현 ``U₀``(설계 §4.2)."""
-    before = [bar for bar in bars if bar.trading_date < evaluated_day]
-    return before[-1].unrealized if before else None
+    """**직전 거래일** 마지막 봉에서의 미실현 ``U₀``(설계 §4.2).
+
+    SAFETY: 그 날이 아닌 더 앞의 봉을 쓰면 그 사이 움직인 평가손익이 그날의 손실에서 빠진다 — 직전 거래일 봉이 없으면 U₀ 는 없고, A2 가 DAILY_LOSS_BASIS_ABSENT 로 UNKNOWN 을 낸다
+    """
+    previous = previous_trading_day(evaluated_day, holidays)
+    on_previous = [bar for bar in bars if bar.trading_date == previous]
+    return on_previous[-1].unrealized if on_previous else None
 
 
 def _holding_gaps(
     lots: Sequence[_Lot],
-    by_key: Mapping[tuple[date, time], Mapping[str, Decimal | None]],
+    days_with_bars: Collection[date],
     holidays: frozenset[date],
     *,
     effective_from: date,
@@ -829,7 +1016,6 @@ def _holding_gaps(
     """포지션을 든 채 **봉이 아예 없는** 거래일 — 판정을 막지 않는 측정 공백."""
     if not lots:
         return []
-    days_with_bars = {key[0] for key in by_key}
     start = max(effective_from, min(lot.entry_trading_date for lot in lots))
     out: list[account_risk.MeasurementGap] = []
     day = start
@@ -854,13 +1040,29 @@ def _tenant_flags(
     *,
     limits: account_risk_config.AccountLimits,
     lots: Sequence[_Lot],
-    evaluated_day: date,
+    evaluated_at: datetime,
     evaluated_ms: int,
     mark_max_age_s: int | None,
     eval_key: tuple[date, time],
     flags: list[account_risk.Incompleteness],
 ) -> None:
     """설계 §4.2 의 불완전 사유 가운데 **그 tenant 를 읽은 결과**에서 나오는 것들."""
+    for bar_day in tenant.bar_days:
+        for raw_event_id in bar_day.conflicts:
+            flags.append(
+                account_risk.Incompleteness(
+                    reason=BAR_DOCUMENT_CONFLICT,
+                    trading_date=bar_day.trading_date,
+                    detail=f"{tenant.tenant}: 두 봉 문서가 {raw_event_id} 를 다르게 적는다",
+                )
+            )
+    if tenant.unit_value is None and limits.pnl_basis == REALIZED:
+        flags.append(
+            account_risk.Incompleteness(
+                reason=UNIT_VALUE_UNSET,
+                detail=f"{tenant.tenant}: 1 포인트의 원화 가치를 설정에서 읽지 못했다",
+            )
+        )
     for leaf in tenant.leaves:
         if leaf.report.error is not None:
             flags.append(
@@ -899,7 +1101,7 @@ def _tenant_flags(
 
     if limits.pnl_basis == REALIZED:
         _cost_flags(tenant, flags=flags)
-        _end_check_flags(tenant, lots=lots, evaluated_day=evaluated_day, flags=flags)
+        _end_check_flags(tenant, lots=lots, evaluated_at=evaluated_at, flags=flags)
     _mark_stale_flag(
         tenant,
         lots=lots,
@@ -938,43 +1140,56 @@ def _end_check_flags(
     tenant: TenantFacts,
     *,
     lots: Sequence[_Lot],
-    evaluated_day: date,
+    evaluated_at: datetime,
     flags: list[account_risk.Incompleteness],
 ) -> None:
-    """마지막으로 끝난 세션의 종료 점검(설계 §4.2 · §9-7). 없는 기록은 일치가 아니다."""
+    """마지막으로 끝난 거래일의 종료 점검(설계 §4.2 · §9-7). 없는 기록은 일치가 아니다.
+
+    그 날 끝난 세션이 둘이면(장중 재시작) **모두** 기록이 있어야 한다 — 하나만 보면
+    이름 순서가 어느 세션을 볼지 정하고, 기록 없는 재시작 세션이 조용히 지나간다.
+    판정 시각 뒤에 끝나는 세션은 보지 않는다(아직 끝나지 않았다).
+    """
     completed = [
-        check for check in tenant.end_checks if check.trading_date <= evaluated_day
+        session for session in tenant.sessions if session.ended_by(evaluated_at)
     ]
     if not completed:
         return
-    last = max(completed, key=lambda check: check.trading_date)
+    last_day = max(session.trading_date for session in completed)
+    instruments = _instruments(tenant)
     held = int(
         sum(
             (
-                lot.remaining((last.trading_date, time.max))
+                lot.remaining((last_day, time.max))
                 for lot in lots
-                if lot.instrument in _instruments(tenant)
+                if lot.instrument in instruments
             ),
             _ZERO,
         )
     )
-    if last.outcome is None:
-        detail = "종료 점검 기록이 없다"
-    elif last.outcome == day_report.END_CHECK_UNKNOWN:
-        detail = "종료 점검이 모름이다"
-    elif day_report._end_check_disagrees(
-        day_report._end_check_record(last.outcome, holding_qty=last.holding_qty), held
+    for session in sorted(
+        (entry for entry in completed if entry.trading_date == last_day),
+        key=lambda entry: entry.name,
     ):
-        detail = f"종료 점검과 원장이 갈린다(원장 보유 {held})"
-    else:
-        return
-    flags.append(
-        account_risk.Incompleteness(
-            reason=account_risk.SESSION_END_CHECK_MISSING,
-            trading_date=last.trading_date,
-            detail=f"{tenant.tenant}: {detail}",
+        if session.outcome is None:
+            detail = "종료 점검 기록이 없다"
+        elif session.outcome == day_report.END_CHECK_UNKNOWN:
+            detail = "종료 점검이 모름이다"
+        elif day_report._end_check_disagrees(
+            day_report._end_check_record(
+                session.outcome, holding_qty=session.holding_qty
+            ),
+            held,
+        ):
+            detail = f"종료 점검과 원장이 갈린다(원장 보유 {held})"
+        else:
+            continue
+        flags.append(
+            account_risk.Incompleteness(
+                reason=account_risk.SESSION_END_CHECK_MISSING,
+                trading_date=last_day,
+                detail=f"{tenant.tenant} 세션 {session.name}: {detail}",
+            )
         )
-    )
 
 
 def _instruments(tenant: TenantFacts) -> frozenset[str]:
@@ -1045,22 +1260,25 @@ def discover_leaves(tenant: str, *, state_dir: Path) -> list[tuple[Path, bool]]:
 
 
 def read_bar_days(
-    bars_dir: Path | None,
+    bars_dir: Path,
     *,
+    sessions: frozenset[str],
     instruments: frozenset[str],
     price_field: str | None,
     price_scale: int | None,
 ) -> tuple[BarDay, ...]:
-    """내보낸 봉 문서에서 거래일마다의 봉과 종가.
+    """그 tenant **자신의 세션**이 내보낸 봉 문서에서 거래일마다의 봉과 종가.
 
-    같은 날을 두 문서가 담으면(세션 재시작) 봉 id 로 **중복을 지우고** 합친다 — 그러지
-    않으면 겹친 분이 가상 손익에서 두 번 세어진다.
+    한 봉 뿌리에는 계좌의 다른 tenant 와 다른 계좌의 문서가 함께 있다. 종목만으로
+    고르면 같은 월물을 다루는 LONG · SHORT tenant 가 서로의 문서를 읽어 한쪽의 손실이
+    다른 쪽의 이익으로 뒤집힌다 — 그래서 *sessions* (세션 디렉터리 이름 = 문서 이름)로
+    귀속시킨다. 같은 날을 자기 문서 둘이 담으면(장중 재시작) 봉 id 로 합치고, 같은 id 를
+    다르게 적으면 :data:`BAR_DOCUMENT_CONFLICT` 로 드러낸다.
     """
-    if bars_dir is None:
-        return ()
-    folder = bars_dir / export_bars.BARS_SUBDIR
     by_day: dict[date, dict[str, Mapping[str, Any]]] = {}
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+    clashes: dict[date, set[str]] = {}
+    for name in sorted(sessions):
+        path = export_bars.document_path(bars_dir, name)
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError):
@@ -1077,28 +1295,39 @@ def read_bar_days(
             mark = bar_mark(raw_event_id, None)
             if mark is None or mark.instrument not in instruments:
                 continue
-            by_day.setdefault(mark.trading_date, {}).setdefault(raw_event_id, bar)
+            seen = by_day.setdefault(mark.trading_date, {}).setdefault(
+                raw_event_id, bar
+            )
+            if seen is not bar and seen != bar:
+                clashes.setdefault(mark.trading_date, set()).add(raw_event_id)
     out: list[BarDay] = []
     for day, bars_by_id in sorted(by_day.items()):
         ordered = [bars_by_id[key] for key in sorted(bars_by_id)]
+        conflicts = clashes.get(day, set())
         marks = []
         for bar in ordered:
+            raw_event_id = str(bar["raw_event_id"])
             price = day_report._bar_price(bar, price_field, price_scale)
-            mark = bar_mark(str(bar["raw_event_id"]), price)
+            mark = bar_mark(raw_event_id, None if raw_event_id in conflicts else price)
             if mark is not None:
                 marks.append(mark)
-        out.append(BarDay(trading_date=day, bars=tuple(ordered), marks=tuple(marks)))
+        out.append(
+            BarDay(
+                trading_date=day,
+                bars=tuple(ordered),
+                marks=tuple(marks),
+                conflicts=tuple(sorted(conflicts)),
+            )
+        )
     return tuple(out)
 
 
-def read_end_checks(
-    tenant: str, *, cfg: status_board.BoardConfig | None
-) -> tuple[SessionEndCheck, ...]:
-    """그 tenant 의 **끝난** 세션마다 종료 점검 — 기록이 없는 세션도 한 줄이다."""
-    if cfg is None:
-        return ()
+def read_sessions(
+    tenant: str, *, cfg: status_board.BoardConfig
+) -> tuple[SessionFacts, ...]:
+    """그 tenant 의 세션 전부 — 이름 · 거래일 · 끝난 시각 · 종료 점검 기록."""
     root = cfg.state_dir / cfg.tenant_sessions_subdir
-    out: list[SessionEndCheck] = []
+    out: list[SessionFacts] = []
     for path in sorted(root.iterdir()) if root.is_dir() else []:
         matched = (
             status_board._SESSION_DIR_RE.match(path.name) if path.is_dir() else None
@@ -1108,20 +1337,35 @@ def read_end_checks(
         session = status_board.read_tenant_session(
             path, leaves={}, cfg=cfg, proc_root=None, with_store=False
         )
-        if session.runner.tree_id != tenant or session.runner.end_at is None:
-            continue
         iso = day_report._iso(matched.group("day"))
-        if iso is None:
+        if session.runner.tree_id != tenant or iso is None:
             continue
         record, _unused = day_report.read_end_check(session)
+        end_at = session.runner.end_at
         out.append(
-            SessionEndCheck(
+            SessionFacts(
+                name=path.name,
                 trading_date=date.fromisoformat(iso),
+                ended_at=None if end_at is None else _kst_stamp(end_at),
+                ended_unknown=end_at is not None and _kst_stamp(end_at) is None,
                 outcome=None if record is None else str(record["outcome"]),
                 holding_qty=None if record is None else record["holding_qty"],
             )
         )
     return tuple(out)
+
+
+def _kst_stamp(value: str) -> datetime | None:
+    """``session.log`` 의 ``YYYY-MM-DD HH:MM:SS`` 를 KST 시각으로. 모양이 아니면 ``None``."""
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return (
+        parsed.replace(tzinfo=status_board.KST)
+        if parsed.tzinfo is None
+        else parsed.astimezone(status_board.KST)
+    )
 
 
 def session_shift_s(calendar: Mapping[str, Any], day: date) -> int:
@@ -1157,14 +1401,36 @@ def read_tenant(
     *,
     state_dir: Path,
     evaluated_day: date,
-    tree_dir: Path | None = None,
-    bars_dir: Path | None = None,
-    cfg: status_board.BoardConfig | None = None,
+    tree_dir: Path,
+    bars_dir: Path,
+    cfg: status_board.BoardConfig,
     execution_config: Path = day_report.EXECUTION_CONFIG,
 ) -> TenantFacts:
-    """한 tenant 의 잎 · 봉 문서 · 종료 점검 · 비용 가정을 실제 리더로 읽는다."""
+    """한 tenant 의 잎 · 봉 문서 · 세션 · 비용 가정을 실제 리더로 읽는다.
+
+    읽을 자리가 없으면 «거래가 없었다» 가 아니라 사유다 — 그 tenant 의 손실과 보유가
+    통째로 빠진 채 계좌가 허용으로 보이는 것이 설계 §4.2 가 막는 그것이다.
+    """
+    flags: list[account_risk.Incompleteness] = []
+    sessions = read_sessions(tenant, cfg=cfg)
     leaves: list[LeafFacts] = []
-    session_days: set[date] = set()
+    session_days: set[date] = {session.trading_date for session in sessions}
+    parent = state_dir / f"{tenant}{perf.TENANT_DATA_PARENT_SUFFIX}"
+    if not parent.is_dir() and sessions:
+        # SAFETY: 세션이 한 번이라도 돈 tenant 의 잎 부모가 없으면 그 잎을 읽지 못한 것이다 — 세션 디렉터리가 아예 없을 때만 «아직 돈 적 없다» 로 본다
+        flags.append(
+            account_risk.Incompleteness(
+                reason=TENANT_DATA_ABSENT,
+                detail=f"{tenant}: 세션은 돌았는데 잎 부모 {parent.name} 가 없다",
+            )
+        )
+    if not tree_dir.is_dir():
+        flags.append(
+            account_risk.Incompleteness(
+                reason=TENANT_TREE_UNREADABLE,
+                detail=f"{tenant}: 트리 디렉터리가 없다 — {tree_dir}",
+            )
+        )
     for order, (path, archived) in enumerate(
         discover_leaves(tenant, state_dir=state_dir)
     ):
@@ -1186,13 +1452,18 @@ def read_tenant(
         )
 
     declared = _tree_facts(tenant, tree_dir)
+    if declared is None and tree_dir.is_dir():
+        flags.append(
+            account_risk.Incompleteness(
+                reason=TENANT_TREE_UNREADABLE,
+                detail=f"{tenant}: 트리 선언(RENDER.yaml)을 읽지 못했다",
+            )
+        )
     instruments = frozenset(
         {leaf.path.name.split(".", 1)[0] for leaf in leaves}
         | ({declared.symbol} if declared is not None and declared.symbol else set())
     )
-    price_field, price_scale = (
-        day_report._price_field_of(tree_dir) if tree_dir is not None else (None, None)
-    )
+    price_field, price_scale = day_report._price_field_of(tree_dir)
     market = declared.market if declared is not None else None
     contract = _contract(
         instruments,
@@ -1214,34 +1485,74 @@ def read_tenant(
         )
     )
     holidays, shift_s = _tree_calendar(tree_dir, evaluated_day)
+    if holidays is None:
+        flags.append(
+            account_risk.Incompleteness(
+                reason=TENANT_TREE_UNREADABLE,
+                detail=f"{tenant}: 달력({day_report.CALENDAR_FILE})을 읽지 못했다",
+            )
+        )
     return TenantFacts(
         tenant=tenant,
         leaves=tuple(leaves),
         bar_days=read_bar_days(
             bars_dir,
+            sessions=frozenset(session.name for session in sessions),
             instruments=instruments,
             price_field=price_field,
             price_scale=price_scale,
         ),
-        end_checks=read_end_checks(tenant, cfg=cfg),
+        sessions=sessions,
         assumptions=assumptions,
         contract=contract,
         direction=declared.direction if declared is not None else None,
         holidays=holidays,
         deadline_shift_s=shift_s,
         session_days=frozenset(session_days),
+        unit_value=_unit_value(
+            (declared.symbol if declared is not None else None) or _newest(instruments),
+            market=market,
+            execution_config=execution_config,
+        ),
+        flags=tuple(flags),
         execution_config=execution_config,
     )
+
+
+def _unit_value(
+    symbol: str | None, *, market: str | None, execution_config: Path
+) -> Decimal | None:
+    """그 종목의 «1 포인트» 가 몇 원인가 — 설정의 계약 규격만이 말한다(지시 LOW).
+
+    주식은 1 주 1 원이 보통이지만 그것도 ``execution.yaml`` 에 적힌 값이다. 읽지 못하면
+    ``None`` 이고, 그러면 미실현을 낼 수 없다(:data:`UNIT_VALUE_UNSET`).
+    """
+    if not symbol or market is None:
+        return None
+    from shared.instruments.contract_spec import (
+        ContractSpecRegistry,
+        resolve_contract_spec,
+    )
+
+    block = (
+        "stock_contract_spec"
+        if market == export_symbols.KIND_STOCK
+        else "futures_contract_spec"
+    )
+    try:
+        registry = ContractSpecRegistry.from_yaml(str(execution_config), block=block)
+        found: int = resolve_contract_spec(symbol, registry).multiplier_krw_per_point
+    except (OSError, ValueError, TypeError, yaml.YAMLError):
+        return None
+    return Decimal(found)
 
 
 def _newest(instruments: frozenset[str]) -> str | None:
     return max(instruments) if instruments else None
 
 
-def _tree_facts(tenant: str, tree_dir: Path | None) -> export_symbols.Tenant | None:
+def _tree_facts(tenant: str, tree_dir: Path) -> export_symbols.Tenant | None:
     """그 트리가 선언한 자기 자신 — ``export_symbols`` 의 매니페스트 리더 그대로."""
-    if tree_dir is None:
-        return None
     try:
         found = export_symbols.discover_tenants(
             config_dir=tree_dir.parent, tree_glob=tenant
@@ -1283,11 +1594,9 @@ def _contract(
 
 
 def _tree_calendar(
-    tree_dir: Path | None, day: date
+    tree_dir: Path, day: date
 ) -> tuple[frozenset[date] | None, int | None]:
     """그 트리의 ``calendar.yaml`` 이 말하는 휴장일과, 그 날 밀린 초."""
-    if tree_dir is None:
-        return None, None
     try:
         raw = yaml.safe_load(
             (tree_dir / day_report.CALENDAR_FILE).read_text(encoding="utf-8")
@@ -1314,36 +1623,117 @@ def collect_account(
     config_path: Path | None = None,
     records: Sequence[account_risk.OperatorRecord] = (),
     day_closed: bool = False,
+    board_config: Path = status_board.DEFAULT_CONFIG_PATH,
     execution_config: Path = day_report.EXECUTION_CONFIG,
 ) -> account_risk.AccountFacts:
-    """설정을 읽어 그 계좌의 tenant 를 모두 읽고 :func:`collect` 로 — 얇은 배선."""
+    """설정을 읽어 그 계좌의 tenant 를 모두 읽고 :func:`collect` 로 — 얇은 배선.
+
+    *cfg* 와 *bars_dir* 를 주지 않으면 **설정에서 찾는다**. 읽을 자리를 찾지 못하면
+    그 자리를 건너뛰는 «모드» 는 없다 — 사유를 싣고 그 계좌는 UNKNOWN 이 된다.
+    """
     load = account_risk_config.load(config_path, tenant_config_dir=config_dir)
     resolution = load.resolve(alias)
     limits = resolution.limits
     tenants: tuple[TenantFacts, ...] = ()
+    roots: list[account_risk.Incompleteness] = []
     if resolution.kind == account_risk_config.VALID and limits is not None:
         moment = (
             evaluated_at.astimezone(status_board.KST)
             if evaluated_at.tzinfo is not None
             else evaluated_at
         )
-        tenants = tuple(
-            read_tenant(
-                tenant,
-                state_dir=state_dir,
-                evaluated_day=moment.date(),
-                tree_dir=config_dir / tenant,
-                bars_dir=bars_dir,
-                cfg=cfg,
-                execution_config=execution_config,
+        try:
+            bars_root = bars_dir or export_bars.default_out_dir()
+        # SAFETY: 봉 뿌리를 모르면 미실현도 봉 경로도 없다 — 빈 봉 경로는 «움직이지 않았다» 로 보이고 그 계좌가 허용으로 읽힌다
+        except export_bars.ExportRefusal as exc:
+            return _refused(
+                alias,
+                resolution,
+                moment,
+                day_closed,
+                records,
+                BARS_ROOT_UNREADABLE,
+                str(exc),
             )
-            for tenant in limits.tenants
-        )
-    return collect(
+        try:
+            board = cfg or _board(state_dir, board_config)
+            if not state_dir.is_dir():
+                roots.append(
+                    account_risk.Incompleteness(
+                        reason=STATE_ROOT_UNREADABLE,
+                        detail=f"상태 뿌리가 없다 — {state_dir}",
+                    )
+                )
+            if not (bars_root / export_bars.BARS_SUBDIR).is_dir():
+                roots.append(
+                    account_risk.Incompleteness(
+                        reason=BARS_ROOT_UNREADABLE,
+                        detail=f"봉 문서 뿌리가 없다 — {bars_root}",
+                    )
+                )
+            tenants = tuple(
+                read_tenant(
+                    tenant,
+                    state_dir=state_dir,
+                    evaluated_day=moment.date(),
+                    tree_dir=config_dir / tenant,
+                    bars_dir=bars_root,
+                    cfg=board,
+                    execution_config=execution_config,
+                )
+                for tenant in limits.tenants
+            )
+        # SAFETY: 데이터 탓 예외가 호출자에게 올라가면 그 계좌는 «판정이 없는 것» 이 되고, 운영 표면에서 한도 없는 허용과 구별되지 않는다 — A1 의 CONFIG_UNREADABLE 과 같은 방향으로 사유로 바꾼다
+        except Exception as exc:
+            return _refused(
+                alias,
+                resolution,
+                moment,
+                day_closed,
+                records,
+                COLLECT_FAILED,
+                f"{type(exc).__name__}: {exc}",
+            )
+    facts = collect(
         alias,
         resolution=resolution,
         evaluated_at=evaluated_at,
         tenants=tenants,
         records=records,
         day_closed=day_closed,
+    )
+    if not roots:
+        return facts
+    return replace(
+        facts,
+        incompleteness=tuple(
+            sorted(set(facts.incompleteness) | set(roots), key=_flag_order)
+        ),
+    )
+
+
+def _board(state_dir: Path, board_config: Path) -> status_board.BoardConfig:
+    """상태판 설정에 이 호출의 상태 뿌리를 끼운다(``day_report.run`` 과 같은 방법)."""
+    cfg = status_board.load_config(board_config)
+    return status_board.BoardConfig(**{**cfg.__dict__, "state_dir": state_dir})
+
+
+def _refused(
+    alias: str,
+    resolution: account_risk_config.ConfigResolution,
+    moment: datetime,
+    day_closed: bool,
+    records: Sequence[account_risk.OperatorRecord],
+    reason: str,
+    detail: str,
+) -> account_risk.AccountFacts:
+    """사실을 모으다 멈췄다 — 빈 묶음에 사유만 실어 UNKNOWN 으로 만든다."""
+    return account_risk.AccountFacts(
+        alias=alias,
+        resolution=resolution,
+        evaluated_day=moment.date(),
+        evaluated_at=moment.time(),
+        day_closed=day_closed,
+        incompleteness=(account_risk.Incompleteness(reason=reason, detail=detail),),
+        records=tuple(records),
     )
