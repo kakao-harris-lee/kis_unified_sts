@@ -85,6 +85,11 @@ OPEN_LOT_AFTER_EVALUATED_DAY: Final = "OPEN_LOT_AFTER_EVALUATED_DAY"
 LIQUIDATION_DEADLINE_UNMEASURABLE: Final = "LIQUIDATION_DEADLINE_UNMEASURABLE"
 AMBIGUOUS_PAST_DAY_ACK: Final = "AMBIGUOUS_PAST_DAY_ACK"
 
+#: 운영자 기록 파일의 줄을 읽지 못했다(``account_risk_records`` 가 낸 fault). A4 의
+#: 읽는 쪽이 이것을 불완전 표지로 바꿔 그 계좌를 ``UNKNOWN`` 으로 만든다 — 못 읽은
+#: 줄을 건너뛰면 해제 · 승인을 못 본 판정이 «한도 안» 으로 읽힌다.
+OPERATOR_RECORD_UNREADABLE: Final = "OPERATOR_RECORD_UNREADABLE"
+
 #: 미결 lot 이 있는데 마지막 봉이 ``mark_max_age_s`` 보다 오래됐을 때 **A3 가** 내는
 #: 표지(지시 §3). A2 는 장이 열렸는지 모르므로 스스로 가르지 않고, 받으면 UNKNOWN 이다.
 MARK_STALE: Final = "MARK_STALE"
@@ -171,7 +176,15 @@ class MddRelease:
 
 @dataclass(frozen=True)
 class OffLedgerClose:
-    """브로커는 평탄인데 원장에 남은 lot 을 계좌 판정에서 닫는다(설계 §4.4)."""
+    """브로커는 평탄인데 원장에 남은 lot 을 계좌 판정에서 닫는다(설계 §4.4).
+
+    ``lots`` 가 **자기가 닫는 lot 을 스스로 이름 붙인다**(진입 거래일, 수량 —
+    지시 §4-6). 종목과 날짜만으로 가리면 기록 날짜에 다시 진입한 lot 의 보유 기한이
+    사라진다(#1327). 비어 있는 ``lots`` 는 아무것도 닫지 않는다.
+
+    ``reconciled`` 가 거짓이면 브로커 대조 없이 받은 기록이다(선물에는 물어볼 브로커가
+    없다 — 지시 §4-6). 판정은 같고 화면이 «대조 없음» 으로 드러낸다.
+    """
 
     KIND: ClassVar[str] = "OFF_LEDGER_CLOSE"
 
@@ -180,6 +193,8 @@ class OffLedgerClose:
     reason: str
     written_at: str
     instrument: str
+    lots: tuple[tuple[date, int], ...] = ()
+    reconciled: bool = True
 
 
 @dataclass(frozen=True)
@@ -692,6 +707,43 @@ def _holding_trading_days(entry: date, day: date, holidays: frozenset[date]) -> 
     return max(count, 1)
 
 
+def _off_ledger_closed(
+    records: Iterable[OperatorRecord],
+) -> dict[tuple[str, date], int]:
+    """«원장 밖 청산» 기록들이 이름 붙인 (종목, 진입 거래일) → 수량(지시 §4-6)."""
+    closed: dict[tuple[str, date], int] = {}
+    for record in records:
+        if not isinstance(record, OffLedgerClose):
+            continue
+        for entry_day, quantity in record.lots:
+            # SAFETY: 기록보다 뒤에 진입한 lot 은 그 평탄화가 닫은 것일 수 없다 — 받으면 그 lot 의 보유 기한이 사라진다(#1327)
+            if quantity <= 0 or entry_day > record.trading_date:
+                continue
+            key = (record.instrument, entry_day)
+            closed[key] = closed.get(key, 0) + quantity
+    return closed
+
+
+def _still_open(
+    lots: Sequence[OpenLot], closed: dict[tuple[str, date], int]
+) -> list[OpenLot]:
+    """수량까지 다 이름 붙은 lot 만 닫는다 — 부분만 덮인 lot 은 열린 채 남는다(#1327)."""
+    remaining = dict(closed)
+    out: list[OpenLot] = []
+    for lot in sorted(
+        lots, key=lambda item: (item.instrument, item.entry_trading_date, item.quantity)
+    ):
+        key = (lot.instrument, lot.entry_trading_date)
+        available = remaining.get(key, 0)
+        if available >= lot.quantity:
+            remaining[key] = available - lot.quantity
+            continue
+        # SAFETY: 남은 수량을 다음 lot 에 넘기면 운영자가 이름 붙이지 않은 lot 이 닫힌다
+        remaining[key] = 0
+        out.append(lot)
+    return out
+
+
 def _holding(
     limits: account_risk_config.AccountLimits,
     facts: AccountFacts,
@@ -699,17 +751,7 @@ def _holding(
     deadline: time | None,
 ) -> tuple[int | None, tuple[Reason, ...]]:
     """가장 오래된 미결 lot 의 보유 거래일과, 보유 기한 · 청산 마감 사유(설계 §4.5)."""
-    closed_through: dict[str, date] = {}
-    for record in records:
-        if isinstance(record, OffLedgerClose):
-            previous = closed_through.get(record.instrument)
-            if previous is None or record.trading_date > previous:
-                closed_through[record.instrument] = record.trading_date
-    open_lots = [
-        lot
-        for lot in facts.open_lots
-        if lot.entry_trading_date > closed_through.get(lot.instrument, date.min)
-    ]
+    open_lots = _still_open(facts.open_lots, _off_ledger_closed(records))
     if not open_lots:
         return None, ()
 
