@@ -1,0 +1,1054 @@
+"""운영자 기록을 쓰는 명령과 읽는 쪽 — A4.
+
+설계 ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.4 · §6, 작업 지시
+``docs/plans/2026-12-05-tos-r2-3-briefs.md`` §4-5 · §4-6.
+
+기록은 **추가 전용 JSON Lines** 다 — 계좌 별칭마다 한 파일, 기록마다 한 줄,
+``O_APPEND`` 로 한 번에 쓴다. 지난 줄은 다시 쓰지 않는다: 판정은 과거의 기록을
+그대로 읽어야 하고(지시 §4-3 «기록된 값을 쓴다»), 두 명령이 겹쳐도 줄이 섞이지
+않아야 한다. 계좌 번호는 적지 않는다 — 별칭과 그때의 수치뿐이다.
+
+읽는 쪽은 **줄을 조용히 건너뛰지 않는다**. 읽지 못한 줄 · 모르는 종류 · 다른 계좌의
+줄 · 스키마 불일치는 모두 :class:`Fault` 로 나오고, 호출자가 그것을
+:data:`account_risk.OPERATOR_RECORD_UNREADABLE` 표지로 바꿔 그 계좌를 ``UNKNOWN``
+으로 만든다(:attr:`RecordsRead.incompleteness`). 파일이 없는 것은 fault 가 아니다 —
+기록이 없는 계좌다.
+
+쓰기는 기본 dry-run 이고 ``--write`` 로만 덧붙인다(``ingest-bars`` 와 같은 규약).
+전제가 깨지면 쓰지 않고 :class:`RecordRefused` 로 사유를 말한다.
+
+Firewall: legacy side (``tools/``). ``tos`` / ``tos_runtime`` import 없음.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import date, datetime, time
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Final
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.tos_cp3 import (  # noqa: E402
+    account_risk,
+    account_risk_config,
+    session_day,
+    status_board,
+)
+
+__all__ = [
+    "BrokerFlat",
+    "Fault",
+    "KINDS",
+    "RECORDS_SUBDIR",
+    "RecordRefused",
+    "RecordsRead",
+    "SCHEMA",
+    "append",
+    "broker_flat_state",
+    "build_epoch_reset",
+    "build_mdd_release",
+    "build_off_ledger_close",
+    "build_past_day_ack",
+    "main",
+    "read",
+    "records_path",
+    "refuse_if_unreadable",
+    "to_line",
+    "write_record",
+]
+
+SCHEMA: Final = "tos-account-risk-records/1"
+
+#: 상태 루트(``config/tos_status_board.yaml::state_dir``) 아래의 자리. 호스트 경로를
+#: 코드에 박지 않는다 — 루트는 상태판 설정이 말하고 ``--state-dir`` 가 덮는다.
+RECORDS_SUBDIR: Final = "account-risk"
+RECORD_FILE_SUFFIX: Final = ".jsonl"
+
+PRIVATE_DIR_MODE: Final = 0o700
+PRIVATE_FILE_MODE: Final = 0o600
+
+KINDS: tuple[str, ...] = (
+    account_risk.MddRelease.KIND,
+    account_risk.OffLedgerClose.KIND,
+    account_risk.EpochReset.KIND,
+    account_risk.PastDayAck.KIND,
+)
+
+#: 명령줄의 종류 이름 — ``record <이름>`` 과 :func:`_record` 의 분기가 같은 글자를 쓴다.
+MDD_RELEASE_OPTION: Final = "mdd-release"
+OFF_LEDGER_CLOSE_OPTION: Final = "off-ledger-close"
+EPOCH_RESET_OPTION: Final = "epoch-reset"
+PAST_DAY_ACK_OPTION: Final = "past-day-ack"
+
+#: 별칭이 파일 이름이다 — 경로가 될 수 있는 글자를 받지 않는다.
+_ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+_COMMON_KEYS: frozenset[str] = frozenset(
+    {"schema", "kind", "account_alias", "trading_date", "reason", "written_at"}
+)
+_EXTRA_KEYS: Mapping[str, frozenset[str]] = {
+    account_risk.MddRelease.KIND: frozenset(
+        {
+            "cumulative_realized_krw",
+            "unrealized_krw",
+            "previous_peak_krw",
+            "reseed_peak_krw",
+            "bar_time",
+        }
+    ),
+    account_risk.OffLedgerClose.KIND: frozenset({"instrument", "lots", "reconciled"}),
+    account_risk.EpochReset.KIND: frozenset(),
+    account_risk.PastDayAck.KIND: frozenset({"flag_reason", "realized_krw"}),
+}
+
+_LOT_KEYS: frozenset[str] = frozenset({"entry_trading_date", "quantity"})
+
+_ZERO = Decimal(0)
+
+#: ``PAST_DAY_ACK`` 을 쓸 때 늘 함께 적는 말 — 하루에 사유가 둘이면 값이 **더해진다**.
+MULTI_ACK_NOTE: Final = (
+    "같은 날의 다른 사유에 붙은 승인은 각각 그 값을 더한다"
+    "(같은 날 · 같은 사유에 둘이면 그 계좌는 UNKNOWN 이다)"
+)
+
+
+class RecordRefused(RuntimeError):
+    """쓰기의 전제가 깨졌다 — 쓰지 않고 사유를 말한다."""
+
+
+@dataclass(frozen=True)
+class Fault:
+    """읽지 못한 줄 하나. ``line_no`` 0 은 파일 자체를 열지 못한 것이다."""
+
+    path: str
+    line_no: int
+    detail: str
+
+    @property
+    def text(self) -> str:
+        return f"{self.path}:{self.line_no} {self.detail}"
+
+
+@dataclass(frozen=True)
+class RecordsRead:
+    """한 계좌의 기록 — 읽은 것과, 읽지 못한 것."""
+
+    path: str
+    records: tuple[account_risk.OperatorRecord, ...] = ()
+    faults: tuple[Fault, ...] = ()
+
+    @property
+    def incompleteness(self) -> tuple[account_risk.Incompleteness, ...]:
+        """읽지 못한 줄마다 불완전 표지 하나 — 호출자가 ``AccountFacts`` 에 싣는다."""
+        # SAFETY: 못 읽은 줄을 건너뛰면 해제 · 승인을 못 본 판정이 «한도 안» 으로 읽힌다
+        return tuple(
+            account_risk.Incompleteness(
+                reason=account_risk.OPERATOR_RECORD_UNREADABLE, detail=fault.text
+            )
+            for fault in self.faults
+        )
+
+
+@dataclass(frozen=True)
+class BrokerFlat:
+    """그 종목의 마지막 종료 점검이 말하는 것(지시 §4-6). ``flat`` 이 아니면 거부한다.
+
+    ``trading_day`` 는 **그 평탄을 증명한 세션의 거래일**이다. 기록은 그 날까지만
+    증명된다 — 그 뒤에 진입한 lot 을 닫으면 그 lot 의 보유 기한이 사라진다.
+    """
+
+    flat: bool
+    detail: str
+    trading_day: date | None = None
+
+
+def records_path(alias: str, *, state_dir: Path) -> Path:
+    """계좌 별칭 하나의 기록 파일."""
+    if not _ALIAS_RE.match(alias):
+        raise RecordRefused(
+            f"계좌 별칭 {alias!r} 가 [a-z0-9-] 모양이 아니다 — 별칭이 파일 이름이다"
+        )
+    return state_dir / RECORDS_SUBDIR / f"{alias}{RECORD_FILE_SUFFIX}"
+
+
+def read(alias: str, *, state_dir: Path) -> RecordsRead:
+    """그 계좌의 기록을 줄마다 읽는다. 파일이 없으면 기록이 없는 것이다(fault 아님)."""
+    path = records_path(alias, state_dir=state_dir)
+    try:
+        is_link = path.is_symlink()
+    except OSError as exc:
+        return RecordsRead(
+            path=str(path),
+            faults=(Fault(str(path), 0, f"읽지 못했다: {exc.strerror}"),),
+        )
+    if is_link:
+        # SAFETY: 쓰기는 O_NOFOLLOW 라 심링크를 따라가지 않는다 — 읽기만 따라가면 다른 파일의 기록을 이 계좌의 것으로 읽는다
+        return RecordsRead(
+            path=str(path),
+            faults=(Fault(str(path), 0, "심링크다 — 기록 파일이 아니다"),),
+        )
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return RecordsRead(path=str(path))
+    # SAFETY: 열지 못한 파일을 «기록 없음» 으로 읽으면 MDD 잠금이 조용히 풀린다
+    except (OSError, UnicodeDecodeError) as exc:
+        return RecordsRead(
+            path=str(path),
+            faults=(Fault(str(path), 0, f"파일을 읽지 못했다 — {exc}"),),
+        )
+    records: list[account_risk.OperatorRecord] = []
+    faults: list[Fault] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            faults.append(Fault(str(path), line_no, "빈 줄이다"))
+            continue
+        try:
+            records.append(_parse_line(line, alias=alias))
+        except RecordRefused as exc:
+            faults.append(Fault(str(path), line_no, str(exc)))
+    return RecordsRead(path=str(path), records=tuple(records), faults=tuple(faults))
+
+
+def to_line(record: account_risk.OperatorRecord) -> str:
+    """기록 하나를 줄 하나로. 키 순서를 고정한다 — 줄을 손으로 읽는 날이 온다."""
+    payload: dict[str, Any] = {
+        "schema": SCHEMA,
+        "kind": record.KIND,
+        "account_alias": record.account_alias,
+        "trading_date": record.trading_date.isoformat(),
+        "reason": record.reason,
+        "written_at": record.written_at,
+    }
+    if isinstance(record, account_risk.MddRelease):
+        payload["cumulative_realized_krw"] = str(record.cumulative_realized_krw)
+        payload["unrealized_krw"] = str(record.unrealized_krw)
+        payload["previous_peak_krw"] = str(record.previous_peak_krw)
+        payload["reseed_peak_krw"] = str(record.reseed_peak_krw)
+        payload["bar_time"] = (
+            None if record.bar_time is None else record.bar_time.strftime("%H:%M")
+        )
+    elif isinstance(record, account_risk.OffLedgerClose):
+        payload["instrument"] = record.instrument
+        payload["lots"] = [
+            {"entry_trading_date": day.isoformat(), "quantity": quantity}
+            for day, quantity in record.lots
+        ]
+        payload["reconciled"] = record.reconciled
+    elif isinstance(record, account_risk.PastDayAck):
+        payload["flag_reason"] = record.flag_reason
+        payload["realized_krw"] = str(record.realized_krw)
+    return json.dumps(payload, ensure_ascii=False, sort_keys=False)
+
+
+def append(record: account_risk.OperatorRecord, *, path: Path) -> None:
+    """줄 하나를 ``O_APPEND`` 로 **한 번의 write** 로 덧붙인다."""
+    line = (to_line(record) + "\n").encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+    # SAFETY: 읽고-쓰기로 만들면 겹친 두 명령이 서로의 줄을 지운다 — O_APPEND 의 한 번 write 는 줄을 쪼개지 않는다
+    fd = os.open(
+        path,
+        os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+        PRIVATE_FILE_MODE,
+    )
+    try:
+        written = os.write(fd, line)
+    finally:
+        os.close(fd)
+    if written != len(line):
+        raise RecordRefused(f"{path}: {len(line)} 바이트 중 {written} 만 썼다")
+
+
+def write_record(
+    record: account_risk.OperatorRecord, *, path: Path, write: bool
+) -> str:
+    """기본은 dry-run — ``write`` 가 참일 때만 덧붙인다."""
+    line = to_line(record)
+    if not write:
+        return f"dry-run — {path} 에 아래 한 줄을 덧붙인다(--write 로 쓴다):\n{line}\n"
+    append(record, path=path)
+    return f"{path} 에 덧붙였다:\n{line}\n"
+
+
+def build_mdd_release(
+    *,
+    limits: account_risk_config.AccountLimits,
+    trading_date: date,
+    reason: str,
+    cumulative_realized_krw: Decimal | None,
+    unrealized_krw: Decimal | None,
+    previous_peak_krw: Decimal | None,
+    bar_time: time | None,
+    now: datetime | None = None,
+) -> account_risk.MddRelease:
+    """운영자 MDD 해제 — 그때의 수치와 다시 잡은 고점을 스스로 적는다(지시 §4-3).
+
+    고점은 **그 시점의 누적 실현 + min(미실현, 0)** 으로 다시 잡는다(설계 §4.4).
+    지금 잠겨 있지 않은 계좌는 풀 것이 없으므로 거부한다 — 해제 한 번은 기준 자본의
+    10% 를 다시 여는 행위다(설계 §4.4 마지막 문단).
+
+    ``bar_time`` 은 **필수**다. A2 는 해제 뒤의 봉에서만 낙폭을 다시 세므로, 시각이
+    없으면 그 날 첫 봉부터 다시 세어 곧바로 다시 걸린다. 그리고 ``(거래일, 봉 시각)``
+    은 쓰는 순간보다 뒤일 수 없다 — 앞선 시각을 적으면 그 사이의 낙폭이 해제에
+    가려진다. 잠금 판정은 **준 시점 값**으로만 하므로 A2 의 봉 경로 최대값과는 다를 수
+    있다(지시 §4-3 의 드리프트 · A3 통합에서 다시 본다).
+    """
+    cumulative = _required(cumulative_realized_krw, where="cumulative_realized_krw")
+    unrealized = _required(unrealized_krw, where="unrealized_krw")
+    previous_peak = _required(previous_peak_krw, where="previous_peak_krw")
+    if bar_time is None:
+        # SAFETY: 시각 없는 해제는 그 날 첫 봉부터 낙폭을 다시 세어 해제가 곧바로 무효가 된다
+        raise RecordRefused(
+            "--bar-time 이 없다 — 어느 봉의 값인지 없이는 해제할 수 없다"
+        )
+    moment = _not_in_the_future(trading_date, bar_time, now)
+    drawdown = previous_peak - (cumulative + unrealized)
+    limit = limits.max_drawdown_limit_krw
+    if drawdown < limit:
+        # SAFETY: 잠기지 않은 계좌에 해제를 쓰면 고점이 내려가 다음 낙폭 한도가 조용히 넓어진다
+        raise RecordRefused(
+            f"낙폭 {drawdown} 원이 한도 {limit} 원에 닿지 않았다 — 풀 것이 없다"
+            f" (준 시점 {moment:%Y-%m-%d %H:%M} 의 값으로만 쟀다 —"
+            " A2 의 봉 경로 최대값이 아니다)"
+        )
+    return account_risk.MddRelease(
+        account_alias=limits.alias,
+        trading_date=trading_date,
+        reason=_reason(reason),
+        written_at=_written_at(now),
+        cumulative_realized_krw=cumulative,
+        unrealized_krw=unrealized,
+        previous_peak_krw=previous_peak,
+        reseed_peak_krw=cumulative + min(unrealized, _ZERO),
+        bar_time=bar_time,
+    )
+
+
+def build_off_ledger_close(
+    *,
+    limits: account_risk_config.AccountLimits,
+    trading_date: date,
+    reason: str,
+    instrument: str,
+    lots: Sequence[tuple[date, int]],
+    broker_flat: BrokerFlat | None = None,
+    today: date | None = None,
+    now: datetime | None = None,
+) -> account_risk.OffLedgerClose:
+    """브로커가 평탄할 때만 받는 «원장 밖 청산»(지시 §4-6).
+
+    ``REALIZED`` 계좌는 그 종목의 마지막 종료 점검이 ``flat`` 이어야 하고, 기록은
+    **그 증명 세션의 거래일까지만** 닫을 수 있다: 모든 lot 의 진입 거래일 ≤ 증명일
+    ≤ 오늘. 증명 뒤에 열린 lot 을 닫으면 그 lot 의 보유 기한 · 청산 마감이 사라진다.
+    브로커가 없는 ``HYPOTHETICAL`` 계좌는 받되 ``reconciled=False`` 로 적어
+    화면이 «대조 없음» 을 드러내게 하고, 거래일 · 진입일이 오늘 뒤인 것만 막는다.
+    """
+    if not instrument.strip():
+        raise RecordRefused("종목이 비어 있다")
+    day = _today(today, now)
+    if trading_date > day:
+        # SAFETY: 앞날의 기록은 아직 열리지도 않은 lot 을 미리 닫는다 — 그 lot 의 보유 기한이 사라진다
+        raise RecordRefused(f"기록 날짜 {trading_date} 가 오늘({day}) 뒤다")
+    named = _lots(lots)
+    if not named:
+        # SAFETY: lot 을 이름 붙이지 않은 기록은 아무것도 닫지 않는다(#1327) — 쓰면 운영자가 닫혔다고 읽는다
+        raise RecordRefused(
+            "닫는 lot 을 하나도 이름 붙이지 않았다 — 아무것도 닫지 않는다"
+        )
+    for entry_day, _ in named:
+        if entry_day > trading_date:
+            raise RecordRefused(
+                f"진입 거래일 {entry_day} 가 기록 날짜 {trading_date} 보다 뒤다"
+            )
+    reconciled = limits.pnl_basis == _REALIZED
+    if reconciled:
+        _proven(instrument, named, broker_flat, day)
+    return account_risk.OffLedgerClose(
+        account_alias=limits.alias,
+        trading_date=trading_date,
+        reason=_reason(reason),
+        written_at=_written_at(now),
+        instrument=instrument,
+        lots=named,
+        reconciled=reconciled,
+    )
+
+
+def build_epoch_reset(
+    *,
+    limits: account_risk_config.AccountLimits,
+    trading_date: date,
+    reason: str,
+    today: date | None = None,
+    now: datetime | None = None,
+) -> account_risk.EpochReset:
+    """계좌 초기화 — 누적 손익 · 고점 · 연속 손실을 그 날부터 0 에서 다시 센다."""
+    day = _today(today, now)
+    if trading_date > day:
+        # SAFETY: 앞날의 초기화를 써 두면 그 날이 오는 순간 이력이 조용히 사라진다
+        raise RecordRefused(f"거래일 {trading_date} 가 오늘({day}) 뒤다")
+    return account_risk.EpochReset(
+        account_alias=limits.alias,
+        trading_date=trading_date,
+        reason=_reason(reason),
+        written_at=_written_at(now),
+    )
+
+
+def build_past_day_ack(
+    *,
+    limits: account_risk_config.AccountLimits,
+    trading_date: date,
+    reason: str,
+    flag_reason: str,
+    realized_krw: Decimal,
+    existing: Sequence[account_risk.OperatorRecord] = (),
+    today: date | None = None,
+    now: datetime | None = None,
+) -> account_risk.PastDayAck:
+    """지난 날의 불완전 사유 하나를 지우고 그 날에 쓸 실현 손익을 준다(지시 §4-1)."""
+    day = _today(today, now)
+    if trading_date >= day:
+        raise RecordRefused(
+            f"거래일 {trading_date} 가 지난 날이 아니다(오늘 {day}) — "
+            "오늘과 앞날의 사유는 승인으로 지우지 않는다"
+        )
+    if flag_reason not in account_risk.ACKNOWLEDGEABLE_REASONS:
+        raise RecordRefused(
+            f"flag_reason={flag_reason!r} 는 승인할 수 있는 사유가 아니다: "
+            f"{sorted(account_risk.ACKNOWLEDGEABLE_REASONS)}"
+        )
+    if not realized_krw.is_finite() or realized_krw != realized_krw.to_integral_value():
+        raise RecordRefused(f"realized_krw={realized_krw} 가 원 단위 정수가 아니다")
+    for record in existing:
+        if (
+            isinstance(record, account_risk.PastDayAck)
+            and record.trading_date == trading_date
+            and record.flag_reason == flag_reason
+        ):
+            # SAFETY: 같은 날 · 같은 사유의 승인이 둘이면 A2 가 어느 값인지 몰라 그 계좌를 UNKNOWN 으로 둔다
+            raise RecordRefused(
+                f"{trading_date} {flag_reason} 의 승인이 이미 있다"
+                f"(그때 적은 값 {record.realized_krw} 원) — 둘이면 UNKNOWN 이다"
+            )
+    return account_risk.PastDayAck(
+        account_alias=limits.alias,
+        trading_date=trading_date,
+        reason=_reason(reason),
+        written_at=_written_at(now),
+        flag_reason=flag_reason,
+        realized_krw=Decimal(int(realized_krw)),
+    )
+
+
+def broker_flat_state(
+    instrument: str,
+    *,
+    limits: account_risk_config.AccountLimits,
+    cfg: status_board.BoardConfig,
+    config_dir: Path,
+) -> BrokerFlat:
+    """그 종목의 tenant 가 **마지막으로 연** 세션의 종료 점검(런북 §7.2-f-2).
+
+    기록은 ``day_report.read_end_check`` 로 읽는다 — 상태판 · 일지와 같은 리더다.
+    마지막 세션에 기록이 **없으면** 평탄이 아니다: 그 세션이 그 뒤에 샀을 수 있고,
+    없는 기록은 일치가 아니다(설계 §4.2 · §9-7).
+    """
+    # 두 모듈은 이 한 길에서만 쓴다 — 읽는 쪽(A3 · A5)이 일지 전체를 끌지 않게 늦게 들인다.
+    from tools.tos_cp3 import day_report, export_symbols
+
+    trees = {
+        tenant.tree_id
+        for tenant in export_symbols.discover_tenants(config_dir=config_dir)
+        if tenant.symbol == instrument and tenant.tree_id in limits.tenants
+    }
+    if not trees:
+        raise RecordRefused(
+            f"계좌 {limits.alias!r} 의 tenant 중 종목 {instrument!r} 를 선언한 트리가 없다"
+        )
+    root = cfg.state_dir / cfg.tenant_sessions_subdir
+    best: tuple[tuple[str, str, str], Path] | None = None
+    unattributed: list[tuple[str, str]] = []
+    try:
+        entries = sorted(root.iterdir())
+    except OSError as exc:
+        raise RecordRefused(f"{root}: 세션 루트를 읽지 못했다 — {exc}") from exc
+    for path in entries:
+        matched = status_board._SESSION_DIR_RE.match(path.name)
+        if matched is None or not path.is_dir():
+            continue
+        day_key = matched.group("day")
+        try:
+            text = (path / "session.log").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            unattributed.append((day_key, f"{path.name}: {type(exc).__name__}"))
+            continue
+        runner = status_board.parse_runner_log(text)
+        if runner.tree_id is None:
+            unattributed.append((day_key, f"{path.name}: 어느 트리의 세션인지 모른다"))
+            continue
+        if runner.tree_id not in trees:
+            continue
+        key = (day_key, runner.first_ts or "", path.name)
+        if best is None or key > best[0]:
+            best = (key, path)
+    if best is None:
+        raise RecordRefused(
+            f"{root}: 종목 {instrument!r} 의 tenant 세션이 없다 — 평탄을 증명할 기록이 없다"
+        )
+    # SAFETY: 증명 세션과 같은 날이나 그 뒤의 귀속 못 한 세션이 있으면 그 세션이 산 것을 모른다 — 더 오래된 평탄으로 떨어지면 거짓 증명이 된다
+    blocking = sorted(detail for day, detail in unattributed if day >= best[0][0])
+    if blocking:
+        return BrokerFlat(
+            False,
+            f"{best[1].name} 이후의 세션을 귀속하지 못했다 — {' · '.join(blocking)}",
+        )
+    session = status_board.read_tenant_session(
+        best[1], leaves={}, cfg=cfg, proc_root=None, with_store=False
+    )
+    proof_day = datetime.strptime(best[0][0], _SESSION_DAY_FORMAT).date()
+    end_check, error = day_report.read_end_check(session)
+    if end_check is None:
+        return BrokerFlat(
+            False, f"{session.name} 에 종료 점검 기록이 없다", trading_day=proof_day
+        )
+    outcome = str(end_check["outcome"])
+    note = f" ({error})" if error else ""
+    return BrokerFlat(
+        outcome == day_report.END_CHECK_FLAT,
+        f"{session.name} 종료 점검 {outcome}{note}",
+        trading_day=proof_day,
+    )
+
+
+_REALIZED: Final = "REALIZED"
+
+#: 세션 디렉터리 이름의 날짜 부분(``status_board._SESSION_DIR_RE`` 의 ``day``).
+_SESSION_DAY_FORMAT: Final = "%Y%m%d"
+
+
+def _proven(
+    instrument: str,
+    named: Sequence[tuple[date, int]],
+    broker_flat: BrokerFlat | None,
+    today: date,
+) -> None:
+    """``REALIZED`` 계좌의 평탄 증명 — 그 증명일까지만 닫는다(리뷰 HIGH-1)."""
+    if broker_flat is None or not broker_flat.flat:
+        detail = (
+            "종료 점검을 읽지 못했다" if broker_flat is None else broker_flat.detail
+        )
+        raise RecordRefused(
+            f"{instrument} 의 마지막 종료 점검이 평탄이 아니다 — {detail}"
+        )
+    proof_day = broker_flat.trading_day
+    if proof_day is None:
+        raise RecordRefused(
+            f"{instrument} 의 평탄 증명에 거래일이 없다 — 어디까지 증명됐는지 모른다"
+        )
+    if proof_day > today:
+        raise RecordRefused(
+            f"평탄 증명 세션의 거래일 {proof_day} 가 오늘({today}) 뒤다"
+            f" — {broker_flat.detail}"
+        )
+    for entry_day, _ in named:
+        # SAFETY: 증명 뒤에 열린 lot 을 닫으면 그 lot 의 보유 기한 · 청산 마감이 사라진다
+        if entry_day > proof_day:
+            raise RecordRefused(
+                f"진입 거래일 {entry_day} 가 평탄 증명일 {proof_day} 보다 뒤다"
+                f" — {broker_flat.detail}"
+            )
+
+
+def refuse_if_unreadable(found: RecordsRead, *, alias: str) -> None:
+    """읽지 못한 줄이 있는 파일에는 아무 종류도 쓰지 않는다(리뷰 L)."""
+    if not found.faults:
+        return
+    # SAFETY: fault 줄을 못 본 채 덧붙이면 같은 날·사유의 승인이 둘이 되는 것을 모르고 쓴다
+    raise RecordRefused(
+        f"{found.path} 에 읽지 못한 줄이 {len(found.faults)} 개 있다 — "
+        f"`sts tos account-risk records --account {alias}` 로 먼저 보고 고친다"
+        f" (첫 줄: {found.faults[0].text})"
+    )
+
+
+def _reason(value: str) -> str:
+    text = value.strip()
+    if not text:
+        raise RecordRefused("사유가 비어 있다 — 기록마다 왜 썼는지를 적는다")
+    return text
+
+
+def _required(value: Decimal | None, *, where: str) -> Decimal:
+    if value is None:
+        raise RecordRefused(f"{where} 값이 없다 — 다시 재서 준다")
+    if not value.is_finite():
+        raise RecordRefused(f"{where}={value} 가 유한한 수가 아니다")
+    if value != value.to_integral_value():
+        raise RecordRefused(f"{where}={value} 가 원 단위 정수가 아니다")
+    return Decimal(int(value))
+
+
+def _not_in_the_future(day: date, at: time, now: datetime | None) -> datetime:
+    """``(거래일, 봉 시각)`` 이 쓰는 순간보다 뒤가 아님을 확인하고 그 시각을 돌려준다."""
+    moment = datetime.combine(day, at, tzinfo=status_board.KST)
+    written = datetime.now(status_board.KST) if now is None else now
+    if written.tzinfo is None:
+        written = written.replace(tzinfo=status_board.KST)
+    if moment > written:
+        # SAFETY: 앞선 시각을 적으면 그 시각까지의 낙폭이 해제에 가려져 그동안 신규 진입이 열린다
+        raise RecordRefused(
+            f"{moment:%Y-%m-%d %H:%M} 가 쓰는 순간"
+            f"({written:%Y-%m-%d %H:%M}) 뒤다 — 그 사이의 낙폭이 해제에 가려진다"
+        )
+    return moment
+
+
+def _written_at(now: datetime | None) -> str:
+    moment = datetime.now(status_board.KST) if now is None else now
+    return moment.isoformat(timespec="seconds")
+
+
+def _today(today: date | None, now: datetime | None) -> date:
+    if today is not None:
+        return today
+    return (datetime.now(status_board.KST) if now is None else now).date()
+
+
+def _lots(lots: Sequence[tuple[date, int]]) -> tuple[tuple[date, int], ...]:
+    seen: dict[date, int] = {}
+    for entry_day, quantity in lots:
+        if quantity < 1:
+            raise RecordRefused(f"lot 수량 {quantity} 가 1 이상의 정수가 아니다")
+        if entry_day in seen:
+            raise RecordRefused(
+                f"진입 거래일 {entry_day} 의 lot 이 두 번 있다 — 한 줄로 합쳐 적는다"
+            )
+        seen[entry_day] = quantity
+    return tuple(sorted(seen.items()))
+
+
+def _parse_line(line: str, *, alias: str) -> account_risk.OperatorRecord:
+    raw: Any = None
+    try:
+        raw = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise RecordRefused(f"JSON 이 아니다 — {exc}") from exc
+    if not isinstance(raw, dict):
+        raise RecordRefused("JSON 객체가 아니다")
+    if raw.get("schema") != SCHEMA:
+        raise RecordRefused(f"schema 가 {SCHEMA!r} 가 아니다: {raw.get('schema')!r}")
+    kind = raw.get("kind")
+    if not isinstance(kind, str) or kind not in _EXTRA_KEYS:
+        raise RecordRefused(f"모르는 kind 다: {kind!r} — 아는 것은 {list(KINDS)}")
+    if raw.get("account_alias") != alias:
+        raise RecordRefused(
+            f"계좌 별칭이 {alias!r} 가 아니다: {raw.get('account_alias')!r}"
+        )
+    unknown = sorted(
+        str(key) for key in raw if str(key) not in _COMMON_KEYS | _EXTRA_KEYS[kind]
+    )
+    if unknown:
+        raise RecordRefused(f"{kind} 에 모르는 키 {unknown} 가 있다")
+    missing = sorted((_COMMON_KEYS | _EXTRA_KEYS[kind]) - {str(key) for key in raw})
+    if missing:
+        raise RecordRefused(f"{kind} 에 {missing} 가 없다")
+    day = _as_date(raw["trading_date"], where="trading_date")
+    reason = _as_text(raw["reason"], where="reason")
+    stamp = _as_stamp(raw["written_at"])
+    if kind == account_risk.MddRelease.KIND:
+        return account_risk.MddRelease(
+            account_alias=alias,
+            trading_date=day,
+            reason=reason,
+            written_at=stamp,
+            cumulative_realized_krw=_as_amount(
+                raw["cumulative_realized_krw"], where="cumulative_realized_krw"
+            ),
+            unrealized_krw=_as_amount(raw["unrealized_krw"], where="unrealized_krw"),
+            previous_peak_krw=_as_amount(
+                raw["previous_peak_krw"], where="previous_peak_krw"
+            ),
+            reseed_peak_krw=_as_amount(raw["reseed_peak_krw"], where="reseed_peak_krw"),
+            # SAFETY: 시각 없는 해제는 그 날 첫 봉부터 낙폭을 다시 세어 곧바로 다시 걸린다 — 쓰는 쪽이 늘 적으므로 비어 있으면 틀린 줄이다
+            bar_time=_as_time(raw["bar_time"]),
+        )
+    if kind == account_risk.OffLedgerClose.KIND:
+        return account_risk.OffLedgerClose(
+            account_alias=alias,
+            trading_date=day,
+            reason=reason,
+            written_at=stamp,
+            instrument=_as_text(raw["instrument"], where="instrument"),
+            lots=_as_lots(raw["lots"]),
+            reconciled=_as_bool(raw["reconciled"], where="reconciled"),
+        )
+    if kind == account_risk.EpochReset.KIND:
+        return account_risk.EpochReset(
+            account_alias=alias, trading_date=day, reason=reason, written_at=stamp
+        )
+    flag_reason = _as_text(raw["flag_reason"], where="flag_reason")
+    if flag_reason not in account_risk.ACKNOWLEDGEABLE_REASONS:
+        raise RecordRefused(f"승인할 수 있는 사유가 아니다: {flag_reason!r}")
+    return account_risk.PastDayAck(
+        account_alias=alias,
+        trading_date=day,
+        reason=reason,
+        written_at=stamp,
+        flag_reason=flag_reason,
+        realized_krw=_as_amount(raw["realized_krw"], where="realized_krw"),
+    )
+
+
+def _as_text(value: Any, *, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise RecordRefused(f"{where} 가 비어 있지 않은 문자열이 아니다: {value!r}")
+    return value
+
+
+def _as_date(value: Any, *, where: str) -> date:
+    if not isinstance(value, str):
+        raise RecordRefused(f"{where} 가 YYYY-MM-DD 문자열이 아니다: {value!r}")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise RecordRefused(f"{where}={value!r} 가 YYYY-MM-DD 가 아니다") from exc
+
+
+def _as_stamp(value: Any) -> str:
+    text = _as_text(value, where="written_at")
+    try:
+        datetime.fromisoformat(text)
+    # SAFETY: 해제가 둘일 때 나중에 쓴 것이 이기는 규칙(A2 _last_release)이 이 글자의 순서로 갈린다
+    except ValueError as exc:
+        raise RecordRefused(f"written_at={text!r} 가 ISO 시각이 아니다") from exc
+    return text
+
+
+def _as_amount(value: Any, *, where: str) -> Decimal:
+    if not isinstance(value, str):
+        raise RecordRefused(f"{where} 가 금액 문자열이 아니다: {value!r}")
+    try:
+        amount = Decimal(value)
+    except InvalidOperation as exc:
+        raise RecordRefused(f"{where}={value!r} 가 수가 아니다") from exc
+    if not amount.is_finite():
+        raise RecordRefused(f"{where}={value!r} 가 유한한 수가 아니다")
+    return amount
+
+
+def _as_bool(value: Any, *, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise RecordRefused(f"{where} 가 참/거짓이 아니다: {value!r}")
+    return value
+
+
+def _as_time(value: Any) -> time:
+    if value is None:
+        raise RecordRefused("bar_time 이 비어 있다 — 어느 봉의 값인지 모른다")
+    try:
+        return session_day.parse_hhmm(value, where="bar_time")
+    except session_day.SessionDayError as exc:
+        raise RecordRefused(str(exc)) from exc
+
+
+def _as_lots(value: Any) -> tuple[tuple[date, int], ...]:
+    if not isinstance(value, list):
+        raise RecordRefused(f"lots 가 목록이 아니다: {value!r}")
+    out: list[tuple[date, int]] = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise RecordRefused(f"lots 의 항목이 매핑이 아니다: {entry!r}")
+        unknown = sorted(str(key) for key in entry if str(key) not in _LOT_KEYS)
+        if unknown or _LOT_KEYS - {str(key) for key in entry}:
+            raise RecordRefused(f"lots 의 항목 키가 {sorted(_LOT_KEYS)} 가 아니다")
+        quantity = entry["quantity"]
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+            raise RecordRefused(
+                f"lots 의 quantity={quantity!r} 가 1 이상의 정수가 아니다"
+            )
+        out.append(
+            (
+                _as_date(entry["entry_trading_date"], where="entry_trading_date"),
+                quantity,
+            )
+        )
+    return _lots(out)
+
+
+def _limits(
+    alias: str, *, config_path: Path | None, tenant_config_dir: Path | None
+) -> account_risk_config.AccountLimits:
+    load = account_risk_config.load(config_path, tenant_config_dir=tenant_config_dir)
+    if load.unreadable:
+        # SAFETY: 읽지 못한 설정으로 기록을 쓰면 한도를 모르는 계좌에 해제를 적는다
+        raise RecordRefused(f"계좌 위험 설정을 읽지 못했다 — {load.unreadable}")
+    limits = load.accounts.get(alias)
+    if limits is None:
+        raise RecordRefused(
+            f"{load.source}: 계좌 {alias!r} 의 항목이 없다 — 별칭을 먼저 설정에 적는다"
+        )
+    return limits
+
+
+def _lot_option(text: str) -> tuple[date, int]:
+    head, _, tail = text.partition(":")
+    if not tail:
+        raise argparse.ArgumentTypeError(f"--lot {text!r} 가 YYYY-MM-DD:수량 이 아니다")
+    try:
+        return date.fromisoformat(head), int(tail)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"--lot {text!r} 가 YYYY-MM-DD:수량 이 아니다 — {exc}"
+        ) from exc
+
+
+def _decimal_option(text: str) -> Decimal:
+    try:
+        return Decimal(text)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError(f"{text!r} 가 수가 아니다") from exc
+
+
+def _add_common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--account", required=True, help="계좌 별칭")
+    parser.add_argument("--date", required=True, help="거래일 YYYY-MM-DD (KST)")
+    parser.add_argument("--reason", required=True, help="왜 쓰는가 — 비울 수 없다")
+    parser.add_argument(
+        "--write", action="store_true", help="실제로 한 줄을 덧붙인다 (기본 dry-run)"
+    )
+    _add_paths(parser)
+
+
+def _add_paths(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--state-dir",
+        default=None,
+        help="상태 루트 (기본: config/tos_status_board.yaml 의 state_dir)",
+    )
+    parser.add_argument(
+        "--account-risk-config",
+        type=Path,
+        default=None,
+        help="계좌 위험 설정 YAML (기본: config/tos_account_risk.yaml)",
+    )
+    parser.add_argument(
+        "--tenant-config-dir",
+        type=Path,
+        default=None,
+        help="tenant 트리 디렉터리 (기본: config/tos_runtime)",
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="sts tos account-risk",
+        description=(
+            "계좌 위험 운영자 기록 — 네 종류를 추가 전용 JSON Lines 로 쓰고 읽는다. "
+            "쓰기는 기본 dry-run 이다."
+        ),
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    listing = commands.add_parser("records", help="그 계좌의 기록을 줄마다 보인다")
+    listing.add_argument("--account", required=True, help="계좌 별칭")
+    listing.add_argument("--json", dest="as_json", action="store_true")
+    listing.add_argument(
+        "--state-dir",
+        default=None,
+        help="상태 루트 (기본: config/tos_status_board.yaml 의 state_dir)",
+    )
+
+    record = commands.add_parser("record", help="기록 하나를 쓴다")
+    kinds = record.add_subparsers(dest="kind", required=True)
+
+    release = kinds.add_parser(MDD_RELEASE_OPTION, help="MDD 잠금을 운영자가 푼다")
+    _add_common(release)
+    release.add_argument(
+        "--cumulative-realized",
+        type=_decimal_option,
+        required=True,
+        help="누적 실현 손익(원)",
+    )
+    release.add_argument(
+        "--unrealized", type=_decimal_option, required=True, help="미실현 손익(원)"
+    )
+    release.add_argument(
+        "--previous-peak", type=_decimal_option, required=True, help="직전 고점(원)"
+    )
+    release.add_argument(
+        "--bar-time",
+        required=True,
+        help="그 수치를 읽은 봉 시각 HH:MM (KST) — 쓰는 순간보다 뒤일 수 없다",
+    )
+
+    off_ledger = kinds.add_parser(
+        OFF_LEDGER_CLOSE_OPTION, help="브로커는 평탄인 lot 을 닫는다"
+    )
+    _add_common(off_ledger)
+    off_ledger.add_argument("--instrument", required=True, help="종목 · 월물 코드")
+    off_ledger.add_argument(
+        "--lot",
+        dest="lots",
+        action="append",
+        type=_lot_option,
+        required=True,
+        help="닫는 lot — YYYY-MM-DD:수량 (반복 가능)",
+    )
+
+    _add_common(
+        kinds.add_parser(EPOCH_RESET_OPTION, help="계좌 초기화 — 그 날부터 0 에서")
+    )
+
+    ack = kinds.add_parser(
+        PAST_DAY_ACK_OPTION, help="지난 날의 불완전 사유 하나를 확인한다"
+    )
+    _add_common(ack)
+    ack.add_argument(
+        "--flag-reason",
+        required=True,
+        choices=sorted(account_risk.ACKNOWLEDGEABLE_REASONS),
+        help="지울 사유",
+    )
+    ack.add_argument(
+        "--realized",
+        type=_decimal_option,
+        required=True,
+        help="그 날에 쓸 실현 손익(원)",
+    )
+    return parser
+
+
+def _board(state_dir: str | None) -> status_board.BoardConfig:
+    """상태 루트는 상태판 설정이 말하고 ``--state-dir`` 가 덮는다 — ``perf`` 와 같은 규약."""
+    cfg = status_board.load_config()
+    if state_dir is None:
+        return cfg
+    return replace(cfg, state_dir=status_board.expand_path(state_dir))
+
+
+def _listing(args: argparse.Namespace) -> tuple[str, int]:
+    alias = str(args.account)
+    found = read(alias, state_dir=_board(args.state_dir).state_dir)
+    if args.as_json:
+        document = {
+            "schema": SCHEMA,
+            "account_alias": alias,
+            "path": found.path,
+            "records": [json.loads(to_line(record)) for record in found.records],
+            "faults": [
+                {"line": fault.line_no, "detail": fault.detail}
+                for fault in found.faults
+            ],
+        }
+        return json.dumps(document, ensure_ascii=False, indent=2) + "\n", _code(found)
+    lines = [f"계좌 {alias} · {found.path} · 기록 {len(found.records)} 줄"]
+    lines += [f"  {to_line(record)}" for record in found.records]
+    lines += [f"  읽지 못한 줄 — {fault.text}" for fault in found.faults]
+    if found.faults:
+        lines.append(
+            f"  → 이 계좌는 {account_risk.OPERATOR_RECORD_UNREADABLE} 로 UNKNOWN 이다"
+        )
+    return "\n".join(lines) + "\n", _code(found)
+
+
+def _code(found: RecordsRead) -> int:
+    # SAFETY: 읽지 못한 줄을 0 으로 내면 그 계좌가 UNKNOWN 인 것을 아무도 보지 않는다
+    return 1 if found.faults else 0
+
+
+def _record(args: argparse.Namespace) -> tuple[str, int]:
+    alias = str(args.account)
+    cfg = _board(args.state_dir)
+    limits = _limits(
+        alias,
+        config_path=args.account_risk_config,
+        tenant_config_dir=args.tenant_config_dir,
+    )
+    day = _as_date(args.date, where="--date")
+    reason = str(args.reason)
+    kind = str(args.kind)
+    found = read(alias, state_dir=cfg.state_dir)
+    refuse_if_unreadable(found, alias=alias)
+    path = Path(found.path)
+    note = ""
+    built: account_risk.OperatorRecord
+    if kind == MDD_RELEASE_OPTION:
+        built = build_mdd_release(
+            limits=limits,
+            trading_date=day,
+            reason=reason,
+            cumulative_realized_krw=args.cumulative_realized,
+            unrealized_krw=args.unrealized,
+            previous_peak_krw=args.previous_peak,
+            bar_time=_as_time(args.bar_time),
+        )
+    elif kind == OFF_LEDGER_CLOSE_OPTION:
+        instrument = str(args.instrument)
+        flat = (
+            broker_flat_state(
+                instrument,
+                limits=limits,
+                cfg=cfg,
+                config_dir=args.tenant_config_dir
+                or account_risk_config.DEFAULT_TENANT_CONFIG_DIR,
+            )
+            if limits.pnl_basis == _REALIZED
+            else None
+        )
+        built = build_off_ledger_close(
+            limits=limits,
+            trading_date=day,
+            reason=reason,
+            instrument=instrument,
+            lots=list(args.lots),
+            broker_flat=flat,
+        )
+        note = (
+            f"브로커 대조: {flat.detail}\n"
+            if flat is not None
+            else "브로커 대조 없음 — 화면이 «대조 없음» 으로 보인다\n"
+        )
+    elif kind == EPOCH_RESET_OPTION:
+        built = build_epoch_reset(limits=limits, trading_date=day, reason=reason)
+    else:
+        built = build_past_day_ack(
+            limits=limits,
+            trading_date=day,
+            reason=reason,
+            flag_reason=str(args.flag_reason),
+            realized_krw=args.realized,
+            existing=found.records,
+        )
+        note = f"{MULTI_ACK_NOTE}\n"
+    return note + write_record(built, path=path, write=bool(args.write)), 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """성공 ``0``, 읽지 못한 줄이 있으면 ``1``, 거부 ``2``."""
+    args = _parser().parse_args(argv)
+    try:
+        text, code = _listing(args) if args.command == "records" else _record(args)
+    except RecordRefused as exc:
+        print(f"account-risk refused: {exc}", file=sys.stderr)
+        return 2
+    # SAFETY: 예상 못 한 예외가 1 로 나오면 «읽지 못한 줄» 과 구분되지 않고, 추적만 뱉으면 쓰지 않은 것을 쓴 것으로 읽는다
+    except Exception as exc:
+        print(f"account-risk refused: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    sys.stdout.write(text)
+    return code
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI entry
+    raise SystemExit(main())

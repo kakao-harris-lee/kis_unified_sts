@@ -841,20 +841,30 @@ def test_flat_by_deadline_account_denies_a_lot_held_past_yesterdays_deadline() -
     assert result.state == ar.NEW_RISK_DENIED
 
 
+def _off_ledger(
+    instrument: str,
+    day: date,
+    lots: tuple[tuple[date, int], ...],
+    *,
+    reconciled: bool = True,
+) -> ar.OffLedgerClose:
+    return ar.OffLedgerClose(
+        account_alias=ALIAS,
+        trading_date=day,
+        reason="브로커 평탄",
+        written_at=WRITTEN_AT,
+        instrument=instrument,
+        lots=lots,
+        reconciled=reconciled,
+    )
+
+
 def test_off_ledger_close_clears_the_overnight_deadline_reason() -> None:
     facts = _facts(
         resolution=_resolution(limits=FUTURES_LIMITS),
         evaluated_at=time(10, 0),
         open_lots=(ar.OpenLot("101W12", D1, 1),),
-        records=(
-            ar.OffLedgerClose(
-                account_alias=ALIAS,
-                trading_date=D1,
-                reason="브로커 평탄",
-                written_at=WRITTEN_AT,
-                instrument="101W12",
-            ),
-        ),
+        records=(_off_ledger("101W12", D1, ((D1, 1),), reconciled=False),),
     )
 
     result = ar.verdict(facts)
@@ -927,18 +937,7 @@ def test_off_ledger_close_record_clears_the_holding_reason() -> None:
 
     assert _codes(ar.verdict(facts).limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
 
-    closed = replace(
-        facts,
-        records=(
-            ar.OffLedgerClose(
-                account_alias=ALIAS,
-                trading_date=D6,
-                reason="mock_flatten",
-                written_at=WRITTEN_AT,
-                instrument="005930",
-            ),
-        ),
-    )
+    closed = replace(facts, records=(_off_ledger("005930", D6, ((D1, 1),)),))
     result = ar.verdict(closed)
 
     assert result.limit_reasons == ()
@@ -951,21 +950,108 @@ def test_off_ledger_close_does_not_cover_a_lot_entered_after_it() -> None:
         evaluated_day=D6,
         evaluated_at=time(15, 30),
         open_lots=(ar.OpenLot("005930", D2, 1),),
-        records=(
-            ar.OffLedgerClose(
-                account_alias=ALIAS,
-                trading_date=D1,
-                reason="mock_flatten",
-                written_at=WRITTEN_AT,
-                instrument="005930",
-            ),
-        ),
+        records=(_off_ledger("005930", D1, ((D1, 1),)),),
     )
 
     result = ar.verdict(facts)
 
     assert _codes(result.limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
     assert result.numbers.oldest_open_lot_holding_days == 5
+
+
+def test_off_ledger_close_without_lots_covers_nothing() -> None:
+    """#1327 의 입력 — 종목과 날짜만 가리키는 기록은 그 날 다시 진입한 lot 을 숨겼다.
+
+    기록이 lot 을 이름 붙이지 않으면 아무것도 닫지 않는다(지시 §4-6).
+    """
+    facts = _facts(
+        evaluated_day=D5,
+        evaluated_at=time(15, 30),
+        open_lots=(ar.OpenLot("005930", D1, 1),),
+        records=(_off_ledger("005930", D1, ()),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
+    assert result.limit_reasons[0].measured == 5
+    assert result.numbers.oldest_open_lot_holding_days == 5
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_off_ledger_close_without_lots_keeps_a_futures_overnight_lot() -> None:
+    """같은 구멍이 선물의 이월 lot 도 숨겼다(#1327)."""
+    facts = _facts(
+        resolution=_resolution(limits=FUTURES_LIMITS),
+        evaluated_at=time(10, 0),
+        open_lots=(ar.OpenLot("101W12", D1, 1),),
+        records=(_off_ledger("101W12", D1, (), reconciled=False),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.limit_reasons) == [ar.LIQUIDATION_DEADLINE_EXCEEDED]
+    assert result.state == ar.NEW_RISK_DENIED
+
+
+def test_off_ledger_close_covers_one_of_two_identical_lots() -> None:
+    """기록은 그때 원장에 있던 수량만 덮는다 — 그 뒤 다시 진입한 lot 은 열린 채다."""
+    facts = _facts(
+        evaluated_day=D5,
+        evaluated_at=time(15, 30),
+        open_lots=(ar.OpenLot("005930", D1, 1), ar.OpenLot("005930", D1, 1)),
+        records=(_off_ledger("005930", D1, ((D1, 1),)),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
+    assert result.numbers.oldest_open_lot_holding_days == 5
+
+
+def test_a_partially_covered_lot_stays_open() -> None:
+    facts = _facts(
+        evaluated_day=D5,
+        evaluated_at=time(15, 30),
+        open_lots=(ar.OpenLot("005930", D1, 3),),
+        records=(_off_ledger("005930", D1, ((D1, 2),)),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
+    assert result.numbers.oldest_open_lot_holding_days == 5
+
+
+def test_off_ledger_close_lots_of_another_entry_day_cover_nothing() -> None:
+    facts = _facts(
+        evaluated_day=D5,
+        evaluated_at=time(15, 30),
+        open_lots=(ar.OpenLot("005930", D1, 1),),
+        records=(_off_ledger("005930", D2, ((D2, 1),)),),
+    )
+
+    result = ar.verdict(facts)
+
+    assert _codes(result.limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
+    assert result.numbers.oldest_open_lot_holding_days == 5
+
+
+def test_two_records_add_their_lot_quantities() -> None:
+    facts = _facts(
+        evaluated_day=D5,
+        evaluated_at=time(15, 30),
+        open_lots=(ar.OpenLot("005930", D1, 2),),
+        records=(
+            _off_ledger("005930", D1, ((D1, 1),)),
+            _off_ledger("005930", D2, ((D1, 1),)),
+        ),
+    )
+
+    result = ar.verdict(facts)
+
+    assert result.limit_reasons == ()
+    assert result.numbers.oldest_open_lot_holding_days is None
 
 
 @pytest.mark.parametrize(
