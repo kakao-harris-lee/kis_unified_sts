@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -36,26 +35,13 @@ from .test_kis_mock_fill_finality_e2e import (
 )
 from .test_standing_session_approval import _document, _standing_uses, _write
 
-pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
+pytestmark = pytest.mark.usefixtures(
+    "_hermetic_network_guard", "_hermetic_write_guard", "_short_app_key_interval"
+)
 
 _EXIT_CLOSE = fx.UPPER_BAND + 1_000
 _ENTRY_ONLY_MAPPING = fx.band_reversion_strategy_mapping
 _ENTRY_DISCHARGE_PENDING = "ENTRY_DISCHARGE_PENDING"
-
-_APP_KEY_INTERVAL_MS = 50
-
-
-@pytest.fixture(autouse=True)
-def _short_app_key_interval(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Shrink this suite's app-key pacing, as ``test_fill_poll_loop`` already does (#1314)."""
-    # SAFETY: at the fixture default 1100 ms the release snapshot's two paced GETs age it to ~2.5 s of fill_observer.yaml::release_snapshot_max_age_ms 6000, so a CI stall serves it expired, gate 3 holds the entry release NOT_CORROBORATED, the engine projection keeps the entry reservation outstanding, and every close here is denied at MAX_unresolved_send_per_scope instead of sending its SELL
-    original = fx.write_kis_mock_transport_config
-
-    def _write(config_dir: Path, **kwargs: Any) -> Path:
-        kwargs.setdefault("min_send_interval_ms", _APP_KEY_INTERVAL_MS)
-        return original(config_dir, **kwargs)
-
-    monkeypatch.setattr(fx, "write_kis_mock_transport_config", _write)
 
 
 def _boot(tmp_path, config_dir, data_dir, custody_root):
