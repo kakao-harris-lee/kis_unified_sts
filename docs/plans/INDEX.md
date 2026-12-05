@@ -65,6 +65,7 @@
 | [2026-12-03-tos-rfc-alignment-execution-plan.md](2026-12-03-tos-rfc-alignment-execution-plan.md) | 위 계획의 실행 계획 — 네 단계를 코드와 대조해 지금 할 수 있는 것(대조 · 일지 합계 단일화 M11)과 막힌 것(종목 등록 · 코어)으로 나눈다. 판정표는 [수행 기록](2026-12-03-tos-rfc-alignment-execution-record.md). |
 | [2026-11-30-tos-risk-first-realignment-plan.md](2026-11-30-tos-risk-first-realignment-plan.md) | **현행 — 구간 1 뒤의 순서.** 신규 전략·예측·자율주문을 동결하고 운영 구간 1 만 마친 뒤 측정 → 청산 안전 → 계좌 위험 → 독립 표본 연구(R0~R5). `ORDER_PATH` 와 `STRATEGY_ALPHA` 를 따로 판정한다. Codex 검토 반영(§8). |
 | [2026-12-01-tos-risk-first-gates.md](2026-12-01-tos-risk-first-gates.md) | 재정렬 계획의 게이트 판정 기준 — R1 시작 조건 · Gate 1 의 두 판정 · 손절 증거 · R2.3 필수 입력 · UX Gate · Gate 3·4 사전 고정. |
+| [2026-12-05-tos-account-risk-design.md](2026-12-05-tos-account-risk-design.md) | R2.3 계좌 위험 한도 설계 — 운영자 승인값(12-05) · 값의 원천 · 판정 규칙 · 1단계(읽기 전용 판정)와 2단계(세션 적용, 별도 승인) |
 | [2026-12-01-tos-r2-measurement-and-failure-design.md](2026-12-01-tos-r2-measurement-and-failure-design.md) | R2.1 · R2.2 설계 — 비용·집행·위험 표의 열과 값의 원천, 실패 시나리오별 기존 테스트와 더할 것, 조사에서 드러난 청산 동작 넷, 운영자 결정 4건, 구현 묶음 6개(Gate 1 뒤). |
 | [2026-12-01-tos-r2-parallel-board.md](2026-12-01-tos-r2-parallel-board.md) | R2.1 · R2.2 병렬 구현 보드 — 파일이 겹치지 않는 작업 아홉(M1–M5 · F1–F4), 레인(Claude · Codex · Kimi), 통합 브랜치 `r2/integration`, 물결 사이 접점, 멈춤 조건. |
 | [2026-12-01-tos-r2-briefs-measure.md](2026-12-01-tos-r2-briefs-measure.md) | R2.1 작업 지시문 — 공통 지시와 M1–M5 블록(붙여 넣는 용도). |
