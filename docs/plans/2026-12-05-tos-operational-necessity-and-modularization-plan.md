@@ -1,0 +1,196 @@
+# TOS 운영 필요성과 모듈화 개선 계획
+
+- 작성: 2026-12-05 · 측정 기준 `6e047f6a` · 최신 상위 검토 `c1948d33` · 상태: **제안 — 구현 전 운영자 승인 필요**
+- 등급 B: 운영 판단의 근거가 되는 조사·계획 문서. 이번 변경은 이 문서와 색인만 커밋한다.
+- 상위: [실운영 유효 코드 중심 재편](2026-12-03-operational-valid-code-realignment-plan.md),
+  [코드 절반 이하](2026-11-13-tos-code-halving-plan.md),
+  [아키텍처 조사](2026-12-03-tos-rfc-alignment-and-modularization.md),
+  [RFC 실행 계획](2026-12-03-tos-rfc-alignment-execution-plan.md),
+  [예약 해제 개정](2026-12-04-tos-reservation-release-amendment.md)
+
+## 1. 결정할 문제와 원칙
+
+질문은 “커널 3.1만 줄과 런타임 5.4만 줄이 모두 필요한가”다. 답은 **아니오**다.
+다만 정적 참조가 없는 파일을 한꺼번에 지우는 방식도 아니다. 현재 남은 비용은 고립 파일보다
+**운영 중 적재되는 과도한 공개 표면, 시험·명세 전용 구현, 중앙 결선과 상태기계의 결합**에 있다.
+
+1. 줄 수 감소 목표는 정하지 않는다. 같은 입력에서 결정·주문·증거·복구가 같아야 한다.
+2. 고립 파일, 운영 미사용 공개 함수, 테스트 전용 구현, 지원되는 공개 API를 구분한다.
+3. 마이크로서비스 분리나 전면 재작성은 하지 않는다. 기존 커널·런타임·import 방화벽을 유지한다.
+4. 실전 주문 0, 실전 키 GET 전용, 실전 선물 주문·증거금 영구 차단을 유지한다.
+5. 운영 pin, tenant 트리, 잎, 세션 래퍼·cron은 바꾸지 않는다. 구현은 해당 시점의 Gate 1·R2 소유 규칙을 따른다.
+6. Kernel 재작성과 주문 전송 경로 변경은 현재 동결 대상이다. M3·M4는 등급 A로 분류하고 게이트가 열린 뒤에만 착수한다.
+
+## 2. 2026-12-05 실측 기준선
+
+물리 줄에는 공백·주석·docstring이 포함된다. 테스트 디렉터리는 이 84,478줄에 포함하지 않았다.
+
+| 구분 | 모듈 | 줄 | 해석 |
+| --- | ---: | ---: | --- |
+| Kernel `tos/src/tos` | 188 | 30,792 | 순수 결정·권한·위험·증거와 시험 하네스 |
+| Runtime `tos/runtime/src/tos_runtime` | 236 | 53,686 | 결선·I/O·전송·체결·복구·운영 |
+| 합계 | 424 | 84,478 | 전수 조사 분모 |
+| `tos.backtest` + `tos_runtime.backtest` | 15 | 2,574(3.0%) | **wheel 제외 시험 하네스**, 삭제 대상이 아니라 유지 |
+| wheel 제외 후 나머지 | 409 | 81,904 | 아래 실제 import 대상 |
+
+AST로 `tos_runtime.compose`·`compose.cli`에서 도달 가능한 모듈을 따라가면 387모듈·81,296줄이다.
+`TYPE_CHECKING`만 제외한 정적 도달 집합이며 CP3가 추가로 요구하는 모듈은 0개다. 테스트까지 포함하면
+정적 소비자가 없는 파일도 0개다. **이것은 모든 파일이 참조된다는 뜻이지 모든 함수가 필요하다는 뜻은 아니다.**
+
+새 Python 3.12.12 프로세스에서 `from tos_runtime.compose.cli import main`을 다섯 번 실행했다.
+매번 backtest를 제외한 **409개 TOS 모듈이 모두 `sys.modules`에 적재**됐고 import 시간은
+847.1·860.5·874.4·892.6·905.9ms(중앙값 874.4ms)였다. 실제 부팅 시간이나 개선 가능 시간은 아직 아니다.
+
+## 3. 필요성과 모듈화 판단
+
+### 3.1 파일 수준 모듈화는 이미 되어 있다
+
+- 파일 줄 수 중앙값 134, 평균 199줄이다. 91.0%(386/424)가 500줄 이하이고 1,000줄 초과는 한 파일이다.
+- 함수 본문이 8개 statement·30 AST 노드 이상인 함수를 비교한 완전 동일 본문 그룹은 0개다.
+  부분 중복, 유사 정책, 테스트 중복은 이 검사에 잡히지 않는다.
+- 따라서 “모듈이 없다”거나 “대량 복사가 주 원인”이라는 진단은 맞지 않다.
+
+### 3.2 필요하지 않은 표면이 운영 import에 섞여 있다
+
+`__init__`의 넓은 재노출 때문에 패키지 일부만 필요한 경우에도 하위 모듈 전체가 로드된다.
+커널의 `engine.standins`은 101줄의 시험용 stand-in인데 `tos.engine`이 재노출하고 테스트만 사용한다.
+`egressgw.NullGatewayEvidenceSink`는 정의와 재노출 외 저장소 소비자가 없는 1차 삭제 후보다.
+
+공개 정의를 다른 production module이 import하는지도 1차 조사했다.
+
+| 파일 | 다른 production module이 import하지 않는 public 정의 | 판단 |
+| --- | ---: | --- |
+| `tos/evidence/predicates.py` | 26개 중 22개 | 현재 운영 대신 명세·테스트를 위한 표면 후보 |
+| `tos/capsule/predicates.py` | 23개 중 19개 | 동일 |
+| `tos/cur/predicates.py` | 17개 중 15개 | 동일 |
+| `tos/rcl/predicates.py` | 17개 중 15개 | 동일 |
+| `tos/afg/state.py` | 14개 중 13개 | 실제 사용 `generation_fenced` 등과 분리 검토 |
+
+이 개수는 **삭제 가능 함수 수가 아니다.** 삭제 전에 같은 모듈 안에서의 사용, attribute 접근, subprocess,
+외부 배포 소비자, 독립 안전 오라클을 확인한다. 테스트가 있다는 것만으로 production 유지가 정당화되지도 않는다.
+
+### 3.3 실제 유지보수 난점은 중앙 결선과 상태기계다
+
+| 대상 | 실측 | 문제 |
+| --- | --- | --- |
+| `compose/` 전체 | 44모듈·10,193줄 | 부팅 단계와 결과 객체가 서로 많은 남은 서비스에 의존한다 |
+| `compose/_wiring.py` | 950줄·서로 다른 모듈 54개에 대한 import | infra·RCL·construction·stage·boot가 한 파일에 결합 |
+| `compose/root.py::compose_paper_runtime` | 354줄 | 생성 순서와 late binding을 한 함수에서 관리 |
+| `compose/_types.py::ComposedRuntime` | 41개 annotated field | 운영 전체 서비스를 하나의 가변 service locator에 수집 |
+| `egressgw/gateway.py` | 1,037줄·`__call__` 227줄 | 검증·단일 사용·봉인·네트워크·결과 처리가 결합 |
+| `posttrade/` 전체 | 22모듈·7,972줄 | 체결 관측·증거 해석·해제 판정이 서로 침투 |
+| `fill_observer.py` / `close_history.py` / `release_consumer.py` | 995 / 983 / 844줄 | I/O와 순수 판정을 독립 변경하기 어려움 |
+
+`compose/context.py`가 `step14_stage._log`·`_writer_epoch`·`_scheme`에 접근하는 것처럼 private
+협약 우회도 있다. 파일을 더 쪼개기 전에 공개 Port와 데이터 경계를 정해야 한다.
+
+## 4. 목표 구조
+
+```text
+marketfeed → DSL/Engine Proposal → Order Construction → Risk/Authority → Egress Gateway
+       ↘ durable inbox/evidence ↙             ↓
+                    Post-trade projection → Reconciliation / Release
+
+compose: 생성 순서만 소유, 판정은 소유하지 않음
+test support: production wheel과 분리, 필요한 독립 오라클은 유지
+```
+
+- Kernel은 외부 I/O 없이 순수 판정을 유지하고 Runtime이 Port 구현을 공급한다.
+- `compose`의 공개 진입점과 `ComposedRuntime` 소비자는 유지하되 부팅 단계를 typed context로 나눈다.
+- 전송·체결은 I/O, 순수 상태 전이, 증거 기록을 분리한다. 기존 기록 순서와 거부 의미는 계약으로 고정한다.
+- `__init__`은 지원 공개 API만 재노출한다. 동적 import는 허용 규칙상 대안으로 쓰지 않는다.
+
+## 5. 단계별 실행 계획
+
+### M0 — 소비자와 동등성 기준 고정
+
+1. CLI·CP3 subprocess·broker probe·wheel·외부 소비자·`python -c` 호출을 대조한다.
+2. 후보 함수별 `운영 사용 / 독립 시험 오라클 / 지원 API / 미사용`을 기록한다.
+3. 정상 진입·청산, 부분 체결, 미확정 전송, 재시작의 기존 정답을 고정한다.
+4. import 모듈 수·시간과 크기 예산 11건을 기록하되 감소량을 승격 조건으로 삼지 않는다.
+
+완료: 각 후보의 삭제 근거와 잃을 수 있는 행동 증거가 PR에서 재현된다.
+
+### M1 — 저위험 표면 정리
+
+1. `NullGatewayEvidenceSink`처럼 소비자 0인 잎부터 개별 PR로 제거한다.
+2. `engine.standins`은 `tos.backtest` 같은 wheel 제외 test-support 영역이나 기존 테스트 트리로 옮긴다.
+   새 최상위 package는 만들지 않고 테스트 import와 wheel을 확인한다.
+3. `__init__` 재노출을 지원 표면으로 줄이고 남은 import를 구현 모듈로 좁힌다.
+4. 명세·테스트 전용 predicate는 M0 분류에 따라 유지·test support 이동·삭제를 함수 단위로 결정한다.
+
+완료: 지원 진입점의 import·CLI·golden·복구가 같고 새 skip/xfail·검증 공백이 없다.
+
+### M2 — Composition 분해
+
+1. `_wiring.py`를 infra, RCL/authority, construction, realized stages, context로 나눈다.
+2. `compose_paper_runtime`은 단계 호출 순서만 남기고 late-bound 셀 대신 명시적 단계 결과를 전달한다.
+3. `ComposedRuntime`은 공개 소비자를 유지하면서 infra·execution·risk·operations context로 나눈다.
+4. private 필드 접근을 `TransmissionCapability` 조회 Port로 대체한다.
+5. `wire_engine_and_driver`·`_finalize`도 같은 단계 경계로 옮겨 세 개의 composition 예외를 함께 해소한다.
+
+완료: 공개 `compose_paper_runtime` 계약과 부팅 replay가 같고 root가 기존 100줄 함수 예산으로 돌아온다.
+
+### M3 — 실행·전송 경로 분해 (Kernel, 등급 A, 게이트 개방 후)
+
+1. verify list를 `verification`, attempt/nonce를 `attempts`, seal/claim을 `sealing`으로 분리한다.
+2. `BrokerEgressGateway`는 façade로 유지하고 네트워크 진입·결과·불확정 전이를 작은 상태기계로 둔다.
+3. `SEND_SEALED → SEND_STARTED → NETWORK_CALL_ENTERED → EGRESS_RESULT_RECORDED` 순서를 그대로 고정한다.
+4. `RecordingGatewayEvidenceSink` 등 테스트 전용 구현은 test support로 이동한다.
+5. `derive_order_size`·`construct_candidate_command`·`send_boundary_context`·
+   `run_decision_pipeline`·`run_commitment_flow`도 Construction·Coordinator 경계로 분해한다.
+
+완료: 모든 verify 거부, 단일 사용, 전송 예외, 결과 지연·불일치의 증거가 기존과 같고,
+Kernel 변경에 등급 A 독립 리뷰가 적용된다. RFC 개정이나 해제 문 확대는 범위가 아니다.
+
+### M4 — 체결·해제 분해 (Runtime, 등급 A, 게이트 개방 후)
+
+1. `fill_observer`를 fetch, tracked projection, 분류, evidence emit으로 나눈다.
+2. `close_history`를 receipt reader, 증명 계산, candidate 선택으로 나눈다.
+3. `release_consumer`를 full/non-execution/partial 처리와 release gate로 나눈다.
+4. DB 읽기 결과를 immutable snapshot으로 만들어 순수 판정 테스트가 I/O 없이 돌게 한다.
+5. [DR-0005·DR-0006](2026-12-04-tos-reservation-release-amendment.md)의 원장 원인과 증거 행 구분을 유지한다.
+   해제 원인 변경이나 측정 전 `uncertain_send_settle_ms` 조정을 이 분해에 섞지 않는다.
+
+완료: full/partial/cancel/timeout/late fill, foreign order, 재시작·해제·청산 수량이 모두 같고,
+두 해제 경로가 승인된 조리법·증거 행으로 구분된다.
+
+### M5 — 문서와 개발 경험 정리
+
+1. 문장 중간에 끊긴 public docstring을 책임·입출력·실패 의미 중심의 짧은 문장으로 고친다.
+2. 이력성 장문은 git 이력에 두고 `# SAFETY:`에는 잘못될 결과만 남긴다.
+3. `.worktrees` 아래를 외부 코드로 오인하는 로컬 firewall 스캔과 clean CI의 차이를 해소한다.
+4. Kernel 함수 `publish_context_value_view`는 원칙 6의 게이트·등급 A를 적용해 시세 값 발행 경계로 나눠 마지막 크기 예외를 해소한다.
+
+완료: 새 작업자가 시그널·주문·청산 경로를 public 문서만으로 추적하고 로컬·CI 게이트가 일치한다.
+
+## 6. PR·검증·중단 조건
+
+각 M1~M4는 독립 PR로 나누고 운영 pin 적용과 분리한다. 필요한 code digest는 같은 PR의 별도 커밋으로 재도출한다.
+무거운 전체 검사는 조정자가 한 번에 하나만 실행한다.
+
+```bash
+ruff check .
+python tools/tos_firewall_check.py && lint-imports
+python tools/tos_redigest.py --check
+python tools/tos_size_budget.py --check
+PYTHONPATH=tos/src python -m pytest tos/tests -q
+PYTHONPATH=tos/runtime/src:tos/src python -m pytest tos/runtime/tests -q
+PYTHONPATH=tos/runtime/src:tos/src python -m pytest tos/runtime/cp3/tests -q
+python -m tools.tos_cp3.replay --golden check
+```
+
+- 전송·복구 변경은 `tos-recovery-drill`, MOCK/SYNTHETIC e2e와 실제 잎 **복사본** replay를 추가한다.
+- composition 변경은 `compose_paper_runtime` 외부 계약, digest, 백업·복원을 확인한다.
+- 표면 축소는 wheel 멤버와 `compose.cli` import·지원 CLI를 확인한다.
+- 실패 테스트 삭제, 기대값 완화, skip/xfail 추가로 green을 만들지 않는다.
+- 결정·전송·증거·복구 차이가 설명되지 않으면 해당 PR을 중단하고 `git revert`로 되돌린다.
+- 크기 예산은 새 등록 없이 기존 11건을 단계별로 해소한다. 총줄 수·import 시간은 보고 지표일 뿐이다.
+
+## 7. 이번 문서에서 하지 않는 것
+
+- production 코드·tenant·pin·cron 변경과 실제 주문은 하지 않는다.
+- 정적 분석만으로 함수를 일괄 삭제하거나 테스트 수를 목표로 줄이지 않는다.
+- backtest·golden·복구 오라클을 제거하지 않는다.
+- 계좌 위험·보호 청산·전략 성과 기능을 이 정리 작업에 섞지 않는다.
+- 계획 커밋을 구현 승인이나 운영 배포 승인으로 간주하지 않는다.
