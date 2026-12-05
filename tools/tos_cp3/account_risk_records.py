@@ -67,10 +67,12 @@ __all__ = [
     "build_off_ledger_close",
     "build_past_day_ack",
     "evaluate",
+    "ledger_lots",
     "main",
     "read",
     "records_path",
     "refuse_if_unreadable",
+    "release_inputs",
     "to_line",
     "verdict_document",
     "write_record",
@@ -1426,7 +1428,7 @@ def _numbers(
     """
     return evaluate(
         str(args.account),
-        evaluated_at=_at(getattr(args, "at", None)),
+        evaluated_at=_at(args.at),
         state_dir=cfg.state_dir,
         config_dir=args.tenant_config_dir
         or account_risk_config.DEFAULT_TENANT_CONFIG_DIR,
@@ -1470,8 +1472,8 @@ def _record(args: argparse.Namespace) -> tuple[str, int]:
     note = ""
     built: account_risk.OperatorRecord
     if kind == MDD_RELEASE_OPTION:
-        _facts, judged, _again = _numbers(args, cfg)
-        anchor, drawdown = release_inputs(_facts, judged, trading_date=day)
+        facts, judged, _again = _numbers(args, cfg)
+        anchor, drawdown = release_inputs(facts, judged, trading_date=day)
         built = build_mdd_release(
             limits=limits,
             trading_date=day,
