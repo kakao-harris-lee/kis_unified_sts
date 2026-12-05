@@ -13,13 +13,18 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from tools.broker_probes.common import (  # noqa: E402
-    ENV_REAL,
     ProbeError,
+    ProbeRun,
     SafetyViolation,
     add_common_args,
     resolve_out_dir,
 )
-from tools.broker_probes.registry import PROBES, coverage_report, get  # noqa: E402
+from tools.broker_probes.registry import (  # noqa: E402
+    PROBES,
+    ProbeSpec,
+    coverage_report,
+    get,
+)
 
 _ARG_ADDERS = {
     "tools.broker_probes.probes_order": "add_order_args",
@@ -44,15 +49,48 @@ def _print_table() -> None:
             f"{spec.probe_id:<7} {spec.kind:<16} {spec.environment:<10} "
             f"{spec.risk:<7} {mark:<6} {'yes' if spec.requires_confirm else 'no':<8} {spec.title}"
         )
-    real_order_emitting = sorted(
-        spec.probe_id
-        for spec in PROBES.values()
-        if spec.emits_orders and spec.environment == ENV_REAL
-    )
     print(
-        "\nORDER=yes probes are 모의투자-only and refuse to run without --confirm,\n"
-        f"EXCEPT {', '.join(real_order_emitting) or '(none)'} — REAL MONEY. "
-        "Every other REAL_PROD probe is\nread-only by construction (GET + allowlist)."
+        "\nORDER=yes probes are 모의투자-only and refuse to run without --confirm.\n"
+        "P-R5 is permanently refused (no real-account order path exists); every "
+        "other REAL_PROD probe is\nread-only by construction (GET + allowlist)."
+    )
+
+
+def _report_refused_run(
+    spec: ProbeSpec, args: argparse.Namespace, exc: ProbeError
+) -> None:
+    """Write the refusal onto the probe's own partial run, if it built one."""
+    # SAFETY: 거부 전에 런을 만들지 않은 프로브의 산출물을 꾸며내면 선행조건 거부가 관측으로 보인다 — 일반 분기와 달리 여기서는 새 ProbeRun 을 만들지 않는다
+    run = ProbeRun.salvage(spec.probe_id)
+    if run is None:
+        return
+    run.error(f"{type(exc).__name__}: {exc}")
+    # SAFETY: 런은 자격증명·인터록 검사 전에 만들어진다 — dry-run 거부에 «주문이 쉬고 있을 수 있다» 고 적으면 브로커에 닿지 않은 실행이 계좌 점검 사유로 읽힌다
+    live = run.mode == "live"
+    try:
+        path = run.write(spec, resolve_out_dir(args))
+    except Exception as write_exc:  # noqa: BLE001 - the refusal outranks the artifact
+        print(
+            f"  the refused run's record could NOT be written "
+            f"({type(write_exc).__name__}: {write_exc})"
+            + (
+                " — this was a live run: if it had placed an order, that order "
+                "may still be resting. Check the account by hand."
+                if live
+                else "."
+            ),
+            file=sys.stderr,
+        )
+        return
+    print(
+        f"  the refused run's record is at {path} — read its errors"
+        + (
+            ": this was a live run, and if it had placed an order, that order "
+            "may still be resting."
+            if live
+            else "."
+        ),
+        file=sys.stderr,
     )
 
 
@@ -112,16 +150,17 @@ def main(argv: list[str] | None = None) -> int:
     print()
 
     func = getattr(module, func_name)
-    from tools.broker_probes.common import ProbeRun
 
     ProbeRun.reset_salvage()
     try:
         run = func(args)
     except SafetyViolation as exc:
         print(f"\nSAFETY VIOLATION — refused: {exc}", file=sys.stderr)
+        _report_refused_run(spec, args, exc)
         return 3
     except ProbeError as exc:
         print(f"\nPRECONDITION NOT MET: {exc}", file=sys.stderr)
+        _report_refused_run(spec, args, exc)
         return 4
     except Exception as exc:  # noqa: BLE001
         failed = ProbeRun.salvage(spec.probe_id) or ProbeRun(
