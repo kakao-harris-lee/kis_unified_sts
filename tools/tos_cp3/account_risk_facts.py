@@ -262,8 +262,10 @@ def collect(
 
     파일을 읽지 않는다 — 같은 입력은 같은 출력이고, 디렉터리 순서에 기대지 않는다.
     *records* 는 A4 가 이미 파싱한 운영자 기록 그대로 지나간다(여기서 파일을 읽지 않는다).
-    그 가운데 «원장 밖 청산» 만 재고에 적용한다(:func:`_off_ledger`) — 나머지는 A2 가
-    판정할 때 읽는다.
+    그 가운데 «원장 밖 청산» 만, 그것도 **측정 재고 한 벌에만** 적용한다
+    (:func:`_off_ledger`). :attr:`account_risk.AccountFacts.open_lots` 는 원장 그대로
+    나가고 그 기록을 세는 것은 :func:`account_risk.verdict` 한 자리다 — 나머지 기록도
+    A2 가 판정할 때 읽는다.
     """
     moment = (
         evaluated_at.astimezone(status_board.KST)
@@ -326,8 +328,9 @@ def collect(
     kept = [
         close for close in closes if (close.trading_date, close.bar_time) <= eval_key
     ]
-    # SAFETY: «원장 밖 청산» 을 **여기 한 자리에서** 적용한다 — 아래의 미실현 · MARK_STALE · 종료 점검의 원장 수량 · open_lots 가 모두 이 재고를 읽으므로, 한 곳만 고치면 나머지가 유령 포지션을 들고 있다
-    lots = _off_ledger(lots, records, eval_key=eval_key)
+    ledger_lots = list(lots)
+    # SAFETY: «원장 밖 청산» 을 **측정 재고 한 벌에만** 적용한다 — 아래의 미실현 · MARK_STALE · 종료 점검의 원장 수량이 모두 이 재고를 읽으므로, 한 곳만 고치면 나머지가 유령 포지션을 들고 있다
+    lots = _off_ledger(ledger_lots, records, eval_key=eval_key)
     by_key = _marks_by_bar(marks)
     # SAFETY: 시작일 직전 거래일의 봉은 남긴다(지시 5b) — U₀ 를 낼 봉이 그것뿐이고, A2 가 시작일 앞의 봉을 세는 대신 기준값으로만 쓴다
     bars = _bar_path(
@@ -337,7 +340,8 @@ def collect(
         from_day=min(effective_from, previous_trading_day(effective_from, holidays)),
         mark_max_age_s=resolution.mark_max_age_s,
     )
-    open_lots = [lot for lot in lots if lot.remaining(eval_key) > _ZERO]
+    # SAFETY: A2 에 넘기는 미결 lot 은 «원장 밖 청산» 을 적용하지 **않은** 원장 그대로다 — 두 층이 각자 적용하면 (종목, 진입일) 이 같은 lot 이 둘일 때 서로 다른 lot 을 닫아 남은 lot 의 보유 기한이 사라진다(#1330)
+    open_lots = [lot for lot in ledger_lots if lot.remaining(eval_key) > _ZERO]
 
     for tenant in tenants:
         _tenant_flags(
@@ -505,11 +509,15 @@ def _off_ledger(
 ) -> list[_Lot]:
     """«원장 밖 청산» 이 이름 붙인 lot 을 그 기록의 거래일부터 없는 것으로 본다(설계 §4.4).
 
+    돌려주는 것은 **측정 재고**뿐이다 — 미실현 · 낡은 봉 · 종료 점검의 원장 수량이 읽는
+    재고다. :attr:`account_risk.AccountFacts.open_lots` 는 이 적용을 받지 않은 원장
+    그대로 나가고, 그 기록으로 보유를 가르는 것은 A2 한 자리다.
+
     짝은 A2 와 **같은 함수**로 짓는다(:func:`account_risk.off_ledger_closed` ·
     :func:`account_risk.still_open_lots`) — 규칙이 두 벌이면 한쪽이 닫은 lot 을 다른
     쪽이 들고 있다고 말한다. 진입일이 틀린 기록과 수량을 다 덮지 못한 기록은 여기서도
-    아무것도 닫지 않는다. A2 는 이미 빠진 lot 에 같은 규칙을 다시 적용하므로(짝이 없어
-    아무것도 닫지 않는다) 두 번 적용되지 않는다.
+    아무것도 닫지 않는다. 같은 (종목, 진입일) 의 lot 이 둘일 때 두 층이 각자 적용하면
+    서로 다른 lot 을 닫으므로(#1330), 적용은 한 층뿐이어야 한다.
 
     청산은 기록의 **거래일 0 시**에 둔다. 그래서 판정 시각보다 뒤에 쓰인 기록은 그
     시각의 재고를 건드리지 못한다 — A2 가 판정일 뒤의 기록을 버리는 것과 같은 창이다.

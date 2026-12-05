@@ -1998,8 +1998,9 @@ def test_a_correct_off_ledger_close_releases_the_account(world: World) -> None:
     """수량까지 이름 붙은 «원장 밖 청산» 은 그 lot 을 계좌 판정에서 지운다(설계 §4.4).
 
     기록이 없으면 원장 1 주 vs 브로커 평탄으로 갈리고(UNKNOWN), 유령 포지션의 평가
-    손실 5,500 이 한도 2,000 을 넘긴다. 기록이 있으면 그 lot 은 기록 날짜부터 없다 —
-    미실현 · 원장 수량 · 낡은 봉 · ``open_lots`` 어디에도 남지 않는다.
+    손실 5,500 이 한도 2,000 을 넘긴다. 기록이 있으면 그 lot 은 기록 날짜부터 측정
+    재고에서 없다 — 미실현 · 원장 수량 · 낡은 봉 어디에도 남지 않는다. ``open_lots``
+    에는 **원장 그대로** 남고(#1330) 보유를 가르는 것은 A2 한 자리다.
 
     **손익은 지어내지 않는다.** 설계 §4.4 는 그 기록이 그 lot 을 «계좌 판정에서
     닫는다» 고만 말하고, 초기화의 누적 손익 · 고점 재기준은 §9-4 가 ``EPOCH_RESET`` 에
@@ -2019,12 +2020,15 @@ def test_a_correct_off_ledger_close_releases_the_account(world: World) -> None:
     )
     verdict = ar.verdict(found)
 
-    assert found.open_lots == ()
+    assert found.open_lots == (
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
+    )
     assert {bar.unrealized for bar in found.bars} == {Decimal(0)}
     assert found.closed_trades == ()
     assert {bar.cumulative_realized for bar in found.bars} == {Decimal(0)}
     assert found.incompleteness == ()
     assert verdict.numbers.daily_loss_path_max == Decimal(0)
+    assert verdict.numbers.oldest_open_lot_holding_days is None
     assert verdict.limit_reasons == ()
     assert verdict.state == ar.OPEN_ALLOWED
 
@@ -2046,8 +2050,12 @@ def test_an_off_ledger_close_starts_on_its_own_trading_date(world: World) -> Non
     assert unrealized[(DAY8, dt.time(15, 0))] == Decimal(500)
     assert unrealized[(DAY9, dt.time(9, 0))] == Decimal(0)
     assert found.unrealized_at_day_start == Decimal(500)
-    assert found.open_lots == ()
-    assert ar.verdict(found).state == ar.OPEN_ALLOWED
+    assert found.open_lots == (
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
+    )
+    verdict = ar.verdict(found)
+    assert verdict.numbers.oldest_open_lot_holding_days is None
+    assert verdict.state == ar.OPEN_ALLOWED
 
 
 @pytest.mark.parametrize(
@@ -2098,6 +2106,64 @@ def test_an_off_ledger_close_that_covers_part_of_a_lot_closes_nothing(
     )
     assert verdict.numbers.daily_loss_path_max == Decimal(11_000)
     assert verdict.state == ar.UNKNOWN
+
+
+def two_lot_world(world: World) -> World:
+    """12-04 에 1 주씩 **두 번** 사고 팔지 않았다 — 브로커는 평탄화로 1 주만 남겼다.
+
+    보유 상한은 2 거래일이고 12-09 에 판정한다 — 12-04 · 07 · 08 · 09 네 거래일이다.
+    12-09 종가는 진입가보다 1,000 낮아, 재고에 몇 주가 남았는지가 미실현에 드러난다.
+    """
+    bars = [
+        Bar(D4, "0900", send=("a-1", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
+        Bar(D4, "0930", send=("a-2", "BUY", ENTRY_KRW), ack="2", fill_krw=ENTRY_KRW),
+        Bar(D8, "1500"),
+        Bar(D9, "0900"),
+        Bar(D9, "1359"),
+    ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    for day, prices in (
+        (D4, {"0900": ENTRY_KRW, "0930": ENTRY_KRW}),
+        (D8, {"1500": ENTRY_KRW}),
+        (D9, {"0900": ENTRY_KRW - 1_000, "1359": ENTRY_KRW - 1_000}),
+    ):
+        write_marks(
+            world,
+            session=write_day(world, day=day, end_check=HOLDING(2)),
+            day=day,
+            bars=bars,
+            prices=prices,
+        )
+    write_account_config(world, max_holding_trading_days=2)
+    return world
+
+
+def test_an_off_ledger_close_of_one_of_two_identical_lots_is_applied_once(
+    world: World,
+) -> None:
+    """#1330 — 두 층이 각자 적용하면 서로 다른 lot 을 닫아 보유 기한이 사라졌다.
+
+    (종목, 진입일) 이 같은 lot 이 둘인데 기록은 1 주만 이름 붙였다. 사실 쪽은 자기
+    측정 재고에서 한 주를 닫고(미실현이 2,000 이 아니라 1,000), ``open_lots`` 는 원장
+    그대로 둘을 넘긴다. A2 가 그 기록을 **한 번** 적용해 한 주가 남고, 그 주의 보유
+    기한 4 거래일이 상한 2 를 넘는다.
+    """
+    two_lot_world(world)
+
+    found = facts(world, records=(flatten(trading_date=DAY9, lots=((DAY4, 1),)),))
+    verdict = ar.verdict(found)
+
+    assert found.bars[-1].unrealized == Decimal(-1_000)
+    assert found.open_lots == (
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY4, quantity=1),
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY4, quantity=1),
+    )
+    assert [reason.code for reason in verdict.limit_reasons] == [
+        ar.HOLDING_LIMIT_EXCEEDED
+    ]
+    assert verdict.numbers.oldest_open_lot_holding_days == 4
+    assert verdict.state == ar.NEW_RISK_DENIED
 
 
 def test_the_injected_board_config_is_rooted_at_this_state_dir(world: World) -> None:

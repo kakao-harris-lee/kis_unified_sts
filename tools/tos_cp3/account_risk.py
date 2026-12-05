@@ -311,6 +311,12 @@ class AccountFacts:
     closed_trades: Sequence[ClosedTrade] = ()
     bars: Sequence[BarPoint] = ()
     unrealized_at_day_start: Decimal | None = None
+    #: 원장이 말하는 미결 lot **그대로** — «원장 밖 청산» 기록은 적용되지 않았다.
+    #: 그 적용은 :func:`verdict` 한 자리뿐이다(:func:`off_ledger_closed` ·
+    #: :func:`still_open_lots`). 사실을 모으는 쪽은 자기 **측정 재고**(미실현 · 낡은 봉 ·
+    #: 종료 점검의 원장 수량)에만 같은 규칙을 적용하고 이 목록은 손대지 않는다 — 두 층이
+    #: 각자 적용하면 (종목, 진입일) 이 같은 lot 이 둘일 때 서로 **다른** lot 을 닫아
+    #: 남은 lot 의 보유 기한이 사라진다(#1330).
     open_lots: Sequence[OpenLot] = ()
     incompleteness: Sequence[Incompleteness] = ()
     measurement_gaps: Sequence[MeasurementGap] = ()
@@ -772,7 +778,8 @@ def off_ledger_closed(
     """«원장 밖 청산» 기록들이 이름 붙인 (종목, 진입 거래일) → 수량(지시 §4-6).
 
     사실을 모으는 쪽도 **이 함수로** 같은 짝을 짓는다(A3 의 ``_off_ledger``) — 규칙이
-    두 벌이면 한쪽이 닫은 lot 을 다른 쪽이 들고 있다고 말한다.
+    두 벌이면 한쪽이 닫은 lot 을 다른 쪽이 들고 있다고 말한다. 그쪽은 자기 측정
+    재고에만 적용하고 :attr:`AccountFacts.open_lots` 는 원장 그대로 넘긴다.
     """
     closed: dict[tuple[str, date], int] = {}
     for record in records:
