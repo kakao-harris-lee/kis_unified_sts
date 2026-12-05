@@ -279,6 +279,59 @@ export const GLOSSARY: Record<string, GlossaryTerm> = {
     meaning:
       '같은 판단으로 해제를 시도했는데 원장이 그 전이를 받지 않아, 그 거래일의 마지막 시도가 거부로 끝난 건입니다. 증거는 원장에 쓰기 전에 적히므로 시도 기록만으로는 풀린 것과 구별되지 않아 따로 셉니다. 그 뒤 예약이 어떻게 됐는지는 이 집계가 말하지 않습니다 — 원장을 읽지 않으므로 체결 증명으로 풀렸을 수도 있습니다. 그런 날은 깨끗한 날로 세지 않습니다.',
   },
+
+  // --- 계좌 위험 (설계 docs/plans/2026-12-05-tos-account-risk-design.md §4) ---------
+  //
+  // The four STATES are not here: the panel prints them through
+  // `accountRiskStateLabel`, already in the operator's words. What is here is
+  // what the document puts on screen RAW — the basis names and the five limit
+  // codes, each of which denies new entry and therefore has to say what it
+  // means and what it does NOT mean (nothing here forces a sale).
+  //
+  // The ~25 incompleteness codes are deliberately absent. Each one arrives with
+  // the host's own `detail` sentence beside it (which leaf, which trading date,
+  // which exception), and a second explanation written here would drift from the
+  // measurement that produced it. `glossaryLabel` falls back to the raw code.
+  account_risk: {
+    label: '계좌 위험',
+    meaning:
+      '계좌 하나의 한도 판정입니다. 그 계좌로 주문하는 tenant 전부의 손익과 보유를 합쳐 일 손실·낙폭·연속 손실·보유 기한을 봅니다. 1단계는 화면에만 보이고 세션에는 적용되지 않으며, 어느 상태에서도 청산을 막지 않습니다.',
+  },
+  REALIZED: {
+    label: '실현 기준 계좌',
+    meaning: '브로커 체결로 실현된 손익으로 한도를 재는 계좌입니다.',
+  },
+  HYPOTHETICAL: {
+    label: '가상 기준 계좌',
+    meaning:
+      '주문이 나가지 않는 tenant 의 「그대로 체결됐다면」 손익으로 한도를 재는 계좌입니다. 실현 손익과 더하지 않고, 물어볼 브로커 잔고가 없어 원장 밖 청산 기록도 대조 없이 받습니다.',
+  },
+  DAILY_LOSS_LIMIT_REACHED: {
+    label: '일 손실 한도 도달',
+    meaning:
+      '그날 닫힌 봉마다 센 손실(그날 실현 + 평가 변동)의 최대값이 한도에 닿았습니다. 장중에 회복돼도 그날은 풀리지 않고, 다음 거래일에 0 에서 다시 셉니다.',
+  },
+  MAX_DRAWDOWN_LIMIT_REACHED: {
+    label: '최대 낙폭 한도 도달',
+    meaning:
+      '시작일(또는 마지막 해제) 뒤 고점에서의 낙폭 최대값이 한도에 닿았습니다. 코드가 스스로 푸는 길은 없습니다 — 운영자의 MDD 해제 기록이 있을 때만 풀립니다.',
+  },
+  CONSECUTIVE_LOSS_LIMIT_REACHED: {
+    label: '연속 손실 한도 도달',
+    meaning:
+      '연이어 닫힌 손실 거래의 수가 한도에 닿았습니다. 같은 봉에서 닫힌 거래의 순서를 모를 때는 닿을 수 있는 가장 큰 수로 봅니다. 그날은 뒤에 이익 거래가 닫혀도 풀리지 않습니다.',
+  },
+  HOLDING_LIMIT_EXCEEDED: {
+    label: '보유 기한 초과',
+    meaning:
+      '미결 lot 의 보유 거래일(진입일을 1 로 셉니다)이 한도를 넘었습니다. 계좌 차원에서 강제로 팔지는 않습니다 — tenant 가 선언한 청산 규칙과 운영자가 닫습니다.',
+  },
+  LIQUIDATION_DEADLINE_EXCEEDED: {
+    label: '청산 마감 초과',
+    meaning:
+      '매일 마감까지 평탄해야 하는 계좌에 포지션이 남아 있습니다. tenant 의 청산이 먼저 도는 시각이므로, 여기 걸리는 것은 그 청산이 실패했거나 전 거래일 진입 lot 이 남았다는 뜻입니다.',
+  },
+
   partial_fill: {
     label: '부분 체결',
     meaning: '주문 수량의 일부만 체결된 상태로, 전량 체결과 미체결 중 어느 한쪽으로 합치지 않습니다.',
