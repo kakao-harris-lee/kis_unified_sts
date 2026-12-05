@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -1940,17 +1940,29 @@ def test_a_document_with_no_bars_of_this_tenant_is_not_a_measured_session(
 def flatten(
     *,
     trading_date: dt.date = DAY8,
+    bar_time: dt.time = dt.time(15, 0),
     lots: tuple[tuple[dt.date, int], ...] = ((DAY8, 1),),
     instrument: str = SYMBOL,
+    realized_krw: Decimal | None = Decimal(0),
 ) -> ar.OffLedgerClose:
-    """운영자가 쓴 «원장 밖 청산» 기록 하나(모의 계좌 평탄화)."""
+    """운영자가 쓴 «원장 밖 청산» 기록 하나(모의 계좌 평탄화).
+
+    *bar_time* 은 그 청산의 순간이고 기본은 12-08 의 마지막 봉 15:00 이다 — lot 은 그
+    봉 **뒤**부터 측정 재고에서 사라진다(#1331 HIGH). 12-09 날짜의 기록은 그 날의
+    마지막 봉 13:59 를 준다.
+
+    실현 손익은 0 원이 기본이다 — 재고가 어떻게 바뀌는지만 보는 시험의 누적 실현을
+    흔들지 않는다. 금액이 하는 일은 A2 의 시험이 손으로 센다.
+    """
     return ar.OffLedgerClose(
         account_alias=ALIAS,
         trading_date=trading_date,
         reason="mock_flatten",
         written_at="2026-12-08T16:00:00+09:00",
         instrument=instrument,
+        bar_time=bar_time,
         lots=lots,
+        realized_krw=realized_krw,
     )
 
 
@@ -1998,13 +2010,19 @@ def test_a_correct_off_ledger_close_releases_the_account(world: World) -> None:
     """수량까지 이름 붙은 «원장 밖 청산» 은 그 lot 을 계좌 판정에서 지운다(설계 §4.4).
 
     기록이 없으면 원장 1 주 vs 브로커 평탄으로 갈리고(UNKNOWN), 유령 포지션의 평가
-    손실 5,500 이 한도 2,000 을 넘긴다. 기록이 있으면 그 lot 은 기록 날짜부터 없다 —
-    미실현 · 원장 수량 · 낡은 봉 · ``open_lots`` 어디에도 남지 않는다.
+    손실 5,500 이 한도 2,000 을 넘긴다. 기록이 있으면 그 lot 은 기록 날짜부터 측정
+    재고에서 없다 — 미실현 · 원장 수량 · 낡은 봉 어디에도 남지 않는다. ``open_lots``
+    에는 **원장 그대로** 남고(#1330) 보유를 가르는 것은 A2 한 자리다.
 
     **손익은 지어내지 않는다.** 설계 §4.4 는 그 기록이 그 lot 을 «계좌 판정에서
     닫는다» 고만 말하고, 초기화의 누적 손익 · 고점 재기준은 §9-4 가 ``EPOCH_RESET`` 에
     둔다 — 그래서 닫힌 거래도, 그 날의 ``PNL_UNKNOWN_DAY`` 도 생기지 않는다(그 사유를
     붙이면 §4.4 가 약속한 해제가 영원히 오지 않는다).
+
+    기록의 순간은 12-08 15:00 이므로 **그 봉은 평가 이익 500 을 그대로 지닌다**
+    (#1331 HIGH). 그래서 12-09 의 일 손실은 0 이 아니라 500 이다: 그 종이 이익이 원장
+    밖에서 사라졌고 이 시험의 기록은 금액을 0 으로 적었다. 실제 절차는 그 자리에서
+    실현 손익을 함께 적어(런북 §7.12) 그 몫이 상쇄된다.
     """
     off_ledger_world(world)
 
@@ -2019,35 +2037,141 @@ def test_a_correct_off_ledger_close_releases_the_account(world: World) -> None:
     )
     verdict = ar.verdict(found)
 
-    assert found.open_lots == ()
-    assert {bar.unrealized for bar in found.bars} == {Decimal(0)}
+    assert found.open_lots == (
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
+    )
+    assert {bar.unrealized for bar in found.bars} == {Decimal(0), Decimal(500)}
     assert found.closed_trades == ()
     assert {bar.cumulative_realized for bar in found.bars} == {Decimal(0)}
     assert found.incompleteness == ()
-    assert verdict.numbers.daily_loss_path_max == Decimal(0)
+    assert verdict.numbers.daily_loss_path_max == Decimal(500)
+    assert verdict.numbers.oldest_open_lot_holding_days is None
     assert verdict.limit_reasons == ()
     assert verdict.state == ar.OPEN_ALLOWED
 
 
-def test_an_off_ledger_close_starts_on_its_own_trading_date(world: World) -> None:
-    """기록 날짜 **앞**의 봉은 그 lot 을 그대로 든다 — 그 날부터 없다(설계 §4.4)."""
+def test_an_off_ledger_close_starts_after_its_own_bar(world: World) -> None:
+    """기록의 **순간 앞**의 봉은 그 lot 을 그대로 든다 — 그 뒤부터 없다(#1331 HIGH).
+
+    12-09 09:00 에 평탄화한 기록이다. 그 봉까지는 브로커가 정말 들고 있었으므로 1 주당
+    −5,000 이 남고, 13:59 봉에만 포지션이 없다. 날짜만 가지던 때는 09:00 봉의 평가 손실도
+    사라져 그 날의 일 손실 잠금이 해제 없이 풀렸다.
+    """
     off_ledger_world(world)
 
     found = facts(
         world,
         evaluated_at=AFTER_CLOSE,
         day_closed=True,
-        records=(flatten(trading_date=DAY9),),
+        records=(flatten(trading_date=DAY9, bar_time=dt.time(9, 0)),),
     )
     unrealized = {
         (bar.trading_date, bar.bar_time): bar.unrealized for bar in found.bars
     }
 
     assert unrealized[(DAY8, dt.time(15, 0))] == Decimal(500)
-    assert unrealized[(DAY9, dt.time(9, 0))] == Decimal(0)
+    assert unrealized[(DAY9, dt.time(9, 0))] == Decimal(-5_000)
+    assert unrealized[(DAY9, dt.time(13, 59))] == Decimal(0)
     assert found.unrealized_at_day_start == Decimal(500)
-    assert found.open_lots == ()
-    assert ar.verdict(found).state == ar.OPEN_ALLOWED
+    assert found.open_lots == (
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
+    )
+    verdict = ar.verdict(found)
+    assert verdict.numbers.oldest_open_lot_holding_days is None
+    # 09:00 봉의 평가 손실은 남으므로 그 날의 잠금 둘이 그대로 남는다.
+    assert verdict.numbers.daily_loss_path_max == Decimal(5_500)
+    assert verdict.numbers.drawdown_path_max == Decimal(5_000)
+    assert [reason.code for reason in verdict.limit_reasons] == [
+        ar.DAILY_LOSS_LIMIT,
+        ar.MAX_DRAWDOWN_LIMIT,
+    ]
+    assert verdict.state == ar.NEW_RISK_DENIED
+
+
+def test_the_day_start_unrealized_equals_the_reference_bars_mark(world: World) -> None:
+    """청산 기록이 없으면 ``U₀`` 는 기준 봉의 표지와 **같다** — 두 층이 어긋날 자리가 없다.
+
+    12-08 15:00 봉 **직후**의 재고는 그 봉의 재고와 같다(그 키에서 닫힌 lot 이 없다).
+    그래서 12-09 의 일 손실은 그 봉의 (누적 + 미실현)에서 떨어진 만큼이다: 0 + 500 에서
+    0 + (−5,000) 으로 5,500 (#1331).
+    """
+    off_ledger_world(world)
+
+    found = facts(world, evaluated_at=AFTER_CLOSE, day_closed=True)
+    reference = [bar for bar in found.bars if bar.trading_date == DAY8][-1]
+
+    assert (reference.trading_date, reference.bar_time) == (DAY8, dt.time(15, 0))
+    assert found.unrealized_at_day_start == reference.unrealized == Decimal(500)
+    assert ar.verdict(found).numbers.daily_loss_path_max == Decimal(5_500)
+
+
+def test_the_day_start_unrealized_drops_a_lot_closed_at_that_bar(
+    world: World,
+) -> None:
+    """``U₀`` 는 직전 거래일 마지막 봉 **직후**의 재고로 잰다(#1331 셋째 HIGH).
+
+    12-08 15:00 봉의 미실현은 +500 이다(그 봉까지는 정말 들고 있었다). 그 봉의 키에
+    청산을 적으면 12-09 의 **시작** 재고에는 그 lot 이 없으므로 ``U₀`` 는 0 이다. 그
+    유령을 지니고 오면 그 다음 날의 일 손실이 ±500 만큼 틀린다.
+
+    12-09 의 일 손실은 기준 봉(12-08 15:00)의 누적 + 미실현에서 센다: 금액 +500 은
+    그 봉의 표지와 같으므로 0 이고, 금액 0 이면 500 이다.
+    """
+    off_ledger_world(world)
+    at_the_bar = flatten(trading_date=DAY8, bar_time=dt.time(15, 0))
+
+    found = facts(
+        world,
+        evaluated_at=AFTER_CLOSE,
+        day_closed=True,
+        records=(replace(at_the_bar, realized_krw=Decimal(500)),),
+    )
+    short = facts(
+        world,
+        evaluated_at=AFTER_CLOSE,
+        day_closed=True,
+        records=(replace(at_the_bar, realized_krw=Decimal(0)),),
+    )
+
+    assert found.unrealized_at_day_start == Decimal(0)
+    assert found.bars[1].unrealized == Decimal(500)
+    assert ar.verdict(found).numbers.daily_loss_path_max == Decimal(0)
+    assert ar.verdict(short).numbers.daily_loss_path_max == Decimal(500)
+
+
+def test_a_reset_after_a_day_before_close_starts_from_zero(world: World) -> None:
+    """초기화 날은 0 · 0 · 0 이다 — 앞 구간의 금액도 표지도 넘어오지 않는다(#1331).
+
+    12-08 15:00(그 날 마지막 봉, 미실현 **+500**)에 −1,000 으로 닫고 12-09 를 초기화
+    날짜로 적었다. 금액은 구간 잘림으로, 표지는 ``U₀`` 에서 빠지므로 12-09 는 아무것도
+    지니고 오지 않는다. 유령이 남으면 이익 표지가 없던 500 손실로 읽혔다.
+    """
+    off_ledger_world(world)
+
+    found = facts(
+        world,
+        evaluated_at=AFTER_CLOSE,
+        day_closed=True,
+        records=(
+            replace(
+                flatten(trading_date=DAY8, bar_time=dt.time(15, 0)),
+                realized_krw=Decimal(-1_000),
+            ),
+            ar.EpochReset(
+                account_alias=ALIAS,
+                trading_date=DAY9,
+                reason="모의 계좌 초기화 — 합성",
+                written_at="2026-12-09T08:00:00+09:00",
+            ),
+        ),
+    )
+    verdict = ar.verdict(found)
+
+    assert found.unrealized_at_day_start == Decimal(0)
+    assert verdict.numbers.daily_loss_path_max == Decimal(0)
+    assert verdict.numbers.drawdown_path_max == Decimal(0)
+    assert verdict.numbers.consecutive_losses == 0
+    assert verdict.state == ar.OPEN_ALLOWED
 
 
 @pytest.mark.parametrize(
@@ -2098,6 +2222,97 @@ def test_an_off_ledger_close_that_covers_part_of_a_lot_closes_nothing(
     )
     assert verdict.numbers.daily_loss_path_max == Decimal(11_000)
     assert verdict.state == ar.UNKNOWN
+
+
+def two_lot_world(world: World) -> World:
+    """12-04 에 1 주씩 **두 번** 사고 팔지 않았다 — 브로커는 평탄화로 1 주만 남겼다.
+
+    보유 상한은 2 거래일이고 12-09 에 판정한다 — 12-04 · 07 · 08 · 09 네 거래일이다.
+    12-09 종가는 진입가보다 1,000 낮아, 재고에 몇 주가 남았는지가 미실현에 드러난다.
+    """
+    bars = [
+        Bar(D4, "0900", send=("a-1", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
+        Bar(D4, "0930", send=("a-2", "BUY", ENTRY_KRW), ack="2", fill_krw=ENTRY_KRW),
+        Bar(D8, "1500"),
+        Bar(D9, "0900"),
+        Bar(D9, "1359"),
+    ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    for day, prices in (
+        (D4, {"0900": ENTRY_KRW, "0930": ENTRY_KRW}),
+        (D8, {"1500": ENTRY_KRW}),
+        (D9, {"0900": ENTRY_KRW - 1_000, "1359": ENTRY_KRW - 1_000}),
+    ):
+        write_marks(
+            world,
+            session=write_day(world, day=day, end_check=HOLDING(2)),
+            day=day,
+            bars=bars,
+            prices=prices,
+        )
+    write_account_config(world, max_holding_trading_days=2)
+    return world
+
+
+def test_an_off_ledger_close_of_one_of_two_identical_lots_is_applied_once(
+    world: World,
+) -> None:
+    """#1330 — 두 층이 각자 적용하면 서로 다른 lot 을 닫아 보유 기한이 사라졌다.
+
+    (종목, 진입일) 이 같은 lot 이 둘인데 기록은 1 주만 이름 붙였다. 사실 쪽은 자기
+    측정 재고에서 한 주를 닫고(09:00 에 평탄화했으므로 마지막 봉의 미실현이 2,000 이
+    아니라 1,000), ``open_lots`` 는 원장 그대로 둘을 넘긴다. A2 가 그 기록을 **한 번**
+    적용해 한 주가 남고, 그 주의 보유 기한 4 거래일이 상한 2 를 넘는다.
+    """
+    two_lot_world(world)
+
+    found = facts(
+        world,
+        records=(
+            flatten(trading_date=DAY9, bar_time=dt.time(9, 0), lots=((DAY4, 1),)),
+        ),
+    )
+    verdict = ar.verdict(found)
+
+    assert found.bars[-1].unrealized == Decimal(-1_000)
+    assert found.open_lots == (
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY4, quantity=1),
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY4, quantity=1),
+    )
+    assert [reason.code for reason in verdict.limit_reasons] == [
+        ar.HOLDING_LIMIT_EXCEEDED
+    ]
+    assert verdict.numbers.oldest_open_lot_holding_days == 4
+    assert verdict.state == ar.NEW_RISK_DENIED
+
+
+def test_a_close_after_the_evaluated_moment_is_cut_in_both_layers(
+    world: World,
+) -> None:
+    """판정 시각보다 뒤의 청산은 두 층이 **같은 키**로 자른다(#1331 LOW-c).
+
+    (종목, 진입일) 이 같은 lot 이 둘이고 각 lot 을 닫는 기록이 12-08 15:00 과 12-09
+    13:59 에 있다. 12-09 09:01 의 판정에서는 앞의 하나만 일어났다 — 측정 재고는 1 주라
+    마지막 봉의 미실현이 −1,000 이고, A2 도 열린 lot 하나로 보유 기한 4 거래일을 센다.
+    사실 쪽이 기록 전부를 보면 lot 이 닫히는 순간을 **나중 기록의 것**으로 잡아
+    (한 lot 을 여럿이 나눠 덮는 규칙) 재고가 2 주로 남고, A2 의 1 주와 갈린다.
+    """
+    two_lot_world(world)
+    records = (
+        flatten(trading_date=DAY8, bar_time=dt.time(15, 0), lots=((DAY4, 1),)),
+        flatten(trading_date=DAY9, bar_time=dt.time(13, 59), lots=((DAY4, 1),)),
+    )
+
+    found = facts(world, evaluated_at=dt.datetime(2026, 12, 9, 9, 1), records=records)
+    verdict = ar.verdict(found)
+
+    assert found.bars[-1].unrealized == Decimal(-1_000)
+    assert [lot.quantity for lot in found.open_lots] == [1, 1]
+    assert verdict.numbers.oldest_open_lot_holding_days == 4
+    assert [reason.code for reason in verdict.limit_reasons] == [
+        ar.HOLDING_LIMIT_EXCEEDED
+    ]
 
 
 def test_the_injected_board_config_is_rooted_at_this_state_dir(world: World) -> None:

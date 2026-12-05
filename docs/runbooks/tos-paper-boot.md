@@ -1117,6 +1117,113 @@ sts tos ingest-bars --since 2026-11-01 --json
   디렉터리가 남아 있는 동안 같은 명령을 다시 돌리면 복구된다. (`--write` 는 저장소 잠금을
   쥐므로 겹친 두 실행이 서로의 중간 상태를 지우는 일은 없다.)
 
+### 7.12 계좌 위험 기록 — 판정 보기 · 네 종류 쓰기 · 깨진 줄 고치기
+
+**어디.** 계좌 하나마다 추가 전용 JSON Lines 한 파일이다 —
+`~/.local/state/tos/account-risk/<별칭>.jsonl`(디렉터리 0700 · 파일 0600 ·
+`state_dir` 은 `config/tos_status_board.yaml`). **계좌 번호는 어디에도 적지 않는다** —
+별칭(`stock-mock` · `futures-synthetic`)과 그때의 수치뿐이다. 설정 항목은
+`config/tos_account_risk.yaml` 에 있고 그 키가 별칭이다.
+
+**먼저 판정을 본다.** 쓰는 모든 기록은 지금 판정이 무엇인지 본 뒤에 쓴다.
+
+```bash
+cd $MAIN && .venv/bin/python -m cli.main tos account-risk verdict --account stock-mock
+# 상태 · 한도 사유(코드 · 측정 · 한도) · 표시용 수치 · 측정 공백 · 기록 수를 낸다.
+# 종료코드 0 = OPEN_ALLOWED · NOT_CONFIGURED, 1 = NEW_RISK_DENIED · UNKNOWN, 2 = 거부.
+# `--json` 은 같은 값을 문서로, `--at 2026-12-09T14:00` 은 **지난** 시각의 판정을 다시
+# 낸다(앞날의 시각은 거부한다). 쓰는 명령에는 그 손잡이가 없다 — 늘 지금 잰다.
+.venv/bin/python -m cli.main tos account-risk records --account stock-mock   # 쓴 줄 전부
+```
+
+**쓰기는 기본 dry-run.** `record` 는 `--write` 가 없으면 **덧붙일 한 줄을 보여주기만**
+한다. 그 줄을 읽고 같은 명령에 `--write` 를 더해 쓴다. 네 종류 모두 `--account` ·
+`--date`(KST 거래일) · `--reason`(비울 수 없다)을 받는다.
+
+```bash
+cd $MAIN   # 아래 네 줄 모두 `--write` 를 더하면 실제로 한 줄이 덧붙는다.
+
+# ① MDD_RELEASE — 낙폭 잠금을 운영자가 푼다. 수치는 **도구가** 판정일의 마지막 닫힌
+#    봉에서 잰다(누적 실현 · 미실현 · 직전 고점 · 다시 잡은 고점 · 봉 시각).
+#    판정이 MAX_DRAWDOWN_LIMIT_REACHED 가 아니면 · 사실이 불완전하면 · 그 날 닫힌 봉이
+#    없으면(휴일 · 첫 봉 전) 거부한다. 해제 한 번은 기준 자본의 10% 를 다시 여는 것이다.
+.venv/bin/python -m cli.main tos account-risk record mdd-release \
+  --account stock-mock --date 2026-12-09 --reason "원인 확인 뒤 재개 — 운영자 판단"
+
+# ② OFF_LEDGER_CLOSE — 브로커는 평탄인데 원장에 열린 lot 이 남을 때 그 lot 을 닫는다.
+#    `--from-ledger` 가 그 종목의 열린 lot 전부를 원장에서 읽어 이름 붙인다(진입일:수량).
+#    청산의 **순간**은 도구가 적는다 — `--date` 의 마지막 닫힌 봉이고, lot 과 손익은 그
+#    봉 **뒤**부터 움직인다(그 앞의 평가 손실 · 그 날의 잠금은 그대로 남는다). 그래서
+#    다음 날에 남는 것은 **적은 금액 − 그 봉의 평가 손익**뿐이다: 표지대로 닫았으면 0,
+#    500 원 더 나쁘게 닫았으면 500 이 그 날의 일 손실에 든다. 그 날 닫힌 봉이 없으면
+#    거부한다(앞날 · 휴일 · 봉을 내보내지 않은 날) — 그런 날은 **봉이 있는 다른 거래일**로
+#    적어야 하고, 그러면 금액도 그 날의 마지막 봉 뒤에 놓인다(실제보다 늦게 센다).
+#    `--lot` 으로 손으로 적을 때는 원장의 lot 을 **통째로** 닫는 수량이어야 한다
+#    (dry-run 이 원장을 lot 마다 한 줄로 보인다).
+#    REALIZED 계좌는 그 청산의 실현 손익(원)이 **필수**다 — 없으면 그 날이
+#    PNL_UNKNOWN_DAY 로 남아 계좌가 UNKNOWN 이다. 손익을 정말 모르면 ④ 로 말한다.
+.venv/bin/python -m cli.main tos account-risk record off-ledger-close \
+  --account stock-mock --date 2026-12-15 --instrument 005930 \
+  --from-ledger --realized -12345 --reason "mock_flatten 으로 전량 매도"
+
+# ③ EPOCH_RESET — 그 날부터 누적 손익 · 고점 · 연속 손실을 0 에서 다시 센다. 앞날의
+#    거래일은 거부하므로 **그 날 아침**(첫 세션이 열리기 전)에 쓴다.
+.venv/bin/python -m cli.main tos account-risk record epoch-reset \
+  --account stock-mock --date 2026-12-15 --reason "모의 계좌 reset"
+
+# ④ PAST_DAY_ACK — 지난 날의 불완전 사유 하나를 확인하고 **그 날에 쓸 실현 손익**을 준다
+#    (원 단위 정수). 같은 날 · 같은 사유로 두 번 쓸 수 없다. 승인 하나는 그 날 **그 사유의
+#    표지를 모두** 지운다(잎이 낸 것과 금액 없는 ② 가 같은 날에 겹쳐도 한 번에) — 그래서
+#    금액은 그 날 모르는 손익의 **합계**를 적는다.
+.venv/bin/python -m cli.main tos account-risk record past-day-ack \
+  --account stock-mock --date 2026-12-08 --flag-reason PNL_UNKNOWN_DAY \
+  --realized -5000 --reason "체결 명세로 손으로 셌다"
+```
+
+**2026-12-15 모의 계좌 reset 의 순서**(설계 §9-4 · 운영자 결정). 새 구간은 reset 날짜부터
+**0 에서** 센다. 그래서 평탄화와 ② 는 **reset 직전 거래일**(2026-12-15 reset 이면 12-14,
+그 날이 휴일이면 그 앞 거래일)에 끝내고, ③ 만 reset 날짜로 쓴다. reset **날짜 이후**의
+청산 기록은 새 구간의 손익이므로 그 날의 일 손실 · 낙폭 · 연속 손실에 그대로 든다 —
+쓰는 순서를 바꿔도 달라지지 않는다(기록은 거래일로만 구간에 들어간다).
+
+1. 평탄화(12-14): §7.2-f-1 의 ① 로 보유를 확인하고 남아 있으면 ② `mock_flatten <종목>`
+   (모의 · 시장가 전량 매도 · 정규장 안에서만). ⚠ 그 도구는 **그 계좌의 전량**을 팔므로
+   장중 보유 tenant 의 포지션까지 판다 — 브로커 수량과 원장을 먼저 대조한다.
+2. `off-ledger-close --date 2026-12-14 --from-ledger --realized <평탄화로 실현한 원>` 을
+   종목마다 한 번. ⚠ 그 종목의 **그 날 종료 점검이 `flat` 으로 적힌 뒤**에 쓴다 — 세션이
+   끝나기 전에는 평탄 증명이 없어 거부된다(§7.2-f-2 의 종료 점검 · 설계 §9-7). `verdict`
+   로 보유 사유가 사라졌는지 확인한다.
+3. `epoch-reset --date 2026-12-15` — 그 날 아침, 첫 세션 전에 쓴다(앞날의 날짜는 거부).
+   그 뒤 `verdict` 의 일 손실 · 낙폭 · 연속 손실이 모두 0 이어야 한다. 12-14 에 쓴 ② 의
+   금액은 구간 잘림으로 빠지고, 그 날 마지막 봉의 평가 손익도 `U₀` 에 없다(그 봉의
+   키에서 닫힌 lot 이다 — 설계 §4.2). 0 이 아니면 ② 를 reset 날짜 이후로 적었거나
+   정말 이월한 포지션이 있는 것이다(이월분의 밤새 낙차는 그대로 센다).
+
+같은 거래일을 두 번 적지 않도록, ② 를 쓴 뒤 `records` 로 그 줄의 `trading_date` 와
+`bar_time` 을 확인한다. 판정을 그 봉의 **분**으로 보면(`verdict --at 2026-12-14T15:20`)
+보유 기한은 이미 닫힌 것으로, 미실현은 그 봉까지 남은 것으로 보인다 — 두 눈금이 한 분
+어긋난다. 그 다음 봉 뒤로 보면 같아진다.
+
+**깨진 줄을 손으로 고친다.** 읽지 못한 줄은 **건너뛰지 않는다** — 그 계좌는
+`OPERATOR_RECORD_UNREADABLE` 로 `UNKNOWN` 이 된다(해제 · 승인을 못 본 판정이 «한도 안»
+으로 읽히지 않게). 고칠 줄만 보려면:
+
+```bash
+cd $MAIN && .venv/bin/python -m cli.main tos account-risk records \
+  --account stock-mock --faults          # 파일 경로 · 줄 번호 · 사유 (종료코드 1)
+cp ~/.local/state/tos/account-risk/stock-mock.jsonl{,.bak-$(date +%F)}   # 먼저 사본
+# 그 줄 번호만 편집한다: 키 하나가 빠졌으면 같은 모양으로 채우고(다른 줄이 본보기다),
+# 무엇을 적으려 한 줄인지 알 수 없으면 그 줄을 지운다 — 지운 뒤 같은 내용을 `record`
+# 명령으로 다시 쓴다. 다른 줄은 손대지 않는다(바이트가 그대로여야 한다).
+.venv/bin/python -m cli.main tos account-risk records --account stock-mock --faults
+# 결함이 0 이면 머리줄의 «읽지 못한 줄 0» 만 남고 종료코드 0 이다. 사본은 지운다.
+```
+
+`verdict` 가 `OFF_LEDGER_LOTS_UNMATCHED` 를 내면 줄은 읽혔지만 그 수량이 원장의 lot 을
+통째로 닫지 못한 것이다(손으로 고친 줄). 금액은 그대로 세고 계좌는 `UNKNOWN` 이다 —
+같은 방법으로 그 줄의 `lots` 수량을 원장의 lot 에 맞추거나, 줄을 지우고 `record` 로 다시
+쓴다. 사유의 detail 이 어느 종목 · 진입일인지 말한다.
+
 ### digest 재도출 (런타임 코드를 바꾼 PR)
 
 `tos/src` · `tos/runtime/src` 를 바꾼 PR 은 **같은 PR 에서** 한 명령을 돌린다 — 세 트리

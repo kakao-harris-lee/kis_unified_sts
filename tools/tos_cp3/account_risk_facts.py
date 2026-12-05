@@ -28,7 +28,7 @@ import json
 import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Final
@@ -90,10 +90,9 @@ __all__ = [
 
 LONG: Final = hypothetical_pnl.LONG
 
-#: 설정의 ``pnl_basis`` 두 값(설계 §5). ``REALIZED`` 는 브로커 체결, ``HYPOTHETICAL``
-#: 은 주문이 나가지 않는 tenant 의 «체결됐다면» 손익이다.
-REALIZED: Final = "REALIZED"
-HYPOTHETICAL: Final = "HYPOTHETICAL"
+#: 설정의 ``pnl_basis`` 두 값(설계 §5) — 글자는 A1 이 가진다.
+REALIZED: Final = account_risk_config.REALIZED
+HYPOTHETICAL: Final = account_risk_config.HYPOTHETICAL
 
 #: 봉 시각을 모르는 청산 · 진입을 세우는 자리 — 청산은 그 거래일의 끝, 진입은 시작이다.
 #: 오늘의 청산이 끝으로 가면 판정 시각보다 뒤라 측정 경로에서 빠지고 그 포지션은 보유로
@@ -262,8 +261,10 @@ def collect(
 
     파일을 읽지 않는다 — 같은 입력은 같은 출력이고, 디렉터리 순서에 기대지 않는다.
     *records* 는 A4 가 이미 파싱한 운영자 기록 그대로 지나간다(여기서 파일을 읽지 않는다).
-    그 가운데 «원장 밖 청산» 만 재고에 적용한다(:func:`_off_ledger`) — 나머지는 A2 가
-    판정할 때 읽는다.
+    그 가운데 «원장 밖 청산» 만, 그것도 **측정 재고 한 벌에만** 적용한다
+    (:func:`_off_ledger`). :attr:`account_risk.AccountFacts.open_lots` 는 원장 그대로
+    나가고 그 기록을 세는 것은 :func:`account_risk.verdict` 한 자리다 — 나머지 기록도
+    A2 가 판정할 때 읽는다.
     """
     moment = (
         evaluated_at.astimezone(status_board.KST)
@@ -326,18 +327,21 @@ def collect(
     kept = [
         close for close in closes if (close.trading_date, close.bar_time) <= eval_key
     ]
-    # SAFETY: «원장 밖 청산» 을 **여기 한 자리에서** 적용한다 — 아래의 미실현 · MARK_STALE · 종료 점검의 원장 수량 · open_lots 가 모두 이 재고를 읽으므로, 한 곳만 고치면 나머지가 유령 포지션을 들고 있다
-    lots = _off_ledger(lots, records, eval_key=eval_key)
+    ledger_lots = list(lots)
+    # SAFETY: «원장 밖 청산» 을 **측정 재고 한 벌에만** 적용한다 — 아래의 미실현 · MARK_STALE · 종료 점검의 원장 수량이 모두 이 재고를 읽으므로, 한 곳만 고치면 나머지가 유령 포지션을 들고 있다
+    lots = _off_ledger(ledger_lots, records, eval_key=eval_key)
     by_key = _marks_by_bar(marks)
     # SAFETY: 시작일 직전 거래일의 봉은 남긴다(지시 5b) — U₀ 를 낼 봉이 그것뿐이고, A2 가 시작일 앞의 봉을 세는 대신 기준값으로만 쓴다
-    bars = _bar_path(
+    bars, day_start = _bar_path(
         by_key,
         _closes_by_key(kept, effective_from),
         lots,
         from_day=min(effective_from, previous_trading_day(effective_from, holidays)),
+        day_start_day=previous_trading_day(evaluated_day, holidays),
         mark_max_age_s=resolution.mark_max_age_s,
     )
-    open_lots = [lot for lot in lots if lot.remaining(eval_key) > _ZERO]
+    # SAFETY: A2 에 넘기는 미결 lot 은 «원장 밖 청산» 을 적용하지 **않은** 원장 그대로다 — 두 층이 각자 적용하면 (종목, 진입일) 이 같은 lot 이 둘일 때 서로 다른 lot 을 닫아 남은 lot 의 보유 기한이 사라진다(#1330)
+    open_lots = [lot for lot in ledger_lots if lot.remaining(eval_key) > _ZERO]
 
     for tenant in tenants:
         _tenant_flags(
@@ -380,7 +384,7 @@ def collect(
             if close.pnl is not None and close.trading_date >= effective_from
         ),
         bars=bars,
-        unrealized_at_day_start=_day_start_unrealized(bars, evaluated_day, holidays),
+        unrealized_at_day_start=day_start,
         open_lots=tuple(
             account_risk.OpenLot(
                 instrument=lot.instrument,
@@ -503,35 +507,44 @@ def _off_ledger(
     *,
     eval_key: tuple[date, time],
 ) -> list[_Lot]:
-    """«원장 밖 청산» 이 이름 붙인 lot 을 그 기록의 거래일부터 없는 것으로 본다(설계 §4.4).
+    """«원장 밖 청산» 이 이름 붙인 lot 을 그 기록의 **순간 뒤**부터 없는 것으로 본다.
+
+    돌려주는 것은 **측정 재고**뿐이다 — 미실현 · 낡은 봉 · 종료 점검의 원장 수량이 읽는
+    재고다. :attr:`account_risk.AccountFacts.open_lots` 는 이 적용을 받지 않은 원장
+    그대로 나가고, 그 기록으로 보유를 가르는 것은 A2 한 자리다(설계 §4.4).
 
     짝은 A2 와 **같은 함수**로 짓는다(:func:`account_risk.off_ledger_closed` ·
     :func:`account_risk.still_open_lots`) — 규칙이 두 벌이면 한쪽이 닫은 lot 을 다른
     쪽이 들고 있다고 말한다. 진입일이 틀린 기록과 수량을 다 덮지 못한 기록은 여기서도
-    아무것도 닫지 않는다. A2 는 이미 빠진 lot 에 같은 규칙을 다시 적용하므로(짝이 없어
-    아무것도 닫지 않는다) 두 번 적용되지 않는다.
+    아무것도 닫지 않는다. 같은 (종목, 진입일) 의 lot 이 둘일 때 두 층이 각자 적용하면
+    서로 다른 lot 을 닫으므로(#1330), 적용은 한 층뿐이어야 한다.
 
-    청산은 기록의 **거래일 0 시**에 둔다. 그래서 판정 시각보다 뒤에 쓰인 기록은 그
-    시각의 재고를 건드리지 못한다 — A2 가 판정일 뒤의 기록을 버리는 것과 같은 창이다.
+    청산은 기록의 ``(거래일, bar_time)`` **직후**에 둔다 — 그 봉까지는 브로커가 정말
+    들고 있었으므로 그 평가 손실이 남아야 한다. 거래일 0 시에 두면 그 날 봉들의 미실현이
+    통째로 사라져 그 날의 낙폭 · 일 손실 잠금이 해제 없이 풀린다(#1331 HIGH). 판정
+    시각보다 뒤의 청산은 A2 와 **같은 키**로 잘라 아예 보지 않는다.
 
-    **실현 손익은 넣지 않는다.** 원장 밖에서 사라진 포지션의 체결가는 어디에도 없고,
-    설계 §4.4 는 그 기록이 그 lot 을 «계좌 판정에서 닫는다» 고만 말한다 — 초기화의 누적
-    손익 · 고점을 0 에서 다시 세는 것은 ``EPOCH_RESET`` 의 몫이다(설계 §9-4).
+    **실현 손익은 A2 한 자리에서만 센다.** 금액은 봉의 누적 실현에 들어가는 값이고
+    (``_with_record_realized``), 여기서 다시 넣으면 같은 손익이 두 번 세어진다.
     """
     written = [
-        record for record in records if isinstance(record, account_risk.OffLedgerClose)
+        record
+        for record in records
+        if isinstance(record, account_risk.OffLedgerClose)
+        and (record.trading_date, record.bar_time) <= eval_key
     ]
-    closed = account_risk.off_ledger_closed(written)
+    closed = account_risk.off_ledger_closed(written, as_of=eval_key)
     if not closed:
         return list(lots)
-    when: dict[tuple[str, date], date] = {}
+    when: dict[tuple[str, date], tuple[date, time]] = {}
     for record in written:
+        moment = _after(record.trading_date, record.bar_time)
         for entry_day, quantity in record.lots:
             if quantity <= 0 or entry_day > record.trading_date:
                 continue
             key = (record.instrument, entry_day)
-            # SAFETY: 한 lot 을 기록 여럿이 나눠 덮으면 다 덮인 날에 닫는다 — 이른 날을 쓰면 아직 덮이지 않은 동안의 미실현이 사라진다
-            when[key] = max(when.get(key, record.trading_date), record.trading_date)
+            # SAFETY: 한 lot 을 기록 여럿이 나눠 덮으면 다 덮인 순간에 닫는다 — 이른 순간을 쓰면 아직 덮이지 않은 동안의 미실현이 사라진다
+            when[key] = max(when.get(key, moment), moment)
     open_now = [
         (index, lot)
         for index, lot in enumerate(lots)
@@ -560,12 +573,22 @@ def _off_ledger(
             exits=(
                 *lot.exits,
                 (
-                    (when[(lot.instrument, lot.entry_trading_date)], time.min),
+                    when[(lot.instrument, lot.entry_trading_date)],
                     lot.remaining(eval_key),
                 ),
             ),
         )
     return out
+
+
+def _after(day: date, moment: time) -> tuple[date, time]:
+    """그 봉 **직후**의 키 — 1 분봉 하나는 그 봉까지 lot 을 든 채로 남는다(#1331).
+
+    ``_Lot.remaining`` 은 ``exit_key <= key`` 를 닫힌 것으로 세므로 봉 자신을 남기려면
+    1 초 뒤에 둔다. 봉 시각은 분 단위라 그 날의 다음 봉은 이 키보다 뒤다.
+    """
+    closed = datetime.combine(day, moment) + timedelta(seconds=1)
+    return (day, closed.time()) if closed.date() == day else (day, time.max)
 
 
 def _close_order(close: _Close) -> tuple[date, time, str]:
@@ -1002,9 +1025,10 @@ def _bar_path(
     lots: Sequence[_Lot],
     *,
     from_day: date,
+    day_start_day: date | None,
     mark_max_age_s: int | None,
-) -> tuple[account_risk.BarPoint, ...]:
-    """*from_day* 부터의 닫힌 봉마다 (누적 실현, 미실현).
+) -> tuple[tuple[account_risk.BarPoint, ...], Decimal | None]:
+    """*from_day* 부터의 닫힌 봉마다 (누적 실현, 미실현), 그리고 ``U₀``.
 
     판정 시각보다 뒤의 봉은 :func:`collect` 이 ``close_ms`` 로 이미 걸렀다 — 봉 키로
     한 번 더 거르면 두 경계가 생기고, 어긋났을 때 어느 쪽이 맞는지 알 수 없다.
@@ -1012,7 +1036,13 @@ def _bar_path(
     한 종목의 그 분 봉만 없을 때는 **마지막으로 아는 종가를 끌고 온다**(지시 5c) —
     ``mark_max_age_s`` 안의 것만. 그보다 낡으면 그 봉의 미실현은 ``None`` 이고,
     오늘이면 A2 가 `UNREALIZED_ABSENT`, 지난 날이면 측정 공백이 된다.
+
+    ``U₀`` 는 *day_start_day* 의 마지막 봉 **직후**의 재고로 잰다(설계 §4.2 · #1331).
+    그 봉의 미실현은 그 키에서 «원장 밖 청산» 이 닫은 lot 을 아직 세지만(그 봉까지는
+    정말 들고 있었다) 다음 날의 **시작** 미실현에는 그 lot 이 없다 — 유령을 지니고 오면
+    그 몫이 다음 날의 일 손실에서 빠지거나(손실 표지) 없던 손실로 더해진다(이익 표지).
     """
+    carried: Decimal | None = None
     out: list[account_risk.BarPoint] = []
     last: dict[str, tuple[int, Decimal]] = {}
     for key in sorted(by_key):
@@ -1029,6 +1059,8 @@ def _bar_path(
                 quotes[instrument] = close
         if key[0] < from_day:
             continue
+        if key[0] == day_start_day:
+            carried = _unrealized(lots, _after(key[0], key[1]), quotes)
         cumulative = sum((pnl for close_key, pnl in closes if close_key <= key), _ZERO)
         out.append(
             account_risk.BarPoint(
@@ -1038,7 +1070,7 @@ def _bar_path(
                 unrealized=_unrealized(lots, key, quotes),
             )
         )
-    return tuple(out)
+    return tuple(out), carried
 
 
 def _unrealized(
@@ -1062,20 +1094,6 @@ def _unrealized(
         )
         total += move * remaining * lot.unit_value
     return total
-
-
-def _day_start_unrealized(
-    bars: Sequence[account_risk.BarPoint],
-    evaluated_day: date,
-    holidays: Collection[date],
-) -> Decimal | None:
-    """**직전 거래일** 마지막 봉에서의 미실현 ``U₀``(설계 §4.2).
-
-    SAFETY: 그 날이 아닌 더 앞의 봉을 쓰면 그 사이 움직인 평가손익이 그날의 손실에서 빠진다 — 직전 거래일 봉이 없으면 U₀ 는 없고, A2 가 DAILY_LOSS_BASIS_ABSENT 로 UNKNOWN 을 낸다
-    """
-    previous = previous_trading_day(evaluated_day, holidays)
-    on_previous = [bar for bar in bars if bar.trading_date == previous]
-    return on_previous[-1].unrealized if on_previous else None
 
 
 def _holding_gaps(

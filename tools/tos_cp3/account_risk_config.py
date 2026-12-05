@@ -40,8 +40,10 @@ __all__ = [
     "ConfigResolution",
     "DEFAULT_ACCOUNT_ENV_KEY",
     "DEFAULT_CONFIG_PATH",
+    "HYPOTHETICAL",
     "NOT_CONFIGURED",
     "PNL_BASES",
+    "REALIZED",
     "SCHEMA",
     "TENANT_TREE_GLOB",
     "UNREADABLE",
@@ -63,7 +65,13 @@ RENDER_MANIFEST_NAME: Final = "RENDER.yaml"
 #: (``scripts/tos/render_paper_config.py::ACCOUNT_ENV_KEY``).
 DEFAULT_ACCOUNT_ENV_KEY: Final = "KIS_FUTURES_ACCOUNT_NO"
 
-PNL_BASES: frozenset[str] = frozenset({"REALIZED", "HYPOTHETICAL"})
+#: 설정의 ``pnl_basis`` 두 값(설계 §5). ``REALIZED`` 는 브로커 체결, ``HYPOTHETICAL``
+#: 은 주문이 나가지 않는 tenant 의 «체결됐다면» 손익이다. 글자는 여기 한 자리에 둔다 —
+#: 판정 · 사실 · 기록이 같은 값을 보고 가른다.
+REALIZED: Final = "REALIZED"
+HYPOTHETICAL: Final = "HYPOTHETICAL"
+
+PNL_BASES: frozenset[str] = frozenset({REALIZED, HYPOTHETICAL})
 
 VALID: Final = "VALID"
 NOT_CONFIGURED: Final = "NOT_CONFIGURED"
