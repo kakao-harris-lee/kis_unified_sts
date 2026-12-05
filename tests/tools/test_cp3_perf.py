@@ -1495,24 +1495,48 @@ def test_a_refusal_lands_on_the_day_of_the_attempt_it_follows(tmp_path: Path) ->
     """거부 행에는 ``trading_date`` 가 없다 — 날은 바로 앞 해제 행이 말한다.
 
     ``_release`` 가 두 줄을 잇따라 적으므로, 거부가 보일 때 그 명령의 마지막 해제
-    행이 곧 그 시도다. 앞선 날의 시도는 거부 줄이 붙지 않았으니 풀린 예약이다.
+    행이 곧 그 시도다. 앞선 날의 시도도 풀지 못했다 — 런타임은 풀리지 않은 예약만
+    다시 시도한다.
     """
     rows = [
         _policy(),
         _flat_release(trading_date="20261123"),
         _flat_release(trading_date="20261124"),
-        _rcl_refused(),
+        _rcl_refused(detail="expected_seq mismatch"),
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    report = perf.read_leaf(leaf)
+
+    assert report.broker_flat_releases == []
+    assert [
+        (item["trading_date"], item["detail"])
+        for item in report.broker_flat_release_refusals
+    ] == [
+        ("20261123", perf.FLAT_RELEASE_SUPERSEDED_DETAIL),
+        ("20261124", "expected_seq mismatch"),
+    ]
+
+
+def test_an_attempt_with_no_refusal_row_did_not_release_when_a_later_day_retries(
+    tmp_path: Path,
+) -> None:
+    """두 쓰기 사이에서 멈춘 날 — 거부 줄은 없지만 다음 날의 재시도가 미해제를 말한다."""
+    rows = [
+        _policy(),
+        _flat_release(trading_date="20261123"),
+        _flat_release(trading_date="20261124"),
     ]
     leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
 
     report = perf.read_leaf(leaf)
 
     assert [item["trading_date"] for item in report.broker_flat_releases] == [
-        "20261123"
-    ]
-    assert [item["trading_date"] for item in report.broker_flat_release_refusals] == [
         "20261124"
     ]
+    (refusal,) = report.broker_flat_release_refusals
+    assert refusal["trading_date"] == "20261123"
+    assert refusal["detail"] == perf.FLAT_RELEASE_SUPERSEDED_DETAIL
 
 
 def test_a_refusal_for_another_reservation_does_not_cancel_this_release(

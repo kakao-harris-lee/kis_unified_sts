@@ -673,6 +673,12 @@ def _partial_fill_document(
     }
 
 
+#: 거부 줄 없이 끝났지만 다른 날의 뒤 시도가 «풀리지 않았다» 를 말해 주는 시도의 사유.
+FLAT_RELEASE_SUPERSEDED_DETAIL = (
+    "거부 줄 없이 끝난 시도 — 같은 명령의 뒤 시도가 있어 이 날에는 풀리지 않았다"
+)
+
+
 def _flat_release_outcomes(
     rows: list[tuple[str, dict[str, Any]]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -691,10 +697,13 @@ def _flat_release_outcomes(
     짝지을 해제 행이 없는 거부는 버린다 — 거래일은 해제 행에만 있어 날짜 행에
     세울 근거가 없고, 런타임이 해제 행을 먼저 적으므로 읽은 범위 밖이라는 뜻이다.
 
-    남는 불확실: 두 쓰기 사이에서 프로세스가 멈추면 해제 행만 남고 거부 줄도,
-    원장 전이도 없다. 증거만으로는 그것과 성공을 가를 수 없다 — 이 도구는
-    ``rcl.sqlite3`` 를 열지 않는다(``session_inputs`` 는 marketfeed · evidence ·
-    inbox 셋만 읽는다).
+    거부 줄이 없어도 **다른 날의 뒤 시도**가 있으면 앞 시도는 풀지 못한 것이다 —
+    런타임은 ``POSITION_CONSUMED`` 로 남은 예약만 다시 시도한다. 그 앞 시도는
+    :data:`FLAT_RELEASE_SUPERSEDED_DETAIL` 을 사유로 풀리지 않은 쪽에 선다.
+
+    남는 불확실: 두 쓰기 사이에서 프로세스가 멈추고 **뒤 시도도 없으면** 해제 행만
+    남는다. 증거만으로는 그것과 성공을 가를 수 없다 — 이 도구는 ``rcl.sqlite3`` 를
+    열지 않는다(``session_inputs`` 는 marketfeed · evidence · inbox 셋만 읽는다).
     """
     attempt: dict[tuple[str | None, str], dict[str, Any]] = {}
     refusal: dict[tuple[str | None, str], str | None] = {}
@@ -708,6 +717,10 @@ def _flat_release_outcomes(
             item = _broker_flat_release(record)
             # SAFETY: 날을 키에 넣지 않으면 D 에 거부되고 D+1 에 풀린 예약이 D+1 의 해제 한 건으로만 남아, 거부로 끝난 D 가 아무 일 없던 깨끗한 날로 읽힌다
             key = (item["trading_date"], command)
+            earlier = last.get(command)
+            # SAFETY: 런타임은 아직 풀리지 않은 예약만 다시 시도한다 — 다른 날의 뒤 시도가 있는데 앞 시도를 해제로 두면 두 쓰기 사이에서 멈춘 날이 일어나지 않은 해제 한 건으로 깨끗하게 읽힌다
+            if earlier is not None and earlier != key:
+                refusal.setdefault(earlier, FLAT_RELEASE_SUPERSEDED_DETAIL)
             if key not in attempt:
                 order.append(key)
             attempt[key] = item
