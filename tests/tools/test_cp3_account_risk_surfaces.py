@@ -488,3 +488,39 @@ def test_the_route_model_keeps_an_unreadable_config_as_an_error_with_no_accounts
     assert parsed.account_risk is not None
     assert parsed.account_risk.accounts == []
     assert "absent.yaml" in (parsed.account_risk.error or "")
+
+
+def test_the_board_hands_the_leaves_it_already_read_to_the_account_block(
+    world: leaves.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """상태판이 읽은 잎을 계좌 판정이 다시 읽지 않는다(#1333).
+
+    상태판은 자기 칸을 채우려고 그 날 세션의 데이터 잎을 이미 읽는다. 계좌 판정이 같은
+    잎을 또 열면 한 판에 두 벌이고, 그 비용은 쌓인 거래일에 비례해 는다 — 세션 종료
+    내보내기가 제 제한시간 안에 끝나야 하는 자리다.
+    """
+    leaves.round_trip_world(world)
+    leaf = str(
+        leaves.leaf_path(world, tenant=TENANT, instrument=leaves.SYMBOL, tag=None)
+    )
+    opened: list[str] = []
+    derived: list[str] = []
+    read_leaf, records_of = sb.read_leaf, leaves.arf.si.live_decision_records
+
+    def spy_read_leaf(path: Path) -> Any:
+        opened.append(str(path))
+        return read_leaf(path)
+
+    def spy_records(path: Path, **kwargs: Any) -> Any:
+        derived.append(str(path))
+        return records_of(path, **kwargs)
+
+    monkeypatch.setattr(sb, "read_leaf", spy_read_leaf)
+    monkeypatch.setattr(leaves.arf.si, "live_decision_records", spy_records)
+
+    board = board_of(world)
+
+    assert board["account_risk"]["accounts"][0]["state"] == ar.OPEN_ALLOWED
+    # 상태판이 그 잎을 읽었고(자기 칸을 채우려고), 계좌 판정은 그것을 넘겨받았다.
+    assert opened == [leaf]
+    assert derived == [leaf]

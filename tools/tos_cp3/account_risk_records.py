@@ -263,6 +263,7 @@ def evaluate(
     config_path: Path | None = None,
     day_closed: bool = False,
     execution_config: Path | None = None,
+    leaves_read: Mapping[str, status_board.LeafFacts] | None = None,
 ) -> tuple[account_risk.AccountFacts, account_risk.AccountVerdict, RecordsRead]:
     """계좌 하나의 판정을 **한 명령으로** 다시 낸다 — 설정 · 기록 · 사실 · 판정의 합성.
 
@@ -279,6 +280,9 @@ def evaluate(
     A3 는 이 모듈을 import 하지 않는다(사실 수집은 운영자 기록 IO 와 무관하다). 그래서
     합성은 여기 한 방향으로만 서고, 수입은 부를 때 늦게 한다 — 기록을 읽기만 하는 쪽이
     일지 · 상태판 리더 전부를 끌지 않는다(:func:`broker_flat_state` 와 같은 규약).
+
+    *leaves_read* 는 상태판이 자기 판을 세우며 이미 읽은 잎들이다 — 그대로 지나가고,
+    주지 않으면 사실 수집이 스스로 읽는다(#1333).
     """
     from tools.tos_cp3 import account_risk_facts
 
@@ -286,6 +290,8 @@ def evaluate(
     optional: dict[str, Any] = {}
     if execution_config is not None:
         optional["execution_config"] = execution_config
+    if leaves_read is not None:
+        optional["leaves_read"] = leaves_read
     facts = account_risk_facts.collect_account(
         alias,
         evaluated_at=evaluated_at,
