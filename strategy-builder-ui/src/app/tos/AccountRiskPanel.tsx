@@ -29,6 +29,36 @@ const STATE_TONES: Record<string, Tone> = {
 /** The basis name the exporter writes for an account whose orders never go out. */
 const HYPOTHETICAL = 'HYPOTHETICAL';
 
+/** The reason code the host writes when collecting an account's facts threw. */
+const COLLECT_FAILED = 'COLLECT_FAILED';
+
+const NOT_MEASURED = '알 수 없음';
+const NONE = '없음';
+
+/**
+ * One figure, with three outcomes that are three different facts.
+ *
+ * * «알 수 없음» — the row was never measured (`COLLECT_FAILED`): the host
+ *   writes `null` into every figure rather than a zero, and so does this.
+ * * «없음» — it WAS measured and there is nothing: no open lot, or no bar to
+ *   price the day with.
+ * * the number — «재 보니 그만큼이다».
+ *
+ * A zero standing in for either of the first two reads as «한도 안», which is
+ * the one thing this panel must never say on its own.
+ */
+function cellText(
+  value: string | number | null | undefined,
+  unmeasured: boolean,
+  format: (value: string | number) => string,
+): string {
+  if (unmeasured) return NOT_MEASURED;
+  return value == null ? NONE : format(value);
+}
+
+const krw = (value: string | number) => quantityLabel(String(value), '원');
+const count = (unit: string) => (value: string | number) => countLabel(Number(value), unit);
+
 /**
  * One reason: the code in plain Korean where this page knows it, then what was
  * measured against what, then the host's own sentence.
@@ -58,7 +88,7 @@ function Reason({ reason }: { reason: TosStatusAccountRiskReason }) {
   );
 }
 
-/** One figure cell. Absent is «알 수 없음», never a zero. */
+/** One figure cell; `cellText` decides which of the three words it carries. */
 function Figure({ label, value }: { label: ReactNode; value: string }) {
   return (
     <div className="min-w-0">
@@ -72,10 +102,12 @@ function AccountCard({ account }: { account: TosStatusAccountRiskVerdict }) {
   const numbers = account.numbers ?? {};
   const limits = account.limit_reasons ?? [];
   const flags = account.incompleteness_reasons ?? [];
-  const gaps = account.measurement_gaps ?? [];
-  const faults = account.records?.faults ?? [];
+  const gaps = account.measurement_gaps;
+  const faults = account.records?.faults;
   const hypothetical = account.pnl_basis === HYPOTHETICAL;
   const records = account.records?.count ?? null;
+  // Nothing in this row was measured: the facts could not be collected at all.
+  const unmeasured = flags.some((reason) => reason.code === COLLECT_FAILED);
   return (
     <li className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-slate-800 dark:bg-slate-900">
       <div className="flex flex-wrap items-center gap-2">
@@ -146,34 +178,44 @@ function AccountCard({ account }: { account: TosStatusAccountRiskVerdict }) {
       <dl className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
         <Figure
           label="일 손실(경로 최대)"
-          value={quantityLabel(numbers.daily_loss_path_max_krw, '원')}
+          value={cellText(numbers.daily_loss_path_max_krw, unmeasured, krw)}
         />
-        <Figure label="낙폭(경로 최대)" value={quantityLabel(numbers.drawdown_path_max_krw, '원')} />
-        <Figure label="고점(누적 실현)" value={quantityLabel(numbers.peak_krw, '원')} />
-        <Figure label="연속 손실" value={countLabel(numbers.consecutive_losses, '건')} />
+        <Figure
+          label="낙폭(경로 최대)"
+          value={cellText(numbers.drawdown_path_max_krw, unmeasured, krw)}
+        />
+        <Figure label="고점(누적 실현)" value={cellText(numbers.peak_krw, unmeasured, krw)} />
+        <Figure
+          label="연속 손실"
+          value={cellText(numbers.consecutive_losses, unmeasured, count('건'))}
+        />
         <Figure
           label="가장 오래된 lot 보유"
-          value={countLabel(numbers.oldest_open_lot_holding_days, '거래일')}
+          value={cellText(numbers.oldest_open_lot_holding_days, unmeasured, count('거래일'))}
         />
-        <Figure label="MDD 해제" value={countLabel(numbers.mdd_release_count)} />
+        <Figure
+          label="MDD 해제"
+          value={cellText(numbers.mdd_release_count, unmeasured, count('회'))}
+        />
       </dl>
 
       <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-        측정 공백 {countLabel(gaps.length, '건')} · 운영자 기록 {countLabel(records, '줄')} · 읽지
-        못한 줄 {countLabel(faults.length, '줄')}
+        측정 공백 {cellText(gaps?.length, unmeasured, count('건'))} · 운영자 기록{' '}
+        {cellText(records, unmeasured, count('줄'))} · 읽지 못한 줄{' '}
+        {cellText(faults?.length, unmeasured, count('줄'))}
       </p>
-      {gaps.length > 0 && (
+      {(gaps ?? []).length > 0 && (
         <ul className="mt-0.5 space-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-          {gaps.map((gap, index) => (
+          {(gaps ?? []).map((gap, index) => (
             <li key={`gap-${index}`} className="min-w-0 break-words">
               {gap.trading_date ?? '날짜 모름'} {gap.detail ?? ''}
             </li>
           ))}
         </ul>
       )}
-      {faults.length > 0 && (
+      {(faults ?? []).length > 0 && (
         <ul className="mt-0.5 space-y-0.5 text-xs">
-          {faults.map((fault, index) => (
+          {(faults ?? []).map((fault, index) => (
             <li key={`fault-${index}`} className="min-w-0 break-words">
               <AttentionMark>기록 줄을 읽지 못함</AttentionMark>{' '}
               <span className="text-slate-500 dark:text-slate-400">

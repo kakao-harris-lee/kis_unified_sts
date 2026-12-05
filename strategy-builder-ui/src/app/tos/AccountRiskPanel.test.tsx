@@ -123,8 +123,9 @@ describe('계좌 위험 패널', () => {
     expect(denied).toHaveTextContent('일 손실(경로 최대)2,100,000원');
     expect(denied).toHaveTextContent('낙폭(경로 최대)2,100,000원');
     expect(denied).toHaveTextContent('연속 손실1건');
-    // No open lot is not «0 거래일».
-    expect(denied).toHaveTextContent('가장 오래된 lot 보유알 수 없음');
+    // It WAS measured and there is no open lot: «없음», not «0 거래일» and not
+    // «알 수 없음» — that word belongs to the row that measured nothing.
+    expect(denied).toHaveTextContent('가장 오래된 lot 보유없음');
     // The reason, in plain Korean, with what was measured against what.
     expect(denied).toHaveTextContent('일 손실 한도 도달 측정 2100000 · 한도 2000000');
   });
@@ -176,6 +177,49 @@ describe('계좌 위험 패널', () => {
     expect(region).toHaveTextContent('측정 공백 1건 · 운영자 기록 2줄 · 읽지 못한 줄 1줄');
     expect(region).toHaveTextContent('기록 줄을 읽지 못함');
     expect(region).toHaveTextContent('3행 · 빈 줄이다');
+  });
+
+  it('shows a row that measured nothing as 알 수 없음, never as a zero', () => {
+    // The host writes `null` into every figure when collecting the account's
+    // facts threw (`COLLECT_FAILED`). A zero here would read as «재 보니 0» —
+    // which on this panel reads as «한도 안».
+    panel({
+      error: null,
+      accounts: [
+        {
+          ...ALLOWED,
+          state: 'UNKNOWN',
+          incompleteness_reasons: [
+            { code: 'COLLECT_FAILED', measured: null, limit: null, detail: 'OSError: …' },
+          ],
+          numbers: {
+            daily_loss_path_max_krw: null,
+            drawdown_path_max_krw: null,
+            peak_krw: null,
+            consecutive_losses: null,
+            oldest_open_lot_holding_days: null,
+            mdd_release_count: null,
+            peak_reseed_drift_krw: null,
+            acknowledged_past_days: null,
+          },
+          measurement_gaps: null,
+          records: { count: null, faults: null },
+        },
+      ],
+      unconfigured_tenants: [],
+    });
+
+    const failed = card('stock-mock');
+    expect(failed).toHaveTextContent('고점(누적 실현)알 수 없음');
+    expect(failed).toHaveTextContent('연속 손실알 수 없음');
+    expect(failed).toHaveTextContent('가장 오래된 lot 보유알 수 없음');
+    expect(failed).toHaveTextContent('MDD 해제알 수 없음');
+    expect(failed).toHaveTextContent(
+      '측정 공백 알 수 없음 · 운영자 기록 알 수 없음 · 읽지 못한 줄 알 수 없음',
+    );
+    expect(failed).not.toHaveTextContent('0회');
+    expect(failed).not.toHaveTextContent('0줄');
+    expect(failed).not.toHaveTextContent('없음원');
   });
 
   it('names the tenants no configured account claims — «계좌 위험 미설정»', () => {

@@ -232,6 +232,82 @@ def test_one_accounts_failure_is_a_verdict_not_a_dead_status_board(
     assert row["exit_allowed"] is True
 
 
+def _failing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        arr,
+        "evaluate",
+        lambda *a, **k: (_ for _ in ()).throw(OSError("leaf is a directory")),
+    )
+
+
+def test_a_row_that_measured_nothing_carries_no_zero(
+    world: leaves.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """재지 못한 수는 ``null`` 이다 — 0 은 «재 보니 그만큼이다» 라는 뜻이다.
+
+    문서 모양은 그대로 둔다(키는 다 있다). 고점 0 · 연속 손실 0 · 기록 0줄이 실리면
+    화면에서 측정한 값과 구별되지 않고, 그 줄은 «한도 안» 으로 읽힌다.
+    """
+    leaves.round_trip_world(world)
+    _failing(monkeypatch)
+
+    row = block_of(world)["accounts"][0]
+
+    assert set(row["numbers"]) == {
+        "daily_loss_path_max_krw",
+        "drawdown_path_max_krw",
+        "peak_krw",
+        "consecutive_losses",
+        "oldest_open_lot_holding_days",
+        "mdd_release_count",
+        "peak_reseed_drift_krw",
+        "acknowledged_past_days",
+    }
+    assert all(value is None for value in row["numbers"].values())
+    assert row["measurement_gaps"] is None
+    assert row["records"]["count"] is None and row["records"]["faults"] is None
+
+
+def test_the_board_prints_an_unmeasured_row_as_unknown_not_zero(
+    world: leaves.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """같은 구별이 글자에도 선다 — «알 수 없음» · «없음» · 0 은 서로 다른 사실이다."""
+    leaves.round_trip_world(world)
+    _failing(monkeypatch)
+
+    text = sb.render_text(board_of(world))
+
+    unknown = sb.ACCOUNT_RISK_NOT_MEASURED
+    assert f"고점 {unknown} · 연속 손실 {unknown}" in text
+    assert f"가장 오래된 lot {unknown} · MDD 해제 {unknown}" in text
+    assert f"측정 공백 {unknown} · 기록 {unknown}" in text
+    line = next(line for line in text.splitlines() if ALIAS in line)
+    assert "0회" not in line and "0줄" not in line and "읽지 못한 줄" not in line
+    # 재서 없는 값은 그대로 «없음» 이다(열린 lot 이 없는 판정된 줄) —
+    # test_a_denied_account_puts_the_reason_measured_and_limit_on_the_board 가 본다.
+
+
+def test_a_board_for_a_past_day_says_its_verdicts_are_from_now(
+    world: leaves.World,
+) -> None:
+    """지난 날짜를 그리는 판에서 판정은 **지금**의 것이다 — 그 날의 «허용» 이 아니다."""
+    leaves.round_trip_world(world)
+
+    past = sb.build_board(
+        cfg_of(world),
+        day=leaves.DAY8,
+        today=leaves.DAY9,
+        proc_root=Path("/nonexistent"),
+        account_risk=paths_of(world),
+        now=EVALUATED.replace(tzinfo=sb.KST),
+    )
+
+    text = sb.render_text(past)
+    assert "아래 판정은 지금 2026-12-09 의 것이다 — 이 판이 그리는 2026-12-08" in text
+    # 오늘을 그리는 판에는 그 줄이 없다 — 판정의 날과 판의 날이 같다.
+    assert "아래 판정은 지금" not in sb.render_text(board_of(world))
+
+
 def test_account_risk_never_moves_the_boards_exit_code(world: leaves.World) -> None:
     """1단계는 표시 전용이다 — 거부가 세션을 못 믿게 만드는 BLOCK 이 되면 안 된다.
 
@@ -373,6 +449,27 @@ def test_the_route_model_takes_an_older_document_without_the_block() -> None:
     )
 
     assert parsed.account_risk is None
+
+
+def test_the_route_model_keeps_an_unmeasured_rows_nulls_as_nulls(
+    world: leaves.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """재지 못한 줄의 ``null`` 이 라우트에서 0 이나 빈 목록으로 바뀌지 않는다."""
+    from services.dashboard.routes.tos_status import TosStatusDocument
+
+    leaves.round_trip_world(world)
+    _failing(monkeypatch)
+    document = ex.build_document(board_of(world), state_dir=str(world.state))
+
+    parsed = TosStatusDocument.model_validate(document)
+
+    assert parsed.account_risk is not None
+    account = parsed.account_risk.accounts[0]
+    assert account.numbers is not None
+    assert account.numbers.model_dump() == dict.fromkeys(account.numbers.model_dump())
+    assert account.measurement_gaps is None
+    assert account.records is not None
+    assert account.records.count is None and account.records.faults is None
 
 
 def test_the_route_model_keeps_an_unreadable_config_as_an_error_with_no_accounts(

@@ -146,6 +146,9 @@ ACCOUNT_RISK_NOT_CONFIGURED = "계좌 위험 미설정"
 #: ``detail`` 이 붙어 전부 적으면 한 줄이 화면을 덮는다. 전문은 ``verdict`` 명령과
 #: ``/tos`` 의 패널이 그대로 보인다.
 ACCOUNT_RISK_REASON_HEAD = 2
+#: 아무 것도 재지 못한 줄의 수치 칸. «없음»(재서 없다) · 0(재 보니 그만큼이다)과
+#: 셋 다 다른 사실이고, 화면도 같은 낱말을 쓴다.
+ACCOUNT_RISK_NOT_MEASURED = "알 수 없음"
 AUTHORITY_KINDS: tuple[str, ...] = (
     AUTHORITY_WITNESS_LOST_KIND,
     *STANDING_APPROVAL_KINDS.values(),
@@ -1865,9 +1868,14 @@ def _account_risk_row(
                 ),
             ),
         )
-        return arr.verdict_document(
+        document = arr.verdict_document(
             ar.verdict(failed), failed, arr.RecordsRead(path="")
         )
+        # SAFETY: 재지 못한 수를 0 으로 실으면 «고점 0 · 연속 손실 0 · 기록 0줄» 이 측정한 값처럼 읽힌다 — 문서 모양은 그대로 두고 값만 비운다
+        document["numbers"] = dict.fromkeys(document["numbers"])
+        document["measurement_gaps"] = None
+        document["records"] = {**document["records"], "count": None, "faults": None}
+        return document
     return arr.verdict_document(judged, facts, found)
 
 
@@ -2129,7 +2137,11 @@ def _fmt_account_risk(row: Mapping[str, Any]) -> str:
     """계좌 하나를 한 줄로 — 판정 · 기준 · 사유 · 수치 · 기록.
 
     수를 하나도 새로 세지 않는다: 전부 ``verdict_document`` 가 낸 값 그대로다.
+    ``COLLECT_FAILED`` 가 있으면 **아무 것도 재지 못한 줄**이라 수치 칸은 전부
+    «알 수 없음» 이다 — 그 줄의 ``null`` 은 «열린 lot 이 없다» 와 다른 사실이다.
     """
+    from tools.tos_cp3 import account_risk as ar
+
     numbers = row.get("numbers") or {}
     parts = [
         f"판정 {row.get('evaluated_day')} {row.get('evaluated_at')} KST",
@@ -2143,29 +2155,35 @@ def _fmt_account_risk(row: Mapping[str, Any]) -> str:
         )
         rest = len(flags) - ACCOUNT_RISK_REASON_HEAD
         parts.append(f"불완전 {head}" + (f" (그 밖 {rest}건)" if rest > 0 else ""))
+    unmeasured = any(f.get("code") == ar.COLLECT_FAILED for f in flags)
+    gaps = row.get("measurement_gaps")
+    records = row.get("records") or {}
+    faults = records.get("faults")
     parts += [
-        f"일 손실 {_fmt_amount(numbers.get('daily_loss_path_max_krw'))}",
-        f"낙폭 {_fmt_amount(numbers.get('drawdown_path_max_krw'))}",
-        f"고점 {_fmt_amount(numbers.get('peak_krw'))}",
-        f"연속 손실 {numbers.get('consecutive_losses')}",
-        # 열린 lot 이 없으면 «없음» 이고, 0 거래일이 아니다.
+        f"일 손실 {_fmt_cell(numbers.get('daily_loss_path_max_krw'), unmeasured)}",
+        f"낙폭 {_fmt_cell(numbers.get('drawdown_path_max_krw'), unmeasured)}",
+        f"고점 {_fmt_cell(numbers.get('peak_krw'), unmeasured)}",
+        f"연속 손실 {_fmt_cell(numbers.get('consecutive_losses'), unmeasured)}",
         "가장 오래된 lot "
-        + (
-            "없음"
-            if numbers.get("oldest_open_lot_holding_days") is None
-            else f"{numbers['oldest_open_lot_holding_days']} 거래일"
-        ),
-        f"MDD 해제 {numbers.get('mdd_release_count')}회",
-        f"측정 공백 {len(row.get('measurement_gaps') or [])}건",
-        f"기록 {(row.get('records') or {}).get('count')}줄"
-        f"(읽지 못한 줄 {len((row.get('records') or {}).get('faults') or [])})",
+        f"{_fmt_cell(numbers.get('oldest_open_lot_holding_days'), unmeasured, unit=' 거래일')}",
+        f"MDD 해제 {_fmt_cell(numbers.get('mdd_release_count'), unmeasured, unit='회')}",
+        f"측정 공백 {_fmt_cell(None if gaps is None else len(gaps), unmeasured, unit='건')}",
+        f"기록 {_fmt_cell(records.get('count'), unmeasured, unit='줄')}"
+        + ("" if faults is None else f"(읽지 못한 줄 {len(faults)})"),
     ]
     return f"  {row.get('account_alias')}  [{row.get('state')}] " + " · ".join(parts)
 
 
-def _fmt_amount(value: Any) -> str:
-    """금액 · 셈 하나 — 없는 값은 «없음» 이다(0 과 같은 칸이 되지 않게)."""
-    return "없음" if value is None else str(value)
+def _fmt_cell(value: Any, unmeasured: bool, *, unit: str = "") -> str:
+    """수치 칸 하나 — 세 가지가 다 다르다: 0 · «없음» · «알 수 없음».
+
+    재지 못한 줄(``COLLECT_FAILED``)은 «알 수 없음» 이고, 재서 없는 값(열린 lot 이
+    없다 · 봉이 없어 금액을 못 낸다)은 «없음» 이다. 둘 중 어느 것도 0 으로 적지
+    않는다 — 0 은 «재 보니 그만큼이다» 라는 뜻이고 화면에서 «한도 안» 으로 읽힌다.
+    """
+    if unmeasured:
+        return ACCOUNT_RISK_NOT_MEASURED
+    return "없음" if value is None else f"{value}{unit}"
 
 
 def _short(value: str | None, n: int = 12) -> str:
@@ -2186,6 +2204,21 @@ def render_text(board: Mapping[str, Any]) -> str:
     if account_risk is not None:
         add("")
         add(f"■ {ACCOUNT_RISK_LABEL} ({ACCOUNT_RISK_STAGE_NOTE})")
+        # 판정은 늘 **지금**의 것이다. 지난 날짜를 그리는 판에서는 그 날의 판정으로
+        # 읽히므로(그 날 «허용» 이었다는 뜻이 된다) 어느 순간의 것인지 적는다.
+        judged = sorted(
+            {
+                str(row["evaluated_day"])
+                for row in account_risk["accounts"]
+                if row.get("evaluated_day")
+                and str(row["evaluated_day"]) != board["date"]
+            }
+        )
+        if judged:
+            add(
+                f"  아래 판정은 지금 {' · '.join(judged)} 의 것이다 — "
+                f"이 판이 그리는 {board['date']} 의 것이 아니다"
+            )
         if account_risk["error"]:
             # 별칭은 설정이 말한다 — 그것을 읽지 못했으면 어느 계좌를 적을 수도 없다.
             add(
