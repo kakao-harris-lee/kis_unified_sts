@@ -251,6 +251,29 @@ describe('warning days', () => {
     expect(isWarningDay({ clean: null, holding_at_close: 1, boot: 'running' })).toBe(false);
   });
 
+  it('takes a refused flat release from the exporter’s `clean`, not from the list', () => {
+    // The exporter decides it (issue #1317): a day whose last broker-flat
+    // release attempt ended refused is `clean: false`, a running day stays
+    // `null`, and the same list on a day the exporter called clean must not
+    // make the page invent a warning of its own.
+    const refusals = [{
+      reservation_id: 'resv-<계좌>-005930-p1',
+      command_id: 'broker-flat-release-resv-<계좌>-005930-p1',
+      trading_date: '20261203',
+      detail: 'RCL append failed: OSError: disk I/O error',
+    }];
+    expect(isWarningDay({ clean: false, broker_flat_release_refusals: refusals })).toBe(true);
+    expect(
+      isWarningDay({ clean: null, boot: 'running', broker_flat_release_refusals: refusals }),
+    ).toBe(false);
+    expect(isWarningDay({ clean: true, broker_flat_release_refusals: refusals })).toBe(false);
+    // The refusal block under the row is the explanation; no sentence of its
+    // own is minted here, so the list adds nothing to `dayNotes`.
+    expect(
+      dayNotes({ boot: 'ok', clean: false, holding_at_close: 0, unresolved: [], broker_flat_release_refusals: refusals }),
+    ).toEqual([]);
+  });
+
   it('unfolds every reason as a sentence, so the hue carries nothing alone', () => {
     const sentences = dayNotes({
       boot: 'ok',

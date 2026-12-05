@@ -89,7 +89,7 @@ RESULT_UNMATCHED_KIND = "RESULT_UNMATCHED"
 #: 전이가 거부되면 예약은 ``POSITION_CONSUMED`` 로 남고 런타임이
 #: :data:`BROKER_FLAT_RELEASE_HELD_KIND` 에 ``RCL_REFUSED`` 를 적는다. 그래서 이
 #: 행만 세면 풀리지 않은 예약이 해제로, 거부 뒤 재시도가 해제 두 건으로 읽힌다 —
-#: :func:`_flat_release_outcomes` 가 두 종류를 ``command_id`` 로 짝지어 가른다.
+#: :func:`_flat_release_outcomes` 가 두 종류를 ``(거래일, command_id)`` 로 짝지어 가른다.
 BROKER_FLAT_RELEASE_KIND = "BROKER_FLAT_RELEASE"
 
 #: 해제가 **일어나지 않은** 평가의 판정 한 줄. 두 부류가 섞여 있다.
@@ -98,6 +98,7 @@ BROKER_FLAT_RELEASE_KIND = "BROKER_FLAT_RELEASE"
 #: 원장이 받지 않았다는 뜻이며, ``reservation_id`` · ``command_id`` · ``detail`` 을
 #: 담는다. ``__call__`` 이 이 판정을 ``_note`` 로 보내지 **않으므로** 거부마다 한
 #: 줄씩 난다(프로세스당 한 번이 아니다 — 그 중복 제거는 다른 판정에만 걸린다).
+#: 이 행에도 ``trading_date`` 는 없다 — 날은 같은 명령의 바로 앞 해제 행이 말한다.
 #:
 #: 나머지 판정(``NOT_ELIGIBLE`` · ``NOT_FLAT`` · ``SETTLING`` …)은 **풀 예약이
 #: 없었거나 아직 조건이 아니었던** 평가이고 ``trading_date`` 칸이 없다. 그래서
@@ -231,12 +232,12 @@ class LeafReport:
     fills: list[Fill] = field(default_factory=list)
     attempts: list[dict[str, Any]] = field(default_factory=list)
     unattributed_fills: list[dict[str, Any]] = field(default_factory=list)
-    #: 잔고 평탄으로 **풀린** 예약, 예약 하나당 한 줄(:func:`_flat_release_outcomes`).
-    #: attempt 가 아니라 예약의 사실이므로 집계에도 ``--json`` 출력에도 들어가지
-    #: 않는다 — 일지(``day_report``)가 날짜 행에 싣는다.
+    #: 잔고 평탄으로 **풀린** 예약, 거래일·예약 하나당 한 줄
+    #: (:func:`_flat_release_outcomes`). attempt 가 아니라 예약의 사실이므로 집계에도
+    #: ``--json`` 출력에도 들어가지 않는다 — 일지(``day_report``)가 날짜 행에 싣는다.
     broker_flat_releases: list[dict[str, Any]] = field(default_factory=list)
-    #: 해제를 시도했는데 **원장이 거부해 남은** 예약. 해제가 아니다 — 한도를 물고
-    #: 있으므로 따로 센다.
+    #: 그 거래일의 마지막 시도가 **원장의 거부로 끝난** 예약. 해제가 아니므로 따로
+    #: 센다. 그 뒤 예약이 어떻게 됐는지는 이 모듈이 말하지 않는다 — 원장을 읽지 않는다.
     broker_flat_release_refusals: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
 
@@ -672,6 +673,12 @@ def _partial_fill_document(
     }
 
 
+#: 거부 줄 없이 끝났지만 다른 날의 뒤 시도가 «풀리지 않았다» 를 말해 주는 시도의 사유.
+FLAT_RELEASE_SUPERSEDED_DETAIL = (
+    "거부 줄 없이 끝난 시도 — 같은 명령의 뒤 시도가 있어 이 날에는 풀리지 않았다"
+)
+
+
 def _flat_release_outcomes(
     rows: list[tuple[str, dict[str, Any]]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -681,40 +688,54 @@ def _flat_release_outcomes(
     뿐이다. 그 뒤에 같은 ``command_id`` 의 ``RCL_REFUSED`` 가 오면 그 시도는
     풀지 못했고, 예약은 ``POSITION_CONSUMED`` 로 남아 다음 폴이 다시 적는다.
 
-    그래서 기록된 순서대로 ``command_id`` 별 **마지막 시도**만 본다: 거부 줄이
-    붙지 않은 시도면 풀린 예약, 붙었으면 한도를 물고 남은 예약이다. 어느 쪽이든
-    예약 하나는 항목 하나다.
+    가르는 단위는 ``(거래일, command_id)`` 다. 거부 행에는 ``trading_date`` 칸이
+    없고 ``_release`` 가 자기 해제 행 **바로 뒤에** 적으므로, 거부의 날은 같은 명령의
+    마지막 해제 행이 적은 거래일이다. 한 날 안에서는 기록된 순서대로 그 날의
+    **마지막 시도**만 본다: 거부 줄이 붙지 않은 시도면 풀린 예약, 붙었으면 그 날을
+    거부로 끝낸 예약이다. 어느 쪽이든 거래일·예약 하나는 항목 하나다.
 
     짝지을 해제 행이 없는 거부는 버린다 — 거래일은 해제 행에만 있어 날짜 행에
     세울 근거가 없고, 런타임이 해제 행을 먼저 적으므로 읽은 범위 밖이라는 뜻이다.
 
-    남는 불확실: 두 쓰기 사이에서 프로세스가 멈추면 해제 행만 남고 거부 줄도,
-    원장 전이도 없다. 증거만으로는 그것과 성공을 가를 수 없다 — 이 도구는
-    ``rcl.sqlite3`` 를 열지 않는다(``session_inputs`` 는 marketfeed · evidence ·
-    inbox 셋만 읽는다).
+    거부 줄이 없어도 **다른 날의 뒤 시도**가 있으면 앞 시도는 풀지 못한 것이다 —
+    런타임은 ``POSITION_CONSUMED`` 로 남은 예약만 다시 시도한다. 그 앞 시도는
+    :data:`FLAT_RELEASE_SUPERSEDED_DETAIL` 을 사유로 풀리지 않은 쪽에 선다.
+
+    남는 불확실: 두 쓰기 사이에서 프로세스가 멈추고 **뒤 시도도 없으면** 해제 행만
+    남는다. 증거만으로는 그것과 성공을 가를 수 없다 — 이 도구는 ``rcl.sqlite3`` 를
+    열지 않는다(``session_inputs`` 는 marketfeed · evidence · inbox 셋만 읽는다).
     """
-    attempt: dict[str, dict[str, Any]] = {}
-    refusal: dict[str, str | None] = {}
-    order: list[str] = []
+    attempt: dict[tuple[str | None, str], dict[str, Any]] = {}
+    refusal: dict[tuple[str | None, str], str | None] = {}
+    last: dict[str, tuple[str | None, str]] = {}
+    order: list[tuple[str | None, str]] = []
     for kind, record in rows:
         command = _text(record.get("command_id"))
         if command is None:
             continue
         if kind == BROKER_FLAT_RELEASE_KIND:
-            if command not in attempt:
-                order.append(command)
-            attempt[command] = _broker_flat_release(record)
-            refusal.pop(command, None)
-        elif record.get("verdict") == RCL_REFUSED_VERDICT and command in attempt:
+            item = _broker_flat_release(record)
+            # SAFETY: 날을 키에 넣지 않으면 D 에 거부되고 D+1 에 풀린 예약이 D+1 의 해제 한 건으로만 남아, 거부로 끝난 D 가 아무 일 없던 깨끗한 날로 읽힌다
+            key = (item["trading_date"], command)
+            earlier = last.get(command)
+            # SAFETY: 런타임은 아직 풀리지 않은 예약만 다시 시도한다 — 다른 날의 뒤 시도가 있는데 앞 시도를 해제로 두면 두 쓰기 사이에서 멈춘 날이 일어나지 않은 해제 한 건으로 깨끗하게 읽힌다
+            if earlier is not None and earlier != key:
+                refusal.setdefault(earlier, FLAT_RELEASE_SUPERSEDED_DETAIL)
+            if key not in attempt:
+                order.append(key)
+            attempt[key] = item
+            refusal.pop(key, None)
+            last[command] = key
+        elif record.get("verdict") == RCL_REFUSED_VERDICT and command in last:
             # SAFETY: 원장의 거부 사유는 예약 식별자를 그대로 인용한다(``rcl/gates.py`` 의 «reservation 'resv-{계좌}-…' is actually held at …») — 식별자만 가리면 계좌가 사유 문장으로 문서에 실린다
-            refusal[command] = _without_account(
+            refusal[last[command]] = _without_account(
                 record.get("detail"), _text(record.get("account"))
             )
     releases: list[dict[str, Any]] = []
     refusals: list[dict[str, Any]] = []
-    for command in order:
-        item = attempt[command]
-        if command not in refusal:
+    for key in order:
+        item = attempt[key]
+        if key not in refusal:
             releases.append(item)
             continue
         refusals.append(
@@ -722,7 +743,7 @@ def _flat_release_outcomes(
                 "reservation_id": item["reservation_id"],
                 "command_id": item["command_id"],
                 "trading_date": item["trading_date"],
-                "detail": refusal[command],
+                "detail": refusal[key],
             }
         )
     return releases, refusals

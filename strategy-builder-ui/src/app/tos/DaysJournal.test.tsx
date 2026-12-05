@@ -966,16 +966,19 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
     expect(within(notesUnder(table, '12-04')).queryByText('잔고 평탄으로 예약 해제')).toBeNull();
   });
 
-  it('shows a refused release as a stuck reservation, never in the release count', async () => {
+  it('shows a refused release as an attempt that ended refused, never in the release count', async () => {
     // The evidence row is written BEFORE the ledger transition, so a refused
     // attempt is not a release. The page renders the exporter's two keys and
-    // counts neither itself.
+    // counts neither itself. It does not claim the reservation is still held:
+    // the exporter never reads the ledger, so a later fill proof may have
+    // released it. The day is not clean, and that is what the block says.
     mocked.mockResolvedValue(
       response({
         document: oneTenantDocument(
           strategyTenant({
             days: [
               cleanDay('2026-12-03', {
+                clean: false,
                 broker_flat_releases: [],
                 broker_flat_release_refusals: [{
                   reservation_id: 'resv-<계좌>-005930-p1',
@@ -985,6 +988,7 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
                 }],
               }),
             ],
+            totals: { round_trips: 0, wins: 0, pnl_krw: 0, days_clean: 0, days_total: 1 },
           }),
         ),
       }),
@@ -994,10 +998,63 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
     const details = within(notesUnder(table, '12-03'));
     const block = details.getByText('잔고 평탄 해제를 원장이 거부').closest('details') as HTMLDetailsElement;
     expect(block).toHaveTextContent('1건');
-    expect(block).toHaveTextContent('예약이 남아 있다');
+    expect(block).toHaveTextContent('그 날의 마지막 시도가 거부로 끝났다');
+    expect(block).toHaveTextContent('깨끗한 날이 아니다');
+    // A claim that could be false: the tool never reads the ledger afterwards.
+    expect(block).not.toHaveTextContent('예약이 남아 있다');
     expect(block).toHaveTextContent('사유 RCL append failed: OSError: disk I/O error');
     // The release block is a different fact and does not appear.
     expect(details.queryByText('잔고 평탄으로 예약 해제')).toBeNull();
+    // The exporter's own verdict colours the row — the page never recomputes it.
+    expect(dayRow(table, '12-03').className).toContain('bg-amber-50');
+  });
+
+  it('keeps a refusal on one day and a release on the next on their own rows', async () => {
+    // The exporter decides per (trading day, command): a reservation refused on
+    // D and released on D+1 stands on both days, so D is not swallowed by the
+    // later release and keeps its own dirty verdict.
+    mocked.mockResolvedValue(
+      response({
+        document: oneTenantDocument(
+          strategyTenant({
+            days: [
+              cleanDay('2026-12-03', {
+                clean: false,
+                broker_flat_releases: [],
+                broker_flat_release_refusals: [{
+                  reservation_id: 'resv-<계좌>-005930-p1',
+                  command_id: 'broker-flat-release-resv-<계좌>-005930-p1',
+                  trading_date: '20261203',
+                  detail: 'RCL append failed: OSError: disk I/O error',
+                }],
+              }),
+              cleanDay('2026-12-04', {
+                broker_flat_releases: [{
+                  reservation_id: 'resv-<계좌>-005930-p1',
+                  command_id: 'broker-flat-release-resv-<계좌>-005930-p1',
+                  trading_date: '20261204',
+                  rcl_writer_epoch: 7,
+                  rcl_last_seq: 43,
+                  balance_reads_gap_ms: 600,
+                }],
+                broker_flat_release_refusals: [],
+              }),
+            ],
+            totals: { round_trips: 0, wins: 0, pnl_krw: 0, days_clean: 1, days_total: 2 },
+          }),
+        ),
+      }),
+    );
+    renderPanel();
+    const table = await tableFor(/SK하이닉스/);
+    const refused = within(notesUnder(table, '12-03'));
+    expect(refused.getByText('잔고 평탄 해제를 원장이 거부')).toBeInTheDocument();
+    expect(refused.queryByText('잔고 평탄으로 예약 해제')).toBeNull();
+    const released = within(notesUnder(table, '12-04'));
+    expect(released.getByText('잔고 평탄으로 예약 해제')).toBeInTheDocument();
+    expect(released.queryByText('잔고 평탄 해제를 원장이 거부')).toBeNull();
+    expect(dayRow(table, '12-03').className).toContain('bg-amber-50');
+    expect(dayRow(table, '12-04').className).not.toContain('bg-amber-50');
   });
 
   it('opens no execution-details row for a day whose only new keys are empty lists', async () => {

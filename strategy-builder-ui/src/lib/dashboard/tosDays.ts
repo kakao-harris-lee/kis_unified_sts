@@ -182,10 +182,14 @@ export interface TosDaysBrokerFlatRelease {
  * One release the runtime attempted and the ledger REFUSED — not a release.
  *
  * The evidence row is written BEFORE the ledger transition, so a refused
- * attempt leaves the reservation holding its capacity. The exporter pairs the
- * two row kinds by `command_id` and reports a still-refused attempt here with
- * the refusal's own `detail`. It is kept out of `broker_flat_releases` so that
- * list's length stays the release count and the page never has to re-count.
+ * attempt released nothing. The exporter pairs the two row kinds by
+ * `(trading day, command_id)` and reports an attempt that ended that day
+ * refused here with the refusal's own `detail` — so a reservation refused on D
+ * and released on D+1 stands on both days. What became of it afterwards is not
+ * here: the exporter never opens the ledger. Such a day is not clean, and the
+ * exporter's `clean` already says so. It is kept out of
+ * `broker_flat_releases` so that list's length stays the release count and the
+ * page never has to re-count.
  */
 export interface TosDaysBrokerFlatReleaseRefusal {
   reservation_id?: string | null;

@@ -906,6 +906,38 @@ def test_a_refused_flat_release_reaches_the_body_as_its_own_list(
     }
 
 
+def test_a_day_with_a_refused_flat_release_is_served_as_the_dirty_day_it_is(
+    client: TestClient, document: Path
+) -> None:
+    """거부가 있는 날은 내보내는 쪽이 ``clean: false`` 로 적는다(6차 개정 · 이슈 #1317).
+
+    이 리더는 판정을 **다시 계산하지 않는다** — 그 값을 그대로 싣고, 요약이 그런 날을
+    깨끗하다고 세면 문서를 통째로 거부한다. 거부 목록만 싣고 판정을 흘리면 화면이
+    그 날을 «무사고» 로 그린다.
+    """
+    refusals = [
+        {
+            "reservation_id": "resv-<계좌>-005930-p1",
+            "command_id": "broker-flat-release-resv-<계좌>-005930-p1",
+            "trading_date": "20261203",
+            "detail": "RCL append failed: OSError: disk I/O error",
+        }
+    ]
+    payload = _one_dirty_day_document({"clean": 0, "total": 1, "pending": 0})
+    payload["tenants"][0]["days"][0]["broker_flat_release_refusals"] = refusals
+    _write(document, payload)
+
+    day = _get(client)["document"]["tenants"][0]["days"][0]
+    assert day["clean"] is False
+    assert len(day["broker_flat_release_refusals"]) == 1
+
+    # 같은 날을 깨끗하다고 세는 요약은 받지 않는다.
+    payload = _one_dirty_day_document({"clean": 1, "total": 1, "pending": 0})
+    payload["tenants"][0]["days"][0]["broker_flat_release_refusals"] = refusals
+    _write(document, payload)
+    _refused(client)
+
+
 def test_a_tenant_whose_fills_could_not_be_read_says_so(
     client: TestClient, document: Path
 ) -> None:

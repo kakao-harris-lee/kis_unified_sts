@@ -20,7 +20,9 @@
 판정(``clean``)은 **구간과 무관**하다 — 같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은
 값이어야 한다. 라이브 세대의 미해결 주문은 그 날과 그 **뒤의 모든 날**을 더럽히고(아직
 체결될 수 있다), 보관된 세대의 미해결과 런타임이 비체결로 닫은 주문은 자기 날만
-더럽힌다(:func:`_unresolved_taints` · :func:`_still_open`).
+더럽힌다(:func:`_unresolved_taints` · :func:`_still_open`). 그 날의 잔고 평탄 해제
+시도가 원장의 거부로 끝났으면(``broker_flat_release_refusals``) 그 날도 깨끗한 날이
+아니다 — 뒤에 그 예약이 어떻게 됐는지는 이 도구가 읽지 않는다.
 
 그 저녁의 **종료 점검**(세션 디렉터리의 ``session_end_check.json`` · cron 래퍼가 쓰고
 런북 §7.2-f-2 가 설명한다)도 날짜 행에 실린다(:func:`read_end_check`). 기록이 없으면
@@ -254,9 +256,12 @@ FLAT_RELEASE_NOTE = (
     f"(증거 행 {BROKER_FLAT_RELEASE_KIND} · 원장 원인은 FINAL_QUANTITY_PROOF)"
 )
 
-#: 거부 줄의 머리. 해제가 **일어나지 않았다**는 것과, 그래서 무엇이 남았는지를 적는다.
+#: 거부 줄의 머리. 아는 것만 적는다 — 그 시도가 어떻게 끝났는지와 그 날의 판정이다.
+#: 「예약이 남아 있다」 고는 말하지 않는다: 그 예약은 뒤에 체결 증명으로 풀렸을 수
+#: 있고, 이 도구는 원장을 열지 않아 그것을 모른다.
 FLAT_RELEASE_REFUSED_NOTE = (
-    "예약이 남아 있다(그 한도를 물고 있고 다음 폴이 다시 시도한다)"
+    "그 날의 마지막 시도가 거부로 끝났다"
+    "(뒤의 원장 상태는 이 도구가 읽지 않는다 · 그 날은 깨끗한 날이 아니다)"
 )
 
 #: 예약 식별자 안에 있던 계좌 번호의 자리 표시(``perf._without_account``).
@@ -1203,7 +1208,8 @@ def _flat_releases_by_day(
 
     날은 그 행의 ``trading_date`` 다 — 해제를 낸 폴이 그 거래일 안에서 잔고를 두 번
     읽은 것이 인식 조건이므로(결정 기록 DR-0006 §4-1), 다른 날의 봉으로 떨어뜨릴
-    근거가 없다.
+    근거가 없다. 거부 항목의 ``trading_date`` 도 그 시도의 해제 행이 적은 값이다
+    (:func:`perf._flat_release_outcomes` 가 ``(거래일, command_id)`` 로 가른다).
     """
     # SAFETY: 날을 정할 수 없는 해제를 버리면 예약이 풀린 사실이 어느 표에도 없이 사라지고, 원장에는 FINAL_QUANTITY_PROOF 만 남아 체결로 증명된 해제처럼 읽힌다
     out: dict[str, list[dict[str, Any]]] = {}
@@ -2515,6 +2521,9 @@ def tenant_block(
         exit_eval = _merge_exit_eval([block for block, _ in facts])
         risk_proof = _merge_risk_proof([block for _, block in facts])
         waited = [gen.waited_ms[day_key] for gen in mine if day_key in gen.waited_ms]
+        flat_refusals = [
+            entry for gen in mine for entry in gen.flat_refusals.get(day_key, [])
+        ]
         day_blocks.append(
             {
                 "date": day.isoformat(),
@@ -2566,13 +2575,9 @@ def tenant_block(
                     for gen in mine
                     for entry in gen.flat_releases.get(day_key, [])
                 ],
-                # 시도했는데 원장이 거부해 **남은** 예약. 해제가 아니라 사고 쪽
-                # 사실이고 사유(``detail``)가 붙는다.
-                "broker_flat_release_refusals": [
-                    entry
-                    for gen in mine
-                    for entry in gen.flat_refusals.get(day_key, [])
-                ],
+                # 그 날의 마지막 시도가 원장의 거부로 끝난 예약. 해제가 아니라 사고
+                # 쪽 사실이고 사유(``detail``)가 붙는다 — 그 날을 깨끗한 날에서 뺀다.
+                "broker_flat_release_refusals": flat_refusals,
                 "position_absent": [
                     {"reason": reason, "bars": bars}
                     for reason, bars in (
@@ -2597,6 +2602,8 @@ def tenant_block(
                         and boot == BOOT_OK
                         and holding == 0
                         and not day_unresolved
+                        # SAFETY: 거부로 끝난 시도를 판정에서 빼면 예약이 풀리지 않았을 수 있는 날이 «무사고» 로 세어지고, 운영자가 그 줄을 찾아 읽을 이유가 사라진다
+                        and not flat_refusals
                         and not taints.hits(day_key)
                         and not stray_everywhere
                         and day.isoformat() not in stray_days
