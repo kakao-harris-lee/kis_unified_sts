@@ -60,7 +60,8 @@ FUTURES_LIMITS = replace(
     flat_by_deadline_daily=True,
 )
 
-FLAT = arr.BrokerFlat(True, "stock-r1-20261214 종료 점검 flat")
+#: D3(12-14) 세션이 평탄으로 끝났다는 증명 — 기록은 그 날까지만 닫을 수 있다.
+FLAT = arr.BrokerFlat(True, "stock-r1-20261214 종료 점검 flat", trading_day=D3)
 
 
 def _facts(**overrides: Any) -> ar.AccountFacts:
@@ -125,6 +126,7 @@ def _off_ledger(**overrides: Any) -> ar.OffLedgerClose:
         "instrument": INSTRUMENT,
         "lots": [(D1, 1)],
         "broker_flat": FLAT,
+        "today": TODAY,
         "now": NOW,
     }
     kwargs.update(overrides)
@@ -894,3 +896,331 @@ def test_the_cli_past_day_ack_prints_the_multi_reason_note(tmp_path: Path) -> No
 
     assert result.exit_code == 0, result.output
     assert arr.MULTI_ACK_NOTE in result.output
+
+
+# --- 1차 리뷰(PR #1328) 회귀 -------------------------------------------------
+
+
+def test_off_ledger_close_dated_after_today_is_refused() -> None:
+    """HIGH-1 입력 A — 아직 열리지도 않은 lot 을 미리 닫는 기록(오늘 12-14)."""
+    with pytest.raises(arr.RecordRefused, match=r"오늘\(2026-12-14\) 뒤다"):
+        _off_ledger(trading_date=date(2026, 12, 28), lots=[(date(2026, 12, 16), 10)])
+
+
+def test_a_future_dated_record_would_have_hidden_the_later_lot() -> None:
+    """거부가 막는 것 — 그 기록이 있으면 12-28 마감 뒤에도 보유 기한이 보이지 않는다."""
+    entry, day = date(2026, 12, 16), date(2026, 12, 28)
+    facts = _facts(
+        evaluated_day=day,
+        evaluated_at=time(15, 30),
+        open_lots=(ar.OpenLot(INSTRUMENT, entry, 10),),
+    )
+    assert _codes(ar.verdict(facts).limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
+
+    hidden = ar.OffLedgerClose(
+        account_alias=ALIAS,
+        trading_date=day,
+        reason="앞날에 쓴 기록 — 합성",
+        written_at=NOW.isoformat(timespec="seconds"),
+        instrument=INSTRUMENT,
+        lots=((entry, 10),),
+    )
+
+    assert ar.verdict(replace(facts, records=(hidden,))).state == ar.OPEN_ALLOWED
+
+
+def test_off_ledger_close_cannot_close_a_lot_opened_after_the_flat_proof() -> None:
+    """HIGH-1 입력 B — 마지막 평탄은 12-11 인데 12-14 에 진입한 lot 을 닫으려 한다."""
+    proof = arr.BrokerFlat(True, "stock-r1-20261211 종료 점검 flat", trading_day=D2)
+
+    with pytest.raises(arr.RecordRefused, match=r"평탄 증명일 2026-12-11 보다 뒤다"):
+        _off_ledger(trading_date=D3, lots=[(D3, 10), (D2, 5)], broker_flat=proof)
+
+
+def test_a_lot_opened_after_the_proof_would_have_hidden_the_holding_limit() -> None:
+    """거부가 막는 것 — 그 세션이 산 10 주가 보유 기한에서 사라진다."""
+    facts = _facts(
+        evaluated_day=date(2026, 12, 18),
+        evaluated_at=time(15, 30),
+        open_lots=(ar.OpenLot(INSTRUMENT, D3, 10),),
+    )
+    assert _codes(ar.verdict(facts).limit_reasons) == [ar.HOLDING_LIMIT_EXCEEDED]
+
+    hidden = ar.OffLedgerClose(
+        account_alias=ALIAS,
+        trading_date=D3,
+        reason="증명 뒤의 lot 을 닫는 기록 — 합성",
+        written_at=NOW.isoformat(timespec="seconds"),
+        instrument=INSTRUMENT,
+        lots=((D3, 10), (D2, 5)),
+    )
+
+    assert ar.verdict(replace(facts, records=(hidden,))).state == ar.OPEN_ALLOWED
+
+
+def test_a_flat_proof_without_a_trading_day_is_refused() -> None:
+    with pytest.raises(arr.RecordRefused, match="어디까지 증명됐는지 모른다"):
+        _off_ledger(broker_flat=arr.BrokerFlat(True, "거래일 없는 증명"))
+
+
+def test_a_flat_proof_dated_after_today_is_refused() -> None:
+    proof = arr.BrokerFlat(True, "앞날의 세션", trading_day=D5)
+
+    with pytest.raises(arr.RecordRefused, match=r"거래일 2026-12-16 가 오늘"):
+        _off_ledger(trading_date=D3, lots=[(D1, 1)], broker_flat=proof)
+
+
+def test_a_hypothetical_account_still_refuses_a_future_date() -> None:
+    with pytest.raises(arr.RecordRefused, match="오늘"):
+        _off_ledger(
+            limits=FUTURES_LIMITS,
+            broker_flat=None,
+            trading_date=D5,
+            lots=[(D5, 1)],
+        )
+
+
+def test_the_cli_refuses_a_future_dated_off_ledger_close(tmp_path: Path) -> None:
+    """HIGH-1 의 CLI 경로 — futures-synthetic 은 대조가 없어도 날짜로 막힌다."""
+    from click.testing import CliRunner
+
+    from cli.main import cli
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "tos",
+            "account-risk",
+            "record",
+            "off-ledger-close",
+            "--account",
+            FUTURES_ALIAS,
+            "--date",
+            "2027-03-01",
+            "--reason",
+            "합성",
+            "--instrument",
+            "101W12",
+            "--lot",
+            "2027-02-20:1",
+            "--state-dir",
+            str(tmp_path),
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "뒤다" in result.output
+
+
+def test_a_release_without_a_bar_time_is_refused() -> None:
+    """HIGH-2 / M2 — 시각 없는 해제는 그 날 첫 봉부터 다시 세어 곧바로 무효다."""
+    with pytest.raises(arr.RecordRefused, match="--bar-time"):
+        _release(bar_time=None)
+
+
+@pytest.mark.parametrize(
+    ("trading_date", "bar_time"),
+    [(D3, time(15, 30)), (date(2027, 1, 5), time(9, 5))],
+    ids=["later-bar-today", "future-day"],
+)
+def test_a_release_after_the_moment_of_writing_is_refused(
+    trading_date: date, bar_time: time
+) -> None:
+    with pytest.raises(arr.RecordRefused, match="쓰는 순간"):
+        _release(trading_date=trading_date, bar_time=bar_time)
+
+
+def test_a_release_timed_after_the_write_would_have_hidden_the_drawdown() -> None:
+    """HIGH-2 거부가 막는 것 — 10:00 에 쓰고 15:30 을 적으면 11:00 의 낙폭이 가려진다."""
+    bars = (
+        _bar(D2, "15:20", 0),
+        _bar(D3, "10:00", 0, -3_100_000),
+        _bar(D3, "11:00", 0, -7_000_000),
+    )
+    facts = _facts(bars=bars, unrealized_at_day_start=D(-7_000_000))
+    honest = _release(trading_date=D3, bar_time=time(10, 0))
+    hidden = replace(honest, bar_time=time(15, 30))
+
+    denied = ar.verdict(replace(facts, records=(honest,)))
+    assert _codes(denied.limit_reasons) == [ar.MAX_DRAWDOWN_LIMIT]
+    assert denied.limit_reasons[0].measured == D(3_900_000)
+
+    assert ar.verdict(replace(facts, records=(hidden,))).state == ar.OPEN_ALLOWED
+
+
+@pytest.mark.parametrize(
+    "field", ["cumulative_realized_krw", "unrealized_krw", "previous_peak_krw"]
+)
+def test_a_release_amount_that_is_not_whole_won_is_refused(field: str) -> None:
+    with pytest.raises(arr.RecordRefused, match="원 단위 정수가 아니다"):
+        _release(**{field: D("-3100000.5")})
+
+
+def test_the_release_refusal_says_it_used_the_supplied_point_values() -> None:
+    """M1 · M4 는 A3 통합으로 미룬다 — 거부 문구가 무엇으로 쟀는지 말한다."""
+    with pytest.raises(arr.RecordRefused, match="준 시점 2026-12-11 09:05 의 값으로만"):
+        _release(unrealized_krw=D(-1))
+
+
+@pytest.mark.parametrize("broken", ["non-utf8", "empty", "no-tree-id"])
+def test_an_unattributable_session_from_the_proof_day_on_is_not_flat(
+    tmp_path: Path, broken: str
+) -> None:
+    """M3 — 증명일 이후의 귀속 못 한 세션이 있으면 더 오래된 평탄으로 떨어지지 않는다."""
+    state_dir = tmp_path / "state"
+    _session(
+        state_dir,
+        name="stock-r1-20261211",
+        tree_id=TREE,
+        outcome="flat",
+        stamp="2026-12-11 08:53:05",
+    )
+    log = state_dir / "cp3-sessions" / "stock-r1-20261214" / "session.log"
+    log.parent.mkdir(parents=True)
+    if broken == "non-utf8":
+        log.write_bytes(b"\xff\xfe 2026-12-14 08:53:05 === RENDER\n")
+    elif broken == "empty":
+        log.write_text("", encoding="utf-8")
+    else:
+        log.write_text("2026-12-14 08:53:05 booting\n", encoding="utf-8")
+
+    state = arr.broker_flat_state(
+        INSTRUMENT,
+        limits=STOCK_LIMITS,
+        cfg=_cfg(state_dir),
+        config_dir=_tenant_tree(tmp_path),
+    )
+
+    assert state.flat is False
+    assert "귀속하지 못했다" in state.detail
+    assert "stock-r1-20261214" in state.detail
+
+
+def test_an_unattributable_session_before_the_proof_day_does_not_block(
+    tmp_path: Path,
+) -> None:
+    state_dir = tmp_path / "state"
+    _session(
+        state_dir,
+        name="stock-r1-20261211",
+        tree_id=TREE,
+        outcome="flat",
+        stamp="2026-12-11 08:53:05",
+    )
+    log = state_dir / "cp3-sessions" / "stock-r1-20261210" / "session.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("", encoding="utf-8")
+
+    state = arr.broker_flat_state(
+        INSTRUMENT,
+        limits=STOCK_LIMITS,
+        cfg=_cfg(state_dir),
+        config_dir=_tenant_tree(tmp_path),
+    )
+
+    assert state.flat is True
+    assert state.trading_day == D2
+
+
+def test_the_flat_proof_carries_the_sessions_trading_day(tmp_path: Path) -> None:
+    state = _flat_state(
+        tmp_path,
+        name="stock-r1-20261214",
+        tree_id=TREE,
+        outcome="flat",
+        stamp="2026-12-14 08:53:05",
+    )
+
+    assert state.trading_day == D3
+
+
+def test_a_file_with_faults_refuses_every_write(tmp_path: Path) -> None:
+    """L — fault 줄을 못 본 채 덧붙이면 중복 승인 검사가 그 줄을 보지 못한다."""
+    path = arr.records_path(ALIAS, state_dir=tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken\n", encoding="utf-8")
+
+    with pytest.raises(arr.RecordRefused, match="account-risk records --account"):
+        arr.refuse_if_unreadable(arr.read(ALIAS, state_dir=tmp_path), alias=ALIAS)
+
+
+def test_the_cli_refuses_to_write_while_the_file_has_faults(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from cli.main import cli
+
+    path = arr.records_path(ALIAS, state_dir=tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken\n", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "tos",
+            "account-risk",
+            "record",
+            "epoch-reset",
+            "--account",
+            ALIAS,
+            "--date",
+            "2026-12-01",
+            "--reason",
+            "합성",
+            "--state-dir",
+            str(tmp_path),
+            "--write",
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "account-risk records --account stock-mock" in result.output
+    assert path.read_text(encoding="utf-8") == "{broken\n"
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_symlink_in_place_of_the_records_file_is_a_fault(
+    tmp_path: Path, dangling: bool
+) -> None:
+    """L — 쓰기가 ``O_NOFOLLOW`` 라면 읽기도 심링크를 기록으로 받지 않는다."""
+    path = arr.records_path(ALIAS, state_dir=tmp_path)
+    path.parent.mkdir(parents=True)
+    target = tmp_path / "elsewhere.jsonl"
+    if not dangling:
+        target.write_text(arr.to_line(_ack()) + "\n", encoding="utf-8")
+    path.symlink_to(target)
+
+    found = arr.read(ALIAS, state_dir=tmp_path)
+
+    assert found.records == ()
+    assert found.faults == (arr.Fault(str(path), 0, "심링크다 — 기록 파일이 아니다"),)
+
+
+def test_an_unexpected_failure_exits_two_not_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """L — 1 은 «읽지 못한 줄» 의 코드다. 예상 못 한 예외가 그 자리를 쓰면 안 된다."""
+
+    def boom(*_args: Any, **_kwargs: Any) -> arr.RecordsRead:
+        raise RuntimeError("합성 고장")
+
+    monkeypatch.setattr(arr, "read", boom)
+
+    code = arr.main(
+        ["records", "--account", ALIAS, "--state-dir", str(tmp_path), "--json"]
+    )
+
+    assert code == 2
+    assert "account-risk refused: RuntimeError: 합성 고장" in capsys.readouterr().err
+
+
+def test_a_null_bar_time_in_a_stored_line_is_a_fault(tmp_path: Path) -> None:
+    payload: dict[str, Any] = json.loads(arr.to_line(_release()))
+    payload["bar_time"] = None
+    path = arr.records_path(ALIAS, state_dir=tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    found = arr.read(ALIAS, state_dir=tmp_path)
+
+    assert found.records == ()
+    assert "bar_time 이 비어 있다" in found.faults[0].detail
