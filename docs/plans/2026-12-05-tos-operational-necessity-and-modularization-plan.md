@@ -1,6 +1,6 @@
 # TOS 운영 필요성과 모듈화 개선 계획
 
-- 작성: 2026-12-05 · 측정 기준 `6e047f6a` · 최신 상위 검토 `c1948d33` · 상태: **제안 — 구현 전 운영자 승인 필요**
+- 작성: 2026-12-05 · 측정 기준 `6e047f6a` · 최신 상위 검토 `c1948d33` · 상태: **로드맵 편입 — 운영자 결정 2026-12-06, 단계별 착수 조건은 §8**
 - 등급 B: 운영 판단의 근거가 되는 조사·계획 문서. 이번 변경은 이 문서와 색인만 커밋한다.
 - 상위: [실운영 유효 코드 중심 재편](2026-12-03-operational-valid-code-realignment-plan.md),
   [코드 절반 이하](2026-11-13-tos-code-halving-plan.md),
@@ -19,7 +19,7 @@
 3. 마이크로서비스 분리나 전면 재작성은 하지 않는다. 기존 커널·런타임·import 방화벽을 유지한다.
 4. 실전 주문 0, 실전 키 GET 전용, 실전 선물 주문·증거금 영구 차단을 유지한다.
 5. 운영 pin, tenant 트리, 잎, 세션 래퍼·cron은 바꾸지 않는다. 구현은 해당 시점의 Gate 1·R2 소유 규칙을 따른다.
-6. Kernel 재작성과 주문 전송 경로 변경은 현재 동결 대상이다. M3·M4는 등급 A로 분류하고 게이트가 열린 뒤에만 착수한다.
+6. Kernel 재작성, 주문 전송 경로 변경, 대규모 리팩터링은 현재 동결 대상이다. M2·M3·M4와 M5의 4는 §8의 조건이 충족된 뒤에만 착수한다. M3·M4는 등급 A다.
 
 ## 2. 2026-12-05 실측 기준선
 
@@ -33,9 +33,11 @@
 | `tos.backtest` + `tos_runtime.backtest` | 15 | 2,574(3.0%) | **wheel 제외 시험 하네스**, 삭제 대상이 아니라 유지 |
 | wheel 제외 후 나머지 | 409 | 81,904 | 아래 실제 import 대상 |
 
-AST로 `tos_runtime.compose`·`compose.cli`에서 도달 가능한 모듈을 따라가면 387모듈·81,296줄이다.
-`TYPE_CHECKING`만 제외한 정적 도달 집합이며 CP3가 추가로 요구하는 모듈은 0개다. 테스트까지 포함하면
-정적 소비자가 없는 파일도 0개다. **이것은 모든 파일이 참조된다는 뜻이지 모든 함수가 필요하다는 뜻은 아니다.**
+AST로 `tos_runtime.compose`·`compose.cli`의 import 문이 직접 가리키는 모듈만 따라가면 387모듈·81,296줄이다.
+하위 모듈을 import할 때 함께 실행되는 부모 패키지 `__init__` 21개와 그런 `__init__`만 가져오는 모듈 1개를 더하면
+backtest를 뺀 409모듈·81,904줄 전부이고, 아래의 실제 적재 수와 같다. `TYPE_CHECKING`만 제외한 정적 도달 집합이며
+CP3가 추가로 요구하는 모듈은 0개다. 테스트까지 포함하면 정적 소비자가 없는 파일도 0개다.
+**이것은 모든 파일이 참조된다는 뜻이지 모든 함수가 필요하다는 뜻은 아니다.**
 
 새 Python 3.12.12 프로세스에서 `from tos_runtime.compose.cli import main`을 다섯 번 실행했다.
 매번 backtest를 제외한 **409개 TOS 모듈이 모두 `sys.modules`에 적재**됐고 import 시간은
@@ -72,6 +74,9 @@ AST로 `tos_runtime.compose`·`compose.cli`에서 도달 가능한 모듈을 따
 
 이 개수는 **삭제 가능 함수 수가 아니다.** 삭제 전에 같은 모듈 안에서의 사용, attribute 접근, subprocess,
 외부 배포 소비자, 독립 안전 오라클을 확인한다. 테스트가 있다는 것만으로 production 유지가 정당화되지도 않는다.
+
+표의 다섯 파일은 합쳐 1,665줄이고 `engine.standins` 101줄을 더해도 분모 84,478줄의 약 2%다. 이 계획에서 줄어드는
+양의 상한이 그 정도이고, M2~M4는 축소가 아니라 분해다.
 
 ### 3.3 실제 유지보수 난점은 중앙 결선과 상태기계다
 
@@ -120,12 +125,13 @@ test support: production wheel과 분리, 필요한 독립 오라클은 유지
 1. `NullGatewayEvidenceSink`처럼 소비자 0인 잎부터 개별 PR로 제거한다.
 2. `engine.standins`은 `tos.backtest` 같은 wheel 제외 test-support 영역이나 기존 테스트 트리로 옮긴다.
    새 최상위 package는 만들지 않고 테스트 import와 wheel을 확인한다.
-3. `__init__` 재노출을 지원 표면으로 줄이고 남은 import를 구현 모듈로 좁힌다.
+3. M0가 시험·명세 전용 적재를 확인한 패키지에 한해 `__init__` 재노출을 지원 표면으로 줄이고 남은 import를
+   구현 모듈로 좁힌다. 전 패키지를 한꺼번에 바꾸지 않는다.
 4. 명세·테스트 전용 predicate는 M0 분류에 따라 유지·test support 이동·삭제를 함수 단위로 결정한다.
 
 완료: 지원 진입점의 import·CLI·golden·복구가 같고 새 skip/xfail·검증 공백이 없다.
 
-### M2 — Composition 분해
+### M2 — Composition 분해 (Runtime, §8의 조건 뒤)
 
 1. `_wiring.py`를 infra, RCL/authority, construction, realized stages, context로 나눈다.
 2. `compose_paper_runtime`은 단계 호출 순서만 남기고 late-bound 셀 대신 명시적 단계 결과를 전달한다. 주입한 위험 provider를 우선 호출하고, 기본 provider가 아직 서비스에 연결되지 않았을 때는 기존처럼 `None`을 반환한다. [위험 provider 결선](../../tos/runtime/src/tos_runtime/compose/_riskstate_provider_wiring.py)
@@ -135,7 +141,7 @@ test support: production wheel과 분리, 필요한 독립 오라클은 유지
 
 완료: 공개 `compose_paper_runtime` 계약과 부팅 replay가 같고 root가 기존 100줄 함수 예산으로 돌아온다.
 
-### M3 — 실행·전송 경로 분해 (Kernel, 등급 A, 게이트 개방 후)
+### M3 — 실행·전송 경로 분해 (Kernel, 등급 A, §8의 조건 뒤)
 
 1. verify list를 `verification`, attempt/nonce를 `attempts`, seal/claim을 `sealing`으로 분리한다.
 2. `BrokerEgressGateway`는 façade로 유지하고 네트워크 진입·결과·불확정 전이를 작은 상태기계로 둔다.
@@ -148,7 +154,7 @@ test support: production wheel과 분리, 필요한 독립 오라클은 유지
 완료: 모든 verify 거부, 단일 사용, 전송 예외, 결과 지연·불일치의 증거가 기존과 같고,
 Kernel 변경에 등급 A 독립 리뷰가 적용된다. RFC 개정이나 해제 문 확대는 범위가 아니다.
 
-### M4 — 체결·해제 분해 (Runtime, 등급 A, 게이트 개방 후)
+### M4 — 체결·해제 분해 (Runtime, 등급 A, §8의 조건 뒤)
 
 1. `fill_observer`를 fetch, tracked projection, 분류, evidence emit으로 나눈다.
 2. `close_history`를 receipt reader, 증명 계산, candidate 선택으로 나눈다.
@@ -167,7 +173,7 @@ Kernel 변경에 등급 A 독립 리뷰가 적용된다. RFC 개정이나 해제
 1. 문장 중간에 끊긴 public docstring을 책임·입출력·실패 의미 중심의 짧은 문장으로 고친다.
 2. 이력성 장문은 git 이력에 두고 `# SAFETY:`에는 잘못될 결과만 남긴다.
 3. `.worktrees` 아래를 외부 코드로 오인하는 로컬 firewall 스캔과 clean CI의 차이를 해소한다.
-4. Kernel 함수 `publish_context_value_view`는 원칙 6의 게이트·등급 A를 적용해 시세 값 발행 경계로 나눠 마지막 크기 예외를 해소한다.
+4. Kernel 함수 `publish_context_value_view`는 M3와 같은 조건(§8)·등급 A를 적용해 시세 값 발행 경계로 나눠 마지막 크기 예외를 해소한다.
 
 완료: 새 작업자가 시그널·주문·청산 경로를 public 문서만으로 추적하고 로컬·CI 게이트가 일치한다.
 
@@ -194,7 +200,8 @@ python -m tools.tos_cp3.replay --golden check
 - 표면 축소는 wheel 멤버와 `compose.cli` import·지원 CLI를 확인한다.
 - 실패 테스트 삭제, 기대값 완화, skip/xfail 추가로 green을 만들지 않는다.
 - 결정·전송·증거·복구 차이가 설명되지 않으면 해당 PR을 중단하고 `git revert`로 되돌린다.
-- 크기 예산은 새 등록 없이 기존 11건을 단계별로 해소한다. 총줄 수·import 시간은 보고 지표일 뿐이다.
+- 크기 예산은 새 등록 없이 기존 11건을 단계별로 해소한다. 11건의 만료일은 모두 2027-03-31이다(§8).
+  총줄 수·import 시간은 보고 지표일 뿐이다.
 
 ## 7. 이번 문서에서 하지 않는 것
 
@@ -202,4 +209,26 @@ python -m tools.tos_cp3.replay --golden check
 - 정적 분석만으로 함수를 일괄 삭제하거나 테스트 수를 목표로 줄이지 않는다.
 - backtest·golden·복구 오라클을 제거하지 않는다.
 - 계좌 위험·보호 청산·전략 성과 기능을 이 정리 작업에 섞지 않는다.
-- 계획 커밋을 구현 승인이나 운영 배포 승인으로 간주하지 않는다.
+- 계획 커밋을 운영 배포 승인으로 간주하지 않는다. 착수 승인의 범위는 §8이 전부다.
+
+## 8. 착수 조건과 순서 — 운영자 결정 2026-12-06
+
+현행 [위험 우선 계획](2026-11-30-tos-risk-first-realignment-plan.md) §2는 «커널 재작성, 저장소 분리, 성능을 위한 대규모
+리팩터링»을 동결했고 그것을 푸는 게이트를 두지 않았다. M2는 성능이 아니라 구조를 위한 런타임 분해지만 같은 동결
+대상으로 본다. [한 바퀴 계획](2026-11-29-tos-full-loop-trial-plan.md) §5가 적었던 «크기 예산 분해 — 구간 2~3 사이»는
+2026-12-01 갱신으로 대체됐다. 그래서 단계별 착수 조건을 여기서 정한다.
+
+`tos/src`·`tos/runtime/src`는 `r2/integration`(`78071a34`)과 `main`(`c1948d33`)이 같아, 12-10 승격 뒤에도 §2의 기준선은 유효하다.
+
+| 단계 | 착수 조건 | 비고 |
+| --- | --- | --- |
+| M0 | 2026-12-10 승격 뒤 | 코드 변경 없음 |
+| M1 | M0의 분류 뒤. 구간 2 중 `main`에 머지하고 다음 구간 경계에서 승격한다 | 등급 B |
+| M2 | 동결 대상. 계좌 위험 2단계(세션 적용) 설계가 승인된 뒤 | 그 설계가 위험 결선의 어느 자리를 쓰는지 정해진 뒤에 나눈다 |
+| M4 | 동결 대상. R2 완료(Gate 2 + UX Gate)와, 주식 P-5 측정 뒤 [예약 해제 개정](2026-12-04-tos-reservation-release-amendment.md)의 후속 런타임 변경(`uncertain_send_settle_ms` 반영)이 착지한 뒤 | 등급 A. 같은 `posttrade` 파일이다 |
+| M3 · M5의 4 | 동결 대상. R2 완료(Gate 2 + UX Gate)와, 같은 파일에 대기 중인 기능 변경이 착지한 뒤 | 등급 A. 구간 경계 하나에 구조 변경 하나만 올린다 |
+
+- 같은 파일에 대기 중인 기능 변경이 먼저고 분해가 나중이다. 위험 우선 순서(측정 → 청산 안전 → 계좌 위험)를 따른다.
+- 크기 예산 예외 11건(M2 3건 · M3 7건 · M5 1건)은 모두 2027-03-31에 만료되고, 그 뒤에는 `tos-firewall` 워크플로의
+  크기 예산 검사가 실패한다. M3가 2027-02 말까지 열리지 않으면 만료일 연장 여부를 운영자가 정한다.
+- 미결: 분해 전 코드로 돈 운영 구간을 네 구간 운영 안정성 증거(위험 우선 계획 R5)에 계속 셀지는 M3·M4 착수 전에 운영자가 정한다.
