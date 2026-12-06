@@ -1785,7 +1785,6 @@ def account_risk_block(
     paths: AccountRiskPaths,
     now: _dt.datetime,
     tenants: Iterable[str | None] = (),
-    leaves: Mapping[str, LeafFacts] | None = None,
 ) -> dict[str, Any]:
     """계좌마다의 지금 판정 — ``account-risk verdict --json`` 의 문서를 **그대로**.
 
@@ -1803,9 +1802,6 @@ def account_risk_block(
     수입을 함수 안에서 늦게 한다: 계좌 위험 쪽 모듈이 모두 이 모듈을 import 하므로
     (``BoardConfig`` · ``KST``) 위에서 가져오면 순환한다. ``evaluate`` 자신이 사실
     수집 모듈을 같은 이유로 늦게 가져온다.
-
-    ``leaves`` 는 :func:`build_board` 가 자기 판을 세우며 이미 읽은 잎들이다 — 그대로
-    넘겨 같은 잎을 다시 읽지 않는다(#1333).
     """
     from tools.tos_cp3 import account_risk_config as arc
 
@@ -1827,7 +1823,6 @@ def account_risk_block(
                 config_dir=config_dir,
                 now=now,
                 load=load,
-                leaves=leaves,
             )
             for alias in sorted(load.accounts)
         ],
@@ -1843,7 +1838,6 @@ def _account_risk_row(
     config_dir: Path,
     now: _dt.datetime,
     load: account_risk_config.ConfigLoad,
-    leaves: Mapping[str, LeafFacts] | None = None,
 ) -> dict[str, Any]:
     """계좌 하나의 판정 문서. 무엇이 나든 **그 계좌만** ``UNKNOWN`` 이 된다."""
     from tools.tos_cp3 import account_risk as ar
@@ -1859,7 +1853,6 @@ def _account_risk_row(
             cfg=cfg,
             config_path=paths.config_path,
             execution_config=paths.execution_config,
-            leaves_read=leaves,
         )
     # SAFETY: 한 계좌의 예외가 올라가면 상태판과 내보내기가 통째로 멎고, 그 침묵은 화면에서 «한도 안» 과 구별되지 않는다
     except Exception as exc:
@@ -1982,7 +1975,6 @@ def build_board(
                 paths=account_risk,
                 now=now,
                 tenants=[s.runner.tree_id for s in on_day],
-                leaves=leaves,
             )
         ),
         "history": [

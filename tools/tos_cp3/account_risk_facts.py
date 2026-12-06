@@ -1518,41 +1518,46 @@ def session_shift_s(calendar: Mapping[str, Any], day: date) -> int:
     return min(shifts) if shifts else 0
 
 
-def _leaf_reads(
-    path: Path, leaves: Mapping[str, status_board.LeafFacts]
-) -> tuple[int | None, tuple[dict[str, Any], ...]]:
-    """그 잎의 첫 봉 시각(ms)과 결정 기록 — 잎 하나의 시세 저장소를 **한 번만** 연다.
-
-    상태판이 그 잎을 이미 읽었으면(``build_board`` 의 ``leaves``) 그것을 쓴다. 아니면
-    스냅숏을 한 번 읽어 두 질문에 모두 답한다 — 전에는 ``_snapshot_facts`` ·
-    ``read_leaf`` · ``live_decision_records`` 가 같은 저장소를 세 번 열었다(#1333).
-
-    읽지 못한 자리는 ``(None, ())`` 이고, 그 사유는 ``perf.read_leaf`` 의 보고와
-    :func:`_tenant_flags` 의 표지가 말한다 — ``status_board.read_leaf`` 와 같은 폭으로
-    삼킨다(상태판은 잎 하나에 죽지 않는다).
-    """
-    found = leaves.get(str(path))
-    records: tuple[dict[str, Any], ...] | None = None
-    snapshots: Sequence[si.Snapshot] | None
-    if found is not None and found.records is not None and found.snapshots is not None:
-        snapshots = found.snapshots
-        records = tuple(found.records)
-    else:
-        try:
-            snapshots = si.read_snapshots(path)
-        except Exception:  # noqa: BLE001 — 읽지 못한 잎의 사유는 표지가 말한다
-            snapshots = None
-    started_ms = (
+def _started_ms(snapshots: Sequence[si.Snapshot] | None) -> int | None:
+    """그 잎의 첫 봉 시각(ms) — 읽지 못했으면 ``None``(``_snapshot_facts`` 와 같다)."""
+    return (
         None
         if snapshots is None
         else min((snapshot.as_of_ms for snapshot in snapshots), default=None)
     )
-    if records is None:
-        try:
-            records = tuple(si.live_decision_records(path, snapshots=snapshots))
-        except Exception:  # noqa: BLE001 — 상태판의 read_leaf 와 같은 폭으로 삼킨다
-            records = ()
-    return started_ms, records
+
+
+def _leaf_reads(path: Path) -> tuple[int | None, tuple[dict[str, Any], ...]]:
+    """그 잎의 첫 봉 시각(ms)과 결정 기록 — 잎 하나의 저장소를 **한 벌만** 읽는다.
+
+    :func:`session_inputs.live_decisions` 가 결정 · 틱 · 스냅숏을 **그 순서로** 한 번씩
+    읽어 두 질문에 모두 답한다 — 전에는 ``_snapshot_facts`` · ``read_leaf`` ·
+    ``live_decision_records`` 가 같은 저장소를 세 번 열었다(#1333).
+
+    상태판이 자기 판을 세우며 읽어 둔 잎은 **쓰지 않는다**. 그 읽기는 체결을 읽기
+    한참 전이고, 그 사이에 난 결정의 체결은 ``order_seq`` 가 그때의 마지막 기록보다
+    뒤라 ``export_symbols._bar_at_or_before`` 가 아무 표지 없이 **직전 결정의 봉**을
+    돌려준다. 「그 묶음이 지금 다시 읽은 것과 같다」를 값싸게 증명할 길이 지금 리더에는
+    없다 — 체결의 ``order_seq``(``SEND_SEALED``)는 결정 종류가 아니라서 기록의 seq 와
+    견줄 수 없다(#1334 리뷰 ②).
+
+    읽지 못한 자리는 ``(None, ())`` 이고, 그 사유는 ``perf.read_leaf`` 의 보고와
+    :func:`_tenant_flags` 의 표지가 말한다 — ``status_board.read_leaf`` 와 같은 폭으로
+    삼킨다(상태판은 잎 하나에 죽지 않는다). 결정을 읽지 못해도 스냅숏은 따로 읽는다 —
+    잎들의 FIFO 순서가 그 시각으로 정해지고, 그것을 잃으면 읽기 순서가 손익을 정한다.
+    """
+    try:
+        records, snapshots = si.live_decisions(path)
+    except Exception:  # noqa: BLE001 — 상태판의 read_leaf 와 같은 폭으로 삼킨다
+        return _started_ms(_quiet_snapshots(path)), ()
+    return _started_ms(snapshots), tuple(records)
+
+
+def _quiet_snapshots(path: Path) -> tuple[si.Snapshot, ...] | None:
+    try:
+        return si.read_snapshots(path)
+    except Exception:  # noqa: BLE001 — 사유는 결정 리더가 이미 삼킨 그것이다
+        return None
 
 
 def read_tenant(
@@ -1565,18 +1570,16 @@ def read_tenant(
     cfg: status_board.BoardConfig,
     execution_config: Path = day_report.EXECUTION_CONFIG,
     sessions_memo: Mapping[str, tuple[SessionFacts, ...]] | None = None,
-    leaves_read: Mapping[str, status_board.LeafFacts] | None = None,
 ) -> TenantFacts:
     """한 tenant 의 잎 · 봉 문서 · 세션 · 비용 가정을 실제 리더로 읽는다.
 
     읽을 자리가 없으면 «거래가 없었다» 가 아니라 사유다 — 그 tenant 의 손실과 보유가
     통째로 빠진 채 계좌가 허용으로 보이는 것이 설계 §4.2 가 막는 그것이다.
 
-    *sessions_memo* 와 *leaves_read* 는 이 판정이 이미 읽어 둔 것이다(:func:`collect_account`
-    가 세션을, 상태판이 잎을). 주지 않으면 전과 같이 여기서 읽는다.
+    *sessions_memo* 는 :func:`collect_account` 이 이 판정을 위해 한 번 읽어 둔 세션
+    사실이다. 주지 않으면 전과 같이 여기서 읽는다.
     """
     flags: list[account_risk.Incompleteness] = []
-    leaves_seen = {} if leaves_read is None else leaves_read
     sessions = read_sessions(tenant, cfg=cfg, memo=sessions_memo)
     leaves: list[LeafFacts] = []
     session_days: set[date] = {session.trading_date for session in sessions}
@@ -1599,8 +1602,9 @@ def read_tenant(
     for order, (path, archived) in enumerate(
         discover_leaves(tenant, state_dir=state_dir)
     ):
+        # SAFETY: 체결을 결정 기록보다 **먼저** 읽는다 — 거꾸로면 그 사이 난 체결의 order_seq 가 기록의 끝을 넘어 그 봉이 한 칸 앞 결정의 것으로 적힌다
         report = perf.read_leaf(path, leaf_order=order)
-        started_ms, records = _leaf_reads(path, leaves_seen)
+        started_ms, records = _leaf_reads(path)
         for record in records:
             day = _quiet_day(str(si.session_day_of(str(record["raw_event_id"])) or ""))
             if day is not None:
@@ -1791,15 +1795,13 @@ def collect_account(
     day_closed: bool = False,
     board_config: Path = status_board.DEFAULT_CONFIG_PATH,
     execution_config: Path = day_report.EXECUTION_CONFIG,
-    leaves_read: Mapping[str, status_board.LeafFacts] | None = None,
 ) -> account_risk.AccountFacts:
     """설정을 읽어 그 계좌의 tenant 를 모두 읽고 :func:`collect` 로 — 얇은 배선.
 
     *cfg* 와 *bars_dir* 를 주지 않으면 **설정에서 찾는다**. 읽을 자리를 찾지 못하면
     그 자리를 건너뛰는 «모드» 는 없다 — 사유를 싣고 그 계좌는 UNKNOWN 이 된다.
 
-    *leaves_read* 는 상태판이 이 판정 직전에 이미 읽은 잎들이다(``build_board`` 의
-    ``leaves``, 잎 경로로 색인). 세션 뿌리는 여기서 **한 번** 읽어 tenant 들이 나눈다.
+    세션 뿌리는 여기서 **한 번** 읽어 tenant 들이 나눈다.
     """
     load = account_risk_config.load(config_path, tenant_config_dir=config_dir)
     resolution = load.resolve(alias)
@@ -1856,7 +1858,6 @@ def collect_account(
                     cfg=board,
                     execution_config=execution_config,
                     sessions_memo=sessions_memo,
-                    leaves_read=leaves_read,
                 )
                 for tenant in limits.tenants
             )

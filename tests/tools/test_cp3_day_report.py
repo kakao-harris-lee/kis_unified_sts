@@ -463,6 +463,77 @@ def write_leaf(
     return leaf
 
 
+def append_decision(leaf: Path, instrument: str, bar: Bar, *, index: int) -> None:
+    """이미 있는 잎에 결정 하나를 덧붙인다 — 세 저장소 모두에.
+
+    살아 있는 잎은 리더가 읽는 **동안에도** 자란다. 쓰는 순서는 런타임의 것과 같다:
+    스냅숏이 먼저, 그 다음 그것을 가리키는 틱, 마지막에 그 결정 기록. ``index`` 는
+    :func:`write_leaf` 가 봉에 매긴 것과 같은 번호여야 한다(그 다음 번호).
+    """
+    base = 100 * index
+    snapshot_id, capsule_id = f"snap-{index}", f"capsule-{index}"
+    raw_event_id = _raw_event_id(instrument, bar.day, bar.minute)
+
+    conn = sqlite3.connect(leaf / si.MARKETFEED_FILE_NAME)
+    conn.execute(
+        "INSERT INTO snapshots VALUES (?, ?, ?, ?)",
+        (snapshot_id, instrument, _as_of_ms(raw_event_id), "{}"),
+    )
+    conn.execute(
+        "INSERT INTO preimages VALUES (?, ?, ?)",
+        (snapshot_id, raw_event_id, json.dumps({"entries": []})),
+    )
+    conn.commit()
+    conn.close()
+
+    conn = sqlite3.connect(leaf / si.INBOX_FILE_NAME)
+    conn.execute(
+        "INSERT INTO events VALUES (?, ?, ?, ?, ?)",
+        (
+            index,
+            "DECISION_TICK",
+            json.dumps(
+                {
+                    "decision_tick": {
+                        "capsule": {
+                            "capsule_id": capsule_id,
+                            "critical_input_snapshot": {"snapshot_id": snapshot_id},
+                        }
+                    }
+                }
+            ),
+            base,
+            base + 99,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    conn = sqlite3.connect(leaf / si.EVIDENCE_FILE_NAME)
+    conn.execute(
+        "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            base + 1,
+            "segment-1",
+            "DECISION_OUTCOME_EMITTED",
+            "ENGINE",
+            json.dumps({"code_digest": "0" * 64}),
+            json.dumps(
+                {
+                    "masked_keys": [],
+                    "payload": {"capsule_id": capsule_id, "outcome_type": bar.outcome},
+                }
+            ),
+            f"entry-{base + 1}",
+            f"chain-{base + 1}",
+            0,
+            (base + 1) * 1000,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+
 # --------------------------------------------------------------------------- #
 # 합성 세계 — 트리 선언 · 세션 로그 · 역할 목록 · 봉 문서
 # --------------------------------------------------------------------------- #
