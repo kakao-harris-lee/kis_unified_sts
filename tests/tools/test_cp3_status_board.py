@@ -9,13 +9,16 @@ import json
 import re
 import shutil
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import test_cp3_day_report as journal
 import yaml
 from click.testing import CliRunner
 
+from tools.tos_cp3 import day_report as dr
 from tools.tos_cp3 import session_day as sd
 from tools.tos_cp3 import status_board as sb
 
@@ -1379,18 +1382,56 @@ STREAK_CLEAN_DAYS = (
 )
 
 
+#: 누적이 세는 트리 — 설정의 ``calendar_yaml`` 이 놓인 tenant 트리 그대로.
+STREAK_TREE_ID = "cp3-setup-d-long"
+#: 지어낸 월물 코드. 실제 계약 코드가 아니다(공개 저장소).
+STREAK_INSTRUMENT = "A00001"
+
+
+def _streak_leaf(
+    state: Path,
+    days: Sequence[dt.date],
+    *,
+    name: str = STREAK_INSTRUMENT,
+    bars: Sequence[journal.Bar] = (),
+) -> Path:
+    """그 트리의 잎 하나 — 날마다 결정 봉 한 개, 그리고 덧붙일 봉들.
+
+    일지는 날짜 행을 **세대**(잎)에서 읽는다. 부팅했는데 어느 세대에도 그 날의
+    기록이 없으면 그 날은 «셀 수 없는 날» 이고 깨끗한 날이 아니다 — 깨끗한 날을
+    만드는 세계에는 잎이 있어야 한다(호스트의 실제 세션도 그렇다).
+    """
+    return journal.write_leaf(
+        state / f"{STREAK_TREE_ID}-data" / name,
+        name,
+        [journal.Bar(f"{day:%Y%m%d}", "0900") for day in days] + list(bars),
+    )
+
+
 def _mk_session(
     state: Path,
     label: str,
     day: dt.date,
     *,
     run_rc: int | None = 0,
-    booted: bool = False,
+    booted: bool = True,
+    leaf: Path | None = None,
 ) -> Path:
-    """세션 디렉터리 하나 — 누적 판정이 읽는 것만 담는다(러너 로그의 END 줄)."""
+    """세션 디렉터리 하나 — 러너 로그 중 판정이 읽는 줄만.
+
+    ``leaf`` 는 그 날의 기록이 있는 잎이다. 러너는 늘 그 줄을 적고 일지는 그것으로
+    세대를 찾는다 — 잎을 말하지 않는 세션은 그 날을 셀 수 없게 만든다.
+    """
     path = state / "cp3-sessions" / f"{label}-{day:%Y%m%d}"
     path.mkdir(parents=True)
     lines = [f"{day} 08:38:01 checkout ok: … repo_commit=deadbeef"]
+    if leaf is not None:
+        lines.append(
+            f"{day} 08:44:00 instrument={STREAK_INSTRUMENT} · data leaf {leaf}"
+        )
+    lines.append(
+        f"{day} 08:44:30 === RENDER tree={STREAK_TREE_ID} direction=LONG out=/synthetic"
+    )
     if booted:
         lines.append(f"{day} 08:45:00 === BOOT runtime")
     if run_rc is not None:
@@ -1407,8 +1448,9 @@ def streak_state(tmp_path: Path) -> Path:
     """깨끗한 다섯 거래일(휴장·주말을 두 번 건너뛴다)만 있는 상태 루트."""
     state = tmp_path / "streak"
     (state / "cp3-sessions").mkdir(parents=True)
+    leaf = _streak_leaf(state, STREAK_CLEAN_DAYS)
     for day in STREAK_CLEAN_DAYS:
-        _mk_session(state, "long", day)
+        _mk_session(state, "long", day, leaf=leaf)
     return state
 
 
@@ -1500,8 +1542,9 @@ def test_the_clean_days_span_christmas(tmp_path: Path):
         dt.date(2026, 12, 24),
         dt.date(2026, 12, 23),
     )
+    leaf = _streak_leaf(state, december)
     for day in december:
-        _mk_session(state, "long", day)
+        _mk_session(state, "long", day, leaf=leaf)
     cfg = replace(sb.load_config(), state_dir=state)
     long = _streak(_board(cfg, dt.date(2026, 12, 30)), "long")
     assert (long["days"], long["start"], long["met"]) == (5, "2026-12-23", True)
@@ -1512,9 +1555,11 @@ def test_a_clean_day_a_lost_day_and_a_clean_day_count_two(tmp_path: Path):
     """**완화의 핵심.** 깨진 하루가 앞의 기록을 지우지 않는다."""
     state = tmp_path / "cumulative"
     (state / "cp3-sessions").mkdir(parents=True)
-    _mk_session(state, "long", dt.date(2026, 10, 12))
-    _mk_session(state, "long", dt.date(2026, 10, 8), run_rc=None, booted=True)
-    _mk_session(state, "long", dt.date(2026, 10, 7))
+    days = (dt.date(2026, 10, 12), dt.date(2026, 10, 8), dt.date(2026, 10, 7))
+    leaf = _streak_leaf(state, days)
+    _mk_session(state, "long", days[0], leaf=leaf)
+    _mk_session(state, "long", days[1], run_rc=None, leaf=leaf)
+    _mk_session(state, "long", days[2], leaf=leaf)
     cfg = replace(sb.load_config(), state_dir=state)
     long = _streak(_board(cfg, D1012), "long")
     assert (long["days"], long["met"], long["start"]) == (2, False, "2026-10-07")
@@ -1529,12 +1574,13 @@ def test_a_trading_day_without_a_session_is_skipped_not_a_reset(
     board = _board(streak_cfg, D1012)
     long = _streak(board, "long")
     assert (long["days"], long["met"], long["start"]) == (4, False, "2026-10-02")
+    # 사유는 일지의 말이다 — 상태판이 따로 쓰던 «세션 디렉터리 없음» 이 아니다(D1).
     assert (long["broke_on"], long["broke_reason"]) == (
         "2026-10-07",
-        "세션 디렉터리 없음",
+        "세션이 돌지 않았다",
     )
     assert (
-        "마지막 깨진 거래일 2026-10-07 — 세션 디렉터리 없음 (누적을 지우지 않는다)"
+        "마지막 깨진 거래일 2026-10-07 — 세션이 돌지 않았다 (누적을 지우지 않는다)"
         in sb.render_text(board)
     )
 
@@ -1550,18 +1596,31 @@ def test_the_most_recent_broken_day_is_the_one_reported(
 
 
 @pytest.mark.parametrize(
-    "run_rc, reason",
+    "run_rc, booted, reason",
     [
-        (1, "세션 상태 FAILED"),
-        (143, "런타임 종료 rc=143 (깨끗은 [0])"),
-        (None, "세션 상태 NOT-BOOTED"),
+        (1, True, "세션 상태 FAILED"),
+        (143, True, "런타임 종료 rc=143 (깨끗은 [0])"),
+        # 부팅 줄이 없는 세션은 그 전에 끝났다 — 일지는 rc 를 보기 전에 그것을 본다.
+        (None, False, "부팅 전에 끝났다 — 세션 상태 NOT-BOOTED"),
     ],
 )
 def test_a_session_that_did_not_end_with_a_clean_rc_is_not_counted(
-    streak_state: Path, streak_cfg: sb.BoardConfig, run_rc: int | None, reason: str
+    streak_state: Path,
+    streak_cfg: sb.BoardConfig,
+    run_rc: int | None,
+    booted: bool,
+    reason: str,
 ):
+    leaf = streak_state / f"{STREAK_TREE_ID}-data" / STREAK_INSTRUMENT
     shutil.rmtree(streak_state / "cp3-sessions" / "long-20261008")
-    _mk_session(streak_state, "long", dt.date(2026, 10, 8), run_rc=run_rc)
+    _mk_session(
+        streak_state,
+        "long",
+        dt.date(2026, 10, 8),
+        run_rc=run_rc,
+        booted=booted,
+        leaf=leaf,
+    )
     long = _streak(_board(streak_cfg, D1012), "long")
     assert (long["days"], long["broke_on"], long["broke_reason"]) == (
         4,
@@ -1574,7 +1633,7 @@ def test_reaching_the_target_stops_the_walk(
     streak_state: Path, streak_cfg: sb.BoardConfig
 ):
     """목표에 닿으면 더 걷지 않는다 — 그 앞의 깨진 날은 판정하지 않는다."""
-    _mk_session(streak_state, "long", dt.date(2026, 10, 1), run_rc=None, booted=True)
+    _mk_session(streak_state, "long", dt.date(2026, 10, 1), run_rc=None)
     long = _streak(_board(streak_cfg, D1012), "long")
     assert (long["days"], long["met"], long["broke_on"]) == (5, True, None)
     assert long["window_start"] == "2026-10-02"
@@ -1585,7 +1644,7 @@ def test_the_board_date_is_pending_until_it_settles(
 ):
     """진행 중인 오늘은 깨끗도 아니고 깨짐도 아니다 — 아니면 장중에는 늘 오늘이 깨진 날이 된다."""
     shutil.rmtree(streak_state / "cp3-sessions" / "long-20261012")
-    _mk_session(streak_state, "long", D1012, run_rc=None)
+    _mk_session(streak_state, "long", D1012, run_rc=None, booted=False)
     long = _streak(_board(streak_cfg, D1012, today=D1012), "long")
     assert (long["days"], long["start"]) == (4, "2026-10-02")
     assert long["pending"] == "세션 NOT-BOOTED"
@@ -1648,14 +1707,16 @@ def test_a_board_date_in_a_year_without_listed_holidays_still_counts(tmp_path: P
     """
     state = tmp_path / "newyear"
     (state / "cp3-sessions").mkdir(parents=True)
-    for day in (
+    newyear = (
         dt.date(2027, 1, 5),
         dt.date(2027, 1, 4),
         dt.date(2026, 12, 30),
         dt.date(2026, 12, 29),
         dt.date(2026, 12, 28),
-    ):
-        _mk_session(state, "long", day)
+    )
+    leaf = _streak_leaf(state, newyear)
+    for day in newyear:
+        _mk_session(state, "long", day, leaf=leaf)
     cfg = replace(sb.load_config(), state_dir=state)
     long = _streak(_board(cfg, dt.date(2027, 1, 5), today=dt.date(2027, 1, 11)), "long")
     assert long["error"] is None
@@ -1712,6 +1773,160 @@ def test_a_datetime_holiday_in_the_tenant_calendar_is_not_counted_as_a_trading_d
     assert any(
         "streak/long: 깨끗한 거래일을 셀 수 없다" in i for i in _issues(board, sb.WARN)
     )
+
+
+# --------------------------------------------------------------------------- #
+# 누적의 판정은 일지의 것이다 (운영자 결정 2026-12-06 D1)
+# --------------------------------------------------------------------------- #
+
+
+def _world(
+    state: Path, days: Sequence[dt.date], *, bars: Sequence[journal.Bar] = ()
+) -> sb.BoardConfig:
+    """깨끗한 다섯 날 모양의 세계 하나 — 잎에 덧붙일 봉은 ``bars`` 로 준다."""
+    (state / "cp3-sessions").mkdir(parents=True)
+    leaf = _streak_leaf(state, days, bars=bars)
+    for day in days:
+        _mk_session(state, "long", day, leaf=leaf)
+    return replace(sb.load_config(), state_dir=state)
+
+
+def test_an_unresolved_order_takes_its_day_out_even_when_the_rc_is_clean(
+    tmp_path: Path,
+):
+    """세션은 rc=0 으로 끝났는데 그 날 주문이 미해결이다 — 옛 규칙은 세고 일지는 뺀다."""
+    cfg = _world(
+        tmp_path / "unresolved",
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261012",
+                "1000",
+                journal.PROPOSAL_OUTCOME,
+                send=("u-1", "BUY", 100_000),
+            )
+        ],
+    )
+    session = next((cfg.state_dir / "cp3-sessions").glob("long-20261012"))
+    runner = sb.parse_runner_log((session / "session.log").read_text(encoding="utf-8"))
+    # 옛 규칙이 보던 것 — 이 날은 깨끗하게 끝났다. 그런데도 세지 않는다.
+    assert (runner.run_rc, sb._session_status(runner, False, False)) == (0, "ENDED")
+    long = _streak(_board(cfg, D1012), "long")
+    assert (long["days"], long["met"], long["start"]) == (4, False, "2026-10-02")
+    assert long["broke_on"] == "2026-10-12"
+    assert long["broke_reason"] == "미해결 주문 1건"
+
+
+def test_a_refused_flat_release_takes_its_day_out(tmp_path: Path):
+    """원장이 거부로 끝낸 해제가 있는 날은 일지가 빼고, 판의 누적도 그 날을 세지 않는다."""
+    cfg = _world(
+        tmp_path / "refused",
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261012", "1100", flat_release="p1", flat_release_refused=True
+            )
+        ],
+    )
+    long = _streak(_board(cfg, D1012), "long")
+    assert (long["days"], long["broke_on"]) == (4, "2026-10-12")
+    assert long["broke_reason"].startswith("원장이 거부한 잔고 평탄 해제 1건 — ")
+    assert dr.FLAT_RELEASE_REFUSED_NOTE in long["broke_reason"]
+
+
+def test_days_before_a_re_opened_leaf_are_judged_from_their_own_generation(
+    tmp_path: Path,
+):
+    """잎을 새로 열면 그 전 날들의 기록은 보관 세대에 있다.
+
+    보관을 읽지 않으면 그 날들은 «어느 세대에도 기록이 없다» 가 되어 깨끗한 날에서
+    빠진다 — 일지가 세대를 읽으므로 다섯 날이 그대로 선다.
+    """
+    state = tmp_path / "regenesis"
+    (state / "cp3-sessions").mkdir(parents=True)
+    newer, older = STREAK_CLEAN_DAYS[:3], STREAK_CLEAN_DAYS[3:]
+    archived = journal.write_leaf(
+        state / f"{STREAK_TREE_ID}-data" / "archive" / f"{STREAK_INSTRUMENT}.gen1",
+        STREAK_INSTRUMENT,
+        [journal.Bar(f"{day:%Y%m%d}", "0900") for day in older],
+    )
+    live = _streak_leaf(state, newer)
+    for day, leaf in [(d, archived) for d in older] + [(d, live) for d in newer]:
+        _mk_session(state, "long", day, leaf=leaf)
+    cfg = replace(sb.load_config(), state_dir=state)
+    long = _streak(_board(cfg, D1012), "long")
+    assert (long["days"], long["met"], long["start"]) == (5, True, "2026-10-02")
+    assert (long["broke_on"], long["error"]) == (None, None)
+
+
+def test_a_tree_whose_journal_cannot_be_read_is_an_error_not_a_count(
+    streak_state: Path, tmp_path: Path
+):
+    """일지를 읽지 못하면 수 대신 오류다 — 옛 규칙으로 되돌아가 더 큰 수를 말하지 않는다."""
+    tree = tmp_path / "tree-without-a-manifest"
+    tree.mkdir()
+    (tree / "calendar.yaml").write_text(
+        (sb.REPO_ROOT / "config/tos_runtime/cp3-setup-d-long/calendar.yaml").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    config = tmp_path / "board.yaml"
+    config.write_text(
+        sb.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8").replace(
+            "config/tos_runtime/cp3-setup-d-long/calendar.yaml",
+            str(tree / "calendar.yaml"),
+        ),
+        encoding="utf-8",
+    )
+    cfg = replace(sb.load_config(config), state_dir=streak_state)
+    board = _board(cfg, D1012)
+    long = _streak(board, "long")
+    assert (long["days"], long["met"], long["broke_on"]) == (0, False, None)
+    assert long["error"].startswith("일지를 읽지 못했다 — ExportRefusal")
+    assert any(
+        "streak/long: 깨끗한 거래일을 셀 수 없다" in i for i in _issues(board, sb.WARN)
+    )
+
+
+def test_the_board_count_is_the_journals_own_clean_rows(tmp_path: Path):
+    """같은 트리·같은 창을 두 길로 센다 — 상태판과 ``sts tos day`` 가 한 수를 말한다."""
+    state = tmp_path / "consistency"
+    cfg = _world(
+        state,
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261008",
+                "1000",
+                journal.PROPOSAL_OUTCOME,
+                send=("u-1", "BUY", 100_000),
+            )
+        ],
+    )
+    _mk_session(
+        state,
+        "long",
+        dt.date(2026, 10, 1),
+        run_rc=1,
+        leaf=state / f"{STREAK_TREE_ID}-data" / STREAK_INSTRUMENT,
+    )
+    long = _streak(_board(cfg, D1012), "long")
+    document, _ = dr.build_document(
+        cfg=cfg,
+        start=dt.date.fromisoformat(long["window_start"]),
+        end=D1012,
+        today=dt.date(2026, 12, 31),
+        config_dir=sb.REPO_ROOT / "config" / "tos_runtime",
+        bars_dir=None,
+        env={},
+        proc_root=Path("/nonexistent"),
+    )
+    (tenant,) = [t for t in document["tenants"] if t["tenant"] == STREAK_TREE_ID]
+    clean_rows = [day["date"] for day in tenant["days"] if day["clean"] is True]
+    # 라이브 세대의 미해결은 그 날과 뒤의 날을 뺀다 — 10-08 과 10-12 가 빠진다.
+    assert clean_rows == ["2026-10-02", "2026-10-06", "2026-10-07"]
+    assert (long["days"], long["start"]) == (len(clean_rows), min(clean_rows))
 
 
 def _append_position_absent(

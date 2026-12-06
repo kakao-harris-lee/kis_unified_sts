@@ -22,7 +22,9 @@
 체결될 수 있다), 보관된 세대의 미해결과 런타임이 비체결로 닫은 주문은 자기 날만
 더럽힌다(:func:`_unresolved_taints` · :func:`_still_open`). 그 날의 잔고 평탄 해제
 시도가 원장의 거부로 끝났으면(``broker_flat_release_refusals``) 그 날도 깨끗한 날이
-아니다 — 뒤에 그 예약이 어떻게 됐는지는 이 도구가 읽지 않는다.
+아니다 — 뒤에 그 예약이 어떻게 됐는지는 이 도구가 읽지 않는다. 상태판의 «깨끗한
+거래일 누적» 도 이 판정을 그대로 센다(:func:`tree_day_verdicts`) — 깨끗한 하루의
+규칙은 저장소에 이 한 자리뿐이다.
 
 그 저녁의 **종료 점검**(세션 디렉터리의 ``session_end_check.json`` · cron 래퍼가 쓰고
 런북 §7.2-f-2 가 설명한다)도 날짜 행에 실린다(:func:`read_end_check`). 기록이 없으면
@@ -80,6 +82,10 @@ __all__ = [
     "BOOT_OK",
     "BOOT_REFUSED",
     "BOOT_RUNNING",
+    "CLEAN_REASON_ELSEWHERE",
+    "CLEAN_REASON_NOT_RUN",
+    "CLEAN_REASON_REFUSED",
+    "CLEAN_REASON_RUNNING",
     "COST_CONTRACT_UNRESOLVED",
     "COST_UNSET",
     "DAYS_SCHEMA",
@@ -116,6 +122,7 @@ __all__ = [
     "STOP_RULE_UNKNOWN",
     "STOP_UNFILLED",
     "TENANTS_FILE",
+    "DayVerdict",
     "boot_result",
     "build_document",
     "clean_days",
@@ -136,6 +143,7 @@ __all__ = [
     "strategy_summary",
     "tenant_block",
     "transport_of",
+    "tree_day_verdicts",
     "tree_rule_ids",
 ]
 
@@ -2734,6 +2742,147 @@ def clean_days(
         for day in tenant["days"]
     )
     return counts["clean"], counts["total"], counts["pending"]
+
+
+#: 아직 끝나지 않은 날 — 러너가 사유를 적지 않았을 때의 말.
+CLEAN_REASON_RUNNING = "진행 중 — 이 날은 판정하지 않는다"
+
+#: 그 날 세션 디렉터리가 아예 없었다.
+CLEAN_REASON_NOT_RUN = "세션이 돌지 않았다"
+
+#: 부팅이 거부됐는데 러너가 사유를 적지 않았을 때. :func:`boot_result` 는 늘 사유를
+#: 내지만, 비어 있다면 「이유가 없었다」가 아니라 「적히지 않았다」다.
+CLEAN_REASON_REFUSED = "부팅 거부 — 사유 모름"
+
+#: 깨끗한 날이 아닌데 **날짜 행이 적은 것 중에는** 그 날을 뺀 사실이 없을 때의 말.
+#: 판정은 날짜 행 밖의 사실(앞선 날의 미해결 주문 · 세대 사이의 미청산 …)로도
+#: 갈린다. 그때 사유를 지어내지 않고 어디를 읽어야 하는지만 적는다.
+CLEAN_REASON_ELSEWHERE = (
+    "일지가 이 날을 깨끗한 날로 세지 않았다"
+    " — 사유는 날짜 행 밖에 있다(`sts tos day` 의 그 tenant 절)"
+)
+
+
+@dataclass(frozen=True)
+class DayVerdict:
+    """한 거래일에 대한 일지의 판정과, 깨끗한 날이 아닌 이유 한 줄.
+
+    ``clean`` 은 날짜 행의 ``clean`` **그대로**다 — ``None`` 은 아직 판정할 수 없는
+    날이고, 깨끗한 날이 아니다. 상태판의 누적 절이 이 값을 그대로 세므로 «깨끗한
+    하루» 의 규칙은 :func:`tenant_block` 한 자리뿐이다.
+    """
+
+    clean: bool | None
+    reason: str | None
+
+
+def _verdict_reason(day: Mapping[str, Any], tenant: Mapping[str, Any]) -> str | None:
+    """그 날이 깨끗한 날이 **아닌** 이유 — 문서가 이미 적은 사실만 읽어 옮긴다.
+
+    판정을 다시 하지 않는다. ``clean`` 은 :func:`tenant_block` 이 이미 낸 값이고 이
+    함수는 그것이 참이 아닌 날에 **보일 말**을 만들 뿐이다. 그래서 판정 조건이 늘어도
+    수는 움직이지 않는다 — 여기서 이름 붙이지 못한 사유는
+    :data:`CLEAN_REASON_ELSEWHERE` 한 문장으로 떨어진다.
+    """
+    if day["clean"] is True:
+        return None
+    if day["boot"] == BOOT_RUNNING:
+        return (
+            f"진행 중 — {day['boot_reason']}"
+            if day["boot_reason"]
+            else CLEAN_REASON_RUNNING
+        )
+    parts: list[str] = []
+    if tenant["error"]:
+        parts.append(str(tenant["error"]))
+    if day["boot"] == BOOT_NOT_RUN:
+        parts.append(CLEAN_REASON_NOT_RUN)
+    elif day["boot"] == BOOT_REFUSED:
+        # 러너·세션이 적은 말 그대로다 — 「부팅 거부」를 앞에 덧대면 세 겹 대시가 된다.
+        parts.append(str(day["boot_reason"] or CLEAN_REASON_REFUSED))
+    if day["unresolved"]:
+        parts.append(f"미해결 주문 {len(day['unresolved'])}건")
+    refusals = day["broker_flat_release_refusals"]
+    if refusals:
+        parts.append(
+            f"원장이 거부한 잔고 평탄 해제 {len(refusals)}건"
+            f" — {FLAT_RELEASE_REFUSED_NOTE}"
+        )
+    if day["holding_at_close"]:
+        parts.append(f"마감 보유 {day['holding_at_close']}주")
+    end_check = day["end_check"]
+    if end_check is not None:
+        split = _end_check_disagrees(end_check, day["holding_at_close"])
+        if split or end_check["outcome"] != END_CHECK_FLAT:
+            head = f"{END_CHECK_DISAGREEMENT} — " if split else ""
+            parts.append(f"종료 점검 {head}{_end_check_phrase(end_check)}")
+    if day["leaf_generation_note"]:
+        parts.append(str(day["leaf_generation_note"]))
+    strays = [
+        entry
+        for key in ("unattributed_fills", "unmatched_sell_fills")
+        for entry in tenant[key]
+        if entry["taints"] and entry["date"] in (None, day["date"])
+    ]
+    if strays:
+        parts.append(f"집계 밖 체결 {len(strays)}건")
+    outside = [
+        entry
+        for entry in tenant["unresolved_outside_days"]
+        if entry["taints"] and (entry["date"] is None or entry["date"] <= day["date"])
+    ]
+    if outside:
+        parts.append(f"날짜 행 밖의 미해결 주문 {len(outside)}건")
+    return " · ".join(parts) if parts else CLEAN_REASON_ELSEWHERE
+
+
+def tree_day_verdicts(
+    *,
+    cfg: status_board.BoardConfig,
+    tree: status_board.StreakTree,
+    sessions: Mapping[str, status_board.TenantSession],
+    days: Sequence[_dt.date],
+    today: _dt.date,
+    roles_path: Path = TENANTS_FILE,
+    execution_config: Path = EXECUTION_CONFIG,
+    stop_rules_config: Path = bars_explain.PROBE_CONFIG_PATH,
+) -> dict[str, DayVerdict]:
+    """누적이 세는 트리의 날마다 일지의 판정 — 상태판이 부르는 **그 한 자리**.
+
+    트리의 tenant 는 누적 설정이 이미 가리키고 있다: 세는 트리의 ``calendar_yaml``
+    이 놓인 디렉터리가 그 tenant 트리이고, 그 트리의 이름은 ``RENDER.yaml`` 의
+    ``tree_id`` 가 말한다(:func:`export_symbols.discover_tenants` — 이름표를 코드에
+    적지 않는다). 세션은 상태판이 그 label 로 **이미 읽은** 것을 그대로 받는다.
+
+    ``bars_dir`` 를 주지 않는다: 내보낸 봉 문서는 규칙 id 와 결정가만 말하고
+    ``clean`` 에 들어가지 않는다 — 판 하나에 쓸모없는 파일 읽기를 늘리지 않는다.
+    """
+    tree_dir = tree.calendar_yaml.parent
+    tenants = export_symbols.discover_tenants(
+        config_dir=tree_dir.parent, tree_glob=tree_dir.name
+    )
+    # SAFETY: tenant 를 하나로 고르지 못한 채 넘어가면 그 트리의 깨끗한 날이 조용히 다른 트리의 수가 된다
+    if len(tenants) != 1:
+        raise ExportRefusal(
+            f"{tree_dir}: 이 트리의 tenant 선언이 {len(tenants)}개다 — 하나여야 한다"
+        )
+    block, _ = tenant_block(
+        tenant=tenants[0],
+        roles=load_stock_roles(roles_path),
+        tree_dir=tree_dir,
+        sessions=dict(sessions),
+        days=days,
+        state_dir=cfg.state_dir,
+        scfg=cfg.clean_streak,
+        bars_dir=None,
+        today=today,
+        execution_config=execution_config,
+        stop_rules_config=stop_rules_config,
+    )
+    return {
+        row["date"]: DayVerdict(clean=row["clean"], reason=_verdict_reason(row, block))
+        for row in block["days"]
+    }
 
 
 def _sum_cell(tenants: Sequence[dict[str, Any]], key: str) -> int | float | None:
