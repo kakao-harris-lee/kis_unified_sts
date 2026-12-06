@@ -15,6 +15,7 @@
 * 그 세션 날짜의 잔고 평탄 예약 해제 — 풀린 예약 수와, 원장이 거부해 **아직** 풀리지
   않은 시도의 수·사유(:func:`_flat_release_day`). 돌고 있는 날이면 뒤 폴이 다시 시도할 수
   있으므로 «지금까지» 의 수다. 해제는 체결 증명이 아니다(결정 기록 DR-0006).
+  거부로 끝난 시도는 «확인» 한 줄이 된다(:func:`_flat_release_issues`) — 막힘이 아니다.
 * **계좌마다의 계좌 위험 판정** — 판의 맨 위 블록(설계
   ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.6-2). 판정 · 기준 · 사유 ·
   수치는 ``sts tos account-risk verdict`` 와 **같은 문서**에서 고르고
@@ -30,7 +31,9 @@
   읽으므로 주말·휴장(12-25 · 12-31)은 세지도 깨지도 않고, **깨진 거래일은 그날만 세지
   않는다** — 앞의 기록을 지우지 않는다(2026-11-11 완화,
   ``docs/plans/2026-11-11-tos-paper-ready-relaxation.md`` §2 문장 1 «연속은 요구하지
-  않는다»). 깨끗한 하루의 조건은 ``config/tos_status_board.yaml::clean_streak`` 에 있다.
+  않는다»). 세는 트리와 창·목표는 ``config/tos_status_board.yaml::clean_streak`` 에
+  있고, **깨끗한 하루인가는 일지(**``sts tos day``**)의 날짜 행이 정한다** — 판은 그
+  판정을 세기만 한다(:func:`tree_streak` · 2026-12-06 운영자 결정 D1).
 
 **읽기 전용.** sqlite 는 :func:`tools.tos_cp3.session_inputs._connect_ro`
 (``file:…?mode=ro`` + ``PRAGMA user_version`` 핀)로만 연다. 파일은 읽기만 하고, 프로세스
@@ -75,6 +78,7 @@ from tools.tos_cp3 import session_inputs as si  # noqa: E402
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from tools.tos_cp3 import account_risk_config
+    from tools.tos_cp3.day_report import DayVerdict
 
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "tos_status_board.yaml"
 KST = ZoneInfo("Asia/Seoul")
@@ -131,6 +135,16 @@ FLAT_RELEASE_LABEL = "잔고 평탄 예약 해제(이 세션 날짜 · 지금까
 #: 거부 행에 ``detail`` 이 없을 때 세는 자리 — 「사유가 없었다」가 아니라 「그 행이 적지
 #: 않았다」다. 일지의 같은 자리와 같은 낱말을 쓴다.
 FLAT_RELEASE_NO_DETAIL = "사유 모름"
+#: 거부로 끝난 해제 시도의 확인 줄 머리. 일지는 이미 그 날을 깨끗한 날에서 빼는데
+#: (2026-12-06 운영자 결정 D2), 판에 줄이 없으면 운영자가 그 예약을 찾아 읽을 이유가
+#: 생기지 않는다. **확인이지 막힘이 아니다** — 그 세션의 실행은 믿을 수 있다.
+FLAT_RELEASE_REFUSED_ISSUE = "잔고 평탄 해제를 시도했으나 원장이 거부"
+
+#: 걸어간 거래일에 일지의 행이 없다. 있을 수 없는 자리지만, 없을 때 **세지는 않는다**
+#: — 행이 없는 날을 깨끗한 날로 넘기면 판이 일지보다 큰 수를 말한다.
+STREAK_ROW_MISSING = "일지에 그 날의 행이 없다"
+#: 일지가 깨끗한 날이 아니라고 했는데 사유 한 줄이 비었을 때. 수는 일지의 것이다.
+STREAK_NOT_CLEAN = "일지가 깨끗한 날로 세지 않았다"
 
 #: 계좌 위험 블록의 이름표와 그 아래 한 줄(설계 §4.6-2 — 「상태판 맨 위에 사유와
 #: 수치를 보인다」). 1단계는 **표시 전용**이다: 이 판정은 세션에 아무것도 적용하지
@@ -1239,6 +1253,27 @@ def _position_context_issues(
     ]
 
 
+def _flat_release_issues(block: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    """원장의 거부로 끝난 해제 시도가 있으면 한 줄 — 수와 사유를 그대로.
+
+    가르기도 사유 문장도 :func:`flat_release.outcomes` 의 것이다(판의 해제 줄과 같은
+    수). 계좌 번호는 거기서 이미 지워졌다. 푼 예약만 있는 날은 줄을 내지 않는다 —
+    그것은 사고가 아니라 그 날의 수다.
+    """
+    if not block or not block["refused"]:
+        return []
+    reasons = " · ".join(
+        f"«{reason}» {count}건" for reason, count in block["refused_by_reason"].items()
+    )
+    return [
+        (
+            WARN,
+            f"{FLAT_RELEASE_REFUSED_ISSUE} {block['refused']}건({reasons})"
+            " — 그 예약은 이 날 풀리지 않았고 일지는 이 날을 깨끗한 날로 세지 않는다",
+        )
+    ]
+
+
 def _overrun_issues(overrun: Mapping[str, Any] | None) -> list[tuple[str, str]]:
     """진단 행이라 막힘이 아니라 확인이다 — 런타임은 이 행으로 아무것도 결정하지 않는다(#949)."""
     if not overrun or not overrun.get("rows"):
@@ -1440,6 +1475,7 @@ def tenant_issues(s: TenantSession, cfg: BoardConfig) -> list[tuple[str, str]]:
                             "band 를 선언한 트리인데 이 부팅 구간에 VENUE_BAND_OBSERVED 행 없음",
                         )
                     )
+            issues.extend(_flat_release_issues(st.get("broker_flat_release")))
             issues.extend(_overrun_issues(st["pass_overrun"]))
             issues.extend(_position_context_issues(st.get("position_context")))
             issues.extend(_authority_issues(st["authority"]))
@@ -1651,7 +1687,13 @@ def load_tree_calendar(path: Path) -> TreeCalendar:
 
 
 def day_clean(session: TenantSession | None, scfg: StreakConfig) -> str:
-    """깨끗한 거래일인가 — 깨끗하면 ``""``, 아니면 **왜 아닌지** 한 줄."""
+    """그 세션이 깨끗하게 돌았나 — 깨끗하면 ``""``, 아니면 **왜 아닌지** 한 줄.
+
+    **깨끗한 거래일의 판정 전부가 아니다.** 이것은 러너 로그가 말하는 것(세션 상태와
+    런타임 종료 rc)뿐이고, 누적이 세는 «깨끗한 하루» 는 일지의 날짜 행이 정한다
+    (:func:`tools.tos_cp3.day_report.tree_day_verdicts`). 일지는 이 함수를
+    :func:`day_report.boot_result` 로 부르므로 그 판정은 늘 이것을 **포함한다**.
+    """
     if session is None:
         return "세션 디렉터리 없음"
     r = session.runner
@@ -1672,15 +1714,55 @@ def day_pending(session: TenantSession | None) -> str | None:
     return None
 
 
+def journal_verdicts(
+    tree: StreakTree,
+    *,
+    cfg: BoardConfig,
+    sessions: Mapping[str, TenantSession],
+    days: Sequence[_dt.date],
+    today: _dt.date,
+) -> dict[str, DayVerdict]:
+    """일지(``sts tos day``)의 날짜 행 판정을 날짜별로 — 깨끗한 하루의 규칙은 거기 있다.
+
+    import 를 함수 안에서 하는 이유는 방향 하나다: ``day_report`` 가 이 모듈을 import
+    하므로 머리에서 가져오면 두 모듈이 서로를 import 한다(``flat_release`` 를 따로
+    뗀 것과 같은 이유). 여기서는 함께 쓰는 것이 판정 하나뿐이라 모듈을 더 쪼개지 않고
+    부르는 자리에서 가져온다.
+    """
+    from tools.tos_cp3 import day_report
+
+    return dict(
+        day_report.tree_day_verdicts(
+            cfg=cfg, tree=tree, sessions=sessions, days=days, today=today
+        )
+    )
+
+
+def _streak_day_reason(verdict: DayVerdict | None) -> str:
+    """일지의 판정 한 날 → 누적이 적을 말. 깨끗한 날이면 ``""``."""
+    if verdict is None:
+        return STREAK_ROW_MISSING
+    if verdict.clean is True:
+        return ""
+    return verdict.reason or STREAK_NOT_CLEAN
+
+
 def tree_streak(
     tree: StreakTree,
     *,
     sessions: Mapping[tuple[str, str], TenantSession],
     day: _dt.date,
     today: _dt.date,
-    scfg: StreakConfig,
+    cfg: BoardConfig,
 ) -> dict[str, Any]:
-    """한 트리의 «창 안에서 깨끗한 거래일이 몇 날인가» — **누적**."""
+    """한 트리의 «창 안에서 깨끗한 거래일이 몇 날인가» — **누적**.
+
+    깨끗한 하루의 조건을 이 함수가 다시 적지 않는다. 창 안의 거래일을 한 번에
+    :func:`journal_verdicts` 에 넘겨 일지의 판정을 받고, 여기서는 그것을 **세기만**
+    한다(2026-12-06 운영자 결정 — 판과 일지가 한 날을 다르게 말하지 않게). 일지를
+    읽지 못하면 수를 내지 않고 ``error`` 한 줄을 남긴다.
+    """
+    scfg = cfg.clean_streak
     out: dict[str, Any] = {
         "label": tree.label,
         "target_days": scfg.target_days,
@@ -1702,6 +1784,20 @@ def tree_streak(
         out["error"] = f"{type(exc).__name__}: {exc}"
         return out
     out["calendar_version"] = calendar.version
+    walk = [day - _dt.timedelta(days=i) for i in range(scfg.window_days)]
+    trading = sorted(d for d in walk if sd.is_trading_day(d, calendar.holidays))
+    try:
+        verdicts = journal_verdicts(
+            tree,
+            cfg=cfg,
+            sessions={key[0]: s for key, s in sessions.items() if key[1] == tree.label},
+            days=trading,
+            today=today,
+        )
+    # SAFETY: 일지를 읽지 못한 트리를 옛 규칙으로 되돌려 세면 그 날 판이 조용히 더 큰 수를 말한다 — 읽지 못한 것은 수가 아니라 오류다
+    except Exception as exc:  # noqa: BLE001 — 사유는 그대로 판에 싣는다
+        out["error"] = f"일지를 읽지 못했다 — {type(exc).__name__}: {exc}"
+        return out
     clean = 0
     start: _dt.date | None = None
     walked: _dt.date | None = None
@@ -1718,7 +1814,7 @@ def tree_streak(
             if pending is not None:
                 out["pending"] = pending
             else:
-                why = day_clean(session, scfg)
+                why = _streak_day_reason(verdicts.get(cursor.isoformat()))
                 if why:
                     if out["broke_on"] is None:
                         out["broke_on"] = cursor.isoformat()
@@ -1940,7 +2036,7 @@ def build_board(
             p, leaves=leaves, cfg=cfg, proc_root=None, with_store=False
         )
     streak = [
-        tree_streak(tree, sessions=by_key, day=day, today=today, scfg=scfg)
+        tree_streak(tree, sessions=by_key, day=day, today=today, cfg=cfg)
         for tree in scfg.trees
     ]
     issues: list[tuple[str, str, str]] = []

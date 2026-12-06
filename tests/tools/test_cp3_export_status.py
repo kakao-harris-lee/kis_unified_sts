@@ -154,6 +154,18 @@ def test_the_issue_list_is_the_boards_own_with_its_levels(
     assert document["blocked"] + document["checks"] == len(document["issues"])
 
 
+def test_the_refused_flat_release_check_reaches_the_issue_list_and_the_count() -> None:
+    """거부로 끝난 해제의 «확인»(D2)은 다른 확인과 같은 길로 나간다 — 띠의 수에도 든다."""
+    text = (
+        f"{sb.FLAT_RELEASE_REFUSED_ISSUE} 1건(«disk I/O error» 1건)"
+        " — 그 예약은 이 날 풀리지 않았고 일지는 이 날을 깨끗한 날로 세지 않는다"
+    )
+    issue = {"level": sb.WARN, "where": "long-20261015", "text": text}
+    document = ex.build_document({"issues": [issue]}, account_values=[])
+    assert document["issues"] == [issue]
+    assert (document["checks"], document["blocked"]) == (1, 0)
+
+
 def test_the_clean_day_count_keeps_its_target_and_loses_its_calendar_path(
     board: dict[str, Any],
 ) -> None:
