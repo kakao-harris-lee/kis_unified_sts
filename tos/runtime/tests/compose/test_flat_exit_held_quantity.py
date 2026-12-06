@@ -247,6 +247,7 @@ def test_a_synthetic_short_flat_exit_sends_a_buy_and_releases_both_reservations(
         _close_runtime(runtime)
 
 
+@pytest.mark.usefixtures("_short_app_key_interval")
 def test_the_stock_transport_sends_the_flat_exit_through_the_standing_boundary(
     config_dir: Path,
     data_dir: Path,

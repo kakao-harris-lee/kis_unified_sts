@@ -39,7 +39,9 @@ from .test_kis_mock_fill_finality_e2e import (
     _witness_paths,
 )
 
-pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
+pytestmark = pytest.mark.usefixtures(
+    "_hermetic_network_guard", "_hermetic_write_guard", "_short_app_key_interval"
+)
 
 
 _DAY_MS = 86_400_000
