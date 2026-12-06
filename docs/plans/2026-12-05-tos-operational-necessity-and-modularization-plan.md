@@ -41,6 +41,8 @@ AST로 `tos_runtime.compose`·`compose.cli`에서 도달 가능한 모듈을 따
 매번 backtest를 제외한 **409개 TOS 모듈이 모두 `sys.modules`에 적재**됐고 import 시간은
 847.1·860.5·874.4·892.6·905.9ms(중앙값 874.4ms)였다. 실제 부팅 시간이나 개선 가능 시간은 아직 아니다.
 
+검토 리비전 `09eb12b7`에서 소스 규모와 정적 도달 수가 일치했다. 같은 CLI import를 새 프로세스에서 5회 재측정한 결과도 매회 409모듈이었다. 시간 중앙값은 1,929.9ms여서 import 시간은 환경과 함께 참고값으로 기록한다.
+
 ## 3. 필요성과 모듈화 판단
 
 ### 3.1 파일 수준 모듈화는 이미 되어 있다
@@ -56,15 +58,17 @@ AST로 `tos_runtime.compose`·`compose.cli`에서 도달 가능한 모듈을 따
 커널의 `engine.standins`은 101줄의 시험용 stand-in인데 `tos.engine`이 재노출하고 테스트만 사용한다.
 `egressgw.NullGatewayEvidenceSink`는 정의와 재노출 외 저장소 소비자가 없는 1차 삭제 후보다.
 
-공개 정의를 다른 production module이 import하는지도 1차 조사했다.
+분모는 해당 파일에서 직접 정의한 최상위 공개 함수·클래스 수다. 분자는 시험 하네스를 제외한 다른 운영 모듈에서 직접 또는 패키지 재노출을 거쳐 import한 흔적이 없는 정의 수다. 패키지가 이름만 재노출하는 경우는 운영 사용에 포함하지 않았다.
 
 | 파일 | 다른 production module이 import하지 않는 public 정의 | 판단 |
 | --- | ---: | --- |
-| `tos/evidence/predicates.py` | 26개 중 22개 | 현재 운영 대신 명세·테스트를 위한 표면 후보 |
+| `tos/evidence/predicates.py` | 22개 중 22개 | 현재 운영 대신 명세·테스트를 위한 표면 후보 |
 | `tos/capsule/predicates.py` | 23개 중 19개 | 동일 |
-| `tos/cur/predicates.py` | 17개 중 15개 | 동일 |
+| `tos/cur/predicates.py` | 22개 중 15개 | 7개는 다른 운영 모듈이 import |
 | `tos/rcl/predicates.py` | 17개 중 15개 | 동일 |
 | `tos/afg/state.py` | 14개 중 13개 | 실제 사용 `generation_fenced` 등과 분리 검토 |
+
+`evidence/predicates.py`가 다른 모듈에서 가져와 노출하는 `Ordering`, `OrderingEvent`, `compare_order`, `RecordPairKind`는 M0에서 재노출 경로로 따로 추적한다.
 
 이 개수는 **삭제 가능 함수 수가 아니다.** 삭제 전에 같은 모듈 안에서의 사용, attribute 접근, subprocess,
 외부 배포 소비자, 독립 안전 오라클을 확인한다. 테스트가 있다는 것만으로 production 유지가 정당화되지도 않는다.
@@ -106,7 +110,7 @@ test support: production wheel과 분리, 필요한 독립 오라클은 유지
 
 1. CLI·CP3 subprocess·broker probe·wheel·외부 소비자·`python -c` 호출을 대조한다.
 2. 후보 함수별 `운영 사용 / 독립 시험 오라클 / 지원 API / 미사용`을 기록한다.
-3. 정상 진입·청산, 부분 체결, 미확정 전송, 재시작의 기존 정답을 고정한다.
+3. 정상 진입·청산, 부분 체결, 미확정 전송, 재시작의 기존 정답을 고정한다. M3의 전송 단계별 증거와 M4의 두 해제 경로별 증거 행·사유·예약 ID 연결도 이때 기록한다.
 4. import 모듈 수·시간과 크기 예산 11건을 기록하되 감소량을 승격 조건으로 삼지 않는다.
 
 완료: 각 후보의 삭제 근거와 잃을 수 있는 행동 증거가 PR에서 재현된다.
@@ -124,9 +128,9 @@ test support: production wheel과 분리, 필요한 독립 오라클은 유지
 ### M2 — Composition 분해
 
 1. `_wiring.py`를 infra, RCL/authority, construction, realized stages, context로 나눈다.
-2. `compose_paper_runtime`은 단계 호출 순서만 남기고 late-bound 셀 대신 명시적 단계 결과를 전달한다.
+2. `compose_paper_runtime`은 단계 호출 순서만 남기고 late-bound 셀 대신 명시적 단계 결과를 전달한다. 주입한 위험 provider를 우선 호출하고, 기본 provider가 아직 서비스에 연결되지 않았을 때는 기존처럼 `None`을 반환한다. [위험 provider 결선](../../tos/runtime/src/tos_runtime/compose/_riskstate_provider_wiring.py)
 3. `ComposedRuntime`은 공개 소비자를 유지하면서 infra·execution·risk·operations context로 나눈다.
-4. private 필드 접근을 `TransmissionCapability` 조회 Port로 대체한다.
+4. 파일 분할과 권한 조회 변경을 별도 PR로 나눈다. 조회 Port는 시도별 nonce를 확인한 뒤 해당 시점에 `read_linearizable(writer_epoch=...)`로 읽은 epoch와 마지막 revision에 권한을 묶는다. nonce 또는 유효한 epoch가 없으면 기존처럼 `None`을 반환한다. 권한 생성·최신성 의미가 달라지는 변경은 등급 A로 별도 검토한다. [권한 재구성](../../tos/runtime/src/tos_runtime/compose/context.py)
 5. `wire_engine_and_driver`·`_finalize`도 같은 단계 경계로 옮겨 세 개의 composition 예외를 함께 해소한다.
 
 완료: 공개 `compose_paper_runtime` 계약과 부팅 replay가 같고 root가 기존 100줄 함수 예산으로 돌아온다.
@@ -135,7 +139,8 @@ test support: production wheel과 분리, 필요한 독립 오라클은 유지
 
 1. verify list를 `verification`, attempt/nonce를 `attempts`, seal/claim을 `sealing`으로 분리한다.
 2. `BrokerEgressGateway`는 façade로 유지하고 네트워크 진입·결과·불확정 전이를 작은 상태기계로 둔다.
-3. `SEND_SEALED → SEND_STARTED → NETWORK_CALL_ENTERED → EGRESS_RESULT_RECORDED` 순서를 그대로 고정한다.
+3. 검증 통과 후 정상 전송의 증거 순서는 `SEND_SEALED → SEND_STARTED → POTENTIALLY_LIVE_OBSERVED → NETWORK_CALL_ENTERED → EGRESS_RESULT_RECORDED`로 고정한다.
+   transport가 없으면 `POTENTIALLY_LIVE_OBSERVED` 뒤에, 호출이 예외를 내면 `NETWORK_CALL_ENTERED` 뒤에 `SEND_REFUSED`를 기록한다. 각각의 거부 사유와 시도 소비 상태를 보존하고 같은 시도를 재전송하지 않는다. [전송 순서·재전송 회귀 테스트](../../tos/tests/egressgw/test_egressgw_gateway.py)
 4. `RecordingGatewayEvidenceSink` 등 테스트 전용 구현은 test support로 이동한다.
 5. `derive_order_size`·`construct_candidate_command`·`send_boundary_context`·
    `run_decision_pipeline`·`run_commitment_flow`도 Construction·Coordinator 경계로 분해한다.
@@ -150,6 +155,8 @@ Kernel 변경에 등급 A 독립 리뷰가 적용된다. RFC 개정이나 해제
 3. `release_consumer`를 full/non-execution/partial 처리와 release gate로 나눈다.
 4. DB 읽기 결과를 immutable snapshot으로 만들어 순수 판정 테스트가 I/O 없이 돌게 한다.
 5. [DR-0005·DR-0006](2026-12-04-tos-reservation-release-amendment.md)의 원장 원인과 증거 행 구분을 유지한다.
+   두 경로 모두 원장 전이 원인은 `FINAL_QUANTITY_PROOF`다. 미접수 해제는 `RESERVATION_DISCARDED_UNSENT` 행의 `reason=UNCERTAIN_SEND_NEVER_ACCEPTED`와 해제 의도 행의 예약 ID를 대조한다. 잔고 평탄 해제는 `kind=BROKER_FLAT_RELEASE` 행의 예약 ID와 명령 ID를 원장 전이에 연결한다. [미접수 기록](../../tos/runtime/src/tos_runtime/posttrade/unsent_release.py) · [잔고 평탄 기록](../../tos/runtime/src/tos_runtime/posttrade/broker_flat_release.py)
+   평탄 판정은 잔고 조회 후 해제 시점의 원장 끝을 다시 대조한다. 오래된 조회와 호환되지 않는 원장 변경은 해제를 거부하고, 승인 기록만 추가된 호환 가능한 변경은 기존처럼 허용한다. [평탄 해제 회귀 테스트](../../tos/runtime/tests/posttrade/test_broker_flat_release.py)
    해제 원인 변경이나 측정 전 `uncertain_send_settle_ms` 조정을 이 분해에 섞지 않는다.
 
 완료: full/partial/cancel/timeout/late fill, foreign order, 재시작·해제·청산 수량이 모두 같고,
@@ -165,6 +172,8 @@ Kernel 변경에 등급 A 독립 리뷰가 적용된다. RFC 개정이나 해제
 완료: 새 작업자가 시그널·주문·청산 경로를 public 문서만으로 추적하고 로컬·CI 게이트가 일치한다.
 
 ## 6. PR·검증·중단 조건
+
+계획 검토 리비전 `09eb12b7`에서 게이트웨이 테스트 파일 전체와 위험 provider·평탄 해제 관련 런타임 선별 테스트 6개가 통과했다. 크기 예산은 위반 0건·등록 예외 11건이었다. 전체 golden·복구 훈련과 외부 wheel 소비자 호환성은 구현 PR에서 확인할 항목으로 남는다.
 
 각 M1~M4는 독립 PR로 나누고 운영 pin 적용과 분리한다. 필요한 code digest는 같은 PR의 별도 커밋으로 재도출한다.
 무거운 전체 검사는 조정자가 한 번에 하나만 실행한다.
