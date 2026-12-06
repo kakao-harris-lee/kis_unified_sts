@@ -35,7 +35,9 @@ from .test_kis_mock_fill_finality_e2e import (
 )
 from .test_standing_session_approval import _document, _standing_uses, _write
 
-pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
+pytestmark = pytest.mark.usefixtures(
+    "_hermetic_network_guard", "_hermetic_write_guard", "_short_app_key_interval"
+)
 
 _EXIT_CLOSE = fx.UPPER_BAND + 1_000
 _ENTRY_ONLY_MAPPING = fx.band_reversion_strategy_mapping

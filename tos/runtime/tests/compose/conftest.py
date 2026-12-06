@@ -20,6 +20,7 @@ from tos_runtime.operations.dependency_admission import (
 from ..riskstate._documents import action_flow_policy_yaml, aggregate_risk_policy_yaml
 from ..transport.kis_mock._fake_kis_server import FakeKisServer
 from ..venue._documents import ocp_yaml, venue_policy_yaml
+from . import _fixtures as fx
 
 _SCHEME = get_scheme(EV_L1_PROVISIONAL_VERSION)
 
@@ -63,6 +64,24 @@ def server() -> Iterator[FakeKisServer]:
         yield instance
     finally:
         instance.stop()
+
+
+#: The app-key pacing a module opts into with ``usefixtures("_short_app_key_interval")``.
+#: Tests that exercise the pacer itself pin their own value instead.
+SHORT_APP_KEY_INTERVAL_MS = 50
+
+
+@pytest.fixture()
+def _short_app_key_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default this module's KIS mock transport writes to a pacing one ``poll_once`` outruns."""
+    # SAFETY: at the `_fixtures.write_kis_mock_transport_config` default 1100 ms the release snapshot's two paced GETs age it to ~2.5 s of fill_observer.yaml::release_snapshot_max_age_ms 6000, so a CI stall serves it expired, gate 3 holds the entry release NOT_CORROBORATED, the engine projection keeps the entry reservation outstanding, and every later send in that scope is denied at MAX_unresolved_send_per_scope instead of reaching the broker
+    original = fx.write_kis_mock_transport_config
+
+    def _write(config_dir: Path, **kwargs: Any) -> Path:
+        kwargs.setdefault("min_send_interval_ms", SHORT_APP_KEY_INTERVAL_MS)
+        return original(config_dir, **kwargs)
+
+    monkeypatch.setattr(fx, "write_kis_mock_transport_config", _write)
 
 
 def _chmod_600(path: Path) -> None:

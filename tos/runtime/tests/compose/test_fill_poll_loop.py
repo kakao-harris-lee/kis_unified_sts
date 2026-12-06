@@ -29,6 +29,7 @@ from tos_runtime.recon.ports import WitnessScope
 
 from ..transport.kis_mock._fake_kis_server import FakeKisServer
 from . import _fixtures as fx
+from .conftest import SHORT_APP_KEY_INTERVAL_MS
 from .test_compose_root import _compose, _reach_trusted
 from .test_kis_mock_e2e_honesty import _ORDER_PATH, _boot, _drive_crossing_tick
 from .test_kis_mock_fill_finality_e2e import (
@@ -51,26 +52,14 @@ from .test_marketfeed_wiring import (
     _write_journal,
 )
 
-pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
+pytestmark = pytest.mark.usefixtures(
+    "_hermetic_network_guard", "_hermetic_write_guard", "_short_app_key_interval"
+)
 
 _NON_CROSSING_CLOSE = (fx.LOWER_BAND + fx.UPPER_BAND) // 2
 _FAST_POLL_INTERVAL_MS = 20
 _REAL_SLEEP_SECONDS = 0.03
 _JOURNAL_PASS_ALLOWANCE_MS = 100
-
-
-_LOOP_TEST_APP_KEY_INTERVAL_MS = 50
-
-
-@pytest.fixture(autouse=True)
-def _short_app_key_interval(monkeypatch: pytest.MonkeyPatch) -> None:
-    original = fx.write_kis_mock_transport_config
-
-    def _write(config_dir: Path, **kwargs: Any) -> Path:
-        kwargs.setdefault("min_send_interval_ms", _LOOP_TEST_APP_KEY_INTERVAL_MS)
-        return original(config_dir, **kwargs)
-
-    monkeypatch.setattr(fx, "write_kis_mock_transport_config", _write)
 
 
 def _as_of_ms() -> int:
@@ -445,7 +434,7 @@ def test_the_loop_deadline_is_wired_to_the_app_keys_pacing_interval(
     pacing = yaml.safe_load(
         (config_dir / "kis_mock_transport.yaml").read_text(encoding="utf-8")
     )["min_send_interval_ms"]
-    assert pacing == _LOOP_TEST_APP_KEY_INTERVAL_MS
+    assert pacing == SHORT_APP_KEY_INTERVAL_MS
     witness = observer.orders
     assert isinstance(witness, DeferredKisWitness)
     base = config.loop_witness_deadline_ms
