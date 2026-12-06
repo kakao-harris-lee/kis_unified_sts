@@ -34,6 +34,7 @@ from tests.tools.test_cp3_day_report import (
     PRICE_SCALE,
     Bar,
     TreeSpec,
+    append_decision,
     write_bars_document,
     write_leaf,
     write_session,
@@ -2367,3 +2368,179 @@ def test_a_dated_session_override_shifts_the_liquidation_deadline(world: World) 
 
     assert found.deadline_shift_s == 3_600
     assert ar.verdict(found).state == ar.OPEN_ALLOWED
+
+
+# --------------------------------------------------------------------------- #
+# 읽는 횟수 — 수집 한 번은 같은 자리를 두 번 읽지 않는다(#1333)
+# --------------------------------------------------------------------------- #
+
+
+def _counting(module: Any, name: str, seen: list[str]) -> Any:
+    """그 리더가 어느 경로로 불렸는지 적는 감시자 — 읽기 자체는 그대로 한다."""
+    original = getattr(module, name)
+
+    def wrapped(path: Path, *args: Any, **kwargs: Any) -> Any:
+        seen.append(str(path))
+        return original(path, *args, **kwargs)
+
+    return wrapped
+
+
+def test_one_collection_reads_each_session_dir_and_each_leaf_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """수집 한 번에 세션 디렉터리도 잎의 시세 저장소도 **한 번씩**이다(#1333).
+
+    tenant 마다 세션 뿌리를 다시 훑고 잎마다 저장소를 세 번 열면 비용이 (거래일 수 ×
+    tenant 수) 로 늘어, 세션 종료 내보내기가 제 제한시간에 잘린다 — 잘리면 낡은 문서가
+    자기 ``evaluated_at`` 을 단 채 남아 운영자에게 지금의 판정으로 보인다.
+    """
+    canary = spec_of(CANARY_TENANT, symbol=OTHER_SYMBOL)
+    round_trip_world(world, tenants=[TENANT, CANARY_TENANT])
+    write_tenant_tree(world, spec=canary)
+    write_tenant_leaf(
+        world, [Bar(D9, "0900")], tenant=CANARY_TENANT, instrument=OTHER_SYMBOL
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9, label=CANARY_SESSION, spec=canary),
+        day=D9,
+        bars=[Bar(D9, "0900")],
+        prices={"0900": ENTRY_KRW},
+        instrument=OTHER_SYMBOL,
+    )
+    sessions: list[str] = []
+    snapshots: list[str] = []
+    records: list[str] = []
+    monkeypatch.setattr(
+        sb, "read_tenant_session", _counting(sb, "read_tenant_session", sessions)
+    )
+    monkeypatch.setattr(
+        arf.si, "read_snapshots", _counting(arf.si, "read_snapshots", snapshots)
+    )
+    monkeypatch.setattr(
+        arf.si, "live_decisions", _counting(arf.si, "live_decisions", records)
+    )
+
+    found = facts(world)
+
+    assert ar.verdict(found).state == ar.OPEN_ALLOWED
+    assert len(sessions) == 3 and sorted(set(sessions)) == sorted(sessions)
+    leaves = [
+        str(leaf_path(world, tenant=TENANT, instrument=SYMBOL, tag=None)),
+        str(leaf_path(world, tenant=CANARY_TENANT, instrument=OTHER_SYMBOL, tag=None)),
+    ]
+    assert sorted(snapshots) == sorted(leaves)
+    assert sorted(records) == sorted(leaves)
+
+
+# --------------------------------------------------------------------------- #
+# 읽는 순서 — 살아 있는 잎은 읽는 동안에도 자란다(#1334 리뷰)
+# --------------------------------------------------------------------------- #
+
+
+def _grow_on_first_read(
+    monkeypatch: pytest.MonkeyPatch, world: World, *, index: int
+) -> None:
+    """세 리더 가운데 **맨 먼저** 도는 것이 끝나자마자 결정 하나를 덧붙인다.
+
+    실제 잎에서 리더 사이에 난 결정 하나를 그대로 재현한다. 결정 · 틱 · 스냅숏 차례로
+    읽으면 나중 것이 앞 것의 상위집합이라 아무 일도 없고, 스냅숏을 먼저 읽으면 그 사이
+    admit 된 틱이 가진 스냅숏이 없어 그 잎이 통째로 «결정 0건» 이 된다.
+    """
+    leaf = leaf_path(world, tenant=TENANT, instrument=SYMBOL, tag=None)
+    grown = {"done": False}
+
+    def grow() -> None:
+        if grown["done"]:
+            return
+        grown["done"] = True
+        append_decision(leaf, SYMBOL, Bar(D9, "1100"), index=index)
+
+    for name in ("read_decision_blocks", "read_decision_ticks", "read_snapshots"):
+        original = getattr(arf.si, name)
+
+        def wrapped(
+            path: Path, *args: Any, _call: Any = original, **kwargs: Any
+        ) -> Any:
+            found = _call(path, *args, **kwargs)
+            if path == leaf:
+                grow()
+            return found
+
+        monkeypatch.setattr(arf.si, name, wrapped)
+
+
+def test_a_decision_landing_between_the_leaf_readers_does_not_blank_the_leaf(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """리더 사이에 난 결정 하나가 그 잎의 기록을 통째로 지우지 않는다(#1334 리뷰 ①).
+
+    런타임은 스냅숏을 쓰고 그 다음 그 틱을 admit 한다. 그래서 결정 · 틱 · 스냅숏 차례로
+    읽어야 스냅숏이 모든 틱의 상위집합이다. 거꾸로 읽으면 그 사이의 틱이 가리키는
+    스냅숏이 없어 리더가 거부하고, 삼켜진 그 거부가 모든 체결을 `DECISION_BAR_UNKNOWN`
+    으로 만들어 계좌가 UNKNOWN 이 된다.
+    """
+    quiet = facts(round_trip_world(world))
+    _grow_on_first_read(monkeypatch, world, index=len(QUIET_BARS + ROUND_TRIP_BARS) + 1)
+
+    found = facts(world)
+
+    assert found == quiet
+    assert ar.verdict(found).state == ar.OPEN_ALLOWED
+    assert found.closed_trades == (
+        ar.ClosedTrade(DAY9, dt.time(10, 0), Decimal(EXIT_KRW - ENTRY_KRW)),
+    )
+
+
+def test_the_fills_are_read_before_the_decision_records(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """잎마다 체결이 **먼저**, 결정 기록이 그 다음이다(#1334 리뷰 ②).
+
+    거꾸로면 그 사이 난 체결의 ``order_seq`` 가 기록의 끝을 넘어
+    ``_bar_at_or_before`` 가 조용히 한 칸 앞 결정의 봉을 돌려준다.
+    """
+    round_trip_world(world)
+    order: list[str] = []
+    read_fills, read_records = arf.perf.read_leaf, arf.si.live_decisions
+
+    def spy_fills(path: Path, **kwargs: Any) -> Any:
+        order.append(f"fills:{path.name}")
+        return read_fills(path, **kwargs)
+
+    def spy_records(path: Path) -> Any:
+        order.append(f"records:{path.name}")
+        return read_records(path)
+
+    monkeypatch.setattr(arf.perf, "read_leaf", spy_fills)
+    monkeypatch.setattr(arf.si, "live_decisions", spy_records)
+
+    facts(world)
+
+    assert order == [f"fills:{SYMBOL}", f"records:{SYMBOL}"]
+
+
+def test_an_account_with_no_tenants_does_not_open_the_sessions_root(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """읽을 tenant 가 없는 계좌는 세션 뿌리를 아예 열지 않는다(#1334 리뷰 ③).
+
+    열면 그 뿌리의 읽기 실패 하나가, tenant 를 하나도 읽지 않은 계좌를
+    ``COLLECT_FAILED`` 로 만든다 — 전에는 그 읽기가 tenant 마다 안에 있었다.
+    """
+    round_trip_world(world)
+    load = arc.load(world.config, tenant_config_dir=world.trees)
+    empty = replace(load.accounts[ALIAS], tenants=())
+    monkeypatch.setattr(
+        arc, "load", lambda *a, **k: replace(load, accounts={ALIAS: empty})
+    )
+
+    def refuse(cfg: sb.BoardConfig) -> dict[str, tuple[arf.SessionFacts, ...]]:
+        raise OSError("세션 뿌리를 읽지 못했다")
+
+    monkeypatch.setattr(arf, "sessions_by_tenant", refuse)
+
+    found = facts(world)
+
+    assert arf.COLLECT_FAILED not in {flag.reason for flag in found.incompleteness}

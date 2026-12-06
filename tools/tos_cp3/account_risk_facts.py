@@ -86,6 +86,7 @@ __all__ = [
     "read_sessions",
     "read_tenant",
     "session_shift_s",
+    "sessions_by_tenant",
 ]
 
 LONG: Final = hypothetical_pnl.LONG
@@ -1373,6 +1374,7 @@ def read_bar_days(
     by_day: dict[date, dict[str, Mapping[str, Any]]] = {}
     clashes: dict[date, set[str]] = {}
     documented: set[str] = set()
+    seen_marks: dict[str, BarMark] = {}
     for name in sorted(sessions):
         path = export_bars.document_path(bars_dir, name)
         try:
@@ -1388,9 +1390,10 @@ def read_bar_days(
             raw_event_id = bar.get("raw_event_id")
             if not isinstance(raw_event_id, str):
                 continue
-            mark = bar_mark(raw_event_id, None)
+            mark = seen_marks.get(raw_event_id) or bar_mark(raw_event_id, None)
             if mark is None or mark.instrument not in instruments:
                 continue
+            seen_marks[raw_event_id] = mark
             documented.add(name)
             seen = by_day.setdefault(mark.trading_date, {}).setdefault(
                 raw_event_id, bar
@@ -1401,13 +1404,15 @@ def read_bar_days(
     for day, bars_by_id in sorted(by_day.items()):
         ordered = [bars_by_id[key] for key in sorted(bars_by_id)]
         conflicts = clashes.get(day, set())
-        marks = []
+        marks: list[BarMark] = []
         for bar in ordered:
             raw_event_id = str(bar["raw_event_id"])
             price = day_report._bar_price(bar, price_field, price_scale)
-            mark = bar_mark(raw_event_id, None if raw_event_id in conflicts else price)
-            if mark is not None:
-                marks.append(mark)
+            known = seen_marks.get(raw_event_id)
+            if known is not None:
+                marks.append(
+                    replace(known, close=None if raw_event_id in conflicts else price)
+                )
         out.append(
             BarDay(
                 trading_date=day,
@@ -1419,27 +1424,32 @@ def read_bar_days(
     return tuple(out), frozenset(documented)
 
 
-def read_sessions(
-    tenant: str, *, cfg: status_board.BoardConfig
-) -> tuple[SessionFacts, ...]:
-    """그 tenant 의 세션 전부 — 이름 · 거래일 · 끝난 시각 · 종료 점검 기록."""
+def sessions_by_tenant(
+    cfg: status_board.BoardConfig,
+) -> dict[str, tuple[SessionFacts, ...]]:
+    """세션 뿌리를 **한 번** 훑어 tenant 마다의 세션 사실로 가른다.
+
+    SAFETY: 계좌의 tenant 마다 이 뿌리를 다시 훑으면 읽기가 (세션 디렉터리 수 × tenant 수) 가 되어 세션 종료 내보내기가 자기 제한시간에 잘린다 — 잘리면 낡은 문서가 자기 ``evaluated_at`` 을 단 채 남는다(#1333)
+    """
     root = cfg.state_dir / cfg.tenant_sessions_subdir
-    out: list[SessionFacts] = []
+    out: dict[str, list[SessionFacts]] = {}
     for path in sorted(root.iterdir()) if root.is_dir() else []:
         matched = (
             status_board._SESSION_DIR_RE.match(path.name) if path.is_dir() else None
         )
         if matched is None:
             continue
+        iso = day_report._iso(matched.group("day"))
+        if iso is None:
+            continue
         session = status_board.read_tenant_session(
             path, leaves={}, cfg=cfg, proc_root=None, with_store=False
         )
-        iso = day_report._iso(matched.group("day"))
-        if session.runner.tree_id != tenant or iso is None:
+        if session.runner.tree_id is None:
             continue
         record, _unused = day_report.read_end_check(session)
         end_at = session.runner.end_at
-        out.append(
+        out.setdefault(session.runner.tree_id, []).append(
             SessionFacts(
                 name=path.name,
                 trading_date=date.fromisoformat(iso),
@@ -1449,7 +1459,22 @@ def read_sessions(
                 holding_qty=None if record is None else record["holding_qty"],
             )
         )
-    return tuple(out)
+    return {tenant: tuple(found) for tenant, found in out.items()}
+
+
+def read_sessions(
+    tenant: str,
+    *,
+    cfg: status_board.BoardConfig,
+    memo: Mapping[str, tuple[SessionFacts, ...]] | None = None,
+) -> tuple[SessionFacts, ...]:
+    """그 tenant 의 세션 전부 — 이름 · 거래일 · 끝난 시각 · 종료 점검 기록.
+
+    *memo* 는 :func:`sessions_by_tenant` 가 한 번에 읽어 둔 것이다(판정 한 번에 하나,
+    모듈에 남지 않는다). 주지 않으면 여기서 그 뿌리를 읽는다.
+    """
+    found = sessions_by_tenant(cfg) if memo is None else memo
+    return found.get(tenant, ())
 
 
 def _kst_stamp(value: str) -> datetime | None:
@@ -1493,6 +1518,48 @@ def session_shift_s(calendar: Mapping[str, Any], day: date) -> int:
     return min(shifts) if shifts else 0
 
 
+def _started_ms(snapshots: Sequence[si.Snapshot] | None) -> int | None:
+    """그 잎의 첫 봉 시각(ms) — 읽지 못했으면 ``None``(``_snapshot_facts`` 와 같다)."""
+    return (
+        None
+        if snapshots is None
+        else min((snapshot.as_of_ms for snapshot in snapshots), default=None)
+    )
+
+
+def _leaf_reads(path: Path) -> tuple[int | None, tuple[dict[str, Any], ...]]:
+    """그 잎의 첫 봉 시각(ms)과 결정 기록 — 잎 하나의 저장소를 **한 벌만** 읽는다.
+
+    :func:`session_inputs.live_decisions` 가 결정 · 틱 · 스냅숏을 **그 순서로** 한 번씩
+    읽어 두 질문에 모두 답한다 — 전에는 ``_snapshot_facts`` · ``read_leaf`` ·
+    ``live_decision_records`` 가 같은 저장소를 세 번 열었다(#1333).
+
+    상태판이 자기 판을 세우며 읽어 둔 잎은 **쓰지 않는다**. 그 읽기는 체결을 읽기
+    한참 전이고, 그 사이에 난 결정의 체결은 ``order_seq`` 가 그때의 마지막 기록보다
+    뒤라 ``export_symbols._bar_at_or_before`` 가 아무 표지 없이 **직전 결정의 봉**을
+    돌려준다. 「그 묶음이 지금 다시 읽은 것과 같다」를 값싸게 증명할 길이 지금 리더에는
+    없다 — 체결의 ``order_seq``(``SEND_SEALED``)는 결정 종류가 아니라서 기록의 seq 와
+    견줄 수 없다(#1334 리뷰 ②).
+
+    읽지 못한 자리는 ``(None, ())`` 이고, 그 사유는 ``perf.read_leaf`` 의 보고와
+    :func:`_tenant_flags` 의 표지가 말한다 — ``status_board.read_leaf`` 와 같은 폭으로
+    삼킨다(상태판은 잎 하나에 죽지 않는다). 결정을 읽지 못해도 스냅숏은 따로 읽는다 —
+    잎들의 FIFO 순서가 그 시각으로 정해지고, 그것을 잃으면 읽기 순서가 손익을 정한다.
+    """
+    try:
+        records, snapshots = si.live_decisions(path)
+    except Exception:  # noqa: BLE001 — 상태판의 read_leaf 와 같은 폭으로 삼킨다
+        return _started_ms(_quiet_snapshots(path)), ()
+    return _started_ms(snapshots), tuple(records)
+
+
+def _quiet_snapshots(path: Path) -> tuple[si.Snapshot, ...] | None:
+    try:
+        return si.read_snapshots(path)
+    except Exception:  # noqa: BLE001 — 사유는 결정 리더가 이미 삼킨 그것이다
+        return None
+
+
 def read_tenant(
     tenant: str,
     *,
@@ -1502,14 +1569,18 @@ def read_tenant(
     bars_dir: Path,
     cfg: status_board.BoardConfig,
     execution_config: Path = day_report.EXECUTION_CONFIG,
+    sessions_memo: Mapping[str, tuple[SessionFacts, ...]] | None = None,
 ) -> TenantFacts:
     """한 tenant 의 잎 · 봉 문서 · 세션 · 비용 가정을 실제 리더로 읽는다.
 
     읽을 자리가 없으면 «거래가 없었다» 가 아니라 사유다 — 그 tenant 의 손실과 보유가
     통째로 빠진 채 계좌가 허용으로 보이는 것이 설계 §4.2 가 막는 그것이다.
+
+    *sessions_memo* 는 :func:`collect_account` 이 이 판정을 위해 한 번 읽어 둔 세션
+    사실이다. 주지 않으면 전과 같이 여기서 읽는다.
     """
     flags: list[account_risk.Incompleteness] = []
-    sessions = read_sessions(tenant, cfg=cfg)
+    sessions = read_sessions(tenant, cfg=cfg, memo=sessions_memo)
     leaves: list[LeafFacts] = []
     session_days: set[date] = {session.trading_date for session in sessions}
     parent = state_dir / f"{tenant}{perf.TENANT_DATA_PARENT_SUFFIX}"
@@ -1531,9 +1602,9 @@ def read_tenant(
     for order, (path, archived) in enumerate(
         discover_leaves(tenant, state_dir=state_dir)
     ):
+        # SAFETY: 체결을 결정 기록보다 **먼저** 읽는다 — 거꾸로면 그 사이 난 체결의 order_seq 가 기록의 끝을 넘어 그 봉이 한 칸 앞 결정의 것으로 적힌다
         report = perf.read_leaf(path, leaf_order=order)
-        _days, started_ms = day_report._snapshot_facts(path)
-        records = tuple(status_board.read_leaf(path).records or ())
+        started_ms, records = _leaf_reads(path)
         for record in records:
             day = _quiet_day(str(si.session_day_of(str(record["raw_event_id"])) or ""))
             if day is not None:
@@ -1729,6 +1800,8 @@ def collect_account(
 
     *cfg* 와 *bars_dir* 를 주지 않으면 **설정에서 찾는다**. 읽을 자리를 찾지 못하면
     그 자리를 건너뛰는 «모드» 는 없다 — 사유를 싣고 그 계좌는 UNKNOWN 이 된다.
+
+    세션 뿌리는 여기서 **한 번** 읽어 tenant 들이 나눈다.
     """
     load = account_risk_config.load(config_path, tenant_config_dir=config_dir)
     resolution = load.resolve(alias)
@@ -1774,6 +1847,8 @@ def collect_account(
                         detail=f"봉 문서 뿌리가 없다 — {bars_root}",
                     )
                 )
+            # SAFETY: tenant 가 없는 계좌에서는 세션 뿌리를 **열지 않는다** — 읽을 tenant 가 하나도 없는데 그 뿌리의 읽기 실패가 그 계좌를 COLLECT_FAILED 로 만든다
+            sessions_memo = sessions_by_tenant(board) if limits.tenants else {}
             tenants = tuple(
                 read_tenant(
                     tenant,
@@ -1783,6 +1858,7 @@ def collect_account(
                     bars_dir=bars_root,
                     cfg=board,
                     execution_config=execution_config,
+                    sessions_memo=sessions_memo,
                 )
                 for tenant in limits.tenants
             )
