@@ -2519,3 +2519,28 @@ def test_the_fills_are_read_before_the_decision_records(
     facts(world)
 
     assert order == [f"fills:{SYMBOL}", f"records:{SYMBOL}"]
+
+
+def test_an_account_with_no_tenants_does_not_open_the_sessions_root(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """읽을 tenant 가 없는 계좌는 세션 뿌리를 아예 열지 않는다(#1334 리뷰 ③).
+
+    열면 그 뿌리의 읽기 실패 하나가, tenant 를 하나도 읽지 않은 계좌를
+    ``COLLECT_FAILED`` 로 만든다 — 전에는 그 읽기가 tenant 마다 안에 있었다.
+    """
+    round_trip_world(world)
+    load = arc.load(world.config, tenant_config_dir=world.trees)
+    empty = replace(load.accounts[ALIAS], tenants=())
+    monkeypatch.setattr(
+        arc, "load", lambda *a, **k: replace(load, accounts={ALIAS: empty})
+    )
+
+    def refuse(cfg: sb.BoardConfig) -> dict[str, tuple[arf.SessionFacts, ...]]:
+        raise OSError("세션 뿌리를 읽지 못했다")
+
+    monkeypatch.setattr(arf, "sessions_by_tenant", refuse)
+
+    found = facts(world)
+
+    assert arf.COLLECT_FAILED not in {flag.reason for flag in found.incompleteness}

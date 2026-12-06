@@ -1847,7 +1847,8 @@ def collect_account(
                         detail=f"봉 문서 뿌리가 없다 — {bars_root}",
                     )
                 )
-            sessions_memo = sessions_by_tenant(board)
+            # SAFETY: tenant 가 없는 계좌에서는 세션 뿌리를 **열지 않는다** — 읽을 tenant 가 하나도 없는데 그 뿌리의 읽기 실패가 그 계좌를 COLLECT_FAILED 로 만든다
+            sessions_memo = sessions_by_tenant(board) if limits.tenants else {}
             tenants = tuple(
                 read_tenant(
                     tenant,
