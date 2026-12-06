@@ -15,6 +15,7 @@
 * 그 세션 날짜의 잔고 평탄 예약 해제 — 풀린 예약 수와, 원장이 거부해 **아직** 풀리지
   않은 시도의 수·사유(:func:`_flat_release_day`). 돌고 있는 날이면 뒤 폴이 다시 시도할 수
   있으므로 «지금까지» 의 수다. 해제는 체결 증명이 아니다(결정 기록 DR-0006).
+  거부로 끝난 시도는 «확인» 한 줄이 된다(:func:`_flat_release_issues`) — 막힘이 아니다.
 * **계좌마다의 계좌 위험 판정** — 판의 맨 위 블록(설계
   ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.6-2). 판정 · 기준 · 사유 ·
   수치는 ``sts tos account-risk verdict`` 와 **같은 문서**에서 고르고
@@ -134,6 +135,10 @@ FLAT_RELEASE_LABEL = "잔고 평탄 예약 해제(이 세션 날짜 · 지금까
 #: 거부 행에 ``detail`` 이 없을 때 세는 자리 — 「사유가 없었다」가 아니라 「그 행이 적지
 #: 않았다」다. 일지의 같은 자리와 같은 낱말을 쓴다.
 FLAT_RELEASE_NO_DETAIL = "사유 모름"
+#: 거부로 끝난 해제 시도의 확인 줄 머리. 일지는 이미 그 날을 깨끗한 날에서 빼는데
+#: (2026-12-06 운영자 결정 D2), 판에 줄이 없으면 운영자가 그 예약을 찾아 읽을 이유가
+#: 생기지 않는다. **확인이지 막힘이 아니다** — 그 세션의 실행은 믿을 수 있다.
+FLAT_RELEASE_REFUSED_ISSUE = "잔고 평탄 해제를 시도했으나 원장이 거부"
 
 #: 걸어간 거래일에 일지의 행이 없다. 있을 수 없는 자리지만, 없을 때 **세지는 않는다**
 #: — 행이 없는 날을 깨끗한 날로 넘기면 판이 일지보다 큰 수를 말한다.
@@ -1248,6 +1253,27 @@ def _position_context_issues(
     ]
 
 
+def _flat_release_issues(block: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    """원장의 거부로 끝난 해제 시도가 있으면 한 줄 — 수와 사유를 그대로.
+
+    가르기도 사유 문장도 :func:`flat_release.outcomes` 의 것이다(판의 해제 줄과 같은
+    수). 계좌 번호는 거기서 이미 지워졌다. 푼 예약만 있는 날은 줄을 내지 않는다 —
+    그것은 사고가 아니라 그 날의 수다.
+    """
+    if not block or not block["refused"]:
+        return []
+    reasons = " · ".join(
+        f"«{reason}» {count}건" for reason, count in block["refused_by_reason"].items()
+    )
+    return [
+        (
+            WARN,
+            f"{FLAT_RELEASE_REFUSED_ISSUE} {block['refused']}건({reasons})"
+            " — 그 예약은 이 날 풀리지 않았고 일지는 이 날을 깨끗한 날로 세지 않는다",
+        )
+    ]
+
+
 def _overrun_issues(overrun: Mapping[str, Any] | None) -> list[tuple[str, str]]:
     """진단 행이라 막힘이 아니라 확인이다 — 런타임은 이 행으로 아무것도 결정하지 않는다(#949)."""
     if not overrun or not overrun.get("rows"):
@@ -1449,6 +1475,7 @@ def tenant_issues(s: TenantSession, cfg: BoardConfig) -> list[tuple[str, str]]:
                             "band 를 선언한 트리인데 이 부팅 구간에 VENUE_BAND_OBSERVED 행 없음",
                         )
                     )
+            issues.extend(_flat_release_issues(st.get("broker_flat_release")))
             issues.extend(_overrun_issues(st["pass_overrun"]))
             issues.extend(_position_context_issues(st.get("position_context")))
             issues.extend(_authority_issues(st["authority"]))

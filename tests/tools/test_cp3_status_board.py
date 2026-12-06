@@ -1834,6 +1834,59 @@ def test_a_refused_flat_release_takes_its_day_out(tmp_path: Path):
     assert dr.FLAT_RELEASE_REFUSED_NOTE in long["broke_reason"]
 
 
+def test_a_refused_flat_release_raises_a_check_and_leaves_the_exit_code_alone(
+    tmp_path: Path,
+):
+    """거부로 끝난 해제는 판에 «확인» 한 줄을 세운다(D2) — 막힘이 아니다.
+
+    그 세션의 실행은 믿을 수 있으므로 종료 코드는 0 그대로다. 운영자가 그 예약을
+    찾아 읽을 이유는 이 줄이 만든다.
+    """
+    state = tmp_path / "refused"
+    cfg = _world(
+        state,
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261012", "1100", flat_release="p1", flat_release_refused=True
+            )
+        ],
+    )
+    board = _board(cfg, D1012)
+    (line,) = [i for i in _issues(board, sb.WARN) if sb.FLAT_RELEASE_REFUSED_ISSUE in i]
+    assert line == (
+        f"long-20261012: {sb.FLAT_RELEASE_REFUSED_ISSUE} 1건"
+        "(«disk I/O error» 1건) — 그 예약은 이 날 풀리지 않았고"
+        " 일지는 이 날을 깨끗한 날로 세지 않는다"
+    )
+    assert not _issues(board, sb.BLOCK)
+    text, code = sb.run(
+        config_path=sb.DEFAULT_CONFIG_PATH,
+        state_dir=str(state),
+        date=D1012.isoformat(),
+        proc_root=Path("/nonexistent"),
+    )
+    assert code == 0
+    assert sb.FLAT_RELEASE_REFUSED_ISSUE in text
+
+
+def test_a_release_refused_then_retried_the_same_day_raises_no_check(tmp_path: Path):
+    """거부 뒤 같은 날 다시 시도해 풀렸으면 거부로 끝난 시도가 아니다 — 줄도 없고 날도 깨끗하다."""
+    cfg = _world(
+        tmp_path / "retried",
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261012", "1100", flat_release="p1", flat_release_refused=True
+            ),
+            journal.Bar("20261012", "1101", flat_release="p1"),
+        ],
+    )
+    board = _board(cfg, D1012)
+    assert _streak(board, "long")["days"] == 5
+    assert not [i for i in _issues(board) if sb.FLAT_RELEASE_REFUSED_ISSUE in i]
+
+
 def test_days_before_a_re_opened_leaf_are_judged_from_their_own_generation(
     tmp_path: Path,
 ):
@@ -2559,6 +2612,23 @@ def test_a_refused_attempt_shows_its_count_and_reason_without_the_account(
     ) in text
     assert FLAT_ACCOUNT not in text
     assert FLAT_ACCOUNT not in json.dumps(board, ensure_ascii=False, default=str)
+
+
+def test_the_refused_release_check_quotes_the_masked_reason(
+    state: Path, cfg: sb.BoardConfig
+):
+    """«확인» 줄도 같은 사유를 인용한다 — 그 문장 안의 계좌가 줄에 남으면 안 된다(D2)."""
+    detail = f"reservation '{FLAT_RESERVATION}' is actually held at seq 42"
+    _append_rows(
+        state,
+        "long-A05611",
+        [(600, _flat_release_row()), (601, _flat_refused_row(detail=detail))],
+    )
+    board = _board(cfg, D1015)
+    masked = f"reservation '{FLAT_MASKED_RESERVATION}' is actually held at seq 42"
+    (line,) = [i for i in _issues(board, sb.WARN) if sb.FLAT_RELEASE_REFUSED_ISSUE in i]
+    assert f"long-20261015: {sb.FLAT_RELEASE_REFUSED_ISSUE} 1건(«{masked}» 1건)" in line
+    assert FLAT_ACCOUNT not in line
 
 
 def test_a_refusal_without_a_detail_is_counted_as_an_unknown_reason(
