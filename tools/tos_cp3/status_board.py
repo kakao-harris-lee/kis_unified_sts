@@ -282,11 +282,6 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> BoardConfig:
     ]
     if blank:
         raise ValueError(f"{path}: 빈 값은 허용하지 않는다 {blank}")
-    percentiles = tuple(int(p) for p in raw["latency_percentiles"])
-    # SAFETY: producer.delay_p50_warn_ms 는 p50 하나만 판정한다 — 50 이 빠지면 그 판정이
-    # 조용히 꺼져 #1341 같은 날이 다시 숫자로만 지나간다.
-    if 50 not in percentiles:
-        raise ValueError(f"{path}: latency_percentiles 에 50 이 없다 {percentiles}")
     return BoardConfig(
         state_dir=expand_path(str(raw["state_dir"])),
         clean_streak=load_streak_config(raw["clean_streak"], path=path),
@@ -299,7 +294,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> BoardConfig:
         paper_runtime_cmdline_needle=str(raw["paper_runtime_cmdline_needle"]),
         paper_driver_cmdline_needle=str(raw["paper_driver_cmdline_needle"]),
         stale_refusal_ratio_max=float(raw["stale_refusal_ratio_max"]),
-        latency_percentiles=percentiles,
+        latency_percentiles=tuple(int(p) for p in raw["latency_percentiles"]),
         history_days=int(raw["history_days"]),
     )
 
@@ -410,9 +405,15 @@ def pid_alive(pid: int | None, needle: str, *, proc_root: Path = Path("/proc")) 
 
 
 def _read_json(path: Path) -> Any | None:
+    """읽지 못한 파일은 **없는 파일과 같다**(세 부르는 자리가 모두 그렇게 쓴다).
+
+    ``ValueError`` 가 ``json.JSONDecodeError`` 보다 넓은 것은 UTF-8 이 아닌 바이트다 —
+    ``read_text`` 의 ``UnicodeDecodeError`` 도 ``ValueError`` 이고, 그것까지 여기서
+    받지 않으면 판 전체가 그 파일 하나에 멈춘다.
+    """
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
 
 
@@ -592,8 +593,14 @@ def producer_facts(session_dir: Path, percentiles: Sequence[int]) -> dict[str, A
     counters = summary.get("counters") if isinstance(summary, dict) else None
     return {
         "journal_rows": rows,
+        # ``median`` 은 판정이 쓰는 수고, ``p…`` 는 **보여 줄** 백분위다. 둘을 한 칸으로
+        # 쓰면 `latency_percentiles` 를 고치는 것만으로 #1341 의 판정이 꺼진다.
         "latency_ms": {f"p{p}": percentile(latencies, p) for p in percentiles}
-        | {"max": max(latencies) if latencies else None, "n": len(latencies)},
+        | {
+            "median": percentile(latencies, 50),
+            "max": max(latencies) if latencies else None,
+            "n": len(latencies),
+        },
         "counters": counters,
         "band_line": _last_json_line(session_dir / "producer" / "band.jsonl"),
         "clock_check": clock_check(session_dir),
@@ -1364,19 +1371,22 @@ def _producer_issues(
     있다 — 버린 봉은 그래서 끝난 세션에서만 센다). 표본이
     ``delay_min_samples`` 보다 적으면 판정하지 않는다. 둘 다 확인이지 막힘이 아니다 —
     그 세션의 실행은 믿을 수 있고, 운영자가 봐야 하는 것은 「그 분의 틱이 없었다」다.
+
+    판정하는 수는 ``latency_ms["median"]`` 이다 — 설정의 ``latency_percentiles`` 가
+    무엇을 **보여 주든** 같은 수를 본다.
     """
     issues: list[tuple[str, str]] = []
     lat = producer["latency_ms"]
-    p50 = lat.get("p50")
+    median = lat["median"]
     if (
-        isinstance(p50, int)
+        isinstance(median, int)
         and lat["n"] >= pcfg.delay_min_samples
-        and p50 > pcfg.delay_p50_warn_ms
+        and median > pcfg.delay_p50_warn_ms
     ):
         issues.append(
             (
                 WARN,
-                f"{PRODUCER_DELAY_ISSUE} {p50}ms > {pcfg.delay_p50_warn_ms}ms"
+                f"{PRODUCER_DELAY_ISSUE} {median}ms > {pcfg.delay_p50_warn_ms}ms"
                 f" (journal {lat['n']}봉) — 지연이 생산자의 기다림 한도를 넘긴 봉은"
                 " 프레임에만 들어가고 발행되지 않는다",
             )

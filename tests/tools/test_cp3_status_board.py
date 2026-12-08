@@ -2807,10 +2807,18 @@ def test_a_bad_producer_block_is_refused(tmp_path: Path, block: object, match: s
         sb.load_config(_config_with(tmp_path, producer=block))
 
 
-def test_latency_percentiles_without_p50_are_refused(tmp_path: Path):
-    """지연 판정은 p50 하나만 본다 — 50 이 빠진 설정은 그 판정을 조용히 끈다."""
-    with pytest.raises(ValueError, match="latency_percentiles 에 50 이 없다"):
-        sb.load_config(_config_with(tmp_path, latency_percentiles=[90]))
+def test_a_display_list_without_p50_still_judges_the_delay(tmp_path: Path, state: Path):
+    """보여 줄 백분위를 고치는 것으로 판정이 꺼지지 않는다 — 판은 자기 중앙값을 본다."""
+    config = _config_with(tmp_path, latency_percentiles=[90])
+    cfg = replace(sb.load_config(config), state_dir=state)
+    assert cfg.latency_percentiles == (90,)
+    proc = _fake_proc(tmp_path, state)
+    _shift_journal(state / SESSIONS / "long-20261023", 7_100)
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    lat = _session(board, "long-20261023")["producer"]["latency_ms"]
+    assert "p50" not in lat and lat["median"] == 9277
+    (line,) = [i for i in _issues(board, sb.WARN) if sb.PRODUCER_DELAY_ISSUE in i]
+    assert f"{sb.PRODUCER_DELAY_ISSUE} 9277ms > 5000ms" in line
 
 
 def test_a_producer_delay_over_the_bound_warns_while_the_session_runs(
@@ -2835,10 +2843,11 @@ def test_a_producer_delay_over_the_bound_warns_while_the_session_runs(
 def test_a_producer_delay_within_the_bound_is_quiet(
     tmp_path: Path, state: Path, cfg: sb.BoardConfig
 ):
-    """정상 날의 실측(p50 2,177ms)에는 줄이 없다."""
+    """정상 날의 실측(중앙값 2,177ms)에는 줄이 없다."""
     proc = _fake_proc(tmp_path, state)
     board = _board(cfg, D1023, today=D1023, proc=proc)
-    assert _session(board, "long-20261023")["producer"]["latency_ms"]["p50"] == 2177
+    lat = _session(board, "long-20261023")["producer"]["latency_ms"]
+    assert lat["median"] == lat["p50"] == 2177
     assert not [i for i in _issues(board) if sb.PRODUCER_DELAY_ISSUE in i]
 
 
@@ -2851,7 +2860,7 @@ def test_fewer_journal_bars_than_the_minimum_are_not_judged(
     _shift_journal(session, 7_100, keep=cfg.producer.delay_min_samples - 1)
     board = _board(cfg, D1023, today=D1023, proc=proc)
     lat = _session(board, "long-20261023")["producer"]["latency_ms"]
-    assert lat["n"] == 4 and lat["p50"] > cfg.producer.delay_p50_warn_ms
+    assert lat["n"] == 4 and lat["median"] > cfg.producer.delay_p50_warn_ms
     assert not [i for i in _issues(board) if sb.PRODUCER_DELAY_ISSUE in i]
 
 
@@ -2894,25 +2903,30 @@ def test_without_a_producer_summary_the_dropped_bars_are_not_judged(
     assert not [i for i in _issues(board) if sb.PRODUCER_LATE_ISSUE in i]
 
 
+@pytest.mark.parametrize(("offset", "signed"), [(9102, "+9102ms"), (-9102, "-9102ms")])
 def test_a_skewed_clock_check_warns_with_the_signed_offset(
-    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig, offset: int, signed: str
 ):
-    """#1341 의 원인 — 래퍼의 판정(skewed)과 그 파일의 한도를 그대로 옮긴다."""
+    """#1341 의 원인 — 래퍼의 판정(skewed)과 그 파일의 한도를 그대로 옮긴다.
+
+    부호를 그린다: 뒤처진 시계(음수)도 같은 한도를 넘은 사실이고, 부호가 없으면 어느
+    쪽으로 어긋났는지 운영자가 그 파일을 열어야 알 수 있다.
+    """
     proc = _fake_proc(tmp_path, state)
     before = _issues(_board(cfg, D1023, today=D1023, proc=proc), sb.BLOCK)
     _clock_file(
-        state / SESSIONS / "long-20261023", outcome=sb.CLOCK_SKEWED, offset_ms=9102
+        state / SESSIONS / "long-20261023", outcome=sb.CLOCK_SKEWED, offset_ms=offset
     )
     board = _board(cfg, D1023, today=D1023, proc=proc)
     (line,) = [i for i in _issues(board, sb.WARN) if sb.CLOCK_SKEWED_ISSUE in i]
     assert line == (
-        f"long-20261023: {sb.CLOCK_SKEWED_ISSUE} — 로컬−서버 +9102ms (한도 ±1000ms)"
+        f"long-20261023: {sb.CLOCK_SKEWED_ISSUE} — 로컬−서버 {signed} (한도 ±1000ms)"
         " — 시계가 앞선 만큼 봉 도착 지연이 커지고, 기다림 한도를 넘긴 봉은"
         " 발행되지 않는다"
     )
     assert _issues(board, sb.BLOCK) == before
     assert (
-        f"{sb.CLOCK_LABEL}: skewed · 로컬−서버 +9102ms (한도 ±1000ms) · 서버 3/3"
+        f"{sb.CLOCK_LABEL}: skewed · 로컬−서버 {signed} (한도 ±1000ms) · 서버 3/3"
         in sb.render_text(board)
     )
 
@@ -2978,6 +2992,19 @@ def test_a_clock_check_of_another_shape_shows_nothing(
     proc = _fake_proc(tmp_path, state)
     session = state / SESSIONS / "long-20261023"
     (session / sb.CLOCK_CHECK_FILE).write_text(payload, encoding="utf-8")
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    assert _session(board, "long-20261023")["producer"]["clock_check"] is None
+    assert not [i for i in _issues(board) if sb.CLOCK_LABEL in i]
+    assert sb.CLOCK_LABEL not in sb.render_text(board)
+
+
+def test_a_clock_check_that_is_not_utf8_shows_nothing(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+):
+    """UTF-8 이 아닌 바이트는 «없는 파일» 이다 — 그 파일 하나에 판 전체가 멈추지 않는다."""
+    proc = _fake_proc(tmp_path, state)
+    session = state / SESSIONS / "long-20261023"
+    (session / sb.CLOCK_CHECK_FILE).write_bytes(b'{"schema": "\xff\xfe"}')
     board = _board(cfg, D1023, today=D1023, proc=proc)
     assert _session(board, "long-20261023")["producer"]["clock_check"] is None
     assert not [i for i in _issues(board) if sb.CLOCK_LABEL in i]
