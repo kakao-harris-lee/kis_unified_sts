@@ -540,3 +540,52 @@ def test_1214_the_waiter_is_told_this_sessions_run_number_and_date(
     assert second.is_dir()
     _wait_for(second / "session_end_check.json")
     assert not (first / "session_end_check.json").exists()
+
+
+def test_1214_the_waiter_waits_for_the_runner_pid_to_exec_first(
+    stage: _Stage,
+) -> None:
+    """`$!` is the forked child before `nohup` execs into the runner. A waiter whose
+    first look landed in that window would read «already finished», run the flat
+    check mid-session and write the record that suppresses the evening one."""
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        CP3_DAILY_END_CHECK_WAIT_CEILING_S="30",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    started = next(i for i, ln in enumerate(lines) if "시작: stock r1" in ln)
+    waiter = next(i for i, ln in enumerate(lines) if "종료 점검 대기자 pid" in ln)
+    assert started < waiter
+    # The confirmation is what the waiter line follows, so the check it runs is
+    # the end-of-session one and not a mid-session read.
+    session = stage.sessions()[0]
+    body = _wait_for(session / "session-end-check.log").read_text(encoding="utf-8")
+    assert "END-CHECK 대기" in body
+    _wait_for(session / "session_end_check.json")
+
+
+def test_1214_no_waiter_when_the_runner_pid_is_never_confirmed(
+    stage: _Stage,
+) -> None:
+    """Bound 0 = no confirmation, so nothing is confirmed and no waiter is left.
+
+    Fail-closed on purpose: a waiter that cannot tell the exec window from «the
+    session ended» would write the record that hides the evening's verdict. The
+    session still carries `.end_check_expected`, so the next regular run reports
+    it as interrupted (§7.2-f-2)."""
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_EXEC_WAIT_S="0",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "종료 점검 대기자를 띄우지 않았다" in result.stdout
+    assert "다음 정규 실행이 「끊겼다」로 알린다" in result.stdout
+    assert "종료 점검 대기자 pid" not in result.stdout
+    session = stage.sessions()[0]
+    assert (session / ".end_check_expected").is_file()
+    assert not (session / "session-end-check.log").exists()
+    assert not (session / "session_end_check.json").exists()
