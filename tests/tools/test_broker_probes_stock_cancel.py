@@ -1968,9 +1968,9 @@ def test_the_max_run_duration_is_the_session_window_plus_the_tails(
 ) -> None:
     """The bound the token gate reads: config only, no clock, no estimate."""
     cfg = load_config(_config_file(tmp_path))
-    tail = cfg.enabled_trials * 0.01 + 2 * 0.001
-    assert cfg.run_duration_s == pytest.approx(tail), "the run's own time, alone"
-    assert cfg.max_run_duration_s == pytest.approx(6 * 3600 + 20 * 60 + tail)
+    tail = 2 * 0.01 + 2 * 0.001 + cfg.paced_calls("both") * 0.001
+    assert cfg.run_duration_s("both") == pytest.approx(tail), "the run's own time"
+    assert cfg.max_run_duration_s("both") == pytest.approx(6 * 3600 + 20 * 60 + tail)
 
 
 def test_a_token_too_short_for_the_run_is_reissued_inside_a_slot(
@@ -2513,6 +2513,61 @@ def test_an_unreadable_tick_ladder_refuses_before_anything_is_sent(
 # --- the late window needs room for the run, and admits trial A only -------
 
 
+# The shipped limits, with trials B and S off: ONE 60s observation window and
+# 3 × 2.0s of cleanup retries is the 66s the gate used to ask for (#1269).
+_LIVE_LIKE: dict[str, Any] = {
+    "limits.pace_s": 2.0,
+    "limits.pace_s_floor": 2.0,
+    "limits.cleanup": {"cancel_attempts": 3, "retry_s": 2.0},
+    "observation.cancel_window_s": 60.0,
+    "observation.poll_interval_s": 5.0,
+    "trials.b.enabled": False,
+    "session.window": {"start": "09:00", "end": "15:20", "late_end": "15:30"},
+}
+
+
+def test_the_late_window_budget_counts_only_the_trials_the_run_selects(
+    tmp_path: Path,
+) -> None:
+    """``--trial a`` must not pay for trials the YAML enables and it will not run."""
+    cfg = load_config(_sell_config(tmp_path), late_window=True)
+    assert cfg.selected_trials("a") == ("a",)
+    assert cfg.selected_trials("both") == ("a", "b")
+    assert cfg.selected_trials("all") == ("a", "b", "s")
+    assert cfg.observation_windows("a") == 1, "one trial, one window"
+    assert cfg.observation_windows("all") == 4, "and trial S polls a second one"
+    assert cfg.run_duration_s("a") < cfg.run_duration_s("all")
+
+
+def test_the_late_window_budget_counts_the_paced_calls_before_the_cancel(
+    tmp_path: Path,
+) -> None:
+    """A run started with exactly the windows-and-sleeps room still overruns.
+
+    Every call this probe makes waits ``limits.pace_s``: the flat-check walk, the
+    quote, the pre-cancel read, the submit, the cancel, and the cleanup's own
+    reads and cancels. At 2.0s apart they are most of a trial-A run's wall time,
+    and leaving them out admitted a run 66s before ``late_end`` that was still
+    cancelling and selling back after the close (#1269).
+    """
+    cfg = load_config(_config_file(tmp_path, **_LIVE_LIKE), late_window=True)
+    windows_and_sleeps = 60.0 + 3 * 2.0
+    assert cfg.run_duration_s("a") == pytest.approx(
+        windows_and_sleeps + cfg.paced_calls("a") * 2.0
+    )
+    assert cfg.paced_calls("a") >= 2 * cfg.flat_check.balance_max_pages
+    assert cfg.run_duration_s("a") > 2 * windows_and_sleeps
+    sixty_six_s_left = _IN_WINDOW.replace(hour=15, minute=28, second=54)
+    with pytest.raises(ProbeError, match="paced calls"):
+        probes_stock_cancel.assert_late_window(cfg, "a", sixty_six_s_left)
+    record = probes_stock_cancel.assert_late_window(
+        cfg, "a", _IN_WINDOW.replace(hour=15, minute=25)
+    )
+    assert record["observation_windows"] == 1
+    assert record["paced_calls"] == cfg.paced_calls("a")
+    assert record["selected_trials"] == ["a"]
+
+
 @pytest.mark.parametrize("trial", ["both", "all", "b", "s"])
 def test_the_late_window_admits_trial_a_only(
     mock_env: None, install: Any, tmp_path: Path, trial: str
@@ -2531,7 +2586,7 @@ def test_the_late_window_refuses_a_run_that_cannot_finish_before_late_end(
     """Room is «now + what this configuration needs» against late_end."""
     broker = install(_SellTrialBroker(), now=_IN_WINDOW.replace(hour=15, minute=29))
     cfg = _sell_config(tmp_path, **{"observation.cancel_window_s": 600.0})
-    assert load_config(cfg, late_window=True).run_duration_s > 60.0
+    assert load_config(cfg, late_window=True).run_duration_s("a") > 60.0
     args = _args(cfg, tmp_path, trial="a", late_window=True)
     with pytest.raises(ProbeError, match="needs up to"):
         probe_psc(args)
