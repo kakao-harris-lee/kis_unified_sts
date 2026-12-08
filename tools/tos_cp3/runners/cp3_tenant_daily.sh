@@ -86,6 +86,16 @@
 #          A file carrying another day's date is MOVED to approvals-archive/.
 #      Either one differing from what the day needs is a refusal that alerts; both
 #      run after the holiday check so a weekday holiday still skips silently.
+#   5c. the pre-boot clock check (#1341), for EVERY tenant kind, after the session
+#      directory exists and before the runner starts. One SNTP read of the
+#      configured servers (tools/tos_cp3/ops/clock_check.py), the median offset of
+#      those that answer, into $SESSION/clock_check.json and ONE log line. A host
+#      clock running ahead makes the producer drop bars as «late completed» — on
+#      2026-12-08 the host was 9.1 s ahead and 005380 lost 46% of the day's bars.
+#      ⛔ It can never refuse, delay or fail a boot: every failure it can have is
+#      `unmeasured` at most, its rc is read ONLY to decide the one telegram a
+#      `skewed` outcome sends, and it is bounded twice (its own ceiling and a
+#      `timeout` around it).
 #   6. run_tenant_session.sh from that tree, every TENANT_* value set here. STOCK
 #      takes that set from the tracked env example in that tree (one definition,
 #      the file §7.2-f's start block sources) and this wrapper only names the
@@ -184,6 +194,16 @@
 #                           own cache ($ST/kis-mock-token/stock-mock.json): a probe
 #                           that invalidated that one would yank the token out from
 #                           under a running session.
+#   CP3_DAILY_CLOCK_CHECK_SERVERS  "time.google.com time.cloudflare.com
+#                           pool.ntp.org" — the SNTP servers step 5c asks
+#                           (space-separated, each `host` or `host:port`). Three
+#                           independent sources, so one unreachable still leaves a
+#                           median.
+#   CP3_DAILY_CLOCK_CHECK_TIMEOUT_S  2 — per server.
+#   CP3_DAILY_CLOCK_CHECK_CEILING_S  15 — the whole check, as the module's own
+#                           bound AND the `timeout` around it.
+#   CP3_DAILY_CLOCK_CHECK_WARN_MS  1000 — |offset| past this is `skewed` and
+#                           sends one telegram. See the SAFETY line at step 5c.
 #   CP3_DAILY_NOTIFY        1   — 0 logs the body instead of sending it
 #   ⛔ CP3_DAILY_TODAY      test-only date override (YYYY-MM-DD). Never in a cron
 #                           line: the runner itself still runs on the real clock.
@@ -1199,8 +1219,65 @@ mkdir -p "$SESSION"
 if [ "$MARKET" = stock ]; then
   # «이 세션은 종료 점검(6c)을 돌릴 래퍼가 시작했다» — the one thing the interrupted
   # report reads before it says a word (§7.2-f-2). Written here, in the same breath
-  # as the directory, so a session cut one line later still carries it.
+  # as the directory, so a session cut one line later still carries it — and BEFORE
+  # the clock check below, which may spend its whole ceiling.
   : >"$SESSION/.end_check_expected"
+fi
+
+# ------------------------------------- the pre-boot clock check (5c · #1341) --
+#
+# Why: the producer waits for a bar's successor and DROPS one that completes past
+# `missing_no_successor_timeout_s` (10 s), so a host clock running ahead turns
+# straight into bars the tenant never receives. On 2026-12-08 the host was 9.1 s
+# ahead (the Windows time service was stopped; WSL follows that clock) and 005380
+# lost 46% of the day's bars — 12-07 was 14%. The session path measured its own
+# clock nowhere, so the only trace was a 지연 p50 growing about 2 s a day.
+#
+# ⛔ **It cannot change this session's verdict, delay it past its ceiling, or
+# refuse it.** Every way it can go wrong — no server answers, a malformed reply,
+# a timeout, an exception of its own, a revision without the module — is a log
+# line and at most one telegram. Its rc is read ONLY to decide that telegram.
+# Bounded twice: the module's own `--ceiling-s` and this `timeout` around it.
+#
+# It runs for EVERY tenant kind, futures included: the clock is the host's, not a
+# tenant's, and all five producers lost bars to the same skew. `--tenant` is
+# spelled `$DIR`, the same spelling session_end_check.json carries, so the two
+# records of one session name it the same way.
+CLOCK_CHECK_SERVERS=${CP3_DAILY_CLOCK_CHECK_SERVERS:-"time.google.com time.cloudflare.com pool.ntp.org"}
+CLOCK_CHECK_TIMEOUT_S=${CP3_DAILY_CLOCK_CHECK_TIMEOUT_S:-2}
+CLOCK_CHECK_CEILING_S=${CP3_DAILY_CLOCK_CHECK_CEILING_S:-15}
+# SAFETY: 1000ms — 2026-12-08 조치 뒤 이 호스트는 수십 ms 안에 있고 Windows 시간 서비스가 약 4.6시간마다 다시 맞춘다(하루 약 2s 흐름이면 동기화 사이 0.4s 안쪽), 반면 사고는 9100ms 였다: 더 좁히면 정상 동기화의 흔들림이 매일 아침 알림이 되어 진짜 어긋난 아침이 그 소음에 묻힌다
+CLOCK_CHECK_WARN_MS=${CP3_DAILY_CLOCK_CHECK_WARN_MS:-1000}
+# `timeout 0s` disables the ceiling, so 0 and non-numbers fall back to the default.
+case $CLOCK_CHECK_TIMEOUT_S in '' | *[!0-9]* | 0) CLOCK_CHECK_TIMEOUT_S=2 ;; esac
+case $CLOCK_CHECK_CEILING_S in '' | *[!0-9]* | 0) CLOCK_CHECK_CEILING_S=15 ;; esac
+case $CLOCK_CHECK_WARN_MS in '' | *[!0-9]* | 0) CLOCK_CHECK_WARN_MS=1000 ;; esac
+# The module's `EXIT_SKEWED`. Every other code — 0 ok, 11 unmeasured, 124 the
+# ceiling, anything else a crash — is a log line and nothing more.
+CLOCK_SKEWED=10
+if [ ! -f "$WT/tools/tos_cp3/ops/clock_check.py" ]; then
+  log "CLOCK SKIPPED — $WT/tools/tos_cp3/ops/clock_check.py 가 이 $SESSION_REF_LABEL 리비전에 없다 (세션에는 영향 없다)"
+else
+  clock_out=$(timeout --kill-after=5s "${CLOCK_CHECK_CEILING_S}s" \
+    env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" \
+    "$PY" -P -m tools.tos_cp3.ops.clock_check \
+    --session-dir "$SESSION" --tenant "$DIR" --trading-date "$TODAY" \
+    --servers "$CLOCK_CHECK_SERVERS" \
+    --timeout-s "$CLOCK_CHECK_TIMEOUT_S" \
+    --ceiling-s "$CLOCK_CHECK_CEILING_S" \
+    --warn-abs-offset-ms "$CLOCK_CHECK_WARN_MS" 2>&1)
+  clock_rc=$?
+  log "CLOCK rc=$clock_rc ${clock_out:-출력 없음 — 상한 ${CLOCK_CHECK_CEILING_S}s 에 끊겼다 (기록도 없다)}"
+  if [ "$clock_rc" = "$CLOCK_SKEWED" ]; then
+    notify "CP-3 tenant $DIR 호스트 시계가 어긋났다 ($TODAY)
+$clock_out
+시계가 앞서면 생산자가 다음 봉을 기다리다 한도를 넘겨 그 봉을 버린다 — 2026-12-08 에 호스트가 9.1s 앞서 005380 은 하루 봉의 46% 를 받지 못했다 (#1341).
+할 일: Windows 시간 서비스(w32time)가 돌고 있는지 본다 — #1341 의 조치. 세션은 그대로 뜬다.
+세션 $SESSION (clock_check.json)"
+  fi
+fi
+
+if [ "$MARKET" = stock ]; then
   # The stock session's TENANT_* set is the tracked env example IN THAT TREE — the
   # same file §7.2-f's start block sources, so there is one definition of it and
   # this wrapper only supplies the TOS_* values that name the host's paths.

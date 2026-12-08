@@ -349,6 +349,32 @@ for d in 2026-11-12 2026-11-13; do for dir in LONG SHORT; do
 세션 쓰인다). 11-13 저녁에는
 `cold-backup-cp3-{long,short}.log` 에 새 잎이 함께 올라갔는지 본다(§7.7 — 래퍼는 `A0####` 잎을 순회).
 
+**부팅 전 시계 점검 (5c · #1341).** 세션 디렉터리를 만든 뒤 러너를 띄우기 **전에**, 다섯
+tenant 모두 호스트 시계를 한 번 잰다 — `tools/tos_cp3/ops/clock_check.py` 가 설정된 SNTP 서버
+셋에 UDP 질의를 한 번씩 보내고 **응답한 서버들의 중앙값**을 `$SESSION/clock_check.json`
+(0600 · atomic · 스키마 `tos-cp3-clock-check/1`)과 cron 로그 한 줄(`CLOCK rc=… <판정>
+offset=…`)로 남긴다. `offset_ms` 는 **로컬 − 서버**다(양수 = 호스트가 앞선다).
+
+왜: 생산자는 다음 봉을 기다리다 `missing_no_successor_timeout_s`(10s)를 넘긴 봉을 **버린다**.
+시계가 앞선 만큼 그 기다림이 길어지므로 시계 어긋남은 그대로 「받지 못한 봉」이 된다 —
+2026-12-08 에 호스트가 9.1s 앞서 005380 은 하루 봉의 46%(12-07 은 14%)를 받지 못했고, 유일한
+흔적은 하루 약 2s 씩 커지는 「생산자: 지연 p50」뿐이었다.
+
+| 판정 (로그) | 텔레그램 | 뜻 · 다음에 할 일 |
+| --- | --- | --- |
+| `ok` | 없음 | \|offset\| 이 문턱 안이다. 할 일 없음 |
+| `skewed` | 「호스트 시계가 어긋났다」 | 문턱(`CP3_DAILY_CLOCK_CHECK_WARN_MS`, 기본 1000ms)을 넘었다. Windows 시간 서비스(`w32time`)가 도는지 본다 — #1341 의 조치. **세션은 그대로 뜬다** |
+| `unmeasured` (rc 11) · rc 124 · 그 밖 | 없음 | 서버가 아무도 답하지 않았거나 상한에 끊겼다. 시계가 어긋났다는 뜻이 **아니다** — 재지 못한 것이다 |
+| `CLOCK SKIPPED` | 없음 | 운영 구간이 이 점검 전으로 고정돼 있다(§7.2-e-1). 기록도 없다 |
+
+**이 점검은 세션을 막지 못한다.** 어떤 실패도 「못 잼」이 최대이고, rc 는 `skewed` 텔레그램
+하나를 보낼지 정하는 데만 쓰이며 래퍼의 종료 코드는 러너의 것 그대로다. 상한이 둘이다 —
+모듈 자신의 `--ceiling-s` 와 그것을 감싼 `timeout`(둘 다 `CP3_DAILY_CLOCK_CHECK_CEILING_S`,
+기본 15s). 손잡이: `_SERVERS`(기본 `time.google.com time.cloudflare.com pool.ntp.org`) ·
+`_TIMEOUT_S`(2, 서버당) · `_CEILING_S`(15) · `_WARN_MS`(1000). 시험
+`tests/tools/test_cp3_clock_check.py`(루프백 응답기 · 실제 NTP 호출 0) 과
+`tests/tools/test_cp3_tenant_daily_cron.py -k 1341`.
+
 ##### 7.2-e-1 운영 구간 고정 — 며칠 연속으로 같은 판에서 돌리기
 
 래퍼는 매 아침 `origin/main` 으로 새 워크트리를 만든다. 그래서 머지 하나가 **다음 거래일

@@ -179,6 +179,35 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
+_STUB_CLOCK_CHECK = '''"""Test stub of the pre-boot clock check — it asks no NTP server."""
+
+import json
+import os
+import sys
+import time
+
+
+def main():
+    record = os.environ.get("FAKE_CLOCK_ARGV")
+    if record:
+        # This module's own path first: that is what says WHICH tree ran it.
+        with open(record, "a", encoding="utf-8") as fh:
+            fh.write(" ".join([os.path.abspath(__file__), *sys.argv[1:]]) + "\\n")
+    if os.environ.get("FAKE_CLOCK_HANG_S"):
+        time.sleep(float(os.environ["FAKE_CLOCK_HANG_S"]))
+    if os.environ.get("FAKE_CLOCK_RAISE"):
+        raise RuntimeError(os.environ["FAKE_CLOCK_RAISE"])
+    session = sys.argv[sys.argv.index("--session-dir") + 1]
+    with open(os.path.join(session, "clock_check.json"), "w", encoding="utf-8") as fh:
+        json.dump({"schema": "tos-cp3-clock-check/1", "stub": True}, fh)
+    print(os.environ.get("FAKE_CLOCK_STDOUT", "ok offset=+7ms (stub)"))
+    return int(os.environ.get("FAKE_CLOCK_RC", "0"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
 _STUB_DAY_REPORT = """#!/usr/bin/env python3
 import os
 import pathlib
@@ -286,6 +315,10 @@ class Env:
         # session boots from — the wrapper runs both from there, not from $MAIN's
         # working tree. A revision WITHOUT one of them is a test of its own.
         _write(seed / "tools/tos_cp3/ops/mock_flat_check.py", _STUB_FLAT_CHECK)
+        # The step-5c clock check (#1341), stubbed for the same reason: these tests
+        # are hermetic, and the real module would put a UDP query to three public
+        # NTP servers in front of every session this file boots.
+        _write(seed / "tools/tos_cp3/ops/clock_check.py", _STUB_CLOCK_CHECK)
         _write(seed / "tools/tos_cp3/day_report.py", _STUB_DAY_REPORT, 0o755)
         for tree in (
             "cp3-setup-d-long",
@@ -351,6 +384,7 @@ class Env:
         self.days_argv = tmp / "days-argv.txt"
         self.flat_argv = tmp / "flat-argv.txt"
         self.flat_counter = tmp / "flat-attempts.txt"
+        self.clock_argv = tmp / "clock-argv.txt"
         # $CP3_DAILY_FLAT_CHECK_TOKEN_CACHE's default, under this world's state
         # root: one directory for every stock tenant's session-end check.
         self.flat_token_cache = self.state / "flat-check-token"
@@ -365,6 +399,7 @@ class Env:
             "FAKE_DAYS_ARGV": str(self.days_argv),
             "FAKE_FLAT_ARGV": str(self.flat_argv),
             "FAKE_FLAT_COUNTER": str(self.flat_counter),
+            "FAKE_CLOCK_ARGV": str(self.clock_argv),
             "CP3_DAILY_MAIN": str(self.main),
             "CP3_DAILY_STATE": str(self.state),
             "CP3_DAILY_LOCK_DIR": str(self.locks),
@@ -3437,4 +3472,268 @@ def test_m2_the_ceiling_still_covers_the_whole_check() -> None:
         _FLAT_CEILING_S,
         worst_stagger,
         pauses,
+    )
+
+
+# ------------------------------- 부팅 전 시계 점검 (5c · #1341) --
+# The host clock ran 9.1 s ahead for days, the producer dropped every bar that
+# completed past its 10 s successor timeout, and 005380 lost 46% of 2026-12-08's
+# bars. Nothing on the session path measured the clock. This step measures it
+# before the runner starts — and may never refuse, delay or fail a boot.
+
+_CLOCK_DEFAULT_SERVERS = "time.google.com time.cloudflare.com pool.ntp.org"
+_CLOCK_WARN_MS = _wrapper_default("CLOCK_CHECK_WARN_MS")
+_CLOCK_CEILING_S = _wrapper_default("CLOCK_CHECK_CEILING_S")
+_CLOCK_TIMEOUT_S = _wrapper_default("CLOCK_CHECK_TIMEOUT_S")
+
+_CLOCK_SKEWED_LINE = "skewed offset=+9102ms (bound 1000ms · 서버 3 중 3 응답)"
+_CLOCK_UNMEASURED_LINE = "unmeasured offset=? (bound 1000ms · 서버 3 중 0 응답) — 모름"
+
+
+def _clock_argv(env: Env) -> list[list[str]]:
+    """One row per call: [module path, *the wrapper's arguments]."""
+    if not env.clock_argv.exists():
+        return []
+    return [
+        line.split()
+        for line in env.clock_argv.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+
+
+def _line_index(stdout: str, needle: str) -> int:
+    return next(i for i, line in enumerate(stdout.splitlines()) if needle in line)
+
+
+def test_1341_the_clock_check_runs_from_the_session_tree_with_the_days_inputs(
+    env: Env,
+) -> None:
+    """The session's own worktree and session directory, and the wrapper's knobs."""
+    _data_parents(env)
+    r = env.daily("STOCK", CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 0, r.stdout
+    calls = _clock_argv(env)
+    assert len(calls) == 1, calls
+    assert calls[0] == [
+        str(_stock_wt(env, _OPEN_DAY) / "tools/tos_cp3/ops/clock_check.py"),
+        "--session-dir",
+        str(_stock_session(env, _OPEN_DAY)),
+        "--tenant",
+        "STOCK",
+        "--trading-date",
+        _OPEN_DAY,
+        "--servers",
+        *_CLOCK_DEFAULT_SERVERS.split(),
+        "--timeout-s",
+        str(_CLOCK_TIMEOUT_S),
+        "--ceiling-s",
+        str(_CLOCK_CEILING_S),
+        "--warn-abs-offset-ms",
+        str(_CLOCK_WARN_MS),
+    ]
+    # The record the status board reads lands in the session directory, which
+    # therefore existed before the module ran.
+    assert (_stock_session(env, _OPEN_DAY) / "clock_check.json").is_file()
+    assert not list(_stock_wt(env, _OPEN_DAY).rglob("__pycache__"))
+
+
+def test_1341_the_check_is_before_the_runner_is_started(env: Env) -> None:
+    """A clock measured after the boot would be a measurement of nothing."""
+    _data_parents(env)
+    r = env.daily("STOCK", CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 0, r.stdout
+    assert _line_index(r.stdout, "CLOCK rc=") < _line_index(r.stdout, "runner pid=")
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    assert _line_index(r.stdout, "CLOCK rc=") < _line_index(r.stdout, "runner rc=")
+
+
+@pytest.mark.parametrize("tenant", ["LONG", "SHORT", "STOCK", *_EXTRA_STOCK_SYMBOLS])
+def test_1341_every_tenant_kind_measures_the_clock(env: Env, tenant: str) -> None:
+    """The clock is the host's, not a tenant's — all five producers lost bars."""
+    _data_parents(env)
+    argument = tenant if tenant in ("LONG", "SHORT", "STOCK") else f"STOCK:{tenant}"
+    r = env.daily(argument, CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 0, r.stdout
+    calls = _clock_argv(env)
+    assert len(calls) == 1, calls
+    assert calls[0][calls[0].index("--tenant") + 1] == argument
+
+
+def test_1341_an_ok_clock_is_one_log_line_and_no_telegram(env: Env) -> None:
+    """Quiet when fine: the whole point is that a skewed morning stands out."""
+    _data_parents(env)
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    clock_lines = [ln for ln in r.stdout.splitlines() if "CLOCK" in ln]
+    assert len(clock_lines) == 1, clock_lines
+    assert "rc=0 ok offset=+7ms (stub)" in clock_lines[0]
+    assert "호스트 시계가 어긋났다" not in r.stdout
+
+
+def test_1341_a_skewed_clock_sends_one_telegram_and_still_boots(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        FAKE_CLOCK_RC="10",
+        FAKE_CLOCK_STDOUT=_CLOCK_SKEWED_LINE,
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"CLOCK rc=10 {_CLOCK_SKEWED_LINE}" in r.stdout
+    assert "호스트 시계가 어긋났다" in r.stdout
+    assert _CLOCK_SKEWED_LINE in r.stdout
+    assert "Windows 시간 서비스(w32time)" in r.stdout
+    assert r.stdout.count("호스트 시계가 어긋났다") == 1
+    # The session ran anyway, and its own end telegram is the normal one.
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+    assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
+
+
+def test_1341_an_unmeasured_clock_is_a_log_line_and_no_telegram(env: Env) -> None:
+    """«측정 못 했다» is not an incident — the bars are the incident."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        FAKE_CLOCK_RC="11",
+        FAKE_CLOCK_STDOUT=_CLOCK_UNMEASURED_LINE,
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"CLOCK rc=11 {_CLOCK_UNMEASURED_LINE}" in r.stdout
+    assert "호스트 시계가 어긋났다" not in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+
+
+def test_1341_a_check_that_hangs_is_bounded_and_the_session_still_boots(
+    env: Env,
+) -> None:
+    """A wedged NTP read must cost its ceiling and not the trading day."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_CLOCK_CHECK_CEILING_S="1",
+        FAKE_CLOCK_HANG_S="60",
+    )
+    assert r.returncode == 0, r.stdout
+    assert "CLOCK rc=124" in r.stdout
+    assert "상한 1s 에 끊겼다" in r.stdout
+    assert "호스트 시계가 어긋났다" not in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+    assert not (_long_session_dir(env) / "clock_check.json").exists()
+
+
+def test_1341_a_zero_ceiling_does_not_disable_the_checks_timeout(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "LONG", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_CLOCK_CHECK_CEILING_S="0"
+    )
+    assert r.returncode == 0, r.stdout
+    call = _clock_argv(env)[0]
+    assert call[call.index("--ceiling-s") + 1] == str(_CLOCK_CEILING_S)
+
+
+@pytest.mark.parametrize("stub_rc", ["0", "3"])
+def test_1341_a_check_that_crashes_never_changes_the_wrappers_exit(
+    env: Env, stub_rc: str
+) -> None:
+    """Its rc is read only to decide the telegram — never to judge the session."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_TEST_STUB_RC=stub_rc,
+        FAKE_CLOCK_RAISE="the resolver exploded",
+    )
+    assert r.returncode == int(stub_rc), r.stdout
+    assert "CLOCK rc=1 " in r.stdout
+    assert "RuntimeError" in r.stdout
+    assert "호스트 시계가 어긋났다" not in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+
+
+def test_1341_a_revision_without_the_module_skips_loudly(env: Env) -> None:
+    """A 운영 구간 pinned before this step says so by name and boots as before."""
+    _data_parents(env)
+    _remove_from_origin(env, "tools/tos_cp3/ops/clock_check.py")
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    assert "CLOCK SKIPPED" in r.stdout
+    assert "clock_check.py 가 이 origin/main 리비전에 없다" in r.stdout
+    assert _clock_argv(env) == []
+    # No record, no telegram: an unmeasured clock is not an incident.
+    assert not (_long_session_dir(env) / "clock_check.json").exists()
+    assert "호스트 시계가 어긋났다" not in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+
+
+def test_1341_the_stock_end_check_marker_survives_a_wedged_clock_check(
+    env: Env,
+) -> None:
+    """The marker is written in the same breath as the directory, before this step:
+    a host cut down during the clock check still leaves a session that gets
+    reported as interrupted (§7.2-f-2)."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_CLOCK_CHECK_CEILING_S="1",
+        FAKE_CLOCK_HANG_S="60",
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert (_stock_session(env, _OPEN_DAY) / ".end_check_expected").exists()
+    assert _line_index(r.stdout, "CLOCK rc=") < _line_index(r.stdout, "runner pid=")
+
+
+def test_1341_the_knobs_reach_the_module(env: Env) -> None:
+    """Servers, the per-server timeout, the ceiling and the bound are config."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_CLOCK_CHECK_SERVERS="127.0.0.1:8123 ntp.example",
+        CP3_DAILY_CLOCK_CHECK_TIMEOUT_S="4",
+        CP3_DAILY_CLOCK_CHECK_CEILING_S="9",
+        CP3_DAILY_CLOCK_CHECK_WARN_MS="250",
+    )
+    assert r.returncode == 0, r.stdout
+    call = _clock_argv(env)[0]
+    assert call[call.index("--servers") + 1 : call.index("--timeout-s")] == [
+        "127.0.0.1:8123",
+        "ntp.example",
+    ]
+    assert call[call.index("--timeout-s") + 1] == "4"
+    assert call[call.index("--ceiling-s") + 1] == "9"
+    assert call[call.index("--warn-abs-offset-ms") + 1] == "250"
+
+
+def test_1341_the_default_bound_sits_between_a_synced_host_and_the_incident() -> None:
+    """After the 12-08 fix the host sits within tens of ms and w32time re-syncs about
+    every 4.6 h against ~2 s/day of drift (≤ 0.4 s); the incident was 9100 ms."""
+    assert 400 < _CLOCK_WARN_MS < 9100, _CLOCK_WARN_MS
+
+
+def test_1341_the_default_servers_are_three_independent_sources() -> None:
+    """One unreachable source still leaves a median of two."""
+    body = (_REPO_ROOT / _WRAPPER_REL).read_text(encoding="utf-8")
+    match = re.search(
+        r'^CLOCK_CHECK_SERVERS=\$\{CP3_DAILY_CLOCK_CHECK_SERVERS:-"([^"]+)"\}',
+        body,
+        flags=re.MULTILINE,
+    )
+    assert match is not None
+    servers = match.group(1).split()
+    assert len(servers) == 3 and len(set(servers)) == 3, servers
+    assert servers == _CLOCK_DEFAULT_SERVERS.split()
+
+
+def test_1341_the_whole_check_cannot_outlast_the_wrappers_own_ceiling() -> None:
+    """Three servers at the per-server timeout must still fit inside the ceiling —
+    otherwise the `timeout` would kill the module before it writes its record."""
+    assert _CLOCK_TIMEOUT_S * 3 < _CLOCK_CEILING_S, (
+        _CLOCK_TIMEOUT_S,
+        _CLOCK_CEILING_S,
     )
