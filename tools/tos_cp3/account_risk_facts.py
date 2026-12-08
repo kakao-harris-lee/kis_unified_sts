@@ -1205,11 +1205,18 @@ def _tenant_flags(
 
 
 def _unresolved(attempt: dict[str, Any]) -> bool:
-    """결과가 정해지지 않은 전송 · 부분 체결. 브로커 미접수로 닫힌 것은 뺀다(설계 §4.2)."""
+    """결과가 정해지지 않은 전송 · 부분 체결. 브로커 미접수로 닫힌 것은 뺀다(설계 §4.2).
+
+    설계가 빼라고 적은 것은 **서 있는** 미접수 판정이다 — 런타임 자신이 그것을 거둔
+    주문은(:func:`day_report._still_open`) 원장이 평탄해도 브로커에 살아 있을 수 있어
+    여기서도 미해결이다. `perf` 의 ``status`` 와 일지의 깨끗한 날 판정이 읽는 것과
+    같은 함수다.
+    """
+    # SAFETY: 거둬진 판정까지 빼면 perf 와 일지가 미해결로 읽는 수량을 계좌 위험만 «정해졌다» 로 읽어, 브로커에 남았을 수 있는 주문을 가진 계좌가 UNKNOWN 으로 서지 않는다
     return (
         attempt["status"] == perf.STATUS_UNRESOLVED
         or attempt["partial_filled_quantity"] is not None
-    ) and not perf._never_sent(attempt)
+    ) and day_report._still_open(attempt)
 
 
 def _cost_flags(

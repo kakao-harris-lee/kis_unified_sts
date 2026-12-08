@@ -729,6 +729,80 @@ def test_the_same_unresolved_send_in_an_archived_leaf_is_acknowledgeable(
     assert arf.LIVE_LEAF_UNRESOLVED not in ar.ACKNOWLEDGEABLE_REASONS
 
 
+def never_accepted_world(world: World, **retraction: Any) -> World:
+    """불명이었다가 «브로커가 받지 않았다» 로 닫힌 전송 하나 — 체결은 없다.
+
+    ``retraction`` 은 런타임 포지션 리더가 그 판정을 **거두는** 자리다
+    (:func:`perf._never_sent_retraction` 가 보는 것과 같다).
+    """
+    fields: dict[str, Any] = {
+        "send": ("a-never", "BUY", ENTRY_KRW),
+        "ack": "1",
+        # 주문번호 없이 돌아온 전송 — 재조회 판정이 근거로 삼은 그 결과다.
+        "egress_kind": "UNKNOWN",
+        "reconciled": "never_accepted",
+        **retraction,
+    }
+    bars = QUIET_BARS + [Bar(D9, "0900", **fields)]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=bars,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=bars,
+        prices={"0900": ENTRY_KRW},
+    )
+    write_account_config(world)
+    return world
+
+
+def test_a_never_accepted_send_that_stands_is_not_an_incompleteness(
+    world: World,
+) -> None:
+    """설계 §4.2 의 «브로커 미접수로 닫힌 것은 뺀다» — 판정이 서 있으면 그대로 뺀다."""
+    verdict = ar.verdict(facts(never_accepted_world(world)))
+
+    assert arf.LIVE_LEAF_UNRESOLVED not in codes(verdict)
+    assert verdict.state == ar.OPEN_ALLOWED
+
+
+#: 런타임이 «브로커가 받지 않았다» 판정을 **거두는** 네 자리 — 뒤늦은 접수 · 늦은 후보
+#: 행 · DUPLICATE 가 아닌 ``RESULT_UNMATCHED`` 행 · 관측된 부분 체결. ``perf`` 와 일지는
+#: #1347 부터 이 넷을 미해결로 읽는다.
+RETRACTING: dict[str, dict[str, Any]] = {
+    "late_ack": {"egress_kind": "ACK"},
+    "late_candidate": {"late_candidate": True},
+    "unmatched_reopened": {"unmatched_disposition": "ORPHAN_NO_RESERVATION"},
+    "partial_fill": {"qty": 2, "partial_qty": "1"},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(RETRACTING))
+def test_a_never_accepted_verdict_the_runtime_retracted_is_unknown(
+    world: World, shape: str
+) -> None:
+    """거둬진 판정은 «닫힌 주문» 이 아니다 — 원장은 평탄인데 브로커는 체결했을 수 있다.
+
+    설계 §4.2 가 빼라고 적은 것은 **서 있는** 미접수 판정이다. 런타임 자신이 그것을
+    거둔 주문까지 빼면, `perf` 와 일지가 미해결로 읽는 수량을 계좌 위험만 «정해졌다»
+    로 읽어 그 계좌가 `UNKNOWN` 으로 서지 않는다.
+    """
+    verdict = ar.verdict(facts(never_accepted_world(world, **RETRACTING[shape])))
+
+    assert arf.LIVE_LEAF_UNRESOLVED in codes(verdict)
+    assert verdict.state == ar.UNKNOWN
+    # 1단계는 표시 전용이다 — 어느 상태에서도 청산을 막지 않는다(설계 §4.1).
+    assert verdict.exit_allowed is True
+
+
 def held_world(
     world: World,
     *,
