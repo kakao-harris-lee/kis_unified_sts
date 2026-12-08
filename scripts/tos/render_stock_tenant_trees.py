@@ -68,7 +68,13 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:  # direct-script invocation and test imports alike
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from render_paper_config import RenderError, Rule, apply_rules  # noqa: E402
+from render_paper_config import (  # noqa: E402
+    RenderError,
+    Rule,
+    apply_rules,
+    is_host_tool_state,
+    is_host_tool_state_dir,
+)
 
 __all__ = [
     "DEFAULT_LIST",
@@ -80,6 +86,10 @@ __all__ = [
     "StockTenants",
     "Tenant",
     "check",
+    # Re-exported from `render_paper_config`, where the predicate now lives so both renderers
+    # run the SAME one (#1209). `tests/tools/test_tos_stock_tenant_render.py` reads them here.
+    "is_host_tool_state",
+    "is_host_tool_state_dir",
     "load_tenants",
     "main",
     "render_all",
@@ -206,44 +216,17 @@ def _within(path: Path, root: Path, *, where: str) -> Path:
     return resolved
 
 
-def is_host_tool_state_dir(name: str) -> bool:
-    """True for one DIRECTORY name that is host tool state rather than tenant content.
-
-    # SAFETY: for the callers that hold a bare child NAME instead of a path, where
-    # :func:`is_host_tool_state`'s "every component but the last" would never match. The
-    # caller must have established the child IS a directory — a dot-prefixed FILE is tenant
-    # content, for the reason spelled out in :func:`is_host_tool_state`.
-    """
-    return name == "__pycache__" or name.startswith(".")
-
-
-def is_host_tool_state(relative: Path | str) -> bool:
-    """True for a ROOT-RELATIVE path (leaf NAME included) inside host tool state.
-
-    # SAFETY: only the DIRECTORY chain counts, never the leaf. A checkout can hold an ignored
-    # tool-state directory INSIDE the base tree (one host has
-    # `config/tos_runtime/cp3-setup-d-stock-005930/.omc/`); reading one as a tenant file would
-    # make `--write` COPY that host's tool state into every sibling tree, and `check` report
-    # it missing from the siblings on that host alone. A dot-prefixed LEAF is the opposite
-    # case: `Path(".extra.strategy.yaml").suffix == ".yaml"`, so a committed
-    # `<tree>/strategies/.extra.strategy.yaml` is a strategy `tos_runtime.strategy.loader`
-    # LOADS and `_refuse_stray_files` does not refuse — skipping it here would hide a LIVE
-    # STRATEGY from this render check. Every unknown leaf, dot-prefixed or not, must still be
-    # rendered and still be reported.
-    #
-    # The same predicate gates `_refuse_symlinks`: nothing it skips is ever read, so a link
-    # under a skipped DIRECTORY cannot smuggle content in, while a symlinked leaf — dot or
-    # not — is still refused. Widening either one without the other breaks that pairing.
-    """
-    return any(is_host_tool_state_dir(part) for part in Path(relative).parts[:-1])
-
-
 def _refuse_symlinks(root: Path, *, where: str) -> None:
     """Refuse any symlink under ``root``.
 
     # SAFETY: `_relative_files` admits a symlink as an ordinary file, so a link inside the
     # base tree or a layer would be READ THROUGH — content from outside the checkout copied
     # into a committed tree, with every containment check above seeing only the link's path.
+    #
+    # SAFETY: `is_host_tool_state` gates this scan and `_relative_files` alike: nothing it
+    # skips is ever read, so a link under a skipped DIRECTORY cannot smuggle content in,
+    # while a symlinked leaf — dot or not — is still refused. Widening either one without
+    # the other breaks that pairing.
     """
     links = sorted(
         str(path.relative_to(root))

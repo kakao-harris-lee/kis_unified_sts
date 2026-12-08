@@ -214,6 +214,141 @@ def test_check_passes_on_a_freshly_rendered_directory(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Host tool state under the source tree (#1209)
+# ---------------------------------------------------------------------------
+
+#: The ignored tool-state entries a checkout can carry INSIDE a tenant tree. The `.omc/` one
+#: is the measured case: this host keeps `config/tos_runtime/cp3-setup-d-stock-005930/.omc/`.
+_TOOL_STATE_FILES: tuple[str, ...] = (
+    ".omc/notepad.md",
+    "strategies/.omc/state.json",
+    "__pycache__/marker.pyc",
+)
+
+#: A dot-prefixed LEAF, which is the opposite case — tenant content, copied and checked like
+#: any other file (`rpc.is_host_tool_state`'s SAFETY note).
+_DOT_LEAF = ".extra-values.yaml"
+
+
+def _plant(root: Path, relative: str, text: str = "host tool state\n") -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_tool_state_under_the_source_is_neither_copied_nor_reported(
+    tmp_path: Path,
+) -> None:
+    """#1209: ``render`` copied the source tree whole, so an ignored tool-state directory
+    under it landed in the DEPLOYED directory, where the account coordinate is filled in —
+    and ``check``'s own walk then reported those paths as missing from the render.
+    """
+    source = _source_copy(tmp_path)
+    for relative in _TOOL_STATE_FILES:
+        _plant(source, relative)
+
+    # ⚠ The out directory is deliberately under a DOT-NAMED parent — the shape the real
+    # deployment has (`DEFAULT_OUT` is `~/.config/tos/paper-config`). The predicate takes a
+    # ROOT-RELATIVE path for exactly this reason: fed an absolute one it would match
+    # `.config` and exclude every rendered file, so `check` would return `[]` for any
+    # deployed directory at all — a silent total pass instead of a check.
+    out = tmp_path / ".config" / "tos" / "paper-config"
+    rpc.render(
+        source,
+        out,
+        account=_FAKE_ACCOUNT,
+        instrument=_FAKE_INSTRUMENT,
+        revision=_FAKE_REVISION,
+    )
+    assert len(rpc._relative_files(out)) > 20, "the rendered files must still be walked"
+
+    for relative in _TOOL_STATE_FILES:
+        assert not (out / relative).exists(), relative
+    assert not (out / ".omc").exists()
+    assert not (out / "__pycache__").exists()
+    assert not (out / "strategies" / ".omc").exists()
+    assert rpc.check(source, out) == []
+
+    # The same predicate on the OUT side: a tool-state directory that appeared next to a
+    # rendered config after the render is not an "unexpected file" either.
+    _plant(out, ".omc/notepad.md")
+    assert rpc.check(source, out) == []
+
+
+def test_a_dot_prefixed_file_under_the_source_is_still_rendered_and_checked(
+    tmp_path: Path,
+) -> None:
+    """The asymmetry the predicate exists for: only the DIRECTORY chain is tool state.
+
+    A dot-prefixed LEAF is tenant content — ``Path(".extra.strategy.yaml").suffix ==
+    ".yaml"``, so such a file under ``strategies/`` is a strategy the runtime LOADS. Skipping
+    it would deploy it without its coordinates and hide it from ``check``.
+    """
+    source = _source_copy(tmp_path)
+    planted = _plant(source, _DOT_LEAF, "kept: true\n")
+
+    out = tmp_path / "out"
+    rpc.render(
+        source,
+        out,
+        account=_FAKE_ACCOUNT,
+        instrument=_FAKE_INSTRUMENT,
+        revision=_FAKE_REVISION,
+    )
+    assert (out / _DOT_LEAF).read_bytes() == planted.read_bytes()
+    assert rpc.check(source, out) == []
+
+    (out / _DOT_LEAF).unlink()
+    assert rpc.check(source, out) == [
+        f"file missing from the rendered directory: {_DOT_LEAF}"
+    ]
+
+
+def test_excluding_tool_state_changes_nothing_a_clean_source_renders(
+    tmp_path: Path,
+) -> None:
+    """The deploy renderer runs every morning from a FRESH worktree, which carries no ignored
+    file at all. Planting tool state in the source must leave the rendered file list and every
+    rendered byte exactly as the clean render produced them — the exclusion is a no-op there.
+
+    ``now_ms`` is pinned and both renders go to the SAME ``out`` so the two render-time facts
+    (the journal's ``as_of_ms``, ``RENDERED.json``'s ``rendered_at_kst`` and ``journal_path``)
+    are equal by construction and any difference left is the one under test.
+    """
+    source = _source_copy(tmp_path)
+    out = tmp_path / "out"
+    now_ms = 1_764_000_000_000  # 2026-11-24T23:40:00+09:00, a fixed render instant
+
+    def render() -> dict[str, bytes]:
+        rpc.render(
+            source,
+            out,
+            account=_FAKE_ACCOUNT,
+            instrument=_FAKE_INSTRUMENT,
+            revision=_FAKE_REVISION,
+            now_ms=now_ms,
+        )
+        return _tree_bytes(out)
+
+    clean = render()
+    for relative in _TOOL_STATE_FILES:
+        _plant(source, relative)
+    planted = render()
+
+    assert sorted(planted) == sorted(clean)
+    assert planted == clean
+
+
+# ---------------------------------------------------------------------------
 # Design §2 guard table — one failing-input test per row
 # ---------------------------------------------------------------------------
 
