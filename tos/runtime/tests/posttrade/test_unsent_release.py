@@ -664,40 +664,17 @@ def _quarantined_ledger(
     return ledger
 
 
-def _quarantine_rcl_reservation(
-    rcl_log: SqliteCommitLog, *, reservation_id: str
-) -> None:
-    """Step 9's commit, then the quarantine an uncertain answer drives it into."""
-    _open_rcl_reservation(
-        rcl_log,
-        reservation_id=reservation_id,
-        account=_ACCOUNT,
-        instrument=_INSTRUMENT,
-    )
-    epoch = rcl_log.current_epoch()
-    view = rcl_log.read_linearizable(writer_epoch=epoch)
-    rcl_log.apply_reservation_transition(
-        CapacityReservationTransition(
-            reservation_id=reservation_id,
-            writer_epoch=epoch,
-            from_state=CapacityState.COMMITTED_UNBOUND,
-            to_state=CapacityState.QUARANTINED_UNKNOWN,
-            scope=ReservationScope(account=_ACCOUNT, instrument=_INSTRUMENT),
-        ),
-        TransitionCause.STRONGLY_AUTHORIZED_COMMAND,
-        command_type=CommandType.BIND_ATTEMPT,
-        command_id=f"quarantine-{reservation_id}",
-        command_digest=f"dig-quarantine-{reservation_id}",
-        expected_seq=-1 if view.last_seq is None else view.last_seq,
-    )
-
-
 def test_a_never_accepted_release_names_one_reservation_in_both_rows_and_the_rcl(
     evidence_store: SqliteEvidenceStore, rcl_log: SqliteCommitLog
 ) -> None:
-    """2026-11-20 (e)'s release, pinned the way ``UNSENT_FLOW_NON_EXECUTION`` already is: the"""
+    """2026-11-20 (e)'s release, pinned the way the two other discard reasons already are."""
     _write_never_accepted_send(evidence_store)
-    _quarantine_rcl_reservation(rcl_log, reservation_id=_RESERVATION_ID)
+    _open_rcl_reservation(
+        rcl_log,
+        reservation_id=_RESERVATION_ID,
+        account=_ACCOUNT,
+        instrument=_INSTRUMENT,
+    )
     ledger = _quarantined_ledger()
 
     assert _pass(rcl_log, evidence_store, ledger).run() is True
@@ -717,6 +694,7 @@ def test_a_never_accepted_release_names_one_reservation_in_both_rows_and_the_rcl
     assert transition.command_id == unsent_release_command_id(_RESERVATION_ID)
     assert transition.cause is TransitionCause.FINAL_QUANTITY_PROOF
     assert transition.kind is CommandType.RELEASE_RESERVATION
+    assert transition.from_state is CapacityState.COMMITTED_UNBOUND
 
 
 def _payloads(store: SqliteEvidenceStore, kind: str) -> list[dict[str, Any]]:

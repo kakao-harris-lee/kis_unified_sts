@@ -353,12 +353,11 @@ def test_each_failure_path_stamps_the_step_where_it_actually_failed() -> None:
     assert sink_i.records[-1].step is CommitmentStep.EVIDENCE_RECORD
 
 
-def _non_item_kinds(sink: RecordingGatewayEvidenceSink) -> tuple[str, ...]:
-    return tuple(kind for kind in sink.kinds if kind != "VERIFY_ITEM")
+_VERIFIED = ("VERIFY_ITEM",) * 7
 
 
 def test_an_absent_transport_records_the_halt_sequence_exactly() -> None:
-    """The whole record sequence, not only its last row: an absent transport is refused AFTER"""
+    """An absent transport is refused after the potentially-live record, never before it."""
     attempt, context = happy_context()
     sink = RecordingGatewayEvidenceSink()
     gateway = BrokerEgressGateway(
@@ -366,19 +365,18 @@ def test_an_absent_transport_records_the_halt_sequence_exactly() -> None:
     )
     assert gateway(attempt).accepted_for_transmission is None
 
-    assert _non_item_kinds(sink) == (
+    assert sink.kinds == _VERIFIED + (
         "SEND_SEALED",
         "SEND_STARTED",
         "POTENTIALLY_LIVE_OBSERVED",
         "SEND_REFUSED",
     )
-    assert sink.kinds[:7] == ("VERIFY_ITEM",) * 7
     assert sink.records[-1].halt_reason is SendHaltReason.TRANSPORT_UNAVAILABLE
     assert sink.records[-1].step is CommitmentStep.NETWORK_CALL
 
 
 def test_a_raising_transport_records_the_halt_sequence_exactly() -> None:
-    """The same sequence plus ``NETWORK_CALL_ENTERED``: the call was entered before it failed,"""
+    """A transport that raises leaves the entered-call record standing before the refusal."""
     attempt, context = happy_context()
     sink = RecordingGatewayEvidenceSink()
     transport = RaisingTransport()
@@ -388,14 +386,13 @@ def test_a_raising_transport_records_the_halt_sequence_exactly() -> None:
     assert gateway(attempt).accepted_for_transmission is None
     assert transport.calls == 1
 
-    assert _non_item_kinds(sink) == (
+    assert sink.kinds == _VERIFIED + (
         "SEND_SEALED",
         "SEND_STARTED",
         "POTENTIALLY_LIVE_OBSERVED",
         "NETWORK_CALL_ENTERED",
         "SEND_REFUSED",
     )
-    assert sink.kinds[:7] == ("VERIFY_ITEM",) * 7
     assert sink.records[-1].halt_reason is SendHaltReason.TRANSPORT_RAISED
     assert sink.records[-1].step is CommitmentStep.NETWORK_CALL
 
@@ -427,7 +424,7 @@ def _unresolved_applicability_context() -> tuple[AttemptRequest, SendBoundaryCon
 def test_an_unresolved_broker_applicability_halts_even_with_every_item_admitting() -> (
     None
 ):
-    """``BROKER_APPLICABILITY_UNRESOLVED`` is reachable through the public call, not only"""
+    """An unknown broker applicability stops the send even when all seven items are satisfied."""
     attempt, context = _unresolved_applicability_context()
     verification = verify_send_boundary(attempt=attempt, context=context)
 
@@ -441,13 +438,13 @@ def test_an_unresolved_broker_applicability_halts_even_with_every_item_admitting
 
 
 def test_the_unresolved_applicability_halt_is_what_the_gateway_records() -> None:
-    """The same halt through ``BrokerEgressGateway.__call__``: nothing is sealed, nothing is"""
+    """The gateway seals nothing and starts nothing for an unresolved-applicability send."""
     attempt, context = _unresolved_applicability_context()
     gateway, sink = build_gateway(attempt=attempt, context=context)
 
     assert gateway(attempt).accepted_for_transmission is None
 
-    assert _non_item_kinds(sink) == ("SEND_REFUSED",)
+    assert sink.kinds == _VERIFIED + ("SEND_REFUSED",)
     assert sink.records[-1].halt_reason is (
         SendHaltReason.BROKER_APPLICABILITY_UNRESOLVED
     )
