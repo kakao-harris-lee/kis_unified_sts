@@ -22,6 +22,7 @@ from tools.broker_probes.common import (
     ProbeRun,
     SafetyViolation,
     assert_mock_trading_tr,
+    mask_digit_runs,
     redact,
 )
 from tools.broker_probes.probes_order import (
@@ -42,6 +43,7 @@ from tools.broker_probes.probes_stock_cancel import (
     _SHAPE_ORIGINAL_FLAGGED,
     _SHAPE_SEPARATE_ROW,
     _SHAPE_UNDETERMINED,
+    _SKIP_S_FLAT_UNANSWERED,
     _SKIP_S_NOT_FLAT,
     _STOP_NO_SELL_PRICE,
     _STOP_NONE,
@@ -82,6 +84,7 @@ class _Broker:
         partial_fill: int | None = None,
         late_fill: bool = False,
         aspr_unit: str | None = _ASPR_UNIT,
+        last: str = _LAST_PRICE,
         holding: int = 0,
         balance_pages: int = 1,
         ccld_page_rows: int | None = None,
@@ -97,6 +100,7 @@ class _Broker:
         self.partial_fill = partial_fill
         self.late_fill = late_fill
         self.aspr_unit = aspr_unit
+        self.last = last
         self.holding = holding
         self.balance_pages = balance_pages
         self.ccld_page_rows = ccld_page_rows
@@ -143,7 +147,7 @@ class _Broker:
 
     def _quote(self) -> dict[str, Any]:
         self.quotes_served += 1
-        out: dict[str, Any] = {"stck_prpr": _LAST_PRICE}
+        out: dict[str, Any] = {"stck_prpr": self.last}
         dropped = (
             self.drop_aspr_unit_after is not None
             and self.quotes_served > self.drop_aspr_unit_after
@@ -1968,9 +1972,9 @@ def test_the_max_run_duration_is_the_session_window_plus_the_tails(
 ) -> None:
     """The bound the token gate reads: config only, no clock, no estimate."""
     cfg = load_config(_config_file(tmp_path))
-    tail = cfg.enabled_trials * 0.01 + 2 * 0.001
-    assert cfg.run_duration_s == pytest.approx(tail), "the run's own time, alone"
-    assert cfg.max_run_duration_s == pytest.approx(6 * 3600 + 20 * 60 + tail)
+    tail = 2 * 0.01 + 2 * 0.001 + cfg.paced_calls("both") * 0.001
+    assert cfg.run_duration_s("both") == pytest.approx(tail), "the run's own time"
+    assert cfg.max_run_duration_s("both") == pytest.approx(6 * 3600 + 20 * 60 + tail)
 
 
 def test_a_token_too_short_for_the_run_is_reissued_inside_a_slot(
@@ -2432,6 +2436,40 @@ def test_the_sell_price_snaps_to_the_tick_of_the_band_it_lands_in(
     assert "coarser" in tick["tick_source"]
 
 
+def test_the_buy_price_snaps_to_the_tick_of_the_band_it_lands_in(
+    mock_env: None, install: Any, tmp_path: Path
+) -> None:
+    """195,100원 (tick 100원) +5% is 204,855원 — a 500원 grid, not a 100원 one.
+
+    Trial B's limit crosses the touch on purpose, so its offset can carry it into
+    a coarser band. Snapping with the tick the broker reports for the CURRENT
+    price sends 204,900원, which is not on that band's grid: the venue rejects it
+    and the trial measures nothing (#1269). Trial A's own price is 25% BELOW the
+    touch and stays in its band, so it must not move.
+    """
+    broker = install(_Broker(last="195100", aspr_unit="100"))
+    run = probe_psc(_args(_config_file(tmp_path), tmp_path, trial="both"))
+    assert [c["body"]["ORD_UNPR"] for c in broker.order_posts()] == [
+        "146300",
+        "205000",
+    ], "trial A 25% below the touch, trial B on the 500원 rung above it"
+    assert int(broker.order_posts()[1]["body"]["ORD_UNPR"]) % 500 == 0
+    tick = run.measurements["trial_b"]["limit_price_tick"]
+    assert tick["tick_size"] == "500"
+    assert "coarser" in tick["tick_source"]
+    assert run.measurements["trial_a"]["limit_price_tick"]["tick_size"] == "100"
+
+
+def test_a_buy_price_outside_the_ladder_refuses_instead_of_guessing_a_tick(
+    mock_env: None, install: Any, tmp_path: Path
+) -> None:
+    """Above the table's last rung no tick is established, so nothing is sent."""
+    broker = install(_Broker(last="9999000", aspr_unit="1000"))
+    with pytest.raises(ProbeError, match="price_band_ticks"):
+        probe_psc(_args(_config_file(tmp_path), tmp_path, trial="b"))
+    assert broker.order_posts() == [], "the refusal came before the first order"
+
+
 def test_the_sell_price_is_capped_at_the_daily_upper_limit(
     mock_env: None, install: Any, tmp_path: Path
 ) -> None:
@@ -2513,6 +2551,61 @@ def test_an_unreadable_tick_ladder_refuses_before_anything_is_sent(
 # --- the late window needs room for the run, and admits trial A only -------
 
 
+# The shipped limits, with trials B and S off: ONE 60s observation window and
+# 3 × 2.0s of cleanup retries is the 66s the gate used to ask for (#1269).
+_LIVE_LIKE: dict[str, Any] = {
+    "limits.pace_s": 2.0,
+    "limits.pace_s_floor": 2.0,
+    "limits.cleanup": {"cancel_attempts": 3, "retry_s": 2.0},
+    "observation.cancel_window_s": 60.0,
+    "observation.poll_interval_s": 5.0,
+    "trials.b.enabled": False,
+    "session.window": {"start": "09:00", "end": "15:20", "late_end": "15:30"},
+}
+
+
+def test_the_late_window_budget_counts_only_the_trials_the_run_selects(
+    tmp_path: Path,
+) -> None:
+    """``--trial a`` must not pay for trials the YAML enables and it will not run."""
+    cfg = load_config(_sell_config(tmp_path), late_window=True)
+    assert cfg.selected_trials("a") == ("a",)
+    assert cfg.selected_trials("both") == ("a", "b")
+    assert cfg.selected_trials("all") == ("a", "b", "s")
+    assert cfg.observation_windows("a") == 1, "one trial, one window"
+    assert cfg.observation_windows("all") == 4, "and trial S polls a second one"
+    assert cfg.run_duration_s("a") < cfg.run_duration_s("all")
+
+
+def test_the_late_window_budget_counts_the_paced_calls_before_the_cancel(
+    tmp_path: Path,
+) -> None:
+    """A run started with exactly the windows-and-sleeps room still overruns.
+
+    Every call this probe makes waits ``limits.pace_s``: the flat-check walk, the
+    quote, the pre-cancel read, the submit, the cancel, and the cleanup's own
+    reads and cancels. At 2.0s apart they are most of a trial-A run's wall time,
+    and leaving them out admitted a run 66s before ``late_end`` that was still
+    cancelling and selling back after the close (#1269).
+    """
+    cfg = load_config(_config_file(tmp_path, **_LIVE_LIKE), late_window=True)
+    windows_and_sleeps = 60.0 + 3 * 2.0
+    assert cfg.run_duration_s("a") == pytest.approx(
+        windows_and_sleeps + cfg.paced_calls("a") * 2.0
+    )
+    assert cfg.paced_calls("a") >= 2 * cfg.flat_check.balance_max_pages
+    assert cfg.run_duration_s("a") > 2 * windows_and_sleeps
+    sixty_six_s_left = _IN_WINDOW.replace(hour=15, minute=28, second=54)
+    with pytest.raises(ProbeError, match="paced calls"):
+        probes_stock_cancel.assert_late_window(cfg, "a", sixty_six_s_left)
+    record = probes_stock_cancel.assert_late_window(
+        cfg, "a", _IN_WINDOW.replace(hour=15, minute=25)
+    )
+    assert record["observation_windows"] == 1
+    assert record["paced_calls"] == cfg.paced_calls("a")
+    assert record["selected_trials"] == ["a"]
+
+
 @pytest.mark.parametrize("trial", ["both", "all", "b", "s"])
 def test_the_late_window_admits_trial_a_only(
     mock_env: None, install: Any, tmp_path: Path, trial: str
@@ -2531,7 +2624,7 @@ def test_the_late_window_refuses_a_run_that_cannot_finish_before_late_end(
     """Room is «now + what this configuration needs» against late_end."""
     broker = install(_SellTrialBroker(), now=_IN_WINDOW.replace(hour=15, minute=29))
     cfg = _sell_config(tmp_path, **{"observation.cancel_window_s": 600.0})
-    assert load_config(cfg, late_window=True).run_duration_s > 60.0
+    assert load_config(cfg, late_window=True).run_duration_s("a") > 60.0
     args = _args(cfg, tmp_path, trial="a", late_window=True)
     with pytest.raises(ProbeError, match="needs up to"):
         probe_psc(args)
@@ -2588,6 +2681,51 @@ def test_a_trial_b_fill_skips_trial_s_with_a_reason_not_a_probe_error(
     assert cleanup["sell_back"]["qty"] == 2 and cleanup["status"] == _CLEAN_FLAT
     assert broker.holding == 0
     assert f"PSC_STOP={_STOP_NONE}" in capsys.readouterr().out.splitlines()
+
+
+def test_a_flat_check_that_could_not_ask_is_its_own_skip_reason(
+    mock_env: None,
+    install: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that did not answer still skips trial S — under its own reason code.
+
+    Nothing filled here: trial B's limit rests and is cancelled like trial A's,
+    and the account is as flat as it was. Only the balance read is refused, so
+    «not flat» would be a claim the run never established (#1269).
+    """
+    broker = install(_SellTrialBroker())
+    balance = broker._balance
+    reads = 0
+
+    def refuse_after_the_first(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return balance(params)
+        return 200, {
+            "rt_cd": "1",
+            "msg_cd": "APBK0919",
+            "msg1": "조회가 되지 않았습니다",
+        }
+
+    monkeypatch.setattr(broker, "_balance", refuse_after_the_first)
+    run = probe_psc(_args(_sell_config(tmp_path), tmp_path, trial="all"))
+    skipped = run.measurements["trial_s_skipped"]
+    assert skipped["reason"] == _SKIP_S_FLAT_UNANSWERED
+    assert "balance read ended REFUSED" in skipped["flat_start_refusal"]
+    assert "already holds" not in skipped["flat_start_refusal"]
+    assert "trial_s" not in run.measurements
+    assert run.errors == [], "a skipped trial is not an error"
+    assert any(
+        skip["what"] == "trial S" and _SKIP_S_FLAT_UNANSWERED in skip["reason"]
+        for skip in run.skips
+    )
+    assert [c["body"]["ORD_DVSN"] for c in broker.order_posts()] == [
+        "00",
+        "00",
+    ], "trial A's and trial B's limit orders, and no trial S funding buy"
 
 
 # --- what the cleanup does with trial S's own sell --------------------------
@@ -2699,3 +2837,56 @@ def test_a_refused_read_keeps_the_brokers_own_body_excerpt(
     with pytest.raises(ProbeError, match="BROKER_BODY_VERBATIM"):
         probe_psc(_args(_config_file(tmp_path), tmp_path, trial="a"))
     assert broker.order_posts() == [], "nothing was sent"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1234567", "1234567"),
+        ("12345678", "12****78"),
+        ("계좌 0987654321 조회 실패", "계좌 09******21 조회 실패"),
+        ("ord_tmd 103000 msg EGW00201", "ord_tmd 103000 msg EGW00201"),
+        ("no digits at all", "no digits at all"),
+    ],
+)
+def test_a_long_digit_run_is_masked_in_place(text: str, expected: str) -> None:
+    """8 digits is a CANO's length; shorter runs (a time, a msg_cd) are left alone."""
+    assert mask_digit_runs(text) == expected
+
+
+def test_the_evidences_broker_text_masks_digit_runs_redact_cannot_see(
+    mock_env: None, install: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``redact`` masks by KEY, and this record holds TWO strings of broker text.
+
+    The same message arrives twice — parsed as ``msg1`` and unparsed inside the
+    body — and no key rule covers either. No surface this probe reads has been
+    observed echoing an account number back, so this is a defence on both
+    fields, applied where the record is produced (#1269).
+    """
+    broker = install(_Broker(balance_rt_cd="1"))
+    msg1 = "계좌 0987654321 조회 실패"
+    body = f'{{"rt_cd":"1","msg_cd":"APBK0919","msg1":"{msg1}","ord_tmd":"103000"}}'
+
+    def with_body(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any], float, str]:
+        status, parsed, ms, _text = broker(*args, **kwargs)
+        return status, parsed | {"msg1": msg1}, ms, body
+
+    monkeypatch.setattr(probes_order, "http_json", with_body)
+    run = ProbeRun(probe_id="P-SC", title="t", mode="live", environment="MOCK_VTS")
+    record = read_holding(_client(run), _SYMBOL, load_config(_config_file(tmp_path)))
+    evidence = record["evidence"]
+    assert evidence["msg1"] == "계좌 09******21 조회 실패"
+    excerpt = evidence["body_excerpt"]
+    assert "0987654321" not in excerpt
+    assert "09******21" in excerpt
+    assert "103000" in excerpt, "a 6-digit 주문시각 is not an account number"
+    assert evidence["msg_cd"] == "APBK0919", "a msg_cd is not masked"
+    assert len(excerpt) == len(body), "masking keeps the length, so the cap is unmoved"
+    assert redact(record)["evidence"] == evidence
+    # The flat-start refusal embeds the whole record, so the text the operator
+    # reads — and the error the artifact keeps — must not carry it either.
+    with pytest.raises(ProbeError) as refusal:
+        probe_psc(_args(_config_file(tmp_path), tmp_path, trial="a"))
+    assert "0987654321" not in str(refusal.value)
+    assert "09******21" in str(refusal.value)
