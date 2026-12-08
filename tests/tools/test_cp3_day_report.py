@@ -4479,6 +4479,29 @@ def test_r2_an_abort_written_after_boot_still_judges_the_stop(
     assert block["verdict"] == "OBSERVED"
 
 
+def test_r2_a_day_that_booted_without_any_record_cannot_say_unobserved(
+    world: World, tmp_path: Path
+) -> None:
+    """BOOT 뒤 ABORT 이고 그 날의 결정 기록이 0 이면 발화를 셀 수 없다.
+
+    12-08 의 세션은 BOOT 줄 뒤에 ABORT 가 적혀 있고(생산자가 장중에 멎은 날의 모양)
+    어느 세대도 그 날의 기록을 갖지 않는다. «부팅했는데 기록이 없다» 는
+    :func:`day_report._booted` 로만 보면 ABORT 가 있는 이 날을 놓치고, 그 날이
+    «발화 없음» 으로 보고된다.
+    """
+    config = write_stop_rules(tmp_path / "stop-rules.yaml", STOP_RULE)
+    document, notes = _build(world, stop_rules_config=config)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-08")
+    assert day["boot"] == dr.BOOT_REFUSED
+    block = day["stop_execution"]
+    assert block["rule_ids_declared"] is True
+    assert block["stop_rule_in_tree"] is True
+    assert block["firings"] == []
+    assert block["decision_bars_covered"] is False
+    assert block["verdict"] is None
+    assert "봉이 돌았는데 그 날의 기록이 없다" in dr.render_text(document, notes=notes)
+
+
 def add_market_bar_only(leaf: Path, instrument: str, day: str, minute: str) -> None:
     """그 잎의 **시세 저장소에만** 봉 하나를 더한다 — 결정 기록이 없는 봉이다.
 

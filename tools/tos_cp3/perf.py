@@ -585,56 +585,46 @@ def _fold_leaf(
         applied=applied,
     )
     for attempt, order in sorted(orders.items(), key=lambda kv: kv[1].seq):
-        never_sent = _resolved_as_never_sent(
-            reconciled.get(attempt), discarded_unsent.get(attempt)
-        )
-        status = STATUS_FILLED
-        if attempt not in fills:
-            terminal = last_result_kind.get(attempt)
-            status = (
-                STATUS_NO_FILL
-                if never_sent or terminal in NON_FILL_TERMINAL_KINDS
-                else STATUS_UNRESOLVED
-            )
         partial_quantity = partial.get(attempt)
         started_time, latency_ms = send_stamp.get(attempt, (None, None))
-        report.attempts.append(
-            {
-                "attempt_id": attempt,
-                "status": status,
-                "side": order.side,
-                "quantity": None if order.quantity is None else _num(order.quantity),
-                "order_price_krw": (
-                    None if order.order_price is None else _num(order.order_price)
-                ),
-                "broker_execution_id": (
-                    fills[attempt].broker_execution_id
-                    if attempt in fills
-                    else broker_id.get(attempt)
-                ),
-                "trading_date": (
-                    fills[attempt].trading_date
-                    if attempt in fills
-                    else acked_date.get(attempt)
-                ),
-                "last_egress_result_kind": last_result_kind.get(attempt),
-                "ack_untrackable_reason": untrackable.get(attempt),
-                "partial_filled_quantity": (
-                    None if partial_quantity is None else _num(partial_quantity)
-                ),
-                "engine_reservation_absent": absent.get(attempt),
-                "cancel_unsupported_reason": cancel_held.get(attempt),
-                "uncertain_send_outcome": reconciled.get(attempt),
-                "discarded_unsent_reason": discarded_unsent.get(attempt),
-                "reopened": attempt in reopened,
-                "leaf": str(report.path),
-                "send_started_time": started_time,
-                "send_latency_ms": latency_ms,
-                "partial_fills": partial_rows.get(attempt, []),
-                # SAFETY: 프로세스-로컬 시계로 센 하한이다 — 재시작하면 0 에서 다시 세므로, 실제 미해결 시간으로 읽으면 더 오래 열려 있던 주문을 짧게 본다
-                "unresolved_waited_ms": overdue_waited.get(attempt),
-            }
-        )
+        document: dict[str, Any] = {
+            "attempt_id": attempt,
+            "status": STATUS_FILLED,
+            "side": order.side,
+            "quantity": None if order.quantity is None else _num(order.quantity),
+            "order_price_krw": (
+                None if order.order_price is None else _num(order.order_price)
+            ),
+            "broker_execution_id": (
+                fills[attempt].broker_execution_id
+                if attempt in fills
+                else broker_id.get(attempt)
+            ),
+            "trading_date": (
+                fills[attempt].trading_date
+                if attempt in fills
+                else acked_date.get(attempt)
+            ),
+            "last_egress_result_kind": last_result_kind.get(attempt),
+            "ack_untrackable_reason": untrackable.get(attempt),
+            "partial_filled_quantity": (
+                None if partial_quantity is None else _num(partial_quantity)
+            ),
+            "engine_reservation_absent": absent.get(attempt),
+            "cancel_unsupported_reason": cancel_held.get(attempt),
+            "uncertain_send_outcome": reconciled.get(attempt),
+            "discarded_unsent_reason": discarded_unsent.get(attempt),
+            "reopened": attempt in reopened,
+            "leaf": str(report.path),
+            "send_started_time": started_time,
+            "send_latency_ms": latency_ms,
+            "partial_fills": partial_rows.get(attempt, []),
+            # SAFETY: 프로세스-로컬 시계로 센 하한이다 — 재시작하면 0 에서 다시 세므로, 실제 미해결 시간으로 읽으면 더 오래 열려 있던 주문을 짧게 본다
+            "unresolved_waited_ms": overdue_waited.get(attempt),
+        }
+        if attempt not in fills:
+            document["status"] = _unfilled_status(document)
+        report.attempts.append(document)
 
 
 def _send_stamp(record: dict[str, Any]) -> tuple[str | None, int | None]:
@@ -683,6 +673,36 @@ def _never_sent(attempt: dict[str, Any]) -> bool:
     return _resolved_as_never_sent(
         attempt["uncertain_send_outcome"], attempt["discarded_unsent_reason"]
     )
+
+
+def _never_sent_retraction(attempt: dict[str, Any]) -> str | None:
+    """런타임이 «브로커가 받지 않았다» 판정을 **거둔** 근거 한 줄 — 없으면 ``None``.
+
+    런타임 포지션 리더(``tos_runtime.riskstate.position``)는 그 판정을 쓰기 전에 네
+    경우를 빼고 그 수량을 그대로 미결로 센다: 관측된 부분 체결 · 브로커 체결과 엔진
+    미보유 · 늦은 후보 행이나 다시 연 결과 행(``reopened``) · 판정이 근거로 삼은
+    불확실 결과가 아니게 된 **뒤늦은 접수**. 읽는 도구도 같은 것을 봐야 한다.
+    """
+    if attempt["partial_filled_quantity"] is not None:
+        return "부분 체결 관측"
+    if attempt["engine_reservation_absent"] is not None:
+        return "브로커 체결 관측 · 엔진 미보유"
+    if attempt["reopened"]:
+        return "늦은 후보 행 · 다시 연 결과 행"
+    kind = attempt["last_egress_result_kind"]
+    if kind is not None and kind not in UNCERTAIN_RESULT_KINDS:
+        return f"뒤늦은 접수({kind})"
+    return None
+
+
+def _unfilled_status(attempt: dict[str, Any]) -> str:
+    """체결이 관측되지 않은 attempt 의 상태."""
+    # SAFETY: 런타임이 거둔 «미접수» 판정을 NO_FILL 로 적으면 브로커에 살아 있을 수 있는 수량이 CLI 와 화면에서 «비체결 종료» 로, 곧 끝난 주문으로 읽힌다
+    if _never_sent(attempt) and _never_sent_retraction(attempt) is None:
+        return STATUS_NO_FILL
+    if attempt["last_egress_result_kind"] in NON_FILL_TERMINAL_KINDS:
+        return STATUS_NO_FILL
+    return STATUS_UNRESOLVED
 
 
 def _applied_signature(record: dict[str, Any]) -> tuple[Any, ...] | None:
@@ -1098,6 +1118,9 @@ def _render_leftovers(document: dict[str, Any]) -> list[str]:
 
 def _attempt_cause(attempt: dict[str, Any]) -> str:
     """이 attempt 가 집계 밖에 있는 사유 — 런타임이 적은 것 중 가장 구체적인 것."""
+    retraction = _never_sent_retraction(attempt) if _never_sent(attempt) else None
+    if retraction is not None:
+        return f"미접수 판정 거둬짐({retraction})"
     if attempt["uncertain_send_outcome"] == RECONCILED_NEVER_ACCEPTED:
         return (
             f"미접수(마지막 결과 {attempt['last_egress_result_kind']} → 재조회로 확인)"
@@ -1122,7 +1145,8 @@ def _attempt_observation(attempt: dict[str, Any]) -> str:
         observed = absent.get("kind") or "결과"
         tail = "" if quantity is None else f" {quantity}주"
         return f"브로커 체결 관측 · 엔진 미보유({observed}{tail})"
-    if _never_sent(attempt):
+    # SAFETY: 거둬진 판정까지 «전송되지 않음» 으로 적으면 브로커에 살아 있을 수 있는 주문이 나가지도 않은 주문으로 읽힌다
+    if _never_sent(attempt) and _never_sent_retraction(attempt) is None:
         return "전송되지 않음(체결 없음)"
     return "체결 관측 없음(채워졌는지 모른다)"
 

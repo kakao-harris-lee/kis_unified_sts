@@ -1234,21 +1234,14 @@ def _still_open(attempt: dict[str, Any]) -> bool:
 
     런타임이 «브로커가 받지 않았다» 로 닫은 attempt(:func:`perf._never_sent`)는
     미해결이 아니라 비체결 종료다 — 다시 채워지지 않는다. 다만 런타임 자신이 그
-    판정을 더 믿지 않는 자리가 있고(포지션 리더의 ``_read_never_accepted``), 여기서도
-    같은 것을 본다: 늦은 후보 행과 다시 연 결과 행(``reopened``), 판정이 근거로 삼은
-    불확실 결과가 아닌 **뒤늦은 접수**, 그리고 관측된 부분 체결·브로커 보유.
+    판정을 더 믿지 않는 자리가 있고(포지션 리더의 ``_read_never_accepted``), 그 네
+    경우는 :func:`perf._never_sent_retraction` 하나가 말한다 — ``perf`` 의 ``status``
+    와 라벨도 같은 함수를 읽으므로 CLI 와 일지가 같은 주문을 서로 다르게 적지 않는다.
     """
+    # SAFETY: 런타임이 그 판정을 되돌리는 경우를 여기서 보지 않으면 브로커에 살아 있는 수량이 일지에서 «없던 일» 로 읽힌다
     if not perf._never_sent(attempt):
         return True
-    # SAFETY: 런타임이 그 판정을 되돌리는 경우를 여기서 보지 않으면 브로커에 살아 있는 수량이 일지에서 «없던 일» 로 읽힌다
-    if (
-        attempt["partial_filled_quantity"] is not None
-        or attempt["engine_reservation_absent"] is not None
-        or attempt["reopened"]
-    ):
-        return True
-    kind = attempt["last_egress_result_kind"]
-    return kind is not None and kind not in perf.UNCERTAIN_RESULT_KINDS
+    return perf._never_sent_retraction(attempt) is not None
 
 
 def _public(entry: dict[str, Any]) -> dict[str, Any]:
@@ -1951,7 +1944,7 @@ def _stop_execution(
     tree_rules: frozenset[str] | None,
     boot: str,
     bars_ran: bool,
-    unknown: bool,
+    no_records: bool,
     unreadable: bool,
 ) -> dict[str, Any]:
     """``null`` 판정의 사유가 여럿이므로 옆 키들이 그것을 가른다 — 한 칸으로 읽지 말 것.
@@ -1962,7 +1955,8 @@ def _stop_execution(
     ``rule_ids_declared`` 거짓(설정에 목록이 없거나 비었다) · ``stop_rule_in_tree``
     가 거짓(이 트리에 손절 규칙이 없다)이나 ``null``(트리의 규칙이나 그 선언을 읽지
     못했다) · ``decision_bars_covered`` 거짓(그 날의 결정 봉을 봉 문서가 다 담지
-    않았다 · 그 날의 기록을 읽지 못했다 · 그 날 뒤에 트리의 규칙이 바뀌었다 · 봉인 행을
+    않았다 · 그 날의 기록을 읽지 못했다 · 봉이 돌았는데 그 날의 기록이 없다 · 그 날 뒤에
+    트리의 규칙이 바뀌었다 · 봉인 행을
     다 읽지 못한 세대가 그 날의 기록을 갖는다) · 그 날 **봉이 돌지 않았다**(세션이
     없다 · BOOT 전에 끝났다 — 봉이 돈 뒤 장중에 죽거나 producer 가 멎거나 ``rc`` 가
     불량한 날은 판정한다) · 그 날이 아직 진행 중이다 · 발화마다의 ``verdict`` 가 ``null``
@@ -1974,8 +1968,8 @@ def _stop_execution(
     declared = bool(stop_rule_ids)
     declared_ids = stop_rule_ids or frozenset()
     firings: list[dict[str, Any]] = []
-    # SAFETY: 그 날의 기록을 읽지 못한 날(잎을 읽지 못했다 · 부팅했는데 어느 세대에도 기록이 없다)을 「결정 봉이 전부 담겼다」로 두면 발화를 셀 수 없는 날이 UNOBSERVED 로 보고된다 — 봉 문서에 손절 봉이 있어도 그 날의 색인에는 없으므로 아무 발화도 세지 못한다
-    covered = not (unknown or unreadable)
+    # SAFETY: 그 날의 기록을 읽지 못한 날(잎을 읽지 못했다 · 봉이 돌았는데 어느 세대에도 기록이 없다)을 「결정 봉이 전부 담겼다」로 두면 발화를 셀 수 없는 날이 UNOBSERVED 로 보고된다 — 봉 문서에 손절 봉이 있어도 그 날의 색인에는 없으므로 아무 발화도 세지 못한다
+    covered = not (no_records or unreadable)
     day_bars: set[str] = set()
     # SAFETY: 진행 중인 날의 마지막 결정 봉은 봉인이 아직 오지 않았을 수 있다 — 그 발화를 NOT_SENT 로 적으면 지금 나가는 중인 손절이 「집행이 멎었다」로 보고된다. 그 앞의 봉은 뒤의 결정이 났으므로 봉인이 없는 것이 사실이다
     pending_bar = (
@@ -2472,6 +2466,8 @@ def tenant_block(
         mine = _attributed(generations, day_key)
         # SAFETY: 부팅한 날의 기록이 어느 세대에도 없으면 그 날은 «거래 0» 이 아니라 모름이다 — 0 으로 적으면 재창세 전의 날들이 깨끗한 날로 세어진다
         unknown = _booted(session) and _settled(session) and not mine
+        # SAFETY: BOOT 뒤에 ABORT 가 적힌 날(생산자가 장중에 멎었다)도 봉은 돌았다 — 그 날의 기록이 0 인데 손절을 판정하면 발화를 셀 수 없는 날이 UNOBSERVED 로 보고된다(#1245 리뷰)
+        no_records = _bars_ran(session) and _settled(session) and not mine
         if unknown:
             errors.append(
                 Note(
@@ -2561,7 +2557,7 @@ def tenant_block(
                     tree_rules=tree_rules,
                     boot=boot,
                     bars_ran=_bars_ran(session),
-                    unknown=unknown,
+                    no_records=no_records,
                     unreadable=unreadable is not None,
                 ),
                 "holding_at_close": holding,
@@ -3195,6 +3191,7 @@ def _execution_lines(day: dict[str, Any]) -> list[str]:
         lines.append(
             "손절 집행 모름 — 그 날의 결정 봉을 가릴 수 없다"
             "(봉 문서가 다 담지 않았다 · 그 날의 기록을 읽지 못했다"
+            " · 봉이 돌았는데 그 날의 기록이 없다"
             " · 그 날 뒤에 트리의 규칙이 바뀌었다 · 봉인 행을 다 읽지 못했다)"
         )
     return lines

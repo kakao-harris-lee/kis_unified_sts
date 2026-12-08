@@ -626,6 +626,65 @@ def test_a_send_the_broker_never_accepted_is_not_unresolved(tmp_path: Path) -> N
     assert "체결 관측 없음" not in text
 
 
+#: 런타임 포지션 리더가 «브로커가 받지 않았다» 판정을 거두는 세 자리 — 늦은 후보 행 ·
+#: 뒤늦은 접수 · 다시 연 결과 행(#1237 의 2차, :func:`day_report._still_open`).
+RETRACTING_ROWS: dict[str, list[tuple[str, dict[str, Any]]]] = {
+    "late_candidate": [
+        (
+            perf.UNCERTAIN_SEND_LATE_CANDIDATE_KIND,
+            {"attempt_id": "attempt-500", "broker_execution_id": "0000008082"},
+        )
+    ],
+    "late_ack": [
+        (perf.EGRESS_RESULT_CONSUMED_KIND, _ack("attempt-500", "0000008082", None))
+    ],
+    "unmatched_reopened": [
+        (
+            perf.RESULT_UNMATCHED_KIND,
+            {
+                "attempt_id": "attempt-500",
+                "egress_result_kind": "FULL_FILL",
+                "filled_quantity": "1",
+                "remaining_quantity": "0",
+                "broker_execution_id": "0000008082",
+            },
+        )
+    ],
+}
+
+
+@pytest.mark.parametrize("shape", sorted(RETRACTING_ROWS))
+def test_a_never_accepted_verdict_the_runtime_retracted_is_not_terminal(
+    tmp_path: Path, shape: str
+) -> None:
+    """#1238 의 1: 거둬진 «미접수» 판정은 «비체결 종료» 가 아니라 미해결이다.
+
+    일지의 깨끗한 날 판정은 #1237 에서 이 셋을 이미 본다. perf 의 ``status`` 와 그
+    라벨만 남아 있었다 — 브로커에 살아 있을 수 있는 수량이 «전송되지 않음» 으로 읽힌다.
+    """
+    rows = [
+        _policy(),
+        ("SEND_SEALED", _seal("attempt-500", "BUY", 175_800)),
+        _uncertain("attempt-500", "BUY"),
+        _reconciled("attempt-500", "never_accepted"),
+        _discarded_unsent("attempt-500", "UNCERTAIN_SEND_NEVER_ACCEPTED"),
+        *RETRACTING_ROWS[shape],
+    ]
+    leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
+
+    text, _ = perf.run(leaf_paths=(str(leaf),))
+    document = json.loads(perf.run(leaf_paths=(str(leaf),), as_json=True)[0])
+
+    (symbol,) = document["symbols"]
+    (attempt,) = symbol["unresolved_attempts"]
+    # 런타임이 적은 판정 자체는 그대로 실린다 — 지운 것이 아니라 거둬진 것이다.
+    assert attempt["uncertain_send_outcome"] == perf.RECONCILED_NEVER_ACCEPTED
+    assert attempt["status"] == perf.STATUS_UNRESOLVED
+    assert "미해결 BUY 1주" in text
+    assert "비체결 종료" not in text
+    assert "전송되지 않음(체결 없음)" not in text
+
+
 def test_a_discard_without_a_verdict_is_still_terminal(tmp_path: Path) -> None:
     """재조회 행 없이 ``RESERVATION_DISCARDED_UNSENT`` 만 있어도 보내지 못한 주문이다."""
     rows = [
