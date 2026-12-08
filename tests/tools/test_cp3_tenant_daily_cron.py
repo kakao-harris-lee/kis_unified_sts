@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
@@ -179,6 +180,35 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
+_STUB_CLOCK_CHECK = '''"""Test stub of the pre-boot clock check — it asks no NTP server."""
+
+import json
+import os
+import sys
+import time
+
+
+def main():
+    record = os.environ.get("FAKE_CLOCK_ARGV")
+    if record:
+        # This module's own path first: that is what says WHICH tree ran it.
+        with open(record, "a", encoding="utf-8") as fh:
+            fh.write(" ".join([os.path.abspath(__file__), *sys.argv[1:]]) + "\\n")
+    if os.environ.get("FAKE_CLOCK_HANG_S"):
+        time.sleep(float(os.environ["FAKE_CLOCK_HANG_S"]))
+    if os.environ.get("FAKE_CLOCK_RAISE"):
+        raise RuntimeError(os.environ["FAKE_CLOCK_RAISE"])
+    session = sys.argv[sys.argv.index("--session-dir") + 1]
+    with open(os.path.join(session, "clock_check.json"), "w", encoding="utf-8") as fh:
+        json.dump({"schema": "tos-cp3-clock-check/1", "stub": True}, fh)
+    print(os.environ.get("FAKE_CLOCK_STDOUT", "ok offset=+7ms (stub)"))
+    return int(os.environ.get("FAKE_CLOCK_RC", "0"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
 _STUB_DAY_REPORT = """#!/usr/bin/env python3
 import os
 import pathlib
@@ -286,6 +316,10 @@ class Env:
         # session boots from — the wrapper runs both from there, not from $MAIN's
         # working tree. A revision WITHOUT one of them is a test of its own.
         _write(seed / "tools/tos_cp3/ops/mock_flat_check.py", _STUB_FLAT_CHECK)
+        # The step-5c clock check (#1341), stubbed for the same reason: these tests
+        # are hermetic, and the real module would put a UDP query to three public
+        # NTP servers in front of every session this file boots.
+        _write(seed / "tools/tos_cp3/ops/clock_check.py", _STUB_CLOCK_CHECK)
         _write(seed / "tools/tos_cp3/day_report.py", _STUB_DAY_REPORT, 0o755)
         for tree in (
             "cp3-setup-d-long",
@@ -351,6 +385,7 @@ class Env:
         self.days_argv = tmp / "days-argv.txt"
         self.flat_argv = tmp / "flat-argv.txt"
         self.flat_counter = tmp / "flat-attempts.txt"
+        self.clock_argv = tmp / "clock-argv.txt"
         # $CP3_DAILY_FLAT_CHECK_TOKEN_CACHE's default, under this world's state
         # root: one directory for every stock tenant's session-end check.
         self.flat_token_cache = self.state / "flat-check-token"
@@ -365,6 +400,7 @@ class Env:
             "FAKE_DAYS_ARGV": str(self.days_argv),
             "FAKE_FLAT_ARGV": str(self.flat_argv),
             "FAKE_FLAT_COUNTER": str(self.flat_counter),
+            "FAKE_CLOCK_ARGV": str(self.clock_argv),
             "CP3_DAILY_MAIN": str(self.main),
             "CP3_DAILY_STATE": str(self.state),
             "CP3_DAILY_LOCK_DIR": str(self.locks),
@@ -2631,20 +2667,33 @@ def test_a4_a_wedged_check_is_bounded_and_reported_unknown(env: Env) -> None:
     assert _end_check(env)["rc"] == 124
 
 
+#: #1233 의 상한·간격. 예산은 `$SECONDS` 로 재는 실제 시간이고 그 값은 **정수 초**다 —
+#: 상한이 1s 였을 때는 `flat_started=$SECONDS` 와 첫 예산 계산 사이의 `mkdir` fork 하나를
+#: 초 경계가 가로지르면 (이 호스트에서 4000번 중 7번 · 0.2%) 시도가 하나도 돌기 전에
+#: 예산이 0 이 되어 「시도 1회」 가 0회로 갈렸다. 상한을 4s 로 넓혀 첫 시도에 3s 의 여유를
+#: 주고, 간격을 상한보다 크게(5s) 두어 두 번째 시도가 예산 밖인 것은 그대로 보장한다.
+_FLAT_BUDGET_TEST_CEILING_S = 4
+_FLAT_BUDGET_TEST_SLEEP_S = 5
+
+
 def test_a4_the_ceiling_covers_the_whole_check_not_each_attempt(env: Env) -> None:
     """Retries cannot multiply the cap: the budget left is what each attempt gets."""
     _data_parents(env)
+    assert _FLAT_BUDGET_TEST_SLEEP_S > _FLAT_BUDGET_TEST_CEILING_S
     r = env.daily(
         "STOCK",
         CP3_DAILY_TODAY=_OPEN_DAY,
         CP3_EXPECT_ACCOUNT_FP=_FP,
-        CP3_DAILY_FLAT_CHECK_CEILING_S="1",
-        CP3_DAILY_FLAT_CHECK_SLEEP_S="2",
+        CP3_DAILY_FLAT_CHECK_CEILING_S=str(_FLAT_BUDGET_TEST_CEILING_S),
+        CP3_DAILY_FLAT_CHECK_SLEEP_S=str(_FLAT_BUDGET_TEST_SLEEP_S),
         FAKE_FLAT_RC="1",
     )
     assert r.returncode == 0, r.stdout
+    # One attempt, not three: the pause after it used the whole budget up.
     assert len(_flat_argv(env)) == 1
-    assert "점검 예산 1s 를 다 썼다" in r.stdout
+    assert (
+        f"점검 예산 {_FLAT_BUDGET_TEST_CEILING_S}s 를 다 썼다 (시도 2 전)" in r.stdout
+    )
     assert f"SESSION-END UNKNOWN {_STOCK_LEGACY_SYMBOL} rc=124" in r.stdout
 
 
@@ -2937,8 +2986,8 @@ def _cut_stock_session(
     ``""`` 는 pid 를 적기 전에 끊긴 것, 살아 있는 pid 는 호출자가 넘긴다.
 
     ``marker`` 는 `.end_check_expected` — 「이 세션은 종료 점검을 돌릴 래퍼가
-    시작했다」는 지문이다. ``False`` 는 이 기능 전의 세션과
-    `restart_stock_tenant.sh` 가 띄운 세션, 즉 보고되지 않아야 하는 것들이다.
+    시작했다」는 지문이다. ``False`` 는 이 기능 전의 세션, 즉 보고되지 않아야
+    하는 것들이다(#1214 부터 `restart_stock_tenant.sh` 도 지문을 쓴다).
     """
     if pid is None:
         pid = _dead_pid()
@@ -3200,10 +3249,11 @@ def test_m1_a_futures_regular_run_sweeps_nothing(env: Env) -> None:
 
 # --- 지문이 없는 세션은 이 기능의 것이 아니다 (리뷰 라운드 2 HIGH · 런북 §7.2-f-2) --
 # 「끊겼다」의 시험은 「점검 기록이 없고 러너 pid 가 죽었다」가 아니다. 이 기능 전의
-# 세션과 `restart_stock_tenant.sh` 가 띄운 세션은 **점검을 돌릴 래퍼가 없었다** —
-# 보고하면 거짓이고, 그 세션 디렉터리에 쓴 `unknown` 기록은 이미 지난 그 날을
-# `sts tos day` 에서 깨끗한 날에서 뺀다. 래퍼가 세션 디렉터리를 만들 때 쓰는
-# `.end_check_expected` 가 그 둘을 가른다.
+# 세션에는 **점검을 돌릴 래퍼가 없었다** — 보고하면 거짓이고, 그 세션 디렉터리에 쓴
+# `unknown` 기록은 이미 지난 그 날을 `sts tos day` 에서 깨끗한 날에서 뺀다. 세션
+# 디렉터리를 만들 때 쓰는 `.end_check_expected` 가 그 둘을 가른다 — #1214 부터
+# `restart_stock_tenant.sh` 도 그 지문을 쓰고 대기자를 남기므로, 지문이 없는 것은
+# 이 기능 전의 세션뿐이다.
 
 
 def test_m1b_a_session_without_the_marker_is_not_reported_by_the_catchup(
@@ -3225,7 +3275,7 @@ def test_m1b_a_session_without_the_marker_is_not_reported_by_the_catchup(
 def test_m1b_a_previous_session_without_the_marker_keeps_the_regular_run_quiet(
     env: Env,
 ) -> None:
-    """`restart_stock_tenant.sh` 의 r2 세션: 그 날은 `end_check: null` 로 남는다."""
+    """이 기능 전의 r2 세션(지문 없음): 그 날은 `end_check: null` 로 남는다."""
     _data_parents(env)
     old = _cut_stock_session(env, "2026-10-23", run=2, marker=False)
     r = env.daily(
@@ -3438,3 +3488,639 @@ def test_m2_the_ceiling_still_covers_the_whole_check() -> None:
         worst_stagger,
         pauses,
     )
+
+
+# ------------------------------- 부팅 전 시계 점검 (5c · #1341) --
+# The host clock ran 9.1 s ahead for days, the producer dropped every bar that
+# completed past its 10 s successor timeout, and 005380 lost 46% of 2026-12-08's
+# bars. Nothing on the session path measured the clock. This step measures it
+# before the runner starts — and may never refuse, delay or fail a boot.
+
+_CLOCK_DEFAULT_SERVERS = "time.google.com time.cloudflare.com pool.ntp.org"
+_CLOCK_WARN_MS = _wrapper_default("CLOCK_CHECK_WARN_MS")
+_CLOCK_CEILING_S = _wrapper_default("CLOCK_CHECK_CEILING_S")
+_CLOCK_TIMEOUT_S = _wrapper_default("CLOCK_CHECK_TIMEOUT_S")
+#: 백스톱은 손잡이가 아니라 고정 여유다 — 래퍼에서 읽는다.
+_CLOCK_BACKSTOP_MARGIN_S = int(
+    re.search(
+        r"^CLOCK_CHECK_BACKSTOP_S=\$\(\(CLOCK_CHECK_CEILING_S \+ ([0-9]+)\)\)",
+        (_REPO_ROOT / _WRAPPER_REL).read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    ).group(
+        1
+    )  # type: ignore[union-attr]
+)
+
+_CLOCK_SKEWED_LINE = "skewed offset=+9102ms (bound 1000ms · 서버 3 중 3 응답)"
+_CLOCK_UNMEASURED_LINE = "unmeasured offset=? (bound 1000ms · 서버 3 중 0 응답) — 모름"
+
+
+def _clock_argv(env: Env) -> list[list[str]]:
+    """One row per call: [module path, *the wrapper's arguments]."""
+    if not env.clock_argv.exists():
+        return []
+    return [
+        line.split()
+        for line in env.clock_argv.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+
+
+def _line_index(stdout: str, needle: str) -> int:
+    return next(i for i, line in enumerate(stdout.splitlines()) if needle in line)
+
+
+def test_1341_the_clock_check_runs_from_the_session_tree_with_the_days_inputs(
+    env: Env,
+) -> None:
+    """The session's own worktree and session directory, and the wrapper's knobs."""
+    _data_parents(env)
+    r = env.daily("STOCK", CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 0, r.stdout
+    calls = _clock_argv(env)
+    assert len(calls) == 1, calls
+    assert calls[0] == [
+        str(_stock_wt(env, _OPEN_DAY) / "tools/tos_cp3/ops/clock_check.py"),
+        "--session-dir",
+        str(_stock_session(env, _OPEN_DAY)),
+        "--tenant",
+        "STOCK",
+        "--trading-date",
+        _OPEN_DAY,
+        "--servers",
+        *_CLOCK_DEFAULT_SERVERS.split(),
+        "--timeout-s",
+        str(_CLOCK_TIMEOUT_S),
+        "--ceiling-s",
+        str(_CLOCK_CEILING_S),
+        "--warn-abs-offset-ms",
+        str(_CLOCK_WARN_MS),
+    ]
+    # The record the status board reads lands in the session directory, which
+    # therefore existed before the module ran.
+    assert (_stock_session(env, _OPEN_DAY) / "clock_check.json").is_file()
+    assert not list(_stock_wt(env, _OPEN_DAY).rglob("__pycache__"))
+
+
+def test_1341_the_check_is_before_the_runner_is_started(env: Env) -> None:
+    """A clock measured after the boot would be a measurement of nothing."""
+    _data_parents(env)
+    r = env.daily("STOCK", CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 0, r.stdout
+    assert _line_index(r.stdout, "CLOCK rc=") < _line_index(r.stdout, "runner pid=")
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    assert _line_index(r.stdout, "CLOCK rc=") < _line_index(r.stdout, "runner rc=")
+
+
+@pytest.mark.parametrize("tenant", ["LONG", "SHORT", "STOCK", *_EXTRA_STOCK_SYMBOLS])
+def test_1341_every_tenant_kind_measures_the_clock(env: Env, tenant: str) -> None:
+    """The clock is the host's, not a tenant's — all five producers lost bars."""
+    _data_parents(env)
+    argument = tenant if tenant in ("LONG", "SHORT", "STOCK") else f"STOCK:{tenant}"
+    r = env.daily(argument, CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 0, r.stdout
+    calls = _clock_argv(env)
+    assert len(calls) == 1, calls
+    assert calls[0][calls[0].index("--tenant") + 1] == argument
+
+
+def test_1341_an_ok_clock_is_one_log_line_and_no_telegram(env: Env) -> None:
+    """Quiet when fine: the whole point is that a skewed morning stands out."""
+    _data_parents(env)
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    clock_lines = [ln for ln in r.stdout.splitlines() if "CLOCK" in ln]
+    assert len(clock_lines) == 1, clock_lines
+    assert "rc=0 ok offset=+7ms (stub)" in clock_lines[0]
+    assert "호스트 시계가 어긋났다" not in r.stdout
+
+
+def test_1341_a_skewed_clock_sends_one_telegram_and_still_boots(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        FAKE_CLOCK_RC="10",
+        FAKE_CLOCK_STDOUT=_CLOCK_SKEWED_LINE,
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"CLOCK rc=10 {_CLOCK_SKEWED_LINE}" in r.stdout
+    assert "호스트 시계가 어긋났다" in r.stdout
+    assert _CLOCK_SKEWED_LINE in r.stdout
+    assert "Windows 시간 서비스(w32time)" in r.stdout
+    assert r.stdout.count("호스트 시계가 어긋났다") == 1
+    # The session ran anyway, and its own end telegram is the normal one.
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+    assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
+
+
+def test_1341_an_unmeasured_clock_is_a_log_line_and_no_telegram(env: Env) -> None:
+    """«측정 못 했다» is not an incident — the bars are the incident."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        FAKE_CLOCK_RC="11",
+        FAKE_CLOCK_STDOUT=_CLOCK_UNMEASURED_LINE,
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"CLOCK rc=11 {_CLOCK_UNMEASURED_LINE}" in r.stdout
+    assert "호스트 시계가 어긋났다" not in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+
+
+def test_1341_a_module_that_cannot_even_bound_itself_hits_the_backstop(
+    env: Env,
+) -> None:
+    """The `timeout` is the backstop: the MODULE bounds itself and writes its
+    record inside its own ceiling (tests/tools/test_cp3_clock_check.py), so this
+    only catches one that cannot run at all. A wedged step still boots the day."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_CLOCK_CHECK_CEILING_S="1",
+        FAKE_CLOCK_HANG_S="60",
+    )
+    assert r.returncode == 0, r.stdout
+    assert "CLOCK rc=124" in r.stdout
+    assert f"백스톱 {1 + _CLOCK_BACKSTOP_MARGIN_S}s 에 끊겼다" in r.stdout
+    assert "모듈이 자기 상한 1s 안에 돌지도 못했다" in r.stdout
+    assert "호스트 시계가 어긋났다" not in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+    assert not (_long_session_dir(env) / "clock_check.json").exists()
+
+
+def test_1341_a_zero_ceiling_does_not_disable_the_checks_timeout(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "LONG", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_CLOCK_CHECK_CEILING_S="0"
+    )
+    assert r.returncode == 0, r.stdout
+    call = _clock_argv(env)[0]
+    assert call[call.index("--ceiling-s") + 1] == str(_CLOCK_CEILING_S)
+
+
+@pytest.mark.parametrize("stub_rc", ["0", "3"])
+def test_1341_a_check_that_crashes_never_changes_the_wrappers_exit(
+    env: Env, stub_rc: str
+) -> None:
+    """Its rc is read only to decide the telegram — never to judge the session."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_TEST_STUB_RC=stub_rc,
+        FAKE_CLOCK_RAISE="the resolver exploded",
+    )
+    assert r.returncode == int(stub_rc), r.stdout
+    assert "CLOCK rc=1 " in r.stdout
+    assert "RuntimeError" in r.stdout
+    assert "호스트 시계가 어긋났다" not in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+
+
+def test_1341_a_revision_without_the_module_skips_loudly(env: Env) -> None:
+    """A 운영 구간 pinned before this step says so by name and boots as before."""
+    _data_parents(env)
+    _remove_from_origin(env, "tools/tos_cp3/ops/clock_check.py")
+    r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
+    assert r.returncode == 0, r.stdout
+    assert "CLOCK SKIPPED" in r.stdout
+    assert "clock_check.py 가 이 origin/main 리비전에 없다" in r.stdout
+    assert _clock_argv(env) == []
+    # No record, no telegram: an unmeasured clock is not an incident.
+    assert not (_long_session_dir(env) / "clock_check.json").exists()
+    assert "호스트 시계가 어긋났다" not in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+
+
+def test_1341_the_stock_end_check_marker_survives_a_wedged_clock_check(
+    env: Env,
+) -> None:
+    """The marker is written in the same breath as the directory, before this step:
+    a host cut down during the clock check still leaves a session that gets
+    reported as interrupted (§7.2-f-2)."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_CLOCK_CHECK_CEILING_S="1",
+        FAKE_CLOCK_HANG_S="60",
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert (_stock_session(env, _OPEN_DAY) / ".end_check_expected").exists()
+    assert _line_index(r.stdout, "CLOCK rc=") < _line_index(r.stdout, "runner pid=")
+
+
+def test_1341_the_knobs_reach_the_module(env: Env) -> None:
+    """Servers, the per-server timeout, the ceiling and the bound are config."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_CLOCK_CHECK_SERVERS="127.0.0.1:8123 ntp.example",
+        CP3_DAILY_CLOCK_CHECK_TIMEOUT_S="4",
+        CP3_DAILY_CLOCK_CHECK_CEILING_S="9",
+        CP3_DAILY_CLOCK_CHECK_WARN_MS="250",
+    )
+    assert r.returncode == 0, r.stdout
+    call = _clock_argv(env)[0]
+    assert call[call.index("--servers") + 1 : call.index("--timeout-s")] == [
+        "127.0.0.1:8123",
+        "ntp.example",
+    ]
+    assert call[call.index("--timeout-s") + 1] == "4"
+    assert call[call.index("--ceiling-s") + 1] == "9"
+    assert call[call.index("--warn-abs-offset-ms") + 1] == "250"
+
+
+def test_1341_the_default_bound_sits_between_a_synced_host_and_the_incident() -> None:
+    """After the 12-08 fix the host sits within tens of ms and w32time re-syncs about
+    every 4.6 h against ~2 s/day of drift (≤ 0.4 s); the incident was 9100 ms."""
+    assert 400 < _CLOCK_WARN_MS < 9100, _CLOCK_WARN_MS
+
+
+def test_1341_the_default_servers_are_three_independent_sources() -> None:
+    """One unreachable source still leaves a median of two."""
+    body = (_REPO_ROOT / _WRAPPER_REL).read_text(encoding="utf-8")
+    match = re.search(
+        r'^CLOCK_CHECK_SERVERS=\$\{CP3_DAILY_CLOCK_CHECK_SERVERS:-"([^"]+)"\}',
+        body,
+        flags=re.MULTILINE,
+    )
+    assert match is not None
+    servers = match.group(1).split()
+    assert len(servers) == 3 and len(set(servers)) == 3, servers
+    assert servers == _CLOCK_DEFAULT_SERVERS.split()
+
+
+def test_1341_the_whole_check_cannot_outlast_the_wrappers_own_ceiling() -> None:
+    """Three servers at the per-server timeout must still fit inside the ceiling —
+    otherwise the ceiling, not the servers, would decide every morning."""
+    assert _CLOCK_TIMEOUT_S * 3 < _CLOCK_CEILING_S, (
+        _CLOCK_TIMEOUT_S,
+        _CLOCK_CEILING_S,
+    )
+
+
+def test_1341_the_backstop_timeout_is_wider_than_the_modules_own_ceiling() -> None:
+    """#1352 review MEDIUM: the two were the same 15 s, so a module about to write
+    «unmeasured» could be killed first and the status board got no record at all.
+    The margin is slack for interpreter startup and that write."""
+    body = (_REPO_ROOT / _WRAPPER_REL).read_text(encoding="utf-8")
+    assert (
+        f"CLOCK_CHECK_BACKSTOP_S=$((CLOCK_CHECK_CEILING_S + {_CLOCK_BACKSTOP_MARGIN_S}))"
+        in body
+    )
+    assert '"${CLOCK_CHECK_BACKSTOP_S}s" \\' in body, "the timeout must use it"
+    assert _CLOCK_BACKSTOP_MARGIN_S > 0
+
+
+# ---------------- 재시작 세션의 종료 점검 (--session-end-check · #1214) --
+# `restart_stock_tenant.sh` starts its session in the BACKGROUND and returns, so
+# the wrapper's tail never ran for an r2… session: nobody asked whether that
+# symbol was flat that evening and `sts tos day` left the day at
+# `end_check: null`. This mode is step 6c's own block, run on a session this call
+# did not start, by the waiter that script now leaves behind.
+
+_RESTART_DAY = "2026-10-27"
+
+
+def _stock_worktree(
+    env: Env, day: str, run: int, *, symbol: str = _STOCK_LEGACY_SYMBOL
+) -> Path:
+    """The worktree a restart made for that session — the tree the check runs from."""
+    wt = _stock_wt(env, day, run=run, symbol=symbol)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    _git("worktree", "add", "-q", "--detach", str(wt), "origin/main", cwd=env.main)
+    return wt
+
+
+def _restart_record(env: Env, day: str, run: int) -> dict[str, object]:
+    path = _stock_session(env, day, run=run) / "session_end_check.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _end_check_run(
+    env: Env, *, run: int = 2, day: str = _OPEN_DAY, **extra: str
+) -> subprocess.CompletedProcess[str]:
+    return env.daily(
+        "STOCK",
+        "--session-end-check",
+        str(run),
+        day,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        **extra,
+    )
+
+
+def test_1214_the_mode_checks_a_session_this_call_did_not_start(env: Env) -> None:
+    """Same block, same record, same inputs as the cron evening's step 6c."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    wt = _stock_worktree(env, _OPEN_DAY, 2)
+    r = _end_check_run(env, FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES))
+    assert r.returncode == 0, r.stdout
+    attempts = _flat_argv(env)
+    assert len(attempts) == 1, attempts
+    assert attempts[0] == [
+        str(wt / "tools/tos_cp3/ops/mock_flat_check.py"),
+        _STOCK_LEGACY_SYMBOL,
+        "--expect-account-fingerprint",
+        _FP,
+        "--env-file",
+        f"{env.main}/.env.mock",
+        "--transport-yaml",
+        f"{env.state}/cp3-setup-d-stock-ops/kis_mock_transport.yaml",
+        "--token-cache-dir",
+        str(env.flat_token_cache),
+    ]
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    doc = json.loads((session / "session_end_check.json").read_text(encoding="utf-8"))
+    assert doc["outcome"] == "flat" and doc["rc"] == 0
+    assert doc["tenant"] == "STOCK" and doc["trading_date"] == _OPEN_DAY
+
+
+def test_1214_a_not_flat_restart_evening_alerts_exactly_like_a_cron_one(
+    env: Env,
+) -> None:
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    _stock_worktree(env, _OPEN_DAY, 2)
+    r = _end_check_run(env, FAKE_FLAT_RC="3", FAKE_FLAT_STDOUT=_flat_out(*_HELD_LINES))
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END NOT-FLAT {_STOCK_LEGACY_SYMBOL} — 보유 1주" in r.stdout
+    assert "세션 종료 점검 — 평탄하지 않다" in r.stdout
+    assert _restart_record(env, _OPEN_DAY, 2)["outcome"] == "not_flat"
+
+
+def test_1214_it_waits_for_that_sessions_runner_to_finish_first(env: Env) -> None:
+    """Checking a running session would read a book that is still moving."""
+    _data_parents(env)
+    _stock_worktree(env, _OPEN_DAY, 2)
+    runner = _live_pid("run_tenant_session.sh")
+    try:
+        _cut_stock_session(env, _OPEN_DAY, run=2, pid=str(runner.pid))
+        with subprocess.Popen(
+            [
+                "/bin/bash",
+                str(env.main / _WRAPPER_REL),
+                "STOCK",
+                "--session-end-check",
+                "2",
+                _OPEN_DAY,
+            ],
+            env={
+                **env.base_env,
+                "CP3_EXPECT_ACCOUNT_FP": _FP,
+                "CP3_DAILY_END_CHECK_WAIT_POLL_S": "1",
+                "FAKE_FLAT_STDOUT": _flat_out(*_FLAT_LINES),
+            },
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as waiter:
+            # Still waiting while the runner lives: nothing asked the broker yet.
+            time.sleep(2)
+            assert _flat_argv(env) == []
+            runner.terminate()
+            runner.wait(timeout=10)
+            out = waiter.communicate(timeout=60)[0]
+    finally:
+        runner.kill()
+    assert waiter.returncode == 0, out
+    assert "END-CHECK 대기" in out
+    assert "END-CHECK 러너가 끝났다" in out
+    assert len(_flat_argv(env)) == 1
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in out
+
+
+def test_1214_the_wait_has_a_ceiling_and_gives_up_without_checking(env: Env) -> None:
+    """A runner that never dies must not leave a waiter polling for ever."""
+    _data_parents(env)
+    _stock_worktree(env, _OPEN_DAY, 2)
+    runner = _live_pid("run_tenant_session.sh")
+    try:
+        _cut_stock_session(env, _OPEN_DAY, run=2, pid=str(runner.pid))
+        r = _end_check_run(env, CP3_DAILY_END_CHECK_WAIT_CEILING_S="1")
+    finally:
+        runner.kill()
+        runner.wait(timeout=10)
+    assert r.returncode == 0, r.stdout
+    assert "END-CHECK 포기" in r.stdout
+    assert "점검하지 않았다" in r.stdout
+    assert _flat_argv(env) == []
+    assert not (
+        _stock_session(env, _OPEN_DAY, run=2) / "session_end_check.json"
+    ).exists()
+
+
+def test_1214_a_session_that_is_already_checked_is_left_alone(env: Env) -> None:
+    """The record's presence is the idempotence: no second broker read, no second
+    telegram, whatever starts a second waiter."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="", checked=True)
+    _stock_worktree(env, _OPEN_DAY, 2)
+    r = _end_check_run(env)
+    assert r.returncode == 0, r.stdout
+    assert "END-CHECK SKIP" in r.stdout
+    assert "이미 점검 기록이 있다" in r.stdout
+    assert _flat_argv(env) == []
+    assert "세션 종료 점검" not in r.stdout
+
+
+def test_1214_a_session_directory_that_is_not_there_is_a_quiet_skip(env: Env) -> None:
+    _data_parents(env)
+    r = _end_check_run(env, run=7)
+    assert r.returncode == 0, r.stdout
+    assert "END-CHECK SKIP" in r.stdout
+    assert "그 세션 디렉터리가 없다" in r.stdout
+    assert _flat_argv(env) == []
+
+
+def test_1214_the_date_is_the_sessions_own_not_this_calls_clock(env: Env) -> None:
+    """The waiter starts in the morning and returns after the close — «today» at
+    that point is not reliably the session's trading date."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _RESTART_DAY, run=3, pid="")
+    _stock_worktree(env, _RESTART_DAY, 3)
+    r = _end_check_run(
+        env,
+        run=3,
+        day=_RESTART_DAY,
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    doc = json.loads((session / "session_end_check.json").read_text(encoding="utf-8"))
+    assert doc["trading_date"] == _RESTART_DAY
+    assert _flat_argv(env)[0][0].startswith(str(_stock_wt(env, _RESTART_DAY, 3)))
+
+
+def test_1214_the_mode_starts_no_session_and_takes_no_lock(env: Env) -> None:
+    """It waits out a whole session; the flock belongs to the morning's own run."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    _stock_worktree(env, _OPEN_DAY, 2)
+    env.locks.mkdir(exist_ok=True)
+    with open(env.locks / "cp3-stock-tenant-daily.wrapper.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = _end_check_run(env, FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES))
+    assert r.returncode == 0, r.stdout
+    assert "lock busy" not in r.stdout
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    # No session of its own, and no clock check either: it boots nothing.
+    assert not _stock_session(env, _OPEN_DAY, run=1).exists()
+    assert "runner pid=" not in r.stdout
+    assert _clock_argv(env) == []
+
+
+@pytest.mark.parametrize("run", ["", "0", "-1", "two", "1x"])
+def test_1214_a_run_number_the_mode_cannot_read_is_refused(env: Env, run: str) -> None:
+    """A number read loosely would name another session's directory."""
+    _data_parents(env)
+    r = env.daily("STOCK", "--session-end-check", run, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 2, r.stdout
+    assert "bad --session-end-check run number" in r.stderr
+    assert _flat_argv(env) == []
+
+
+def test_1214_an_argument_after_the_date_is_refused(env: Env) -> None:
+    r = env.daily("STOCK", "--session-end-check", "2", _OPEN_DAY, "0")
+    assert r.returncode == 2, r.stdout
+    assert "unexpected argument '0'" in r.stderr
+
+
+def test_1214_a_revision_without_the_tool_is_unknown_not_silence(env: Env) -> None:
+    """Same fail-closed reading as the cron evening: a tree that is gone by then —
+    or pinned before the check — is 모름, loud, never «평탄»."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    wt = _stock_worktree(env, _OPEN_DAY, 2)
+    (wt / "tools/tos_cp3/ops/mock_flat_check.py").unlink()
+    r = _end_check_run(env)
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END SKIPPED" in r.stdout
+    assert "세션 종료 점검 — 돌리지 못했다 (모름)" in r.stdout
+    doc = _restart_record(env, _OPEN_DAY, 2)
+    assert doc["outcome"] == "unknown" and doc["reason"] == "tool_absent"
+
+
+def test_1214_a_futures_tenant_has_no_broker_to_ask_here_either(env: Env) -> None:
+    _data_parents(env)
+    session = env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}"
+    session.mkdir(parents=True)
+    r = env.daily(
+        "LONG",
+        "--session-end-check",
+        "1",
+        _OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END SKIPPED" in r.stdout
+    assert "synthetic 선물 tenant" in r.stdout
+    assert not (session / "session_end_check.json").exists()
+
+
+# -------- 손잡이 하나가 부팅을 멈추지 못한다 (#1352 리뷰 2라운드) --
+# `$((08 + 5))` 는 bash 에서 «value too great for base» 이고, 그 오류는 비대화형 셸을 그
+# 자리에서 중단시킨다. 백스톱 산술이 들어오면서 시계 점검의 상한 손잡이가 처음으로 그런
+# 자리를 갖게 됐다 — 부팅 **전** 단계라 그것은 그 아침 다섯 세션이 아예 뜨지 않는 것이다.
+
+_CLOCK_DEFAULTED = str(_CLOCK_CEILING_S)
+
+
+@pytest.mark.parametrize(
+    ("knob", "ceiling"),
+    [
+        ("08", "8"),
+        ("09", "9"),
+        ("018", "18"),
+        ("00", _CLOCK_DEFAULTED),
+        ("0", _CLOCK_DEFAULTED),
+        ("", _CLOCK_DEFAULTED),
+        ("abc", _CLOCK_DEFAULTED),
+        ("15", "15"),
+    ],
+)
+def test_1341_a_leading_zero_ceiling_cannot_stop_the_boot(
+    env: Env, knob: str, ceiling: str
+) -> None:
+    """Whatever is in that knob, the day boots and the module gets a base-10 value."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_CLOCK_CHECK_CEILING_S=knob
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "value too great for base" not in r.stdout + r.stderr
+    call = _clock_argv(env)[0]
+    assert call[call.index("--ceiling-s") + 1] == ceiling
+    # The boot itself, and the wrapper's own end line, are untouched.
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+    assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
+
+
+def test_1341_the_backstop_is_computed_from_the_normalised_ceiling(env: Env) -> None:
+    """`01` is ceiling 1, so the backstop is 1 + the margin — not an octal abort."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_CLOCK_CHECK_CEILING_S="01",
+        FAKE_CLOCK_HANG_S="60",
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    call = _clock_argv(env)[0]
+    assert call[call.index("--ceiling-s") + 1] == "1"
+    assert f"백스톱 {1 + _CLOCK_BACKSTOP_MARGIN_S}s 에 끊겼다" in r.stdout
+    assert "모듈이 자기 상한 1s 안에 돌지도 못했다" in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+
+
+@pytest.mark.parametrize("knob", ["08", "00", "abc", ""])
+def test_1341_the_other_two_clock_knobs_are_read_the_same_way(
+    env: Env, knob: str
+) -> None:
+    """They only reach the module as strings today — one reading of the knobs, so a
+    later line that does arithmetic on them cannot reintroduce the abort."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_CLOCK_CHECK_TIMEOUT_S=knob,
+        CP3_DAILY_CLOCK_CHECK_WARN_MS=knob,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    call = _clock_argv(env)[0]
+    expected_timeout = "8" if knob == "08" else str(_CLOCK_TIMEOUT_S)
+    expected_warn = "8" if knob == "08" else str(_CLOCK_WARN_MS)
+    assert call[call.index("--timeout-s") + 1] == expected_timeout
+    assert call[call.index("--warn-abs-offset-ms") + 1] == expected_warn
+
+
+@pytest.mark.parametrize("knob", ["08", "00", "abc"])
+def test_1214_a_leading_zero_poll_cannot_abort_the_waiter(env: Env, knob: str) -> None:
+    """The poll is added up each round, so `08` used to abort the waiter mid-wait
+    and that session's evening would never be checked."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    _stock_worktree(env, _OPEN_DAY, 2)
+    r = env.daily(
+        "STOCK",
+        "--session-end-check",
+        "2",
+        _OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_END_CHECK_WAIT_POLL_S=knob,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "value too great for base" not in r.stdout + r.stderr
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    assert _restart_record(env, _OPEN_DAY, 2)["outcome"] == "flat"
