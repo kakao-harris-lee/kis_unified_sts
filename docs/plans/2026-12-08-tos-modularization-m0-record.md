@@ -8,6 +8,10 @@ M1 은 이 문서의 §5 순서로 시작한다. 계획의 단계 · 조건 · �
 `origin/main` 과 `origin/r2/integration`(`3e05a64c`)이 같다(`git diff --quiet`, 2026-12-08). 12-10 승격은 이 두 트리를
 바꾸지 않으므로 아래 수치는 승격 뒤에도 같다. 둘 중 하나가 바뀌면 §4 를 다시 잰다.
 
+**계획 §8 의 착수 조건(12-10 승격 뒤)보다 먼저 쟀다.** 운영자가 2026-12-08 에 남은 작업의 병렬 진행을 지시했고, 조정자가
+그에 따라 코드를 바꾸지 않는 이 측정을 앞당겼다 — 운영자가 M0 의 시점을 따로 정한 것은 아니다. 승격 뒤 같은
+`git diff --quiet` 로 두 트리가 그대로임을 확인하면 이 기록을 M0 로 쓴다.
+
 표기: **[측정]** 은 명령의 출력, **[소스]** 는 코드에서 읽은 것, **[추론]** 은 판단이다.
 
 ## 1. 소비자 — 운영 코드가 TOS 에 들어가는 길
@@ -27,6 +31,8 @@ M1 은 이 문서의 §5 순서로 시작한다. 계획의 단계 · 조건 · �
 - 운영이 쓰는 프로세스 진입점은 둘이다: `tos_runtime.compose.cli:main`, `cp3.inspect_session`.
 - `cp3.inspect_session` 도 TOS 모듈 407개를 적재한다(커널 176 · 런타임 224 · `cp3`). `tos.engine.standins` 와
   `tos.evidence.predicates` 가 그 안에 있다 [측정].
+- import 가 아닌 이름 의존이 하나 있다: `config/tos_status_board.yaml` 이 상주 paper 프로세스를 알아보는 명령줄 문자열로
+  `tos_runtime` 을 쓴다 [소스]. 진입 모듈의 이름을 바꾸면 이 값도 바꿔야 한다.
 - 공유 venv 에는 설치된 `tos*` 배포판이 없다 [측정]. 다른 venv · 다른 호스트의 소비자는 **확인하지 않았다**.
 
 ## 2. 후보 분류
@@ -54,7 +60,7 @@ M1 은 이 문서의 §5 순서로 시작한다. 계획의 단계 · 조건 · �
   `tos_runtime.rcl.gates.fold_reservations_from_entries` 이고 둘을 비교하는 시험은 없다 [소스]. 지우면 «준비된 오라클»
   하나가 사라진다 — §6 의 결정 1.
 - **지원 API** — `docs/architecture/tos-public-interfaces.md` 는 후보 가운데 어느 것도 이름으로 싣지 않는다 [소스].
-- **`NullGatewayEvidenceSink`** — 정의(5줄)와 `__all__` 두 곳뿐이다. 운영도 시험도 쓰지 않는다 [측정].
+- **`NullGatewayEvidenceSink`** — 클래스 정의(5줄)와 재노출 · `__all__` 세 줄뿐이다. 운영도 시험도 쓰지 않는다 [측정].
   `RecordingGatewayEvidenceSink` 는 커널 시험 파일 다섯이 쓰는 시험 지원이다.
 - **`tos.engine.standins`** — 운영에서는 `tos/engine/__init__.py` 의 재노출만 가져온다. 커널 · 런타임 시험 파일이 쓴다.
 
@@ -66,8 +72,9 @@ M1 은 이 문서의 §5 순서로 시작한다. 계획의 단계 · 조건 · �
 닿는다.
 
 확인한 사각 [측정]: 운영 코드의 동적 import 없음(`importlib.metadata.distributions()` 한 곳뿐) · 모듈에 대한 `getattr` ·
-`globals()` · `sys.modules[...]` 없음 · 이름을 문자열로 찾는 등록부 없음 · wheel 진입점 없음 · 설정 YAML 이 후보 이름을
-문자열로 가리키는 곳 없음(주석 둘뿐).
+`globals()` · `sys.modules[...]` 없음 · `import *` 없음 · 이름을 문자열로 찾는 등록부 없음 · wheel 진입점 없음 · 운영 소비자
+없는 후보의 이름이 `tos/` 밖이나 YAML 에 나오는 곳 없음(예시 YAML 의 주석 둘은 운영 정의 `vector_complete` ·
+`generation_fenced` 의 이름이다).
 
 ## 3. 행동 고정 — 무엇이 이미 고정돼 있고 무엇이 비어 있는가
 
@@ -75,20 +82,26 @@ M1 은 이 문서의 §5 순서로 시작한다. 계획의 단계 · 조건 · �
 | --- | --- | --- |
 | 진입 → 체결 → 청산 | `compose/test_close_proposal_e2e.py::test_an_entry_then_its_close_then_a_re_entry_in_one_process` · `compose/test_run_e2e.py` · golden replay | golden 은 봉별 **결정**만 고정한다(주문 · 증거 행은 아님) |
 | 부분 체결 | `posttrade/test_partial_fill.py`(12) · `compose/test_kis_mock_fill_finality_e2e.py` · `test_egressgw_gateway.py::test_a_partial_fill_is_retained_as_a_partial_fill` | 없음 |
-| 미확정 전송 → «받지 않았다» | `posttrade/test_uncertain_send.py` · `compose/test_mock_fault_scenarios.py`(e · g) · `engine/test_engine_discard_unsent.py` | **C1** |
+| 미확정 전송 → «받지 않았다» | `posttrade/test_uncertain_send.py` · `compose/test_mock_fault_scenarios.py`(e · g) · 커널의 `engine/test_engine_discard_unsent.py` | **C1** |
 | 미확정 전송 → 뒤늦게 확인 | `test_mock_fault_scenarios.py`(d) · `test_uncertain_send.py` · `engine/test_unmatched_late_fill_position.py`(5) | 없음 |
 | 재시작 · 지속 잎의 재도출 | `engine/test_replay.py`(12) · `compose/test_kis_mock_fill_finality_recovery.py` · `tools/tos_recovery_drill.py` | 실제 잎 사본의 재도출은 저장소에 없다(계획 §6 의 PR 별 절차) |
-| 잔고 평탄 해제 | `posttrade/test_broker_flat_release.py`(19) · `compose/test_broker_flat_release_e2e.py`(4) | **C2** |
+| 잔고 평탄 해제 | `posttrade/test_broker_flat_release.py`(20) · `compose/test_broker_flat_release_e2e.py`(4) | **C2** |
 | 게이트웨이 정상 전송 | `test_egressgw_gateway.py::test_the_baseline_send_records_the_commitment_step_sequence_exactly` 와 변이 시험 둘 | 없음 |
 | 게이트웨이 정지 경로(12곳) | `test_egressgw_gateway.py::test_each_failure_path_stamps_the_step_where_it_actually_failed` 등 | **C3 · C4** |
 
 시험 경로는 커널이 `tos/tests/`, 런타임이 `tos/runtime/tests/` 아래다.
 
-- **C1** — «받지 않았다» 해제에는 `RESERVATION_DISCARDED_UNSENT` 행의 예약 id 가 `CAPACITY_RELEASE_INTENT` 행의
-  `reservation_id` 와 같다는 단언, 그리고 RCL 해제 전이의 `command_id == unsent_release_command_id(reservation_id)` ·
-  원인 `FINAL_QUANTITY_PROOF` 단언이 없다. 이 단언들은 다른 사유(`UNSENT_FLOW_NON_EXECUTION`)에만 있다
-  (`posttrade/test_unsent_release.py`) [소스 · 측정: 두 시험 파일에 해당 이름 0건].
-- **C2** — 잔고 평탄 해제에는 RCL 전이의 원인이 `FINAL_QUANTITY_PROOF` 라는 단언이 없다 [측정: 두 시험 파일에 0건].
+- **C1** — «받지 않았다»(`UNCERTAIN_SEND_NEVER_ACCEPTED`) 해제에는 세 행의 연결 단언이 없다: `RESERVATION_DISCARDED_UNSENT`
+  행과 `CAPACITY_RELEASE_INTENT` 행의 `attempt_id` 가 같고(폐기 행에는 예약 id 칸이 없다 — `proposal_id` · `reason` ·
+  `attempt_id` 뿐이다), 의도 행의 `reservation_id` 가 RCL 해제 전이의 예약과 같으며, 그 전이의
+  `command_id == unsent_release_command_id(reservation_id)` 라는 것. 같은 단언이 다른 두 사유에는 있다 —
+  `UNSENT_FLOW_NON_EXECUTION`(`posttrade/test_unsent_release.py`)과 `SEND_REFUSED_BEFORE_TRANSPORT`
+  (`posttrade/test_unsent_release_refused.py`) [소스 · 측정: «받지 않았다» 의 두 시험 파일에 해당 이름 0건].
+- **C2** — 잔고 평탄 해제는 증거 행의 예약 id 와 `command_id` 연결을 이미 단언한다. 없는 것은 RCL 전이의 원인이
+  `FINAL_QUANTITY_PROOF` 라는 한 줄이다 [측정: 두 시험 파일에 0건].
+- C1 · C2 의 «원인» 은 약한 공백이다. 커널 시험 `rcl/test_rcl_transition.py::test_released_unreachable_without_final_quantity_proof`
+  가 `RELEASED` 는 `FINAL_QUANTITY_PROOF` 로만 닿는다는 것을 모든 원인에 대해 단언하고, 두 경로의 시험은 상태 `RELEASED` 를
+  본다. 무게가 있는 것은 C1 의 `command_id` 와 연결 단언이다.
 - **C3** — 정지 경로 시험은 마지막 기록의 사유와 단계만 본다. `SEND_REFUSED` 앞의 기록 순서는 단언하지 않는다. 오늘 관측한
   순서: 전송기 없음 → `SEND_SEALED · SEND_STARTED · POTENTIALLY_LIVE_OBSERVED · SEND_REFUSED`, 전송기 예외 → 그 사이에
   `NETWORK_CALL_ENTERED` 가 더 있다 [측정].
@@ -127,7 +140,7 @@ M3 에서 다룬다.
 
 | 순서 | 후보 | 함께 움직이는 것 | 효과 | 확인하지 못한 것 |
 | --- | --- | --- | --- | --- |
-| 1 | `NullGatewayEvidenceSink` 삭제 | `gateway.py` 의 클래스와 `__all__`, `egressgw/__init__.py` 의 import 와 `__all__` | −5줄 | 없음 |
+| 1 | `NullGatewayEvidenceSink` 삭제 | `gateway.py` 의 클래스와 `__all__`, `egressgw/__init__.py` 의 import 와 `__all__` | 클래스 5줄과 그 세 줄 | 없음 |
 | 2 | `tos.engine.standins` → `tos.backtest` | `engine/__init__.py` 재노출, 시험 import 8곳, `test_engine_package.py`, 변이 시험의 monkeypatch 대상, 닫힘 표 | 적재 409 → 408(예상) | `tos/tests` 로는 못 옮긴다 — 런타임 시험이 쓰고, 두 시험 트리가 같은 패키지 이름 `tests` 다(`ImportPathMismatchError` 관측) |
 | 3 | `tos.evidence.predicates` 모듈 전체(22 정의 · 262줄) | `evidence/__init__.py` 재노출, 명세 시험 다섯, 지나가는 이름 넷(`Ordering` 등)의 import 경로 | −1 모듈 · −262줄 | 설계 문서가 이 predicate 표면을 요구하는지 |
 | 4 | `afg/state.py` 의 13 정의 | `afg/__init__.py` 재노출, 시험 여섯 | −186줄 | 같음 |
@@ -151,6 +164,9 @@ M3 에서 다룬다.
 - 크기 · 분포 · 도달: `git ls-files` 와 `ast` 로 센다. 후보 분류는 import 해석에 «모듈 별칭의 속성 접근 · 재노출의 원래
   자리 추적 · 같은 파일 안의 호출 닫힘 · 추적 파일의 문자열 검색» 을 더한 스크립트로 냈다. 스크립트는 이 문서의 PR 에
   붙인다(저장소에는 넣지 않는다 — M0 는 코드를 바꾸지 않는다).
-- 이 문서를 쓰면서 다시 대조한 것: digest 가 해시하는 범위, `NullGatewayEvidenceSink` 의 참조 여섯 줄, C1 · C2 의 시험 파일에
-  해당 이름 0건, C4 의 세 사유(시험 0건), 파일별 분류 수.
+- 이 문서를 쓰면서 다시 대조한 것: digest 가 해시하는 범위, `NullGatewayEvidenceSink` 의 참조(소스 4줄 · 계획 문서 2줄),
+  C1 · C2 의 시험 파일에 해당 이름 0건, C4 의 세 사유(시험 0건), 파일별 분류 수.
+- 독립 리뷰(2026-12-08)가 다시 잰 것: 후보 102행 전부를 운영 파일 416개에서 이름으로 찾아 운영 소비자 없는 82행에
+  실제 도달이 없음을 확인했다(겹친 13건은 다른 정의의 같은 이름). 재노출 1,303개의 세 갈래 수(400 · 512 · 391)는
+  리뷰가 다시 세지 않았다.
 - 돌리지 않은 것: compose e2e, golden replay, 복구 훈련. 이 문서의 어느 수치도 그것에 기대지 않는다.
