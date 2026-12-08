@@ -9,9 +9,18 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 from tos.brokeradapter import SyntheticFillPolicy, SyntheticPaperTransport
+from tos.brokercap import (
+    AssetScope,
+    AuthorizationClass,
+    BrokerEnvironment,
+    CapabilityTuple,
+    EconomicEffect,
+    OperationClass,
+)
 from tos.egress import ClaimObservation, RestrictiveLatchState
 from tos.egressgw import (
     AllFalseGatewayAuthority,
+    BrokerApplicability,
     BrokerEgressGateway,
     CandidateConstruction,
     GatewayEvidenceRecord,
@@ -39,6 +48,7 @@ from tos.engine import (
 from tos.ioc import ConformanceResult
 from tos.ordering import OrderingEvent
 
+from ..brokercap._brokercap_strategies import issue_profile, live_scope, profile_key
 from ._egressgw_fixtures import (
     CAPABILITY_NONCE,
     LOT_SIZE,
@@ -388,6 +398,61 @@ def test_a_raising_transport_records_the_halt_sequence_exactly() -> None:
     assert sink.kinds[:7] == ("VERIFY_ITEM",) * 7
     assert sink.records[-1].halt_reason is SendHaltReason.TRANSPORT_RAISED
     assert sink.records[-1].step is CommitmentStep.NETWORK_CALL
+
+
+_MOCK_SEND_TUPLE = CapabilityTuple(
+    environment=BrokerEnvironment.BROKER_SIMULATION,
+    operation_class=OperationClass.ORDER_SEND,
+    economic_effect=EconomicEffect.BROKER_RESOURCE_ONLY,
+    asset_scope=AssetScope.STOCK,
+    authorization_class=AuthorizationClass.MOCK_ORDER,
+)
+_SIM_PROFILE = issue_profile(
+    profile_key=profile_key(environment="SIM", instrument_class="EQ"),
+    live_scope=live_scope(mode="NON_LIVE", action_classes=()),
+    environment_class=BrokerEnvironment.BROKER_SIMULATION,
+)
+
+
+def _unresolved_applicability_context() -> tuple[AttemptRequest, SendBoundaryContext]:
+    """Every verify item admits, yet the transport declared no nature at all."""
+    return happy_context(
+        transport_nature=None,
+        live_scope_valid=True,
+        capability_tuples=(_MOCK_SEND_TUPLE,),
+        broker_capability_profile=_SIM_PROFILE,
+    )
+
+
+def test_an_unresolved_broker_applicability_halts_even_with_every_item_admitting() -> (
+    None
+):
+    """``BROKER_APPLICABILITY_UNRESOLVED`` is reachable through the public call, not only"""
+    attempt, context = _unresolved_applicability_context()
+    verification = verify_send_boundary(attempt=attempt, context=context)
+
+    assert verification.applicability is BrokerApplicability.UNKNOWN
+    assert [verdict.outcome for verdict in verification.verdicts] == [
+        VerifyOutcome.SATISFIED
+    ] * len(verification.verdicts)
+    assert verification.admitted is not True
+    assert verification.halt_reason is SendHaltReason.BROKER_APPLICABILITY_UNRESOLVED
+    assert verification.halt_item is None
+
+
+def test_the_unresolved_applicability_halt_is_what_the_gateway_records() -> None:
+    """The same halt through ``BrokerEgressGateway.__call__``: nothing is sealed, nothing is"""
+    attempt, context = _unresolved_applicability_context()
+    gateway, sink = build_gateway(attempt=attempt, context=context)
+
+    assert gateway(attempt).accepted_for_transmission is None
+
+    assert _non_item_kinds(sink) == ("SEND_REFUSED",)
+    assert sink.records[-1].halt_reason is (
+        SendHaltReason.BROKER_APPLICABILITY_UNRESOLVED
+    )
+    assert sink.records[-1].step is CommitmentStep.SEND_BOUNDARY_VERIFICATION
+    assert sink.records[-1].item is None
 
 
 def test_send_started_is_written_before_the_first_byte() -> None:
