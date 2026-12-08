@@ -21,7 +21,12 @@
   수치는 ``sts tos account-risk verdict`` 와 **같은 문서**에서 고르고
   (:func:`account_risk_block`), 1단계는 표시 전용이라 세션에 적용되지 않고 이 판의
   종료 코드도 움직이지 않는다(:func:`run`).
-* 생산자 지연(journal ``as_of_ms`` − 분 마감) p50/p90 과 생산자 카운터.
+* 생산자 지연(journal ``as_of_ms`` − 분 마감) p50/p90 과 생산자 카운터. 지연 p50 이
+  설정 한도를 넘거나 버린 봉(``late_completed``)이 설정 수에 닿으면 «확인» 한 줄이 된다
+  (:func:`_producer_issues` — ``config/tos_status_board.yaml::producer`` · #1341).
+  세션 디렉터리에 ``clock_check.json`` 이 있으면 부팅 전 시계 점검도 같은 자리에서 —
+  ``skewed`` 는 «확인», ``ok``/``unmeasured`` 는 tenant 줄 한 줄뿐이고, 파일이 없는
+  세션은 아무것도 보이지 않는다(:func:`clock_check`). 셋 다 막힘이 아니다.
 * 상주 paper 세션(``paper-sessions`` · ``paper-ops`` pid) 상태와 그 세션의
   ``MARKETFEED_PASS_OVERRUN`` · 권한 행.
 * 세션마다 권한 행 — ``AUTHORITY_WITNESS_LOST``(#957) 수와 standing 세션 승인
@@ -135,6 +140,27 @@ FLAT_RELEASE_LABEL = "잔고 평탄 예약 해제(이 세션 날짜 · 지금까
 #: 거부 행에 ``detail`` 이 없을 때 세는 자리 — 「사유가 없었다」가 아니라 「그 행이 적지
 #: 않았다」다. 일지의 같은 자리와 같은 낱말을 쓴다.
 FLAT_RELEASE_NO_DETAIL = "사유 모름"
+#: 생산자 요약의 두 수 — 발행한 봉과, 기다림 한도를 넘겨 **발행되지 않은** 봉
+#: (프레임에는 들어간다). 버려진 분에는 tenant 가 틱을 아예 받지 못한다(#1341).
+PUBLISHED_COUNTER = "published"
+LATE_COMPLETED_COUNTER = "late_completed"
+PRODUCER_DELAY_ISSUE = "생산자 봉 도착 지연 p50"
+PRODUCER_LATE_ISSUE = "발행되지 않은 늦게 완료된 봉(late_completed)"
+#: 세션 래퍼가 부팅 전에 세션 디렉터리에 적는 시계 점검. ``offset_ms`` 는 로컬 − 서버라
+#: **양수면 호스트 시계가 앞선다**. 스키마를 모르거나 파일이 없으면 판은 아무것도 보이지
+#: 않는다 — 래퍼가 이 파일을 쓰기 전의 날(과 상주 paper 세션)에 없던 사실을 만들지 않기
+#: 위해서다.
+CLOCK_CHECK_FILE = "clock_check.json"
+CLOCK_CHECK_SCHEMA = "tos-cp3-clock-check/1"
+CLOCK_OK = "ok"
+CLOCK_SKEWED = "skewed"
+CLOCK_UNMEASURED = "unmeasured"
+CLOCK_OUTCOMES: tuple[str, ...] = (CLOCK_OK, CLOCK_SKEWED, CLOCK_UNMEASURED)
+CLOCK_LABEL = "부팅 전 시계 점검"
+CLOCK_SKEWED_ISSUE = "부팅 전 시계가 어긋난 채 세션이 떴다"
+#: 점검을 돌렸는데 오프셋 칸이 비었다 — 「0 이었다」가 아니라 「그 파일이 적지 않았다」다.
+CLOCK_OFFSET_NOT_MEASURED = "오프셋 모름"
+
 #: 거부로 끝난 해제 시도의 확인 줄 머리. 일지는 이미 그 날을 깨끗한 날에서 빼는데
 #: (2026-12-06 운영자 결정 D2), 판에 줄이 없으면 운영자가 그 예약을 찾아 읽을 이유가
 #: 생기지 않는다. **확인이지 막힘이 아니다** — 그 세션의 실행은 믿을 수 있다.
@@ -197,11 +223,21 @@ class StreakConfig:
 
 
 @dataclass(frozen=True)
+class ProducerConfig:
+    """``config/tos_status_board.yaml::producer`` 의 값(#1341)."""
+
+    delay_p50_warn_ms: int
+    delay_min_samples: int
+    late_completed_warn_count: int
+
+
+@dataclass(frozen=True)
 class BoardConfig:
     """``config/tos_status_board.yaml`` 의 값."""
 
     state_dir: Path
     clean_streak: StreakConfig
+    producer: ProducerConfig
     tenant_sessions_subdir: str = "cp3-sessions"
     tenant_cron_log_glob: str = "cp3-*-tenant-daily.cron.log"
     paper_sessions_subdir: str = "paper-sessions"
@@ -234,6 +270,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> BoardConfig:
         "latency_percentiles",
         "history_days",
         "clean_streak",
+        "producer",
     )
     missing = [key for key in required if key not in raw]
     if missing:
@@ -245,9 +282,15 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> BoardConfig:
     ]
     if blank:
         raise ValueError(f"{path}: 빈 값은 허용하지 않는다 {blank}")
+    percentiles = tuple(int(p) for p in raw["latency_percentiles"])
+    # SAFETY: producer.delay_p50_warn_ms 는 p50 하나만 판정한다 — 50 이 빠지면 그 판정이
+    # 조용히 꺼져 #1341 같은 날이 다시 숫자로만 지나간다.
+    if 50 not in percentiles:
+        raise ValueError(f"{path}: latency_percentiles 에 50 이 없다 {percentiles}")
     return BoardConfig(
         state_dir=expand_path(str(raw["state_dir"])),
         clean_streak=load_streak_config(raw["clean_streak"], path=path),
+        producer=load_producer_config(raw["producer"], path=path),
         tenant_sessions_subdir=str(raw["tenant_sessions_subdir"]),
         tenant_cron_log_glob=str(raw["tenant_cron_log_glob"]),
         paper_sessions_subdir=str(raw["paper_sessions_subdir"]),
@@ -256,9 +299,24 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> BoardConfig:
         paper_runtime_cmdline_needle=str(raw["paper_runtime_cmdline_needle"]),
         paper_driver_cmdline_needle=str(raw["paper_driver_cmdline_needle"]),
         stale_refusal_ratio_max=float(raw["stale_refusal_ratio_max"]),
-        latency_percentiles=tuple(int(p) for p in raw["latency_percentiles"]),
+        latency_percentiles=percentiles,
         history_days=int(raw["history_days"]),
     )
+
+
+def load_producer_config(raw: Any, *, path: Path) -> ProducerConfig:
+    """``producer`` 블록. 빠진 키와 1 보다 작은 값은 거부한다(조용한 기본값 없음)."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: producer 가 매핑이 아니다")
+    required = ("delay_p50_warn_ms", "delay_min_samples", "late_completed_warn_count")
+    missing = [key for key in required if key not in raw]
+    if missing:
+        raise ValueError(f"{path}: producer 에 키가 없다 {missing}")
+    values = {key: int(raw[key]) for key in required}
+    bad = sorted(key for key, value in values.items() if value < 1)
+    if bad:
+        raise ValueError(f"{path}: producer 의 값은 1 이상이어야 한다 {bad}")
+    return ProducerConfig(**values)
 
 
 def load_streak_config(raw: Any, *, path: Path) -> StreakConfig:
@@ -487,8 +545,30 @@ def expected_code_digest(config_dir: Path) -> str | None:
     return m.group(1) if m else None
 
 
+def clock_check(session_dir: Path) -> dict[str, Any] | None:
+    """부팅 전 시계 점검(``clock_check.json``). 파일이 없거나 모르는 모양이면 ``None``.
+
+    계약은 :data:`CLOCK_CHECK_SCHEMA` 이고 판정도 한도도 **그 파일의 것**이다 — 판은
+    옮겨 적기만 한다. 판이 그리는 칸만 골라 담는다.
+    """
+    raw = _read_json(session_dir / CLOCK_CHECK_FILE)
+    if not isinstance(raw, Mapping) or raw.get("schema") != CLOCK_CHECK_SCHEMA:
+        return None
+    outcome = raw.get("outcome")
+    if outcome not in CLOCK_OUTCOMES:
+        return None
+    return {
+        "outcome": str(outcome),
+        "offset_ms": raw.get("offset_ms"),
+        "warn_abs_offset_ms": raw.get("warn_abs_offset_ms"),
+        "servers_asked": raw.get("servers_asked"),
+        "servers_answered": raw.get("servers_answered"),
+        "reason": raw.get("reason"),
+    }
+
+
 def producer_facts(session_dir: Path, percentiles: Sequence[int]) -> dict[str, Any]:
-    """journal 지연 분포 + producer-summary 카운터 + band 줄."""
+    """journal 지연 분포 + producer-summary 카운터 + band 줄 + 부팅 전 시계 점검."""
     latencies: list[int] = []
     rows = 0
     journal = session_dir / "journal.jsonl"
@@ -516,6 +596,7 @@ def producer_facts(session_dir: Path, percentiles: Sequence[int]) -> dict[str, A
         | {"max": max(latencies) if latencies else None, "n": len(latencies)},
         "counters": counters,
         "band_line": _last_json_line(session_dir / "producer" / "band.jsonl"),
+        "clock_check": clock_check(session_dir),
     }
 
 
@@ -1274,6 +1355,65 @@ def _flat_release_issues(block: Mapping[str, Any] | None) -> list[tuple[str, str
     ]
 
 
+def _producer_issues(
+    producer: Mapping[str, Any], pcfg: ProducerConfig
+) -> list[tuple[str, str]]:
+    """봉이 늦게 오거나 버려지고 있으면 «확인» — 돌고 있는 세션에서도 올라온다(#1341).
+
+    지연은 journal 로 재므로 세션이 돌고 있는 동안에도 있다(생산자 요약은 끝난 뒤에만
+    있다 — 버린 봉은 그래서 끝난 세션에서만 센다). 표본이
+    ``delay_min_samples`` 보다 적으면 판정하지 않는다. 둘 다 확인이지 막힘이 아니다 —
+    그 세션의 실행은 믿을 수 있고, 운영자가 봐야 하는 것은 「그 분의 틱이 없었다」다.
+    """
+    issues: list[tuple[str, str]] = []
+    lat = producer["latency_ms"]
+    p50 = lat.get("p50")
+    if (
+        isinstance(p50, int)
+        and lat["n"] >= pcfg.delay_min_samples
+        and p50 > pcfg.delay_p50_warn_ms
+    ):
+        issues.append(
+            (
+                WARN,
+                f"{PRODUCER_DELAY_ISSUE} {p50}ms > {pcfg.delay_p50_warn_ms}ms"
+                f" (journal {lat['n']}봉) — 지연이 생산자의 기다림 한도를 넘긴 봉은"
+                " 프레임에만 들어가고 발행되지 않는다",
+            )
+        )
+    counters = producer.get("counters") or {}
+    late = counters.get(LATE_COMPLETED_COUNTER)
+    if isinstance(late, int) and late >= pcfg.late_completed_warn_count:
+        issues.append(
+            (
+                WARN,
+                f"{PRODUCER_LATE_ISSUE} {late}개 ≥ {pcfg.late_completed_warn_count}개"
+                f" (발행 {counters.get(PUBLISHED_COUNTER)}개)"
+                " — 그 분에는 tenant 가 틱을 받지 못했다",
+            )
+        )
+    return issues
+
+
+def _clock_check_issues(clock: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    """부팅 전 시계가 어긋난 채 떴으면 «확인» 한 줄 — 판정과 한도는 그 파일의 것이다.
+
+    ``ok`` · ``unmeasured`` 는 줄을 내지 않는다(tenant 줄에는 그대로 보인다) — 못 쟀다는
+    것은 시계가 틀렸다는 뜻이 아니고, 그것을 확인으로 올리면 서버에 닿지 않는 날마다
+    다섯 줄이 선다.
+    """
+    if not clock or clock["outcome"] != CLOCK_SKEWED:
+        return []
+    return [
+        (
+            WARN,
+            f"{CLOCK_SKEWED_ISSUE} — {_fmt_clock_offset(clock)}"
+            " — 시계가 앞선 만큼 봉 도착 지연이 커지고, 기다림 한도를 넘긴 봉은"
+            " 발행되지 않는다",
+        )
+    ]
+
+
 def _overrun_issues(overrun: Mapping[str, Any] | None) -> list[tuple[str, str]]:
     """진단 행이라 막힘이 아니라 확인이다 — 런타임은 이 행으로 아무것도 결정하지 않는다(#949)."""
     if not overrun or not overrun.get("rows"):
@@ -1400,6 +1540,8 @@ def tenant_issues(s: TenantSession, cfg: BoardConfig) -> list[tuple[str, str]]:
     for key in ("fetch_error", "produce_error"):
         if counters.get(key):
             issues.append((WARN, f"생산자 {key}={counters[key]}"))
+    issues.extend(_producer_issues(s.producer, cfg.producer))
+    issues.extend(_clock_check_issues(s.producer.get("clock_check")))
     if s.boot_snapshot_error is not None:
         issues.append(
             (
@@ -2143,6 +2285,24 @@ def _fmt_counts(counts: Mapping[str, Any] | None) -> str:
     return " · ".join(f"{k} {v}" for k, v in counts.items())
 
 
+def _fmt_clock_offset(clock: Mapping[str, Any]) -> str:
+    """부호 있는 오프셋과 그 파일의 한도 — 양수면 호스트 시계가 서버보다 앞선다."""
+    offset = clock["offset_ms"]
+    measured = (
+        f"{offset:+d}ms" if isinstance(offset, int) else CLOCK_OFFSET_NOT_MEASURED
+    )
+    return f"로컬−서버 {measured} (한도 ±{clock['warn_abs_offset_ms']}ms)"
+
+
+def _fmt_clock(clock: Mapping[str, Any]) -> str:
+    """tenant 줄의 시계 점검 — 판정 · 오프셋 · 물어본 서버 수, 있으면 사유."""
+    reason = f" · {clock['reason']}" if clock["reason"] else ""
+    return (
+        f"{CLOCK_LABEL}: {clock['outcome']} · {_fmt_clock_offset(clock)}"
+        f" · 서버 {clock['servers_answered']}/{clock['servers_asked']}{reason}"
+    )
+
+
 def _fmt_flow_halts(store: Mapping[str, Any], market: str | None) -> str:
     """흐름 정지 사유 분포. 4단계 UNKNOWN 은 떼어 이름을 붙인다 — 선물은 결정 전용, 그 밖은 standing 거절 사유별."""
     counts = dict(store["flow_halts"])
@@ -2422,6 +2582,9 @@ def render_text(board: Mapping[str, Any]) -> str:
             f"    생산자: journal {p['journal_rows']}줄 · 지연(as_of−분마감) {lat_txt or '—'} · 최대 {lat['max']}ms · band 줄 {band}"
         )
         add(f"    생산자 카운터: {counters}")
+        clock = p.get("clock_check")
+        if clock:
+            add(f"    {_fmt_clock(clock)}")
     if board["cron"]:
         add("  크론 마지막 줄:")
         for name, line in board["cron"].items():
