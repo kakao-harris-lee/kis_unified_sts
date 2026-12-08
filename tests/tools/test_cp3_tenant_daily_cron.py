@@ -2667,20 +2667,33 @@ def test_a4_a_wedged_check_is_bounded_and_reported_unknown(env: Env) -> None:
     assert _end_check(env)["rc"] == 124
 
 
+#: #1233 의 상한·간격. 예산은 `$SECONDS` 로 재는 실제 시간이고 그 값은 **정수 초**다 —
+#: 상한이 1s 였을 때는 `flat_started=$SECONDS` 와 첫 예산 계산 사이의 `mkdir` fork 하나를
+#: 초 경계가 가로지르면 (이 호스트에서 4000번 중 7번 · 0.2%) 시도가 하나도 돌기 전에
+#: 예산이 0 이 되어 「시도 1회」 가 0회로 갈렸다. 상한을 4s 로 넓혀 첫 시도에 3s 의 여유를
+#: 주고, 간격을 상한보다 크게(5s) 두어 두 번째 시도가 예산 밖인 것은 그대로 보장한다.
+_FLAT_BUDGET_TEST_CEILING_S = 4
+_FLAT_BUDGET_TEST_SLEEP_S = 5
+
+
 def test_a4_the_ceiling_covers_the_whole_check_not_each_attempt(env: Env) -> None:
     """Retries cannot multiply the cap: the budget left is what each attempt gets."""
     _data_parents(env)
+    assert _FLAT_BUDGET_TEST_SLEEP_S > _FLAT_BUDGET_TEST_CEILING_S
     r = env.daily(
         "STOCK",
         CP3_DAILY_TODAY=_OPEN_DAY,
         CP3_EXPECT_ACCOUNT_FP=_FP,
-        CP3_DAILY_FLAT_CHECK_CEILING_S="1",
-        CP3_DAILY_FLAT_CHECK_SLEEP_S="2",
+        CP3_DAILY_FLAT_CHECK_CEILING_S=str(_FLAT_BUDGET_TEST_CEILING_S),
+        CP3_DAILY_FLAT_CHECK_SLEEP_S=str(_FLAT_BUDGET_TEST_SLEEP_S),
         FAKE_FLAT_RC="1",
     )
     assert r.returncode == 0, r.stdout
+    # One attempt, not three: the pause after it used the whole budget up.
     assert len(_flat_argv(env)) == 1
-    assert "점검 예산 1s 를 다 썼다" in r.stdout
+    assert (
+        f"점검 예산 {_FLAT_BUDGET_TEST_CEILING_S}s 를 다 썼다 (시도 2 전)" in r.stdout
+    )
     assert f"SESSION-END UNKNOWN {_STOCK_LEGACY_SYMBOL} rc=124" in r.stdout
 
 
