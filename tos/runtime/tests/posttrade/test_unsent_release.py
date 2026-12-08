@@ -8,11 +8,18 @@ from typing import Any
 
 import pytest
 from tos.canonical import EV_L1_PROVISIONAL_VERSION, ArtifactIntegrityError, get_scheme
-from tos.engine import CommitmentStep, EngineCore, Stage
+from tos.engine import (
+    CommitmentStep,
+    EgressResultKind,
+    EgressResultPayload,
+    EngineCore,
+    Stage,
+)
 from tos.engine.records import InstrumentKey, UnsentDiscardRef
 from tos.engine.state import ProvisionalReservationLedger
 from tos.engine.vocabulary import (
     RESERVATION_DISCARDED_UNSENT_KIND,
+    EgressKnowledge,
     UnsentDiscardReason,
 )
 from tos.rcl import (
@@ -34,9 +41,14 @@ from tos_runtime.posttrade.close_history import (
     _never_sent_release_ids,
     _never_sent_release_proven,
 )
+from tos_runtime.posttrade.uncertain_send import (
+    NEVER_ACCEPTED,
+    UNCERTAIN_SEND_RECONCILED_KIND,
+)
 from tos_runtime.posttrade.unsent_release import (
     _DISCARDABLE_CAPACITY_STATES,
     CAPACITY_RELEASE_INTENT_KIND,
+    NEVER_ACCEPTED_CAUSE,
     NEVER_SENT_RELEASE_CAUSES,
     SEND_EVIDENCE_KINDS,
     UNSENT_RELEASE_CAUSE,
@@ -63,6 +75,7 @@ _EVENT_ID = "event-unsent-1"
 _PERMIT = "afg-permit-unsent-1"
 _OUTCOME_DIGEST = "d" * 64
 _PROPOSAL_ID = f"prop-{_OUTCOME_DIGEST}"
+_NEVER_ACCEPTED_ATTEMPT = "attempt-never-accepted-1"
 _RESERVATION_ID = permit_reservation_id(_ACCOUNT, _INSTRUMENT, _PERMIT)
 _HALT_STEP = CommitmentStep.TRANSMISSION_CAPABILITY.value
 _NETWORK_CALL_STEP = CommitmentStep.NETWORK_CALL.value
@@ -569,6 +582,119 @@ def test_the_release_commits_the_rcl_then_the_engine_and_records_both_rows(
     assert intent[0]["cause"] == UNSENT_RELEASE_CAUSE
     assert intent[0]["reservation_id"] == _RESERVATION_ID
     assert intent[0]["proof_id"] is None
+
+
+def _write_never_accepted_send(
+    store: SqliteEvidenceStore,
+    *,
+    attempt_id: str = _NEVER_ACCEPTED_ATTEMPT,
+    event_id: str = _EVENT_ID,
+) -> None:
+    """The rows one uncertain send leaves once the broker's own history proved no such order."""
+    key = {"account": _ACCOUNT, "instrument": _INSTRUMENT}
+    store.append(
+        {
+            "kind": "FLOW_STEP_ADMITTED",
+            "instrument_key": key,
+            "step": CommitmentStep.ATOMIC_COMMIT.value,
+            "event_id": event_id,
+            "bound_identity": _PERMIT,
+            "bound_digest": "conformance-digest",
+        },
+        kind="FLOW_STEP_ADMITTED",
+        record_class="FLOW_STEP_ADMITTED",
+    )
+    store.append(
+        {
+            "kind": "ATTEMPT_REQUEST_CREATED",
+            "instrument_key": key,
+            "step": CommitmentStep.ATTEMPT_REQUEST.value,
+            "event_id": event_id,
+            "attempt_id": attempt_id,
+        },
+        kind="ATTEMPT_REQUEST_CREATED",
+        record_class="ATTEMPT_REQUEST_CREATED",
+    )
+    store.append(
+        {"attempt_id": attempt_id, "event_id": event_id, "kind": "TIMEOUT"},
+        kind="TRANSPORT_SEND",
+        record_class="TRANSPORT_SEND",
+    )
+    store.append(
+        {
+            "event_id": event_id,
+            "payload_digest": "payload-digest",
+            "outcome_digest": _OUTCOME_DIGEST,
+            "flow_fingerprint": {
+                "handed_off": True,
+                "halt_step": None,
+                "halt_reason": None,
+                "attempt_id": attempt_id,
+            },
+        },
+        kind="EVENT_CONSUMED",
+        record_class="EVENT_CONSUMED",
+    )
+    store.append(
+        {"attempt_id": attempt_id, "outcome": NEVER_ACCEPTED},
+        kind=UNCERTAIN_SEND_RECONCILED_KIND,
+        record_class=UNCERTAIN_SEND_RECONCILED_KIND,
+    )
+
+
+def _quarantined_ledger(
+    attempt_id: str = _NEVER_ACCEPTED_ATTEMPT,
+) -> ProvisionalReservationLedger:
+    """The projection a hand-off whose answer named no order leaves (UNKNOWN / quarantined)."""
+    ledger = ProvisionalReservationLedger(max_unresolved_send_per_scope=1)
+    ledger.commit_unbound(_KEY, proposal_id=_PROPOSAL_ID)
+    ledger.bind_attempt(_KEY, attempt_id=attempt_id)
+    ledger.mark_potentially_live(_KEY)
+    ledger.apply_egress_result(
+        EgressResultPayload(
+            instrument_key=_KEY,
+            attempt_id=attempt_id,
+            kind=EgressResultKind.TIMEOUT,
+        )
+    )
+    held = ledger.outstanding(_KEY)
+    assert held is not None
+    assert held.knowledge is EgressKnowledge.UNKNOWN
+    assert held.capacity_state is CapacityState.QUARANTINED_UNKNOWN
+    return ledger
+
+
+def test_a_never_accepted_release_names_one_reservation_in_both_rows_and_the_rcl(
+    evidence_store: SqliteEvidenceStore, rcl_log: SqliteCommitLog
+) -> None:
+    """2026-11-20 (e)'s release, pinned the way the two other discard reasons already are."""
+    _write_never_accepted_send(evidence_store)
+    _open_rcl_reservation(
+        rcl_log,
+        reservation_id=_RESERVATION_ID,
+        account=_ACCOUNT,
+        instrument=_INSTRUMENT,
+    )
+    ledger = _quarantined_ledger()
+
+    assert _pass(rcl_log, evidence_store, ledger).run() is True
+
+    (transition,) = _release_transitions(rcl_log)
+    (discard,) = _payloads(evidence_store, RESERVATION_DISCARDED_UNSENT_KIND)
+    (intent,) = _payloads(evidence_store, CAPACITY_RELEASE_INTENT_KIND)
+    assert discard == {
+        "proposal_id": _PROPOSAL_ID,
+        "reason": NEVER_ACCEPTED_CAUSE,
+        "attempt_id": _NEVER_ACCEPTED_ATTEMPT,
+    }
+    assert intent["cause"] == NEVER_ACCEPTED_CAUSE
+    assert intent["attempt_id"] == discard["attempt_id"]
+    assert intent["reservation_id"] == transition.reservation_id
+    assert intent["proof_id"] is None
+    assert transition.command_id == unsent_release_command_id(_RESERVATION_ID)
+    assert transition.cause is TransitionCause.FINAL_QUANTITY_PROOF
+    assert transition.kind is CommandType.RELEASE_RESERVATION
+    assert transition.from_state is CapacityState.COMMITTED_UNBOUND
 
 
 def _payloads(store: SqliteEvidenceStore, kind: str) -> list[dict[str, Any]]:

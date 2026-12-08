@@ -12,7 +12,7 @@ import pytest
 import yaml
 from tos.canonical import EV_L1_PROVISIONAL_VERSION, get_scheme
 from tos.engine.records import InstrumentKey
-from tos.rcl import CapacityState
+from tos.rcl import CapacityState, CommandType, TransitionCause
 from tos.workload import RuntimeIdentity
 from tos_runtime.posttrade.broker_flat_release import (
     BROKER_FLAT_RELEASE_HELD_KIND,
@@ -28,7 +28,7 @@ from tos_runtime.posttrade.fill_observer_config import (
     load_fill_observer_config,
 )
 from tos_runtime.posttrade.release_consumer import FinalityReleaseConsumer
-from tos_runtime.rcl.log import SqliteCommitLog
+from tos_runtime.rcl.log import ReservationTransitionRecord, SqliteCommitLog
 from tos_runtime.recon.ports import WitnessScope, WitnessSnapshot, WitnessUnavailable
 from tos_runtime.riskstate.held_position import RclTip
 
@@ -172,6 +172,15 @@ def _rows(rig: Rig, kind: str) -> list[dict[str, Any]]:
     ]
 
 
+def _release_transitions(rcl_log: SqliteCommitLog) -> list[ReservationTransitionRecord]:
+    epoch = rcl_log.current_epoch()
+    assert epoch is not None
+    history = rcl_log.reservation_transition_history(writer_epoch=epoch)
+    return [
+        row for row in history.transitions if row.to_state is CapacityState.RELEASED
+    ]
+
+
 def test_a_confirmed_flat_releases_once_with_an_evidence_row(
     rig: Rig, clock: _Clock
 ) -> None:
@@ -183,6 +192,10 @@ def test_a_confirmed_flat_releases_once_with_an_evidence_row(
     assert row["reservation_id"] == _ENTRY
     assert row["command_id"] == broker_flat_release_command_id(_ENTRY)
     assert rig.rcl_log.committed_command(broker_flat_release_command_id(_ENTRY))
+
+    (transition,) = _release_transitions(rig.rcl_log)
+    assert transition.cause is TransitionCause.FINAL_QUANTITY_PROOF
+    assert transition.kind is CommandType.RELEASE_RESERVATION
 
     clock.advance(_CONFIRM_MS)
     assert release(_snapshot(rig.rcl_log, clock)) is BrokerFlatVerdict.NOT_ELIGIBLE
