@@ -589,3 +589,22 @@ def test_1214_no_waiter_when_the_runner_pid_is_never_confirmed(
     assert (session / ".end_check_expected").is_file()
     assert not (session / "session-end-check.log").exists()
     assert not (session / "session_end_check.json").exists()
+
+
+@pytest.mark.parametrize("knob", ["08", "018", "abc"])
+def test_1214_a_leading_zero_exec_wait_cannot_abort_the_restart(
+    stage: _Stage, knob: str
+) -> None:
+    """`$((08 * 5))` is «value too great for base», which aborts this script — with
+    the runner already up and no waiter left behind (#1352 review round 2)."""
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_EXEC_WAIT_S=knob,
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        CP3_DAILY_END_CHECK_WAIT_CEILING_S="30",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "value too great for base" not in result.stdout + result.stderr
+    assert "종료 점검 대기자 pid" in result.stdout
+    _wait_for(stage.sessions()[0] / "session_end_check.json")

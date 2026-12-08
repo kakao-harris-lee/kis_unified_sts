@@ -4026,3 +4026,101 @@ def test_1214_a_futures_tenant_has_no_broker_to_ask_here_either(env: Env) -> Non
     assert "SESSION-END SKIPPED" in r.stdout
     assert "synthetic 선물 tenant" in r.stdout
     assert not (session / "session_end_check.json").exists()
+
+
+# -------- 손잡이 하나가 부팅을 멈추지 못한다 (#1352 리뷰 2라운드) --
+# `$((08 + 5))` 는 bash 에서 «value too great for base» 이고, 그 오류는 비대화형 셸을 그
+# 자리에서 중단시킨다. 백스톱 산술이 들어오면서 시계 점검의 상한 손잡이가 처음으로 그런
+# 자리를 갖게 됐다 — 부팅 **전** 단계라 그것은 그 아침 다섯 세션이 아예 뜨지 않는 것이다.
+
+_CLOCK_DEFAULTED = str(_CLOCK_CEILING_S)
+
+
+@pytest.mark.parametrize(
+    ("knob", "ceiling"),
+    [
+        ("08", "8"),
+        ("09", "9"),
+        ("018", "18"),
+        ("00", _CLOCK_DEFAULTED),
+        ("0", _CLOCK_DEFAULTED),
+        ("", _CLOCK_DEFAULTED),
+        ("abc", _CLOCK_DEFAULTED),
+        ("15", "15"),
+    ],
+)
+def test_1341_a_leading_zero_ceiling_cannot_stop_the_boot(
+    env: Env, knob: str, ceiling: str
+) -> None:
+    """Whatever is in that knob, the day boots and the module gets a base-10 value."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_CLOCK_CHECK_CEILING_S=knob
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "value too great for base" not in r.stdout + r.stderr
+    call = _clock_argv(env)[0]
+    assert call[call.index("--ceiling-s") + 1] == ceiling
+    # The boot itself, and the wrapper's own end line, are untouched.
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+    assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
+
+
+def test_1341_the_backstop_is_computed_from_the_normalised_ceiling(env: Env) -> None:
+    """`01` is ceiling 1, so the backstop is 1 + the margin — not an octal abort."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_CLOCK_CHECK_CEILING_S="01",
+        FAKE_CLOCK_HANG_S="60",
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    call = _clock_argv(env)[0]
+    assert call[call.index("--ceiling-s") + 1] == "1"
+    assert f"백스톱 {1 + _CLOCK_BACKSTOP_MARGIN_S}s 에 끊겼다" in r.stdout
+    assert "모듈이 자기 상한 1s 안에 돌지도 못했다" in r.stdout
+    assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
+
+
+@pytest.mark.parametrize("knob", ["08", "00", "abc", ""])
+def test_1341_the_other_two_clock_knobs_are_read_the_same_way(
+    env: Env, knob: str
+) -> None:
+    """They only reach the module as strings today — one reading of the knobs, so a
+    later line that does arithmetic on them cannot reintroduce the abort."""
+    _data_parents(env)
+    r = env.daily(
+        "LONG",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_CLOCK_CHECK_TIMEOUT_S=knob,
+        CP3_DAILY_CLOCK_CHECK_WARN_MS=knob,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    call = _clock_argv(env)[0]
+    expected_timeout = "8" if knob == "08" else str(_CLOCK_TIMEOUT_S)
+    expected_warn = "8" if knob == "08" else str(_CLOCK_WARN_MS)
+    assert call[call.index("--timeout-s") + 1] == expected_timeout
+    assert call[call.index("--warn-abs-offset-ms") + 1] == expected_warn
+
+
+@pytest.mark.parametrize("knob", ["08", "00", "abc"])
+def test_1214_a_leading_zero_poll_cannot_abort_the_waiter(env: Env, knob: str) -> None:
+    """The poll is added up each round, so `08` used to abort the waiter mid-wait
+    and that session's evening would never be checked."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    _stock_worktree(env, _OPEN_DAY, 2)
+    r = env.daily(
+        "STOCK",
+        "--session-end-check",
+        "2",
+        _OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_END_CHECK_WAIT_POLL_S=knob,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "value too great for base" not in r.stdout + r.stderr
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    assert _restart_record(env, _OPEN_DAY, 2)["outcome"] == "flat"

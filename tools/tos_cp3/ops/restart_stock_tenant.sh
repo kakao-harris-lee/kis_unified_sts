@@ -310,10 +310,14 @@ log "시작: $LC r$N pid $RUNNER_PID · 세션 $SESSION"
 # SAFETY: 확인되지 않으면 대기자를 아예 띄우지 않는다 — 장중에 도는 점검은 그 저녁의 점검을 가로막는 기록을 남긴다. 대기자가 없는 세션은 지문(.end_check_expected)대로 다음 정규 실행이 「끊겼다」로 알린다
 EXEC_WAIT_S=${CP3_DAILY_END_CHECK_EXEC_WAIT_S:-10}
 case $EXEC_WAIT_S in '' | *[!0-9]*) EXEC_WAIT_S=10 ;; esac
+# SAFETY: `10#` — 선행 0 이 붙은 값(`08`)은 아래 산술에서 8진수로 읽혀 «value too great for base» 가 되고 그 오류는 이 스크립트를 중단시킨다: 러너는 이미 떴고 대기자는 뜨지 않은 자리에서 끝나, 그 세션의 저녁 점검이 사라진다 (#1352 리뷰 2라운드)
+# 0 은 여기서 뜻이 있다(확인하지 않는다 = 대기자를 띄우지 않는다), 그래서 되돌리지 않는다.
+EXEC_WAIT_S=$((10#$EXEC_WAIT_S))
 EXEC_POLL_S=0.2
+EXEC_TRIES=$((EXEC_WAIT_S * 5))
 EXEC_CONFIRMED=0
 i=0
-while [ "$i" -lt "$((EXEC_WAIT_S * 5))" ]; do
+while [ "$i" -lt "$EXEC_TRIES" ]; do
   CMD=$(tr '\0' ' ' <"/proc/$RUNNER_PID/cmdline" 2>/dev/null) || CMD=""
   case "$CMD" in *run_tenant_session.sh*) EXEC_CONFIRMED=1; break ;; esac
   # 벌써 사라졌으면 확인할 것이 없다 — 그것도 대기자를 띄우지 않는 이유다.

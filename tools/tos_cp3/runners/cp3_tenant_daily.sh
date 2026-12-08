@@ -556,6 +556,23 @@ log() { printf '%s [%s] %s\n' "$(TZ=Asia/Seoul date '+%F %T')" "$DIR" "$*"; }
 # `10#` because `$((08))` is an invalid octal literal, and 08:38 is a real cron time.
 hhmm_min() { echo $((10#${1%%:*} * 60 + 10#${1##*:})); }
 
+# positive_int VALUE DEFAULT — VALUE as a base-10 positive integer, else DEFAULT.
+# For the knobs whose value this script does ARITHMETIC on (not just hands to a
+# command as a string).
+#
+# SAFETY: `10#` 이 핵심이다 — 선행 0 이 붙은 값(`08` · `09` · `018`)은 bash 산술에서 8진수로 읽혀 «value too great for base» 가 되고, 그 오류는 비대화형 셸을 그 자리에서 **중단시킨다**. 부팅 전 단계의 산술에서 그것은 그 아침 다섯 세션이 아예 뜨지 않는 것이다 (#1352 리뷰 2라운드)
+# `0` 과 `00` 도 여기서 걸러진다: `timeout 0s` 는 상한을 아예 없애고, 대기 상한 0 은 기다림을
+# 건너뛴다 — 둘 다 「손잡이를 잘못 적었다」가 조용히 다른 동작이 되는 자리다.
+positive_int() {
+  case $1 in '' | *[!0-9]*)
+    printf '%s\n' "$2"
+    return 0
+    ;;
+  esac
+  local value=$((10#$1))
+  if [ "$value" -gt 0 ]; then printf '%s\n' "$value"; else printf '%s\n' "$2"; fi
+}
+
 notify() {
   local tok chat
   if [ "${CP3_DAILY_NOTIFY:-1}" = "0" ]; then
@@ -1285,8 +1302,10 @@ if [ "$MODE" = endcheck ]; then
   # the open stops at 15:40), and bounds a runner that never dies.
   END_CHECK_WAIT_CEILING_S=${CP3_DAILY_END_CHECK_WAIT_CEILING_S:-43200}
   END_CHECK_WAIT_POLL_S=${CP3_DAILY_END_CHECK_WAIT_POLL_S:-60}
-  case $END_CHECK_WAIT_CEILING_S in '' | *[!0-9]* | 0) END_CHECK_WAIT_CEILING_S=43200 ;; esac
-  case $END_CHECK_WAIT_POLL_S in '' | *[!0-9]* | 0) END_CHECK_WAIT_POLL_S=60 ;; esac
+  # The poll is ADDED UP below, so a `08` here would abort this waiter mid-wait and
+  # that session's evening would go unchecked (#1352 리뷰 2라운드).
+  END_CHECK_WAIT_CEILING_S=$(positive_int "$END_CHECK_WAIT_CEILING_S" 43200)
+  END_CHECK_WAIT_POLL_S=$(positive_int "$END_CHECK_WAIT_POLL_S" 60)
   resolve_session_ref ||
     log "END-CHECK 운영 구간 고정을 읽지 못했다 (로그 문구만 영향받는다): $SESSION_REF_ERROR"
   [ -d "$SESSION" ] || {
@@ -1572,10 +1591,14 @@ CLOCK_CHECK_TIMEOUT_S=${CP3_DAILY_CLOCK_CHECK_TIMEOUT_S:-2}
 CLOCK_CHECK_CEILING_S=${CP3_DAILY_CLOCK_CHECK_CEILING_S:-15}
 # SAFETY: 1000ms — 2026-12-08 조치 뒤 이 호스트는 수십 ms 안에 있고 Windows 시간 서비스가 약 4.6시간마다 다시 맞춘다(하루 약 2s 흐름이면 동기화 사이 0.4s 안쪽), 반면 사고는 9100ms 였다: 더 좁히면 정상 동기화의 흔들림이 매일 아침 알림이 되어 진짜 어긋난 아침이 그 소음에 묻힌다
 CLOCK_CHECK_WARN_MS=${CP3_DAILY_CLOCK_CHECK_WARN_MS:-1000}
-# `timeout 0s` disables the ceiling, so 0 and non-numbers fall back to the default.
-case $CLOCK_CHECK_TIMEOUT_S in '' | *[!0-9]* | 0) CLOCK_CHECK_TIMEOUT_S=2 ;; esac
-case $CLOCK_CHECK_CEILING_S in '' | *[!0-9]* | 0) CLOCK_CHECK_CEILING_S=15 ;; esac
-case $CLOCK_CHECK_WARN_MS in '' | *[!0-9]* | 0) CLOCK_CHECK_WARN_MS=1000 ;; esac
+# `timeout 0s` disables the ceiling, so 0, a leading zero and non-numbers all fall
+# back to the default — and the CEILING is normalised BEFORE the backstop arithmetic
+# below, which is the line a `08` used to abort this script on (#1352 리뷰 2라운드).
+# The other two are only ever handed to the module as strings, normalised here for
+# one reading of these knobs rather than two.
+CLOCK_CHECK_TIMEOUT_S=$(positive_int "$CLOCK_CHECK_TIMEOUT_S" 2)
+CLOCK_CHECK_CEILING_S=$(positive_int "$CLOCK_CHECK_CEILING_S" 15)
+CLOCK_CHECK_WARN_MS=$(positive_int "$CLOCK_CHECK_WARN_MS" 1000)
 # The module's `EXIT_SKEWED`. Every other code — 0 ok, 11 unmeasured, 124 the
 # backstop, anything else a crash — is a log line and nothing more.
 CLOCK_SKEWED=10
