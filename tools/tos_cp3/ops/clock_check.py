@@ -11,9 +11,14 @@ by about 2 s a day, and it took a bar-loss count to notice.
 
 This is the measurement that was missing. It runs in the wrapper's pre-boot steps
 and ONLY measures: it cannot refuse a boot, and every way it can fail — no server
-answers, a malformed reply, a timeout, an exception of its own — is the same
-``unmeasured`` verdict. Standard library only: an SNTP query is one UDP datagram,
-and a session boot is not where a new dependency or a shell-out belongs.
+answers, a malformed reply, a timeout, a resolver that never returns, an exception
+of its own — is the same ``unmeasured`` verdict, WRITTEN as a record. That «always
+written» is what the thread in :func:`ask_bounded` buys: this process returns
+inside its own ``--ceiling-s`` whatever the network does, so the wrapper's
+``timeout`` is a backstop and not the thing that ends it (review of #1352: a
+stalled resolver used to leave the status board no record at all). Standard
+library only: an SNTP query is one UDP datagram, and a session boot is not where a
+new dependency or a shell-out belongs.
 
 Exit codes: 0 ok · 10 skewed (past the bound) · 11 unmeasured. The wrapper logs the
 one line this prints, notifies on 10 only, and never lets the code stop the boot.
@@ -30,6 +35,7 @@ import socket
 import statistics
 import struct
 import sys
+import threading
 import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -67,6 +73,11 @@ DEFAULT_WARN_ABS_OFFSET_MS = 1000
 # A reason goes into the record and into a telegram line, so it is a short phrase —
 # server names and exception TYPES, never a message that could run to a page.
 REASON_MAX_CHARS = 200
+
+# How much longer than its own timeout a query is waited for, so that a query which
+# bounds ITSELF reports the real reason rather than «did not finish». Never added to
+# the ceiling: the wait is always capped by what is left of it.
+JOIN_GRACE_S = 0.25
 
 NTP_PORT = 123
 # Seconds between 1900-01-01 and 1970-01-01: NTP timestamps count from 1900.
@@ -134,8 +145,9 @@ def sntp_offset_s(server: Server, *, timeout_s: float) -> float:
     """Local clock minus *server*, in seconds — one datagram, one reply.
 
     ``connect`` so the kernel drops a datagram from any other address, and so the
-    name is resolved before the send. ``getaddrinfo`` takes no timeout of its own,
-    which is why the wrapper puts this whole step under a ``timeout``.
+    name is resolved before the send. ``getaddrinfo`` takes no timeout of its own
+    and ``settimeout`` does not reach it, which is why :func:`ask_bounded` runs
+    this in a thread it can abandon rather than relying on the socket's timeout.
     """
     host, port = server
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -166,32 +178,87 @@ def parse_servers(text: str) -> list[Server]:
     return servers
 
 
+def ask_bounded(
+    server: Server, *, timeout_s: float, wait_s: float, query: Callable[..., float]
+) -> tuple[float | None, str | None]:
+    """``(offset_s, error)`` — one server, never blocking longer than *wait_s*.
+
+    *timeout_s* is what the query is TOLD; *wait_s* is how long this waits for it.
+    They differ by :data:`JOIN_GRACE_S` so a query that bounds itself (the socket's
+    own ``settimeout`` firing) gets to report its real reason — ``TimeoutError``,
+    ``ConnectionRefusedError`` — instead of this function's bare «did not finish».
+
+    ``(None, None)`` means it did not finish in time; the caller decides whether
+    that was this server's timeout or the whole check's ceiling.
+
+    The work runs in a DAEMON thread that is ABANDONED rather than waited for.
+    ``socket.settimeout`` bounds the receive but NOT ``getaddrinfo``, and no timer
+    can rescue that either — Python runs signal handlers between bytecodes and a
+    blocking C resolver call is not between bytecodes. An unreachable DNS server
+    makes glibc retry for ~5-10 s per name, so without this the check would sail
+    past its own ceiling and the wrapper's `timeout` would kill it before it could
+    write «unmeasured», leaving the status board with no record at all.
+    # SAFETY: 버려진 스레드는 이 함수 안에서만 쓰는 holder 에만 적는다 — 그 뒤에 늦게 끝나도 두 번째 기록을 쓰거나 이미 쓴 기록을 덮을 자리가 없다(기록은 main 스레드만 쓴다)
+    """
+    holder: list[tuple[float | None, str | None]] = []
+
+    def work() -> None:
+        try:
+            holder.append((query(server, timeout_s=timeout_s), None))
+        # SAFETY: 어떤 예외도 여기서 멈춘다 — 이 점검이 가질 수 있는 최악은 「측정 못 했다」 이고, 세션 부팅을 막는 일은 아니다 (#1341: 측정이 없어서 못 본 사고이지, 측정이 부팅을 막아야 하는 사고가 아니다)
+        except Exception as exc:
+            holder.append((None, type(exc).__name__))
+
+    worker = threading.Thread(target=work, daemon=True, name=f"clock-check-{server[0]}")
+    worker.start()
+    worker.join(wait_s)
+    # `is_alive()` first: a thread that finished has already appended (join orders
+    # that write before this read), and one still running must never be read.
+    if worker.is_alive() or not holder:
+        return None, None
+    return holder[0]
+
+
 def measure(
     servers: Sequence[Server],
     *,
     timeout_s: float,
     ceiling_s: float,
-    query: Callable[..., float] = sntp_offset_s,
+    query: Callable[..., float] | None = None,
 ) -> tuple[int | None, int, str | None]:
     """``(offset_ms, servers_answered, reason)`` — the median of what answered.
 
     ``offset_ms`` is ``None`` with a reason when nothing did. The servers are asked
     one after another and the ceiling covers the whole walk, not each query: the
-    per-server timeout can never add up past it.
+    per-server timeouts can never add up past it, and neither can a query that
+    never returns (see :func:`ask_bounded`). So this returns inside *ceiling_s*
+    whatever the network does, which is what lets the caller always write a record.
     """
+    # Resolved here, not as a default argument: a default binds at definition time,
+    # which would make this seam unreachable to a caller that replaces the module's
+    # own `sntp_offset_s` (and silently send a test to the real network).
+    asker = query if query is not None else sntp_offset_s
     deadline = time.monotonic() + ceiling_s
     offsets: list[float] = []
     failed: list[str] = []
     for server in servers:
         left = deadline - time.monotonic()
         if left <= 0:
-            failed.append(f"{server[0]}: ceiling {ceiling_s:g}s")
+            failed.append(f"{server[0]}: ceiling {ceiling_s:g}s passed")
             continue
-        try:
-            offsets.append(query(server, timeout_s=min(timeout_s, left)))
-        # SAFETY: 어떤 예외도 여기서 멈춘다 — 이 점검이 가질 수 있는 최악은 「측정 못 했다」 이고, 세션 부팅을 막는 일은 아니다 (#1341: 측정이 없어서 못 본 사고이지, 측정이 부팅을 막아야 하는 사고가 아니다)
-        except Exception as exc:
-            failed.append(f"{server[0]}: {type(exc).__name__}")
+        wait_s = min(timeout_s + JOIN_GRACE_S, left)
+        offset_s, error = ask_bounded(
+            server, timeout_s=min(timeout_s, left), wait_s=wait_s, query=asker
+        )
+        if offset_s is not None:
+            offsets.append(offset_s)
+        elif error is not None:
+            failed.append(f"{server[0]}: {error}")
+        elif wait_s < timeout_s + JOIN_GRACE_S:
+            # The ceiling, not this server's timeout, is what cut the wait short.
+            failed.append(f"{server[0]}: ceiling {ceiling_s:g}s passed")
+        else:
+            failed.append(f"{server[0]}: no answer within {timeout_s:g}s")
     if not offsets:
         return None, 0, "; ".join(failed) or "no server configured"
     return round(statistics.median(offsets) * 1000), len(offsets), None

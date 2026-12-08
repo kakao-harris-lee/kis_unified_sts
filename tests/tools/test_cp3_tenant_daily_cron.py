@@ -3500,6 +3500,16 @@ _CLOCK_DEFAULT_SERVERS = "time.google.com time.cloudflare.com pool.ntp.org"
 _CLOCK_WARN_MS = _wrapper_default("CLOCK_CHECK_WARN_MS")
 _CLOCK_CEILING_S = _wrapper_default("CLOCK_CHECK_CEILING_S")
 _CLOCK_TIMEOUT_S = _wrapper_default("CLOCK_CHECK_TIMEOUT_S")
+#: 백스톱은 손잡이가 아니라 고정 여유다 — 래퍼에서 읽는다.
+_CLOCK_BACKSTOP_MARGIN_S = int(
+    re.search(
+        r"^CLOCK_CHECK_BACKSTOP_S=\$\(\(CLOCK_CHECK_CEILING_S \+ ([0-9]+)\)\)",
+        (_REPO_ROOT / _WRAPPER_REL).read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    ).group(
+        1
+    )  # type: ignore[union-attr]
+)
 
 _CLOCK_SKEWED_LINE = "skewed offset=+9102ms (bound 1000ms · 서버 3 중 3 응답)"
 _CLOCK_UNMEASURED_LINE = "unmeasured offset=? (bound 1000ms · 서버 3 중 0 응답) — 모름"
@@ -3620,10 +3630,12 @@ def test_1341_an_unmeasured_clock_is_a_log_line_and_no_telegram(env: Env) -> Non
     assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
 
 
-def test_1341_a_check_that_hangs_is_bounded_and_the_session_still_boots(
+def test_1341_a_module_that_cannot_even_bound_itself_hits_the_backstop(
     env: Env,
 ) -> None:
-    """A wedged NTP read must cost its ceiling and not the trading day."""
+    """The `timeout` is the backstop: the MODULE bounds itself and writes its
+    record inside its own ceiling (tests/tools/test_cp3_clock_check.py), so this
+    only catches one that cannot run at all. A wedged step still boots the day."""
     _data_parents(env)
     r = env.daily(
         "LONG",
@@ -3633,7 +3645,8 @@ def test_1341_a_check_that_hangs_is_bounded_and_the_session_still_boots(
     )
     assert r.returncode == 0, r.stdout
     assert "CLOCK rc=124" in r.stdout
-    assert "상한 1s 에 끊겼다" in r.stdout
+    assert f"백스톱 {1 + _CLOCK_BACKSTOP_MARGIN_S}s 에 끊겼다" in r.stdout
+    assert "모듈이 자기 상한 1s 안에 돌지도 못했다" in r.stdout
     assert "호스트 시계가 어긋났다" not in r.stdout
     assert "TENANT_DIRECTION=LONG" in _runner_out(env, "long", _OPEN_DAY)
     assert not (_long_session_dir(env) / "clock_check.json").exists()
@@ -3747,11 +3760,24 @@ def test_1341_the_default_servers_are_three_independent_sources() -> None:
 
 def test_1341_the_whole_check_cannot_outlast_the_wrappers_own_ceiling() -> None:
     """Three servers at the per-server timeout must still fit inside the ceiling —
-    otherwise the `timeout` would kill the module before it writes its record."""
+    otherwise the ceiling, not the servers, would decide every morning."""
     assert _CLOCK_TIMEOUT_S * 3 < _CLOCK_CEILING_S, (
         _CLOCK_TIMEOUT_S,
         _CLOCK_CEILING_S,
     )
+
+
+def test_1341_the_backstop_timeout_is_wider_than_the_modules_own_ceiling() -> None:
+    """#1352 review MEDIUM: the two were the same 15 s, so a module about to write
+    «unmeasured» could be killed first and the status board got no record at all.
+    The margin is slack for interpreter startup and that write."""
+    body = (_REPO_ROOT / _WRAPPER_REL).read_text(encoding="utf-8")
+    assert (
+        f"CLOCK_CHECK_BACKSTOP_S=$((CLOCK_CHECK_CEILING_S + {_CLOCK_BACKSTOP_MARGIN_S}))"
+        in body
+    )
+    assert '"${CLOCK_CHECK_BACKSTOP_S}s" \\' in body, "the timeout must use it"
+    assert _CLOCK_BACKSTOP_MARGIN_S > 0
 
 
 # ---------------- 재시작 세션의 종료 점검 (--session-end-check · #1214) --

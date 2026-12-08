@@ -95,9 +95,9 @@
 #      clock running ahead makes the producer drop bars as «late completed» — on
 #      2026-12-08 the host was 9.1 s ahead and 005380 lost 46% of the day's bars.
 #      ⛔ It can never refuse, delay or fail a boot: every failure it can have is
-#      `unmeasured` at most, its rc is read ONLY to decide the one telegram a
-#      `skewed` outcome sends, and it is bounded twice (its own ceiling and a
-#      `timeout` around it).
+#      `unmeasured` at most and still WRITES that record, its rc is read ONLY to
+#      decide the one telegram a `skewed` outcome sends, and it is bounded by its
+#      own ceiling (15 s) with the `timeout` around it as a backstop (20 s).
 #   6. run_tenant_session.sh from that tree, every TENANT_* value set here. STOCK
 #      takes that set from the tracked env example in that tree (one definition,
 #      the file §7.2-f's start block sources) and this wrapper only names the
@@ -216,8 +216,9 @@
 #                           independent sources, so one unreachable still leaves a
 #                           median.
 #   CP3_DAILY_CLOCK_CHECK_TIMEOUT_S  2 — per server.
-#   CP3_DAILY_CLOCK_CHECK_CEILING_S  15 — the whole check, as the module's own
-#                           bound AND the `timeout` around it.
+#   CP3_DAILY_CLOCK_CHECK_CEILING_S  15 — the module's own bound on the whole
+#                           check, inside which it always writes its record. The
+#                           `timeout` around it is this + 5 s, a backstop only.
 #   CP3_DAILY_CLOCK_CHECK_WARN_MS  1000 — |offset| past this is `skewed` and
 #                           sends one telegram. See the SAFETY line at step 5c.
 #   CP3_DAILY_NOTIFY        1   — 0 logs the body instead of sending it
@@ -1551,9 +1552,16 @@ fi
 #
 # ⛔ **It cannot change this session's verdict, delay it past its ceiling, or
 # refuse it.** Every way it can go wrong — no server answers, a malformed reply,
-# a timeout, an exception of its own, a revision without the module — is a log
-# line and at most one telegram. Its rc is read ONLY to decide that telegram.
-# Bounded twice: the module's own `--ceiling-s` and this `timeout` around it.
+# a timeout, a resolver that never returns, an exception of its own, a revision
+# without the module — is a log line and at most one telegram. Its rc is read
+# ONLY to decide that telegram.
+#
+# The MODULE's `--ceiling-s` is the bound and it always writes its record inside
+# it; the `timeout` below is only the backstop. Worst case added to a boot, with
+# the defaults: a normal morning is well under 1 s; three servers that never answer
+# (a stalled resolver included) cost 3 × (2 s + the module's join grace) = 6.8 s
+# measured; a ceiling that actually binds costs 15 s; the backstop ends it at 20 s
+# and SIGKILL at 25 s, which is the absolute worst a boot can pay here.
 #
 # It runs for EVERY tenant kind, futures included: the clock is the host's, not a
 # tenant's, and all five producers lost bars to the same skew. `--tenant` is
@@ -1569,12 +1577,20 @@ case $CLOCK_CHECK_TIMEOUT_S in '' | *[!0-9]* | 0) CLOCK_CHECK_TIMEOUT_S=2 ;; esa
 case $CLOCK_CHECK_CEILING_S in '' | *[!0-9]* | 0) CLOCK_CHECK_CEILING_S=15 ;; esac
 case $CLOCK_CHECK_WARN_MS in '' | *[!0-9]* | 0) CLOCK_CHECK_WARN_MS=1000 ;; esac
 # The module's `EXIT_SKEWED`. Every other code — 0 ok, 11 unmeasured, 124 the
-# ceiling, anything else a crash — is a log line and nothing more.
+# backstop, anything else a crash — is a log line and nothing more.
 CLOCK_SKEWED=10
+# The outer `timeout` is the BACKSTOP, not the bound. The module returns inside its
+# own --ceiling-s whatever the network does — each server's work runs in a thread it
+# abandons, because `settimeout` does not reach `getaddrinfo` — and it writes its
+# record before returning. So this only catches a module that cannot run at all, and
+# the margin is slack for interpreter startup and that write, not a policy: fixed,
+# not a knob.
+# SAFETY: 상한보다 넉넉해야 한다 — 같은 값이면 모듈이 「측정 못 했다」를 적기 직전에 이 timeout 이 죽여서 상태판에 기록이 아예 없는 아침이 된다 (#1352 리뷰 MEDIUM)
+CLOCK_CHECK_BACKSTOP_S=$((CLOCK_CHECK_CEILING_S + 5))
 if [ ! -f "$WT/tools/tos_cp3/ops/clock_check.py" ]; then
   log "CLOCK SKIPPED — $WT/tools/tos_cp3/ops/clock_check.py 가 이 $SESSION_REF_LABEL 리비전에 없다 (세션에는 영향 없다)"
 else
-  clock_out=$(timeout --kill-after=5s "${CLOCK_CHECK_CEILING_S}s" \
+  clock_out=$(timeout --kill-after=5s "${CLOCK_CHECK_BACKSTOP_S}s" \
     env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WT" \
     "$PY" -P -m tools.tos_cp3.ops.clock_check \
     --session-dir "$SESSION" --tenant "$DIR" --trading-date "$TODAY" \
@@ -1583,7 +1599,7 @@ else
     --ceiling-s "$CLOCK_CHECK_CEILING_S" \
     --warn-abs-offset-ms "$CLOCK_CHECK_WARN_MS" 2>&1)
   clock_rc=$?
-  log "CLOCK rc=$clock_rc ${clock_out:-출력 없음 — 상한 ${CLOCK_CHECK_CEILING_S}s 에 끊겼다 (기록도 없다)}"
+  log "CLOCK rc=$clock_rc ${clock_out:-출력 없음 — 백스톱 ${CLOCK_CHECK_BACKSTOP_S}s 에 끊겼다 (기록도 없다 — 모듈이 자기 상한 ${CLOCK_CHECK_CEILING_S}s 안에 돌지도 못했다는 뜻이다)}"
   if [ "$clock_rc" = "$CLOCK_SKEWED" ]; then
     notify "CP-3 tenant $DIR 호스트 시계가 어긋났다 ($TODAY)
 $clock_out

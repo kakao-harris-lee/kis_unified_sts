@@ -397,3 +397,192 @@ def test_a_long_reason_is_cut_to_something_a_record_can_carry() -> None:
     assert clock_check.short_reason(None) is None
     long = "x" * (clock_check.REASON_MAX_CHARS + 50)
     assert len(str(clock_check.short_reason(long))) == clock_check.REASON_MAX_CHARS
+
+
+# ----------- 멈춘 해석기는 기록을 남긴다 (#1352 리뷰 MEDIUM) --
+# `socket.settimeout` 은 수신만 묶고 `getaddrinfo` 는 묶지 않으며, 블로킹 C 호출은
+# 시그널 핸들러로도 끊기지 않는다(파이썬은 바이트코드 사이에서만 핸들러를 돈다).
+# 그래서 각 서버의 일은 버릴 수 있는 데몬 스레드에서 돌고, 모듈은 네트워크가 무엇을
+# 하든 자기 상한 안에 돌아와 기록을 쓴다 — 래퍼의 timeout 은 백스톱일 뿐이다.
+
+_TINY_CEILING_S = "0.3"
+
+
+@pytest.fixture
+def forever() -> Iterator[threading.Event]:
+    """An event nothing sets while the test runs — a stall that never ends.
+
+    Set on the way out so the abandoned worker thread finishes instead of
+    lingering for the rest of the session.
+    """
+    event = threading.Event()
+    try:
+        yield event
+    finally:
+        event.set()
+
+
+def _blocking_socket_class(event: threading.Event, *, stall: str) -> type:
+    """A socket class whose *stall* stage never returns: `connect` stands in for a
+    resolver that hangs, `recv` for a reply that never comes."""
+
+    class _Socket:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> _Socket:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+        def settimeout(self, _timeout: float | None) -> None:
+            pass
+
+        def connect(self, _address: object) -> None:
+            if stall == "connect":
+                event.wait()
+
+        def send(self, payload: bytes) -> int:
+            return len(payload)
+
+        def recv(self, _size: int) -> bytes:
+            event.wait()
+            return b""
+
+    return _Socket
+
+
+@pytest.mark.parametrize("stall", ["connect", "recv"])
+def test_a_stalled_socket_still_leaves_exactly_one_unmeasured_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    forever: threading.Event,
+    stall: str,
+) -> None:
+    """The whole point: the record exists even when nothing ever returns."""
+    monkeypatch.setattr(
+        clock_check.socket, "socket", _blocking_socket_class(forever, stall=stall)
+    )
+    started = time.monotonic()
+    rc = clock_check.main(
+        _argv(tmp_path, servers="a.invalid b.invalid c.invalid")
+        + ["--ceiling-s", _TINY_CEILING_S]
+    )
+    elapsed = time.monotonic() - started
+    assert rc == clock_check.EXIT_UNMEASURED
+    # Inside its own ceiling, with room for interpreter bookkeeping — and nowhere
+    # near the 3 × per-server timeout a blocking resolver used to cost.
+    assert elapsed < 2.0, elapsed
+    doc = _record(tmp_path)
+    assert doc["outcome"] == "unmeasured"
+    assert doc["offset_ms"] is None
+    assert doc["servers_asked"] == 3 and doc["servers_answered"] == 0
+    assert "ceiling" in str(doc["reason"]), doc["reason"]
+    assert f"ceiling {float(_TINY_CEILING_S):g}s" in str(doc["reason"])
+    # Exactly one record, and no staging file the board could trip over.
+    assert [p.name for p in tmp_path.iterdir()] == [clock_check.RECORD_NAME]
+
+
+def test_a_stalled_query_does_not_hold_the_check_past_its_ceiling(
+    forever: threading.Event,
+) -> None:
+    """`measure` itself returns — the abandoned thread is never joined again."""
+
+    def query(server: tuple[str, int], *, timeout_s: float) -> float:
+        forever.wait()
+        raise AssertionError("unreachable while the event is unset")
+
+    started = time.monotonic()
+    offset_ms, answered, reason = clock_check.measure(
+        [("a", 123), ("b", 123)], timeout_s=5.0, ceiling_s=0.3, query=query
+    )
+    assert time.monotonic() - started < 2.0
+    assert (offset_ms, answered) == (None, 0)
+    assert "ceiling 0.3s passed" in str(reason), reason
+
+
+def test_a_server_that_stalls_cannot_hide_the_one_that_answered(
+    forever: threading.Event,
+) -> None:
+    """At least one answer is a measurement — the existing median rule."""
+
+    def query(server: tuple[str, int], *, timeout_s: float) -> float:
+        if server[0] == "quick":
+            return 0.012
+        forever.wait()
+        raise AssertionError("unreachable while the event is unset")
+
+    offset_ms, answered, reason = clock_check.measure(
+        [("quick", 123), ("stalled", 123)],
+        timeout_s=0.3,
+        ceiling_s=5.0,
+        query=query,
+    )
+    assert (offset_ms, answered, reason) == (12, 1, None)
+
+
+def test_one_answer_and_one_stall_is_a_measured_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forever: threading.Event
+) -> None:
+    """End to end: the record carries the answer and says one of two answered."""
+
+    def query(server: tuple[str, int], *, timeout_s: float) -> float:
+        if server[0] == "quick":
+            return 0.012
+        forever.wait()
+        raise AssertionError("unreachable while the event is unset")
+
+    monkeypatch.setattr(clock_check, "sntp_offset_s", query)
+    rc = clock_check.main(_argv(tmp_path, servers="quick stalled"))
+    assert rc == clock_check.EXIT_OK
+    doc = _record(tmp_path)
+    assert doc["outcome"] == "ok" and doc["offset_ms"] == 12
+    assert doc["servers_asked"] == 2 and doc["servers_answered"] == 1
+    assert doc["reason"] is None
+
+
+def test_a_per_server_timeout_is_named_when_the_ceiling_is_not_the_bound(
+    forever: threading.Event,
+) -> None:
+    """Two bounds, two reasons: this one says the server did not answer in time."""
+
+    def query(server: tuple[str, int], *, timeout_s: float) -> float:
+        forever.wait()
+        raise AssertionError("unreachable while the event is unset")
+
+    offset_ms, answered, reason = clock_check.measure(
+        [("a", 123)], timeout_s=0.2, ceiling_s=30.0, query=query
+    )
+    assert (offset_ms, answered) == (None, 0)
+    assert str(reason) == "a: no answer within 0.2s"
+
+
+def test_the_abandoned_worker_writes_nowhere_the_caller_reads(
+    forever: threading.Event,
+) -> None:
+    """A late finisher must not become a second answer (or a second record).
+
+    The holder is local to `ask_bounded`, so the thread's late write has nowhere
+    to land: the same server asked again is a fresh call with a fresh holder.
+    """
+    calls: list[float] = []
+
+    def query(server: tuple[str, int], *, timeout_s: float) -> float:
+        calls.append(timeout_s)
+        forever.wait()
+        return 99.0
+
+    offset_s, error = clock_check.ask_bounded(
+        ("a", 123), timeout_s=0.2, wait_s=0.2, query=query
+    )
+    assert (offset_s, error) == (None, None)
+    forever.set()
+    # Let the abandoned thread run to completion, then ask again: the first
+    # call's 99.0 cannot leak into the second.
+    time.sleep(0.2)
+    offset_s, error = clock_check.ask_bounded(
+        ("a", 123), timeout_s=0.2, wait_s=1.0, query=query
+    )
+    assert (offset_s, error) == (99.0, None)
+    assert len(calls) == 2
