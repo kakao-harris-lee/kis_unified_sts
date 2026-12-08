@@ -2854,28 +2854,39 @@ def test_a_long_digit_run_is_masked_in_place(text: str, expected: str) -> None:
     assert mask_digit_runs(text) == expected
 
 
-def test_a_body_excerpt_masks_a_digit_run_redact_cannot_see(
+def test_the_evidences_broker_text_masks_digit_runs_redact_cannot_see(
     mock_env: None, install: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``redact`` masks by KEY, and an excerpt is one string under one key.
+    """``redact`` masks by KEY, and this record holds TWO strings of broker text.
 
-    No surface this probe reads has been observed echoing an account number back;
-    the excerpt is the one field that records a response body verbatim, so an
-    account-length digit run in it is masked where it is produced (#1269).
+    The same message arrives twice — parsed as ``msg1`` and unparsed inside the
+    body — and no key rule covers either. No surface this probe reads has been
+    observed echoing an account number back, so this is a defence on both
+    fields, applied where the record is produced (#1269).
     """
     broker = install(_Broker(balance_rt_cd="1"))
-    body = '{"rt_cd":"1","msg1":"계좌 0987654321 조회 실패","ord_tmd":"103000"}'
+    msg1 = "계좌 0987654321 조회 실패"
+    body = f'{{"rt_cd":"1","msg_cd":"APBK0919","msg1":"{msg1}","ord_tmd":"103000"}}'
 
     def with_body(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any], float, str]:
         status, parsed, ms, _text = broker(*args, **kwargs)
-        return status, parsed, ms, body
+        return status, parsed | {"msg1": msg1}, ms, body
 
     monkeypatch.setattr(probes_order, "http_json", with_body)
     run = ProbeRun(probe_id="P-SC", title="t", mode="live", environment="MOCK_VTS")
     record = read_holding(_client(run), _SYMBOL, load_config(_config_file(tmp_path)))
-    excerpt = record["evidence"]["body_excerpt"]
+    evidence = record["evidence"]
+    assert evidence["msg1"] == "계좌 09******21 조회 실패"
+    excerpt = evidence["body_excerpt"]
     assert "0987654321" not in excerpt
     assert "09******21" in excerpt
     assert "103000" in excerpt, "a 6-digit 주문시각 is not an account number"
+    assert evidence["msg_cd"] == "APBK0919", "a msg_cd is not masked"
     assert len(excerpt) == len(body), "masking keeps the length, so the cap is unmoved"
-    assert redact(record)["evidence"]["body_excerpt"] == excerpt
+    assert redact(record)["evidence"] == evidence
+    # The flat-start refusal embeds the whole record, so the text the operator
+    # reads — and the error the artifact keeps — must not carry it either.
+    with pytest.raises(ProbeError) as refusal:
+        probe_psc(_args(_config_file(tmp_path), tmp_path, trial="a"))
+    assert "0987654321" not in str(refusal.value)
+    assert "09******21" in str(refusal.value)
