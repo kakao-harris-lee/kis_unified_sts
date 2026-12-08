@@ -116,6 +116,11 @@ _TOKEN_RE = re.compile(r"\{\{([A-Za-z_]+)\}\}")
 #: A KRX stock code as every stock tree already writes it (``RENDER.yaml::instrument.pattern``).
 _SYMBOL_RE = re.compile(r"[0-9]{6}")
 
+#: A layer name — the shape every committed layer directory already has (``derived``,
+#: ``experiment-a``, ``tenant-000660``). It is matched in FULL, so neither ``""`` nor ``"."``
+#: can name ``layers_root`` itself (#1201 item 1).
+_LAYER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+
 #: Characters a tenant NAME may not carry.
 _NAME_REFUSED_RE = re.compile(r'["\\\x00-\x1f\x7f]')
 
@@ -258,7 +263,19 @@ def _load_yaml(path: Path, *, where: str) -> dict[str, Any]:
 
 
 def _load_layer(name: str, layers_root: Path, *, base_tree: Path) -> Layer:
+    # Containment first, so an escaping name keeps naming containment in its refusal.
     directory = _within(layers_root / name, layers_root, where=f"layer {name!r}")
+    if not _LAYER_NAME_RE.fullmatch(name):
+        # SAFETY: `""` and `"."` both join to `layers_root` ITSELF, which stays inside its own
+        # root and IS a directory, so neither `_within` above nor the `is_dir` check below
+        # refuses — and the "layer" becomes every file under every layer, applied to the
+        # tenant's tree as one overlay. A name is DATA from the list; only this shape names a
+        # layer directory of its own.
+        raise RenderError(
+            f"layer name refused: {name!r} — a layer name matches "
+            f"{_LAYER_NAME_RE.pattern!r} (the directory under layers_root), and {name!r} "
+            "names no directory of its own"
+        )
     if not directory.is_dir():
         raise RenderError(f"layer {name!r}: directory not found: {directory}")
     _refuse_symlinks(directory, where=f"layer {name!r}")
@@ -461,6 +478,18 @@ def load_tenants(path: Path, *, repo_root: Path = _REPO_ROOT) -> StockTenants:
             raise RenderError(
                 f"{where}.role refused: {tenant.role!r} — declared roles are "
                 f"{sorted(roles)!r}"
+            )
+        # SAFETY: `render_tenant` applies `(*role.layers, *tenant.layers)` in order, and a
+        # layer applied twice re-applies its patches to a tree it already patched — the second
+        # pass finds its anchor zero or two times and the render dies on an anchor-count error
+        # that names the patch, not the repeated layer. Refusing here names the layer.
+        applied = (*roles[tenant.role].layers, *tenant.layers)
+        repeated = sorted({name for name in applied if applied.count(name) > 1})
+        if repeated:
+            raise RenderError(
+                f"{where}.layers: 중복 레이어 {repeated!r} — role {tenant.role!r} 가 이미 "
+                f"적용하는 레이어를 줄에서 다시 적었다 (적용 순서 {list(applied)!r}). 레이어는 "
+                "한 번만 적용된다"
             )
         tenants.append(tenant)
     if base_symbol not in seen:
