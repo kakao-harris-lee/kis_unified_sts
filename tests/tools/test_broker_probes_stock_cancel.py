@@ -42,6 +42,7 @@ from tools.broker_probes.probes_stock_cancel import (
     _SHAPE_ORIGINAL_FLAGGED,
     _SHAPE_SEPARATE_ROW,
     _SHAPE_UNDETERMINED,
+    _SKIP_S_FLAT_UNANSWERED,
     _SKIP_S_NOT_FLAT,
     _STOP_NO_SELL_PRICE,
     _STOP_NONE,
@@ -2679,6 +2680,51 @@ def test_a_trial_b_fill_skips_trial_s_with_a_reason_not_a_probe_error(
     assert cleanup["sell_back"]["qty"] == 2 and cleanup["status"] == _CLEAN_FLAT
     assert broker.holding == 0
     assert f"PSC_STOP={_STOP_NONE}" in capsys.readouterr().out.splitlines()
+
+
+def test_a_flat_check_that_could_not_ask_is_its_own_skip_reason(
+    mock_env: None,
+    install: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that did not answer still skips trial S — under its own reason code.
+
+    Nothing filled here: trial B's limit rests and is cancelled like trial A's,
+    and the account is as flat as it was. Only the balance read is refused, so
+    «not flat» would be a claim the run never established (#1269).
+    """
+    broker = install(_SellTrialBroker())
+    balance = broker._balance
+    reads = 0
+
+    def refuse_after_the_first(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return balance(params)
+        return 200, {
+            "rt_cd": "1",
+            "msg_cd": "APBK0919",
+            "msg1": "조회가 되지 않았습니다",
+        }
+
+    monkeypatch.setattr(broker, "_balance", refuse_after_the_first)
+    run = probe_psc(_args(_sell_config(tmp_path), tmp_path, trial="all"))
+    skipped = run.measurements["trial_s_skipped"]
+    assert skipped["reason"] == _SKIP_S_FLAT_UNANSWERED
+    assert "balance read ended REFUSED" in skipped["flat_start_refusal"]
+    assert "already holds" not in skipped["flat_start_refusal"]
+    assert "trial_s" not in run.measurements
+    assert run.errors == [], "a skipped trial is not an error"
+    assert any(
+        skip["what"] == "trial S" and _SKIP_S_FLAT_UNANSWERED in skip["reason"]
+        for skip in run.skips
+    )
+    assert [c["body"]["ORD_DVSN"] for c in broker.order_posts()] == [
+        "00",
+        "00",
+    ], "trial A's and trial B's limit orders, and no trial S funding buy"
 
 
 # --- what the cleanup does with trial S's own sell --------------------------

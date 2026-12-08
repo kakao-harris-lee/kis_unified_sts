@@ -101,6 +101,7 @@ _SHAPE_NONE = "NEITHER_OBSERVED"
 _SHAPE_UNDETERMINED = "UNDETERMINED"
 
 _SKIP_S_NOT_FLAT = "not_flat_after_b"
+_SKIP_S_FLAT_UNANSWERED = "flat_check_unanswered_after_b"
 
 _READ_OK = "OK"
 _READ_REFUSED = "REFUSED"
@@ -1122,6 +1123,16 @@ def read_order_rows(
     }
 
 
+class FlatStartUnanswered(ProbeError):
+    """A flat-start read did not answer. Refuses the same, records differently.
+
+    «The account is not flat» and «the account could not be asked» are both
+    refusals, and both must stop a trial from placing an order on top of an
+    unknown state. They are not the same finding, and a run that wrote one
+    reason code for both could not tell them apart afterwards (#1269).
+    """
+
+
 def assert_flat_start(
     client: MockTradingClient, symbol: str, cfg: Config
 ) -> dict[str, Any]:
@@ -1130,7 +1141,7 @@ def assert_flat_start(
     orders = read_order_rows(client, symbol, cfg, walk=True)
     record: dict[str, Any] = {"holding": holding, "orders": orders}
     if holding.get("status") != _READ_OK:
-        raise ProbeError(
+        raise FlatStartUnanswered(
             f"cannot establish that {symbol} is unheld: balance read ended "
             f"{holding.get('status')}. A read that did not answer is not a flat "
             f"account. Record: {holding}"
@@ -1142,7 +1153,7 @@ def assert_flat_start(
             "already there"
         )
     if orders.get("status") != _READ_OK:
-        raise ProbeError(
+        raise FlatStartUnanswered(
             f"cannot establish that no {symbol} order is open: the execution "
             f"inquiry ended {orders.get('status')}. Record: "
             f"{ {k: v for k, v in orders.items() if k != 'rows'} }"
@@ -2554,22 +2565,27 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
         elif stop != _STOP_NONE:
             run.skip("trial S", f"previous trial stopped with {stop}")
         else:
-            not_flat: str | None = None
+            refusal: str | None = None
+            reason = _SKIP_S_NOT_FLAT
             if placed:
                 try:
                     record_s["flat_start"] = assert_flat_start(client, args.symbol, cfg)
                 except SafetyViolation:
                     # SAFETY: 인터록 위반은 건너뛰기로 바꾸지 않는다 — SafetyViolation 은 ProbeError 의 하위라 아래 절이 삼킨다
                     raise
+                except FlatStartUnanswered as exc:
+                    # SAFETY: 답하지 않은 조회는 «평탄하지 않다»가 아니다 — 두 사유를 한 코드로 적으면 B 가 체결·미결 행을 남긴 것과 조회가 끊긴 것을 증거에서 구분할 수 없다
+                    refusal = str(exc)
+                    reason = _SKIP_S_FLAT_UNANSWERED
                 except ProbeError as exc:
                     # SAFETY: 시행 B 가 체결·미결 행을 남겼으면 시행 S 는 **건너뛴다**(주문 0건) — 여기서 거부를 그대로 올리면 probe_error 로 끝나 「운행이 깨졌다」로 읽히고, 건너뛴 이유도 정리 상태도 남지 않는다
-                    not_flat = str(exc)
-            if not_flat is not None:
+                    refusal = str(exc)
+            if refusal is not None:
                 run.measure(
                     "trial_s_skipped",
                     {
-                        "reason": _SKIP_S_NOT_FLAT,
-                        "flat_start_refusal": not_flat,
+                        "reason": reason,
+                        "flat_start_refusal": refusal,
                         "consequence": (
                             "no trial S order was placed; the cleanup below runs "
                             "exactly as it would have and says what state the "
@@ -2577,7 +2593,7 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
                         ),
                     },
                 )
-                run.skip("trial S", f"{_SKIP_S_NOT_FLAT}: {not_flat}")
+                run.skip("trial S", f"{reason}: {refusal}")
             else:
                 run.measure("trial_s", record_s)
                 stop = _sell_trial(
