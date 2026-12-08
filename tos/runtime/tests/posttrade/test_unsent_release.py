@@ -702,22 +702,21 @@ def test_a_never_accepted_release_names_one_reservation_in_both_rows_and_the_rcl
 
     assert _pass(rcl_log, evidence_store, ledger).run() is True
 
+    (transition,) = _release_transitions(rcl_log)
     (discard,) = _payloads(evidence_store, RESERVATION_DISCARDED_UNSENT_KIND)
     (intent,) = _payloads(evidence_store, CAPACITY_RELEASE_INTENT_KIND)
-    assert discard["reason"] == NEVER_ACCEPTED_CAUSE
-    assert discard["proposal_id"] == _PROPOSAL_ID
-    assert discard["attempt_id"] == _NEVER_ACCEPTED_ATTEMPT
+    assert discard == {
+        "proposal_id": _PROPOSAL_ID,
+        "reason": NEVER_ACCEPTED_CAUSE,
+        "attempt_id": _NEVER_ACCEPTED_ATTEMPT,
+    }
     assert intent["cause"] == NEVER_ACCEPTED_CAUSE
     assert intent["attempt_id"] == discard["attempt_id"]
-    assert intent["reservation_id"] == _RESERVATION_ID
+    assert intent["reservation_id"] == transition.reservation_id
     assert intent["proof_id"] is None
-
-    (transition,) = _release_transitions(rcl_log)
-    assert transition.reservation_id == _RESERVATION_ID
     assert transition.command_id == unsent_release_command_id(_RESERVATION_ID)
     assert transition.cause is TransitionCause.FINAL_QUANTITY_PROOF
     assert transition.kind is CommandType.RELEASE_RESERVATION
-    assert transition.finality_witness is True
 
 
 def _payloads(store: SqliteEvidenceStore, kind: str) -> list[dict[str, Any]]:

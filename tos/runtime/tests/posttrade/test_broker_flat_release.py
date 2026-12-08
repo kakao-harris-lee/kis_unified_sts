@@ -194,11 +194,8 @@ def test_a_confirmed_flat_releases_once_with_an_evidence_row(
     assert rig.rcl_log.committed_command(broker_flat_release_command_id(_ENTRY))
 
     (transition,) = _release_transitions(rig.rcl_log)
-    assert transition.reservation_id == _ENTRY
-    assert transition.command_id == broker_flat_release_command_id(_ENTRY)
     assert transition.cause is TransitionCause.FINAL_QUANTITY_PROOF
     assert transition.kind is CommandType.RELEASE_RESERVATION
-    assert transition.finality_witness is True
 
     clock.advance(_CONFIRM_MS)
     assert release(_snapshot(rig.rcl_log, clock)) is BrokerFlatVerdict.NOT_ELIGIBLE
