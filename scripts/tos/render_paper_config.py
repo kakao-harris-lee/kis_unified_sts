@@ -104,6 +104,8 @@ __all__ = [
     "Slot",
     "apply_rules",
     "check",
+    "is_host_tool_state",
+    "is_host_tool_state_dir",
     "load_manifest",
     "main",
     "normalize_account",
@@ -1136,6 +1138,49 @@ def _is_within(child: Path, parent: Path) -> bool:
     return child == parent or parent in child.parents
 
 
+def is_host_tool_state_dir(name: str) -> bool:
+    """True for one DIRECTORY name that is host tool state rather than tenant content.
+
+    # SAFETY: for the callers that hold a bare child NAME instead of a path, where
+    # :func:`is_host_tool_state`'s "every component but the last" would never match. The
+    # caller must have established the child IS a directory — a dot-prefixed FILE is tenant
+    # content, for the reason spelled out in :func:`is_host_tool_state`.
+    """
+    return name == "__pycache__" or name.startswith(".")
+
+
+def is_host_tool_state(relative: Path | str) -> bool:
+    """True for a ROOT-RELATIVE path (leaf NAME included) inside host tool state.
+
+    # SAFETY: only the DIRECTORY chain counts, never the leaf. A checkout can hold an ignored
+    # tool-state directory INSIDE a tenant tree (one host has
+    # `config/tos_runtime/cp3-setup-d-stock-005930/.omc/`). Reading one as tenant content
+    # puts that host's tool state where it does not belong — into the DEPLOYED directory
+    # whose files carry the account coordinate (#1209), and into every sibling tree
+    # `render_stock_tenant_trees.py --write` renders — and makes both renderers' `check`
+    # report the same paths as missing on that host alone. A dot-prefixed LEAF is the
+    # opposite case: `Path(".extra.strategy.yaml").suffix == ".yaml"`, so a committed
+    # `<tree>/strategies/.extra.strategy.yaml` is a strategy `tos_runtime.strategy.loader`
+    # LOADS — skipping it here would hide a LIVE STRATEGY from both checks. Every unknown
+    # leaf, dot-prefixed or not, must still be rendered and still be reported.
+    """
+    return any(is_host_tool_state_dir(part) for part in Path(relative).parts[:-1])
+
+
+def _ignore_host_tool_state(directory: str, names: list[str]) -> set[str]:
+    """:func:`shutil.copytree`'s ``ignore`` callback for :func:`is_host_tool_state_dir`.
+
+    Not :func:`shutil.ignore_patterns`: a ``.*`` pattern would also drop a dot-prefixed FILE,
+    which is tenant content (:func:`is_host_tool_state`). Only the directory entries go.
+    """
+    base = Path(directory)
+    return {
+        name
+        for name in names
+        if is_host_tool_state_dir(name) and (base / name).is_dir()
+    }
+
+
 def _refuse_output_inside_repo(out: Path, source: Path) -> None:
     """Design §2 guard "출력이 저장소 밖": a config directory holding the account number must
     not live inside a git worktree — one missing ``.gitignore`` line would commit it."""
@@ -1606,7 +1651,7 @@ def render(
     out.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        shutil.copytree(source, staging)
+        shutil.copytree(source, staging, ignore=_ignore_host_tool_state)
         staging.chmod(0o700)
 
         now = (
@@ -1727,7 +1772,11 @@ def render(
 
 
 def _relative_files(root: Path) -> set[str]:
-    return {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()}
+    return {
+        str(path.relative_to(root))
+        for path in root.rglob("*")
+        if path.is_file() and not is_host_tool_state(path.relative_to(root))
+    }
 
 
 def check(source: Path, out: Path) -> list[str]:

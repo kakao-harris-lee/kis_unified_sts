@@ -68,7 +68,13 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:  # direct-script invocation and test imports alike
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from render_paper_config import RenderError, Rule, apply_rules  # noqa: E402
+from render_paper_config import (  # noqa: E402
+    RenderError,
+    Rule,
+    apply_rules,
+    is_host_tool_state,
+    is_host_tool_state_dir,
+)
 
 __all__ = [
     "DEFAULT_LIST",
@@ -80,6 +86,10 @@ __all__ = [
     "StockTenants",
     "Tenant",
     "check",
+    # Re-exported from `render_paper_config`, where the predicate now lives so both renderers
+    # run the SAME one (#1209). `tests/tools/test_tos_stock_tenant_render.py` reads them here.
+    "is_host_tool_state",
+    "is_host_tool_state_dir",
     "load_tenants",
     "main",
     "render_all",
@@ -105,6 +115,11 @@ _TOKEN_RE = re.compile(r"\{\{([A-Za-z_]+)\}\}")
 
 #: A KRX stock code as every stock tree already writes it (``RENDER.yaml::instrument.pattern``).
 _SYMBOL_RE = re.compile(r"[0-9]{6}")
+
+#: A layer name — the shape every committed layer directory already has (``derived``,
+#: ``experiment-a``, ``tenant-000660``). It is matched in FULL, so neither ``""`` nor ``"."``
+#: can name ``layers_root`` itself (#1201 item 1).
+_LAYER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 #: Characters a tenant NAME may not carry.
 _NAME_REFUSED_RE = re.compile(r'["\\\x00-\x1f\x7f]')
@@ -206,44 +221,17 @@ def _within(path: Path, root: Path, *, where: str) -> Path:
     return resolved
 
 
-def is_host_tool_state_dir(name: str) -> bool:
-    """True for one DIRECTORY name that is host tool state rather than tenant content.
-
-    # SAFETY: for the callers that hold a bare child NAME instead of a path, where
-    # :func:`is_host_tool_state`'s "every component but the last" would never match. The
-    # caller must have established the child IS a directory — a dot-prefixed FILE is tenant
-    # content, for the reason spelled out in :func:`is_host_tool_state`.
-    """
-    return name == "__pycache__" or name.startswith(".")
-
-
-def is_host_tool_state(relative: Path | str) -> bool:
-    """True for a ROOT-RELATIVE path (leaf NAME included) inside host tool state.
-
-    # SAFETY: only the DIRECTORY chain counts, never the leaf. A checkout can hold an ignored
-    # tool-state directory INSIDE the base tree (one host has
-    # `config/tos_runtime/cp3-setup-d-stock-005930/.omc/`); reading one as a tenant file would
-    # make `--write` COPY that host's tool state into every sibling tree, and `check` report
-    # it missing from the siblings on that host alone. A dot-prefixed LEAF is the opposite
-    # case: `Path(".extra.strategy.yaml").suffix == ".yaml"`, so a committed
-    # `<tree>/strategies/.extra.strategy.yaml` is a strategy `tos_runtime.strategy.loader`
-    # LOADS and `_refuse_stray_files` does not refuse — skipping it here would hide a LIVE
-    # STRATEGY from this render check. Every unknown leaf, dot-prefixed or not, must still be
-    # rendered and still be reported.
-    #
-    # The same predicate gates `_refuse_symlinks`: nothing it skips is ever read, so a link
-    # under a skipped DIRECTORY cannot smuggle content in, while a symlinked leaf — dot or
-    # not — is still refused. Widening either one without the other breaks that pairing.
-    """
-    return any(is_host_tool_state_dir(part) for part in Path(relative).parts[:-1])
-
-
 def _refuse_symlinks(root: Path, *, where: str) -> None:
     """Refuse any symlink under ``root``.
 
     # SAFETY: `_relative_files` admits a symlink as an ordinary file, so a link inside the
     # base tree or a layer would be READ THROUGH — content from outside the checkout copied
     # into a committed tree, with every containment check above seeing only the link's path.
+    #
+    # SAFETY: `is_host_tool_state` gates this scan and `_relative_files` alike: nothing it
+    # skips is ever read, so a link under a skipped DIRECTORY cannot smuggle content in,
+    # while a symlinked leaf — dot or not — is still refused. Widening either one without
+    # the other breaks that pairing.
     """
     links = sorted(
         str(path.relative_to(root))
@@ -275,7 +263,19 @@ def _load_yaml(path: Path, *, where: str) -> dict[str, Any]:
 
 
 def _load_layer(name: str, layers_root: Path, *, base_tree: Path) -> Layer:
+    # Containment first, so an escaping name keeps naming containment in its refusal.
     directory = _within(layers_root / name, layers_root, where=f"layer {name!r}")
+    if not _LAYER_NAME_RE.fullmatch(name):
+        # SAFETY: `""` and `"."` both join to `layers_root` ITSELF, which stays inside its own
+        # root and IS a directory, so neither `_within` above nor the `is_dir` check below
+        # refuses — and the "layer" becomes every file under every layer, applied to the
+        # tenant's tree as one overlay. A name is DATA from the list; only this shape names a
+        # layer directory of its own.
+        raise RenderError(
+            f"layer name refused: {name!r} — a layer name matches "
+            f"{_LAYER_NAME_RE.pattern!r} (the directory under layers_root), and {name!r} "
+            "names no directory of its own"
+        )
     if not directory.is_dir():
         raise RenderError(f"layer {name!r}: directory not found: {directory}")
     _refuse_symlinks(directory, where=f"layer {name!r}")
@@ -478,6 +478,18 @@ def load_tenants(path: Path, *, repo_root: Path = _REPO_ROOT) -> StockTenants:
             raise RenderError(
                 f"{where}.role refused: {tenant.role!r} — declared roles are "
                 f"{sorted(roles)!r}"
+            )
+        # SAFETY: `render_tenant` applies `(*role.layers, *tenant.layers)` in order, and a
+        # layer applied twice re-applies its patches to a tree it already patched — the second
+        # pass finds its anchor zero or two times and the render dies on an anchor-count error
+        # that names the patch, not the repeated layer. Refusing here names the layer.
+        applied = (*roles[tenant.role].layers, *tenant.layers)
+        repeated = sorted({name for name in applied if applied.count(name) > 1})
+        if repeated:
+            raise RenderError(
+                f"{where}.layers: 중복 레이어 {repeated!r} — role {tenant.role!r} 가 이미 "
+                f"적용하는 레이어를 줄에서 다시 적었다 (적용 순서 {list(applied)!r}). 레이어는 "
+                "한 번만 적용된다"
             )
         tenants.append(tenant)
     if base_symbol not in seen:
