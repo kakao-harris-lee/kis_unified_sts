@@ -1887,18 +1887,56 @@ def _flatten(
     }
 
 
+def _band_tick(
+    broker_tick: Tick, target: Decimal, cfg: Config, *, at_price: float
+) -> Tick | None:
+    """The tick for ``target``: the coarser of the broker's and the ladder's rung.
+
+    ``None`` when the ladder establishes no rung for ``target``, which is a
+    refusal and never a guessed tick.
+    """
+    ladder_tick = cfg.tick_ladder.tick_for(target)
+    if ladder_tick is None:
+        return None
+    # SAFETY: 틱은 «도착 가격»의 칸에서 고르고 두 출처 중 거친 쪽을 쓴다 — 브로커가 보고하는 호가단위는 **현재가**의 것이어서, 오프셋이 더 거친 칸으로 넘어가면 그 단위의 가격은 거부된다(현재가 198,000원 틱 100원, +5% → 207,900원이지만 200,000~500,000원 구간은 500원 격자다)
+    return Tick(
+        size=max(broker_tick.size, ladder_tick),
+        source=(
+            f"the coarser of the broker-reported 호가단위 {broker_tick.size} at "
+            f"stck_prpr={at_price} and the {ladder_tick} rung that "
+            f"{_repo_relative(cfg.tick_ladder.path)} gives the resulting price "
+            f"{target} — a multiple of the coarser tick is a multiple of the "
+            f"finer one, so the price is valid under both ({broker_tick.source})"
+        ),
+    )
+
+
 def _buy_price(
-    client: MockTradingClient, symbol: str, offset_pct: float, *, marketable: bool
-) -> tuple[TickPrice, float, Tick]:
-    """A tick-valid BUY limit ``offset_pct`` away from the touch, from a quote."""
-    last, tick = client.stock_quote(symbol)
+    client: MockTradingClient,
+    symbol: str,
+    offset_pct: float,
+    cfg: Config,
+    *,
+    marketable: bool,
+) -> tuple[TickPrice, float]:
+    """A BUY limit ``offset_pct`` from the touch, on the tick of the band it lands in."""
+    last, broker_tick = client.stock_quote(symbol)
     sign = 1.0 if marketable else -1.0
     raw = last * (1.0 + sign * offset_pct / 100.0)
     if raw <= 0:
         raise ProbeError(
             f"a BUY {offset_pct}% from {last} is not a positive price for {symbol}"
         )
-    return snap_to_tick(raw, tick, side="BUY", marketable=marketable), last, tick
+    target = Decimal(str(raw))
+    tick = _band_tick(broker_tick, target, cfg, at_price=last)
+    if tick is None:
+        raise ProbeError(
+            f"a BUY {offset_pct}% from {last} is {target}원, which falls outside "
+            f"the price_band_ticks table in "
+            f"{_repo_relative(cfg.tick_ladder.path)} — no tick is established for "
+            "it and nothing is sent"
+        )
+    return snap_to_tick(raw, tick, side="BUY", marketable=marketable), last
 
 
 def _sell_price(
@@ -1930,8 +1968,8 @@ def _sell_price(
     # Capped at 상한가 FIRST and snapped DOWN after: the snap can only lower the
     # price, so the result is <= stck_mxpr by construction.
     target = Decimal(str(min(last * (1 + offset_pct / 100), upper)))
-    ladder_tick = cfg.tick_ladder.tick_for(target)
-    if ladder_tick is None:
+    tick = _band_tick(broker_tick, target, cfg, at_price=last)
+    if tick is None:
         return (
             None,
             last,
@@ -1940,17 +1978,6 @@ def _sell_price(
             f"{_repo_relative(cfg.tick_ladder.path)}, so no tick is established "
             "for it and no sell is sent",
         )
-    # SAFETY: 틱은 «도착 가격»의 칸에서 고르고 두 출처 중 거친 쪽을 쓴다 — 현재가의 호가단위로만 스냅하면 더 거친 칸에서 거부된다(현재가 170,100원 틱 100원, +25% → 212,700원이지만 200,000~500,000원 구간은 500원 격자라 주문이 거부되고 시행이 아무것도 측정하지 못한다)
-    tick = Tick(
-        size=max(broker_tick.size, ladder_tick),
-        source=(
-            f"the coarser of the broker-reported 호가단위 {broker_tick.size} at "
-            f"stck_prpr={last} and the {ladder_tick} rung that "
-            f"{_repo_relative(cfg.tick_ladder.path)} gives the resulting price "
-            f"{target} — a multiple of the coarser tick is a multiple of the "
-            f"finer one, so the price is valid under both ({broker_tick.source})"
-        ),
-    )
     try:
         price = snap_to_tick(float(target), tick, side="SELL", marketable=True)
     except ProbeError as exc:
@@ -1999,8 +2026,8 @@ def _trial(
             return _STOP_NO_SELL_PRICE, record | {"stopped_at": "sell_price"}
         price = sell_price
     else:
-        price, last, _tick = _buy_price(
-            client, symbol, trial.price_offset_pct, marketable=marketable
+        price, last = _buy_price(
+            client, symbol, trial.price_offset_pct, cfg, marketable=marketable
         )
     record |= {
         "trial": name,

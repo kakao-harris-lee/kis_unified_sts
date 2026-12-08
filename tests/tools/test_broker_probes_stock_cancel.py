@@ -82,6 +82,7 @@ class _Broker:
         partial_fill: int | None = None,
         late_fill: bool = False,
         aspr_unit: str | None = _ASPR_UNIT,
+        last: str = _LAST_PRICE,
         holding: int = 0,
         balance_pages: int = 1,
         ccld_page_rows: int | None = None,
@@ -97,6 +98,7 @@ class _Broker:
         self.partial_fill = partial_fill
         self.late_fill = late_fill
         self.aspr_unit = aspr_unit
+        self.last = last
         self.holding = holding
         self.balance_pages = balance_pages
         self.ccld_page_rows = ccld_page_rows
@@ -143,7 +145,7 @@ class _Broker:
 
     def _quote(self) -> dict[str, Any]:
         self.quotes_served += 1
-        out: dict[str, Any] = {"stck_prpr": _LAST_PRICE}
+        out: dict[str, Any] = {"stck_prpr": self.last}
         dropped = (
             self.drop_aspr_unit_after is not None
             and self.quotes_served > self.drop_aspr_unit_after
@@ -2430,6 +2432,40 @@ def test_the_sell_price_snaps_to_the_tick_of_the_band_it_lands_in(
     tick = run.measurements["trial_s"]["limit_price_tick"]
     assert tick["tick_size"] == "500"
     assert "coarser" in tick["tick_source"]
+
+
+def test_the_buy_price_snaps_to_the_tick_of_the_band_it_lands_in(
+    mock_env: None, install: Any, tmp_path: Path
+) -> None:
+    """195,100원 (tick 100원) +5% is 204,855원 — a 500원 grid, not a 100원 one.
+
+    Trial B's limit crosses the touch on purpose, so its offset can carry it into
+    a coarser band. Snapping with the tick the broker reports for the CURRENT
+    price sends 204,900원, which is not on that band's grid: the venue rejects it
+    and the trial measures nothing (#1269). Trial A's own price is 25% BELOW the
+    touch and stays in its band, so it must not move.
+    """
+    broker = install(_Broker(last="195100", aspr_unit="100"))
+    run = probe_psc(_args(_config_file(tmp_path), tmp_path, trial="both"))
+    assert [c["body"]["ORD_UNPR"] for c in broker.order_posts()] == [
+        "146300",
+        "205000",
+    ], "trial A 25% below the touch, trial B on the 500원 rung above it"
+    assert int(broker.order_posts()[1]["body"]["ORD_UNPR"]) % 500 == 0
+    tick = run.measurements["trial_b"]["limit_price_tick"]
+    assert tick["tick_size"] == "500"
+    assert "coarser" in tick["tick_source"]
+    assert run.measurements["trial_a"]["limit_price_tick"]["tick_size"] == "100"
+
+
+def test_a_buy_price_outside_the_ladder_refuses_instead_of_guessing_a_tick(
+    mock_env: None, install: Any, tmp_path: Path
+) -> None:
+    """Above the table's last rung no tick is established, so nothing is sent."""
+    broker = install(_Broker(last="9999000", aspr_unit="1000"))
+    with pytest.raises(ProbeError, match="price_band_ticks"):
+        probe_psc(_args(_config_file(tmp_path), tmp_path, trial="b"))
+    assert broker.order_posts() == [], "the refusal came before the first order"
 
 
 def test_the_sell_price_is_capped_at_the_daily_upper_limit(
