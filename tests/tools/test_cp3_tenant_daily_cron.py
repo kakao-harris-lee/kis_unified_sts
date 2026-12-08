@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
@@ -2972,8 +2973,8 @@ def _cut_stock_session(
     ``""`` 는 pid 를 적기 전에 끊긴 것, 살아 있는 pid 는 호출자가 넘긴다.
 
     ``marker`` 는 `.end_check_expected` — 「이 세션은 종료 점검을 돌릴 래퍼가
-    시작했다」는 지문이다. ``False`` 는 이 기능 전의 세션과
-    `restart_stock_tenant.sh` 가 띄운 세션, 즉 보고되지 않아야 하는 것들이다.
+    시작했다」는 지문이다. ``False`` 는 이 기능 전의 세션, 즉 보고되지 않아야
+    하는 것들이다(#1214 부터 `restart_stock_tenant.sh` 도 지문을 쓴다).
     """
     if pid is None:
         pid = _dead_pid()
@@ -3235,10 +3236,11 @@ def test_m1_a_futures_regular_run_sweeps_nothing(env: Env) -> None:
 
 # --- 지문이 없는 세션은 이 기능의 것이 아니다 (리뷰 라운드 2 HIGH · 런북 §7.2-f-2) --
 # 「끊겼다」의 시험은 「점검 기록이 없고 러너 pid 가 죽었다」가 아니다. 이 기능 전의
-# 세션과 `restart_stock_tenant.sh` 가 띄운 세션은 **점검을 돌릴 래퍼가 없었다** —
-# 보고하면 거짓이고, 그 세션 디렉터리에 쓴 `unknown` 기록은 이미 지난 그 날을
-# `sts tos day` 에서 깨끗한 날에서 뺀다. 래퍼가 세션 디렉터리를 만들 때 쓰는
-# `.end_check_expected` 가 그 둘을 가른다.
+# 세션에는 **점검을 돌릴 래퍼가 없었다** — 보고하면 거짓이고, 그 세션 디렉터리에 쓴
+# `unknown` 기록은 이미 지난 그 날을 `sts tos day` 에서 깨끗한 날에서 뺀다. 세션
+# 디렉터리를 만들 때 쓰는 `.end_check_expected` 가 그 둘을 가른다 — #1214 부터
+# `restart_stock_tenant.sh` 도 그 지문을 쓰고 대기자를 남기므로, 지문이 없는 것은
+# 이 기능 전의 세션뿐이다.
 
 
 def test_m1b_a_session_without_the_marker_is_not_reported_by_the_catchup(
@@ -3260,7 +3262,7 @@ def test_m1b_a_session_without_the_marker_is_not_reported_by_the_catchup(
 def test_m1b_a_previous_session_without_the_marker_keeps_the_regular_run_quiet(
     env: Env,
 ) -> None:
-    """`restart_stock_tenant.sh` 의 r2 세션: 그 날은 `end_check: null` 로 남는다."""
+    """이 기능 전의 r2 세션(지문 없음): 그 날은 `end_check: null` 로 남는다."""
     _data_parents(env)
     old = _cut_stock_session(env, "2026-10-23", run=2, marker=False)
     r = env.daily(
@@ -3737,3 +3739,251 @@ def test_1341_the_whole_check_cannot_outlast_the_wrappers_own_ceiling() -> None:
         _CLOCK_TIMEOUT_S,
         _CLOCK_CEILING_S,
     )
+
+
+# ---------------- 재시작 세션의 종료 점검 (--session-end-check · #1214) --
+# `restart_stock_tenant.sh` starts its session in the BACKGROUND and returns, so
+# the wrapper's tail never ran for an r2… session: nobody asked whether that
+# symbol was flat that evening and `sts tos day` left the day at
+# `end_check: null`. This mode is step 6c's own block, run on a session this call
+# did not start, by the waiter that script now leaves behind.
+
+_RESTART_DAY = "2026-10-27"
+
+
+def _stock_worktree(
+    env: Env, day: str, run: int, *, symbol: str = _STOCK_LEGACY_SYMBOL
+) -> Path:
+    """The worktree a restart made for that session — the tree the check runs from."""
+    wt = _stock_wt(env, day, run=run, symbol=symbol)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    _git("worktree", "add", "-q", "--detach", str(wt), "origin/main", cwd=env.main)
+    return wt
+
+
+def _restart_record(env: Env, day: str, run: int) -> dict[str, object]:
+    path = _stock_session(env, day, run=run) / "session_end_check.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _end_check_run(
+    env: Env, *, run: int = 2, day: str = _OPEN_DAY, **extra: str
+) -> subprocess.CompletedProcess[str]:
+    return env.daily(
+        "STOCK",
+        "--session-end-check",
+        str(run),
+        day,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        **extra,
+    )
+
+
+def test_1214_the_mode_checks_a_session_this_call_did_not_start(env: Env) -> None:
+    """Same block, same record, same inputs as the cron evening's step 6c."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    wt = _stock_worktree(env, _OPEN_DAY, 2)
+    r = _end_check_run(env, FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES))
+    assert r.returncode == 0, r.stdout
+    attempts = _flat_argv(env)
+    assert len(attempts) == 1, attempts
+    assert attempts[0] == [
+        str(wt / "tools/tos_cp3/ops/mock_flat_check.py"),
+        _STOCK_LEGACY_SYMBOL,
+        "--expect-account-fingerprint",
+        _FP,
+        "--env-file",
+        f"{env.main}/.env.mock",
+        "--transport-yaml",
+        f"{env.state}/cp3-setup-d-stock-ops/kis_mock_transport.yaml",
+        "--token-cache-dir",
+        str(env.flat_token_cache),
+    ]
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    doc = json.loads((session / "session_end_check.json").read_text(encoding="utf-8"))
+    assert doc["outcome"] == "flat" and doc["rc"] == 0
+    assert doc["tenant"] == "STOCK" and doc["trading_date"] == _OPEN_DAY
+
+
+def test_1214_a_not_flat_restart_evening_alerts_exactly_like_a_cron_one(
+    env: Env,
+) -> None:
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    _stock_worktree(env, _OPEN_DAY, 2)
+    r = _end_check_run(env, FAKE_FLAT_RC="3", FAKE_FLAT_STDOUT=_flat_out(*_HELD_LINES))
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END NOT-FLAT {_STOCK_LEGACY_SYMBOL} — 보유 1주" in r.stdout
+    assert "세션 종료 점검 — 평탄하지 않다" in r.stdout
+    assert _restart_record(env, _OPEN_DAY, 2)["outcome"] == "not_flat"
+
+
+def test_1214_it_waits_for_that_sessions_runner_to_finish_first(env: Env) -> None:
+    """Checking a running session would read a book that is still moving."""
+    _data_parents(env)
+    _stock_worktree(env, _OPEN_DAY, 2)
+    runner = _live_pid("run_tenant_session.sh")
+    try:
+        _cut_stock_session(env, _OPEN_DAY, run=2, pid=str(runner.pid))
+        with subprocess.Popen(
+            [
+                "/bin/bash",
+                str(env.main / _WRAPPER_REL),
+                "STOCK",
+                "--session-end-check",
+                "2",
+                _OPEN_DAY,
+            ],
+            env={
+                **env.base_env,
+                "CP3_EXPECT_ACCOUNT_FP": _FP,
+                "CP3_DAILY_END_CHECK_WAIT_POLL_S": "1",
+                "FAKE_FLAT_STDOUT": _flat_out(*_FLAT_LINES),
+            },
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as waiter:
+            # Still waiting while the runner lives: nothing asked the broker yet.
+            time.sleep(2)
+            assert _flat_argv(env) == []
+            runner.terminate()
+            runner.wait(timeout=10)
+            out = waiter.communicate(timeout=60)[0]
+    finally:
+        runner.kill()
+    assert waiter.returncode == 0, out
+    assert "END-CHECK 대기" in out
+    assert "END-CHECK 러너가 끝났다" in out
+    assert len(_flat_argv(env)) == 1
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in out
+
+
+def test_1214_the_wait_has_a_ceiling_and_gives_up_without_checking(env: Env) -> None:
+    """A runner that never dies must not leave a waiter polling for ever."""
+    _data_parents(env)
+    _stock_worktree(env, _OPEN_DAY, 2)
+    runner = _live_pid("run_tenant_session.sh")
+    try:
+        _cut_stock_session(env, _OPEN_DAY, run=2, pid=str(runner.pid))
+        r = _end_check_run(env, CP3_DAILY_END_CHECK_WAIT_CEILING_S="1")
+    finally:
+        runner.kill()
+        runner.wait(timeout=10)
+    assert r.returncode == 0, r.stdout
+    assert "END-CHECK 포기" in r.stdout
+    assert "점검하지 않았다" in r.stdout
+    assert _flat_argv(env) == []
+    assert not (
+        _stock_session(env, _OPEN_DAY, run=2) / "session_end_check.json"
+    ).exists()
+
+
+def test_1214_a_session_that_is_already_checked_is_left_alone(env: Env) -> None:
+    """The record's presence is the idempotence: no second broker read, no second
+    telegram, whatever starts a second waiter."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="", checked=True)
+    _stock_worktree(env, _OPEN_DAY, 2)
+    r = _end_check_run(env)
+    assert r.returncode == 0, r.stdout
+    assert "END-CHECK SKIP" in r.stdout
+    assert "이미 점검 기록이 있다" in r.stdout
+    assert _flat_argv(env) == []
+    assert "세션 종료 점검" not in r.stdout
+
+
+def test_1214_a_session_directory_that_is_not_there_is_a_quiet_skip(env: Env) -> None:
+    _data_parents(env)
+    r = _end_check_run(env, run=7)
+    assert r.returncode == 0, r.stdout
+    assert "END-CHECK SKIP" in r.stdout
+    assert "그 세션 디렉터리가 없다" in r.stdout
+    assert _flat_argv(env) == []
+
+
+def test_1214_the_date_is_the_sessions_own_not_this_calls_clock(env: Env) -> None:
+    """The waiter starts in the morning and returns after the close — «today» at
+    that point is not reliably the session's trading date."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _RESTART_DAY, run=3, pid="")
+    _stock_worktree(env, _RESTART_DAY, 3)
+    r = _end_check_run(
+        env,
+        run=3,
+        day=_RESTART_DAY,
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    doc = json.loads((session / "session_end_check.json").read_text(encoding="utf-8"))
+    assert doc["trading_date"] == _RESTART_DAY
+    assert _flat_argv(env)[0][0].startswith(str(_stock_wt(env, _RESTART_DAY, 3)))
+
+
+def test_1214_the_mode_starts_no_session_and_takes_no_lock(env: Env) -> None:
+    """It waits out a whole session; the flock belongs to the morning's own run."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    _stock_worktree(env, _OPEN_DAY, 2)
+    env.locks.mkdir(exist_ok=True)
+    with open(env.locks / "cp3-stock-tenant-daily.wrapper.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = _end_check_run(env, FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES))
+    assert r.returncode == 0, r.stdout
+    assert "lock busy" not in r.stdout
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    # No session of its own, and no clock check either: it boots nothing.
+    assert not _stock_session(env, _OPEN_DAY, run=1).exists()
+    assert "runner pid=" not in r.stdout
+    assert _clock_argv(env) == []
+
+
+@pytest.mark.parametrize("run", ["", "0", "-1", "two", "1x"])
+def test_1214_a_run_number_the_mode_cannot_read_is_refused(env: Env, run: str) -> None:
+    """A number read loosely would name another session's directory."""
+    _data_parents(env)
+    r = env.daily("STOCK", "--session-end-check", run, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 2, r.stdout
+    assert "bad --session-end-check run number" in r.stderr
+    assert _flat_argv(env) == []
+
+
+def test_1214_an_argument_after_the_date_is_refused(env: Env) -> None:
+    r = env.daily("STOCK", "--session-end-check", "2", _OPEN_DAY, "0")
+    assert r.returncode == 2, r.stdout
+    assert "unexpected argument '0'" in r.stderr
+
+
+def test_1214_a_revision_without_the_tool_is_unknown_not_silence(env: Env) -> None:
+    """Same fail-closed reading as the cron evening: a tree that is gone by then —
+    or pinned before the check — is 모름, loud, never «평탄»."""
+    _data_parents(env)
+    _cut_stock_session(env, _OPEN_DAY, run=2, pid="")
+    wt = _stock_worktree(env, _OPEN_DAY, 2)
+    (wt / "tools/tos_cp3/ops/mock_flat_check.py").unlink()
+    r = _end_check_run(env)
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END SKIPPED" in r.stdout
+    assert "세션 종료 점검 — 돌리지 못했다 (모름)" in r.stdout
+    doc = _restart_record(env, _OPEN_DAY, 2)
+    assert doc["outcome"] == "unknown" and doc["reason"] == "tool_absent"
+
+
+def test_1214_a_futures_tenant_has_no_broker_to_ask_here_either(env: Env) -> None:
+    _data_parents(env)
+    session = env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}"
+    session.mkdir(parents=True)
+    r = env.daily(
+        "LONG",
+        "--session-end-check",
+        "1",
+        _OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+    )
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END SKIPPED" in r.stdout
+    assert "synthetic 선물 tenant" in r.stdout
+    assert not (session / "session_end_check.json").exists()

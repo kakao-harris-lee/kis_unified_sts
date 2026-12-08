@@ -27,6 +27,9 @@
 #      거부되고 그 세션은 송신 0 이다.
 #   7. 세션 시작 → `render ok` 를 기다려 그날 상시 승인을 쓴다. 승인은 렌더된 설정의 코드 digest 에
 #      묶이므로 머지 뒤의 옛 승인은 `code_digest_mismatch` 다 — 그래서 재시작마다 다시 쓴다.
+#   7b. 그 세션의 **종료 점검 대기자**를 배경에 남긴다 (#1214). 래퍼의 6c 블록을 그대로
+#      쓴다: `cp3_tenant_daily.sh <tenant> --session-end-check <run> <날짜>` 가 이 세션의
+#      러너가 끝나기를 기다린 뒤 돌린다. 이 스크립트의 rc 와는 무관하다.
 #
 # rc: 0 시작됨 · 1 실패(정지 안 됨 · fetch · 워크트리 · 달력) · 2 거부(지문·종목·평탄 아님) ·
 #     4 세션이 `render ok` 전에 끝났다(승인 없음 = 송신 0).
@@ -260,6 +263,11 @@ export TOS_REPO=$WT TOS_PYTHON=$PY TOS_STOCK_SYMBOL=$SYM TOS_STOCK_BOOT_DELAY_S=
   TOS_STOCK_ENV_MOCK=$ENV_MOCK TOS_STOCK_CUSTODY_ROOT=$CUSTODY_ROOT \
   TOS_STOCK_KIS_MOCK_TRANSPORT_CONFIG=$TRANSPORT_CONFIG TOS_STOCK_STOP_AT=$STOP_AT
 mkdir -m 700 "$SESSION"
+# «이 세션은 종료 점검을 돌릴 래퍼가 시작했다» — the marker the wrapper's interrupted
+# report reads before it says a word (§7.2-f-2). Written here, in the same breath as
+# the directory, because a waiter IS arranged for this session below (#1214): without
+# it a restart cut down by a reboot would stay unreported, as it was before.
+: >"$SESSION/.end_check_expected"
 mkdir -p "$CUSTODY_ROOT/approvals-archive"
 APPROVAL=$CUSTODY_ROOT/approvals/standing-session.yaml
 if [ -f "$APPROVAL" ]; then
@@ -278,6 +286,24 @@ nohup bash tools/tos_cp3/runners/run_tenant_session.sh >"$SESSION/runner.out" 2>
 RUNNER_PID=$!
 echo "$RUNNER_PID" >"$SESSION/runner.pid"
 log "시작: $LC r$N pid $RUNNER_PID · 세션 $SESSION"
+
+# ── 7b. 이 세션의 종료 점검 대기자 (#1214) ────────────────────────────────
+# 재시작은 세션을 **배경으로** 띄우고 돌아오므로 래퍼의 꼬리(§7.2-f-2 의 종료 점검)가
+# 이 세션에는 한 번도 돌지 않았다 — 그 저녁은 보유·미체결을 아무도 조회하지 않고
+# `sts tos day` 는 그 날을 `end_check: null` 로 두었다. 래퍼의 그 블록을 **그대로**
+# 쓴다(복사하지 않는다 — 판정이 둘로 갈라지면 어느 쪽도 정본이 아니다): 대기자는 이
+# 세션의 러너가 끝나기를 기다린 뒤 `--session-end-check` 로 그 블록을 돌린다.
+#
+# runner.pid 를 쓴 **직후**다. 아래의 `render ok` 대기나 승인 쓰기가 실패해도(rc 4 ·
+# rc 1) 이 스크립트는 세션을 그대로 두고 끝나므로, 그 저녁도 점검되어야 한다.
+# 계좌 지문은 이 호출의 환경($CP3_EXPECT_ACCOUNT_FP)을 그대로 물려받는다 — 무인 cron
+# 호출이 호스트 파일에서 읽는 그 값을, 손 재시작은 운영자에게서 이미 받았다.
+END_CHECK_TENANT=STOCK
+[ "$SYM" = "$STOCK_LEGACY_SYMBOL" ] || END_CHECK_TENANT=STOCK:$SYM
+END_CHECK_LOG=$SESSION/session-end-check.log
+nohup bash "$RUNNER" "$END_CHECK_TENANT" --session-end-check "$N" "$TODAY" \
+  >>"$END_CHECK_LOG" 2>&1 &
+log "종료 점검 대기자 pid $! — 세션이 끝나면 돌린다 ($END_CHECK_LOG)"
 
 # 그날 상시 승인은 **렌더된** 설정에 묶인다. 머지 뒤의 옛 승인은 `code_digest_mismatch` 이므로
 # 재시작마다 다시 쓴다 — `render ok` 뒤, 첫 진입 전. 대기는 유한하다(기본 20분): 장중 재시작의

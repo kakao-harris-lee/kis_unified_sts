@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import signal
 import subprocess
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import suppress
 from datetime import datetime
@@ -460,3 +462,81 @@ def test_a_pin_the_wrapper_refuses_stops_the_restart_before_the_worktree(
     assert stage.leaf.is_dir()
     assert stage.archived() == []
     assert stage.approval.is_file()
+
+
+# ------------------- 재시작 세션의 종료 점검 대기자 (#1214) --
+# This script starts its session in the BACKGROUND and returns, so the wrapper's
+# tail — the §7.2-f-2 end-of-session check — never ran for an r2… session: nobody
+# asked whether that symbol was flat that evening and `sts tos day` left the day
+# at `end_check: null`. It now leaves a waiter behind that runs the wrapper's own
+# block, so the verdict has ONE author.
+
+
+def _wait_for(path: Path, *, seconds: float = 60.0) -> Path:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if path.exists():
+            return path
+        time.sleep(0.2)
+    raise AssertionError(f"{path} never appeared")
+
+
+def test_1214_the_restart_marks_the_session_it_will_have_checked(
+    stage: _Stage,
+) -> None:
+    """`.end_check_expected` — «a wrapper will check this session» (§7.2-f-2). Without
+    it a restart cut down by a reboot would stay unreported, as it was before."""
+    result = stage.run(STUB_RUNNER_SLEEP_S="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    session = stage.sessions()[0]
+    assert (session / ".end_check_expected").is_file()
+    assert "종료 점검 대기자 pid" in result.stdout
+
+
+def test_1214_the_waiter_runs_the_wrappers_own_check_when_the_session_ends(
+    stage: _Stage,
+) -> None:
+    """The record is the wrapper's: same schema, same fail-closed 모름 when the
+    session worktree carries no check tool (this stage's fake git makes none)."""
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        CP3_DAILY_END_CHECK_WAIT_CEILING_S="30",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    session = stage.sessions()[0]
+    log = _wait_for(session / "session-end-check.log")
+    record = json.loads(
+        _wait_for(session / "session_end_check.json").read_text(encoding="utf-8")
+    )
+    assert record["schema"] == "tos-cp3-session-end-check/1"
+    assert record["tenant"] == "STOCK" and record["symbol"] == _SYMBOL
+    assert record["trading_date"] == datetime.now(ZoneInfo("Asia/Seoul")).strftime(
+        "%Y-%m-%d"
+    )
+    # 모름, not «평탄»: no tool in that tree is exactly the case that must alert.
+    assert record["outcome"] == "unknown" and record["reason"] == "tool_absent"
+    body = log.read_text(encoding="utf-8")
+    assert "END-CHECK 대기" in body
+    assert "END-CHECK 러너가 끝났다" in body
+    assert "세션 종료 점검 — 돌리지 못했다 (모름)" in body
+
+
+def test_1214_the_waiter_is_told_this_sessions_run_number_and_date(
+    stage: _Stage,
+) -> None:
+    """A second restart is r2: the waiter must check ITS session, not r1's."""
+    first = stage.state / "cp3-sessions" / f"stock-r1-{stage.date}"
+    first.mkdir(parents=True)
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        CP3_DAILY_END_CHECK_WAIT_CEILING_S="30",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    second = stage.state / "cp3-sessions" / f"stock-r2-{stage.date}"
+    assert second.is_dir()
+    _wait_for(second / "session_end_check.json")
+    assert not (first / "session_end_check.json").exists()
