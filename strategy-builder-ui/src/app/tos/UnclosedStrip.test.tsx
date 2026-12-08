@@ -126,11 +126,14 @@ function stopDocument(days: TosDaysDay[], tenant = 'cp3-stop-test'): TosDaysDocu
   return oneTenantDocument(strategyTenant({ tenant, days }));
 }
 
+/** 15:00 KST on the fixtures' day. Named, so a test can measure FROM it. */
+const NOW = new Date('2026-11-25T06:00:00Z');
+
 beforeEach(() => {
   // The staleness judgement compares the document's date against today in
   // KST — pin the clock so the suite reads the same at any hour.
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  vi.setSystemTime(new Date('2026-11-25T06:00:00Z')); // 15:00 KST
+  vi.setSystemTime(NOW);
 });
 
 afterEach(() => {
@@ -557,12 +560,19 @@ describe('UnclosedStrip', () => {
   });
 
   it('ages the retained document while refreshes keep failing', () => {
+    // Both ends of the elapsed span are the SAME pinned instant: the band adds
+    // `now - dataUpdatedAt` to the exported age, and reading the real clock at
+    // each end let it drift between them — `shouldAdvanceTime` moves the fake
+    // clock by the real time the render takes. 25분 + 2시간 = 2시간 25분 only
+    // holds while that span is exactly two hours.
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.setSystemTime(NOW);
     render(
       <UnclosedStrip
         read={readOf(documentOf([unresolvedRow('005930')], '2026-11-24'), {
           ageSeconds: 1500,
           state: 'error',
-          dataUpdatedAt: Date.now() - 2 * 60 * 60 * 1000,
+          dataUpdatedAt: NOW.getTime() - 2 * 60 * 60 * 1000,
         })}
       />,
     );

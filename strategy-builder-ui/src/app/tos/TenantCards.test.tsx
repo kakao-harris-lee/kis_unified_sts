@@ -440,6 +440,71 @@ describe('지금 포지션', () => {
     expect(warning).toHaveClass('text-amber-700');
   });
 
+  it('calls a single journal-unjoined tail bar «결합 전», not a warning', async () => {
+    // The intraday export writes the newest bar with `journal_unjoined` while
+    // the journal and the evidence are read a moment apart, and such a bar
+    // carries no position key. The amber «이후 1봉은 포지션 값이 없습니다» was
+    // true of that document and still read to an operator as something to act
+    // on — it disappears at the next five-minute export (#1232).
+    servePositionDocument((document) => {
+      document.bars = [
+        { ...document.bars![2], time_kst: '10:00' },
+        { ...document.bars![2], time_kst: '10:01', evaluation: 'journal_unjoined' },
+      ];
+      delete document.bars[1].position;
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(section).toHaveTextContent('10:00 봉 기준');
+    const note = within(section).getByText('마지막 봉은 아직 기록 결합 전');
+    expect(note).not.toHaveClass('text-amber-700');
+    expect(section).not.toHaveTextContent('포지션 값이 없습니다');
+  });
+
+  it('keeps the warning when an unjoined tail bar is not the only one missing a value', async () => {
+    // Two valueless bars is a gap, whatever the last one's evaluation says.
+    servePositionDocument((document) => {
+      document.bars = [
+        { ...document.bars![2], time_kst: '10:00' },
+        { ...document.bars![2], time_kst: '10:01' },
+        { ...document.bars![2], time_kst: '10:02', evaluation: 'journal_unjoined' },
+      ];
+      delete document.bars[1].position;
+      delete document.bars[2].position;
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(within(section).getByText('이후 2봉은 포지션 값이 없습니다')).toHaveClass('text-amber-700');
+    expect(section).not.toHaveTextContent('마지막 봉은 아직 기록 결합 전');
+  });
+
+  it('keeps the warning when the single trailing bar was evaluated normally', async () => {
+    servePositionDocument((document) => {
+      document.bars = [
+        { ...document.bars![2], time_kst: '10:00' },
+        { ...document.bars![2], time_kst: '10:01', evaluation: 'engine_view' },
+      ];
+      delete document.bars[1].position;
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(within(section).getByText('이후 1봉은 포지션 값이 없습니다')).toHaveClass('text-amber-700');
+  });
+
+  it('words a bar with no time as «봉 시각 알 수 없음», not «시각 알 수 없음 봉 기준»', async () => {
+    servePositionDocument((document) => {
+      document.bars![2].time_kst = null;
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(section).toHaveTextContent('봉 시각 알 수 없음');
+    expect(section).not.toHaveTextContent('시각 알 수 없음 봉 기준');
+  });
+
   it('names the execution-price basis when the entry price is an execution', async () => {
     servePositionDocument((document) => {
       document.bars![2].position = { ...HELD_POSITION, entry_price_basis: 'EXECUTION' };
@@ -469,6 +534,9 @@ describe('지금 포지션', () => {
     mount();
     const stock = within(card('주식 005930'));
     expect(await stock.findByText('보유 없음')).toBeInTheDocument();
+    // Which bar the «보유 없음» is as of, on this state too: an operator
+    // reading «보유 없음» has to know it is the 09:38 bar's word and not now's.
+    expect(stock.getByText('지금 포지션').closest('div')).toHaveTextContent('09:38 봉 기준');
     expect(stock.queryByTitle(/손절 -100bp/)).not.toBeInTheDocument();
   });
 
@@ -483,6 +551,7 @@ describe('지금 포지션', () => {
       stock.getByText(/결과가 확정되지 않은 주문이 있어 보유 수량을 확정하지 못했습니다/),
     ).toBeInTheDocument();
     expect(stock.getByText(/이 동안 손절 · 목표 규칙은 발화하지 않습니다/)).toBeInTheDocument();
+    expect(stock.getByText(/09:38 봉 기준/)).toBeInTheDocument();
   });
 
   it('shows a reason code it has never seen as itself, not as «알 수 없음»', async () => {
