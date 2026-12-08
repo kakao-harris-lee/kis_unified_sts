@@ -22,6 +22,7 @@ from tools.broker_probes.common import (
     ProbeRun,
     SafetyViolation,
     assert_mock_trading_tr,
+    mask_digit_runs,
     redact,
 )
 from tools.broker_probes.probes_order import (
@@ -2836,3 +2837,45 @@ def test_a_refused_read_keeps_the_brokers_own_body_excerpt(
     with pytest.raises(ProbeError, match="BROKER_BODY_VERBATIM"):
         probe_psc(_args(_config_file(tmp_path), tmp_path, trial="a"))
     assert broker.order_posts() == [], "nothing was sent"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1234567", "1234567"),
+        ("12345678", "12****78"),
+        ("계좌 0987654321 조회 실패", "계좌 09******21 조회 실패"),
+        ("ord_tmd 103000 msg EGW00201", "ord_tmd 103000 msg EGW00201"),
+        ("no digits at all", "no digits at all"),
+    ],
+)
+def test_a_long_digit_run_is_masked_in_place(text: str, expected: str) -> None:
+    """8 digits is a CANO's length; shorter runs (a time, a msg_cd) are left alone."""
+    assert mask_digit_runs(text) == expected
+
+
+def test_a_body_excerpt_masks_a_digit_run_redact_cannot_see(
+    mock_env: None, install: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``redact`` masks by KEY, and an excerpt is one string under one key.
+
+    No surface this probe reads has been observed echoing an account number back;
+    the excerpt is the one field that records a response body verbatim, so an
+    account-length digit run in it is masked where it is produced (#1269).
+    """
+    broker = install(_Broker(balance_rt_cd="1"))
+    body = '{"rt_cd":"1","msg1":"계좌 0987654321 조회 실패","ord_tmd":"103000"}'
+
+    def with_body(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any], float, str]:
+        status, parsed, ms, _text = broker(*args, **kwargs)
+        return status, parsed, ms, body
+
+    monkeypatch.setattr(probes_order, "http_json", with_body)
+    run = ProbeRun(probe_id="P-SC", title="t", mode="live", environment="MOCK_VTS")
+    record = read_holding(_client(run), _SYMBOL, load_config(_config_file(tmp_path)))
+    excerpt = record["evidence"]["body_excerpt"]
+    assert "0987654321" not in excerpt
+    assert "09******21" in excerpt
+    assert "103000" in excerpt, "a 6-digit 주문시각 is not an account number"
+    assert len(excerpt) == len(body), "masking keeps the length, so the cap is unmoved"
+    assert redact(record)["evidence"]["body_excerpt"] == excerpt

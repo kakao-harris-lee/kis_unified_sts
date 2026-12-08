@@ -390,6 +390,19 @@ def classify_answer(http_status: int, parsed: dict[str, Any], text: str) -> str 
 
 BODY_EXCERPT_MAX_CHARS = 300
 
+# A CANO is 8 digits and a full account number 10. `redact` masks by KEY, so it
+# cannot see either inside a free string, and `body_excerpt` is the one field
+# here that carries a response body verbatim. No surface P-SC reads has been
+# observed echoing an account number back (#1269), so this is a defence: runs
+# this long are masked inside the excerpt before it is recorded.
+_EXCERPT_DIGIT_RUN_MIN = 8
+_LONG_DIGIT_RUN = re.compile(rf"\d{{{_EXCERPT_DIGIT_RUN_MIN},}}")
+
+
+def mask_digit_runs(text: str) -> str:
+    """Mask every run of 8+ digits inside a free string, keeping its length."""
+    return _LONG_DIGIT_RUN.sub(lambda match: mask_account(match.group()), text)
+
 
 def rt_cd_of(parsed: dict[str, Any]) -> str:
     """``rt_cd`` as a comparable string, or ``""`` when the body carries none."""
@@ -409,10 +422,13 @@ def call_evidence(
         "rt_cd": parsed.get("rt_cd"),
         "msg_cd": parsed.get("msg_cd"),
         "msg1": parsed.get("msg1"),
+        # Masked BEFORE the cut: `mask_account` keeps a run's length, so the
+        # truncation is unchanged, but a run straddling the 300th character is
+        # still masked whole.
         "body_excerpt": (
             ""
             if rt_cd == "0" or carries_payload
-            else (text or "")[:BODY_EXCERPT_MAX_CHARS]
+            else mask_digit_runs(text or "")[:BODY_EXCERPT_MAX_CHARS]
         ),
     }
 
