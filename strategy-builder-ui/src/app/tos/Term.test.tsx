@@ -126,11 +126,24 @@ describe('용어 풀이 — 풍선의 가로 위치', () => {
     expect(223 + offset + POPUP).toBeLessThanOrEqual(360 - 8);
   });
 
-  it('never pushes the popup past the left edge, even when neither side fits', () => {
-    // A term near the right of a narrow screen: aligning to its right edge
-    // would start the box at −206, which is the overflow it was removing.
-    const offset = popupOffsetPx({ left: 10, right: 50 }, POPUP, 300);
-    expect(10 + offset).toBeGreaterThanOrEqual(8);
+  it('never pushes the popup past the left edge when the right-aligned box would start off screen', () => {
+    // A narrow term near the middle of a 300px screen. Aligning to its right
+    // edge starts the box at 200 − 256 = −56, which is the overflow the flip
+    // was removing — so the left clamp has to take over and sit it at the
+    // 8px margin. −92 is the only answer that proves the clamp ran: without
+    // it the offset would be −156.
+    const offset = popupOffsetPx({ left: 100, right: 200 }, POPUP, 300);
+    expect(offset).toBe(-92);
+    expect(100 + offset).toBe(8);
+  });
+
+  it('sits the popup against the right limit when the term’s right edge is not enough', () => {
+    // A term reaching the very edge of a 360px screen: the flip puts the box
+    // at 360 − 256 = 104, which still ends at 360 — past the 352 limit. The
+    // box is then placed against the limit itself, ending exactly at 352.
+    const offset = popupOffsetPx({ left: 100, right: 360 }, POPUP, 360);
+    expect(offset).toBe(-4);
+    expect(100 + offset + POPUP).toBe(360 - 8);
   });
 
   it('stays at the default alignment while no size is known (server render, jsdom)', () => {
@@ -140,9 +153,19 @@ describe('용어 풀이 — 풍선의 가로 위치', () => {
 });
 
 describe('용어 풀이 — 풍선이 잰 값을 쓴다', () => {
+  // jsdom defines offsetWidth on the prototype itself, so deleting it would
+  // leave every later suite in this worker without it. Put back exactly what
+  // was there — and delete only if there was nothing.
+  let offsetWidthDescriptor: PropertyDescriptor | undefined;
+
   afterEach(() => {
     vi.restoreAllMocks();
-    Reflect.deleteProperty(HTMLElement.prototype, 'offsetWidth');
+    if (offsetWidthDescriptor) {
+      Object.defineProperty(HTMLElement.prototype, 'offsetWidth', offsetWidthDescriptor);
+    } else {
+      Reflect.deleteProperty(HTMLElement.prototype, 'offsetWidth');
+    }
+    offsetWidthDescriptor = undefined;
   });
 
   /** jsdom has no layout: give it the one rect and the one width Term reads. */
@@ -157,6 +180,10 @@ describe('용어 풀이 — 풍선이 잰 값을 쓴다', () => {
       width: right - left, height: 18, toJSON: () => ({}),
     } as DOMRect);
     vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(viewport);
+    offsetWidthDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetWidth',
+    );
     Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
       configurable: true,
       get: () => popupWidth,
