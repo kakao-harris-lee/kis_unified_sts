@@ -343,6 +343,53 @@ def test_each_failure_path_stamps_the_step_where_it_actually_failed() -> None:
     assert sink_i.records[-1].step is CommitmentStep.EVIDENCE_RECORD
 
 
+def _non_item_kinds(sink: RecordingGatewayEvidenceSink) -> tuple[str, ...]:
+    return tuple(kind for kind in sink.kinds if kind != "VERIFY_ITEM")
+
+
+def test_an_absent_transport_records_the_halt_sequence_exactly() -> None:
+    """The whole record sequence, not only its last row: an absent transport is refused AFTER"""
+    attempt, context = happy_context()
+    sink = RecordingGatewayEvidenceSink()
+    gateway = BrokerEgressGateway(
+        contexts={attempt.attempt_id: context}, transport=None, sink=sink
+    )
+    assert gateway(attempt).accepted_for_transmission is None
+
+    assert _non_item_kinds(sink) == (
+        "SEND_SEALED",
+        "SEND_STARTED",
+        "POTENTIALLY_LIVE_OBSERVED",
+        "SEND_REFUSED",
+    )
+    assert sink.kinds[:7] == ("VERIFY_ITEM",) * 7
+    assert sink.records[-1].halt_reason is SendHaltReason.TRANSPORT_UNAVAILABLE
+    assert sink.records[-1].step is CommitmentStep.NETWORK_CALL
+
+
+def test_a_raising_transport_records_the_halt_sequence_exactly() -> None:
+    """The same sequence plus ``NETWORK_CALL_ENTERED``: the call was entered before it failed,"""
+    attempt, context = happy_context()
+    sink = RecordingGatewayEvidenceSink()
+    transport = RaisingTransport()
+    gateway = BrokerEgressGateway(
+        contexts={attempt.attempt_id: context}, transport=transport, sink=sink
+    )
+    assert gateway(attempt).accepted_for_transmission is None
+    assert transport.calls == 1
+
+    assert _non_item_kinds(sink) == (
+        "SEND_SEALED",
+        "SEND_STARTED",
+        "POTENTIALLY_LIVE_OBSERVED",
+        "NETWORK_CALL_ENTERED",
+        "SEND_REFUSED",
+    )
+    assert sink.kinds[:7] == ("VERIFY_ITEM",) * 7
+    assert sink.records[-1].halt_reason is SendHaltReason.TRANSPORT_RAISED
+    assert sink.records[-1].step is CommitmentStep.NETWORK_CALL
+
+
 def test_send_started_is_written_before_the_first_byte() -> None:
     """(RFC-005 §12:360 / ADR-002-002 §11.4:606) The claim / SEND_STARTED / first-byte order."""
     attempt, context = happy_context()
