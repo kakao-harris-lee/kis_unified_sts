@@ -1295,11 +1295,11 @@ def _totals_tenant(
     marks: Sequence[bool | None],
     *,
     role: str = dr.ROLE_STRATEGY,
-    transport: str = "KIS_MOCK",
+    transport: str | None = "KIS_MOCK",
     round_trips: int = 0,
     wins: int = 0,
-    pnl_krw: int | None = 0,
-    commission_krw: int | None = None,
+    pnl_krw: int | float | None = 0,
+    commission_krw: int | float | None = None,
     cost_contract: str | None = None,
 ) -> dict[str, Any]:
     """합계 줄만 보는 합성 tenant — ``marks`` 는 ``TOTAL_DAYS`` 날마다의 ``clean``."""
@@ -1308,6 +1308,7 @@ def _totals_tenant(
         "tenant": name,
         "role": role,
         "transport": transport,
+        "source": dr.source_of(transport),
         "cost_contract": cost_contract,
         "days": days,
         "totals": {
@@ -1669,6 +1670,27 @@ def test_a_pin_path_equal_to_a_document_key_does_not_rename_that_key(
     TosDaysDocument.model_validate(document)
 
 
+def test_a_pin_path_equal_to_a_transport_name_keeps_the_rows_source(
+    world: World,
+) -> None:
+    """가려진 전송의 요약 줄도 구성원 tenant 와 **같은 출처**를 말해야 한다.
+
+    실패 입력: 고정 파일 경로가 ``KIS_MOCK`` 인 구간. 전송 이름이 ``<경로>`` 로
+    가려지는데 tenant 의 출처는 가리기 전 이름에서 나온 ``real`` 이라, 요약 줄의
+    출처를 가린 이름에서 다시 구하면 멀쩡한 문서가 통째로 schema mismatch 가 되고
+    라우트는 그것을 «일지 없음» 으로 돌려준다.
+    """
+    from services.dashboard.routes.tos_days import TosDaysDocument
+
+    document, _ = _build(world, env={dr.SESSION_REF_ENV: "KIS_MOCK"})
+    strategy = _tenant(document, STRATEGY_TREE)
+    (entry,) = document["strategy_summary"]["transports"]
+    assert strategy["transport"] == entry["transport"] == redact.PATH_PLACEHOLDER
+    assert entry["source"] == strategy["source"] == dr.SOURCE_REAL
+    assert entry["pnl_krw"] == strategy["totals"]["pnl_krw"]
+    TosDaysDocument.model_validate(document)
+
+
 AMOUNT_CELLS = ("pnl_krw", "commission_krw", "tax_krw", "pnl_after_costs_krw")
 
 
@@ -1727,6 +1749,28 @@ def test_an_unreadable_role_table_leaves_the_strategy_summary_out(
     assert not any(note.blocking for note in notes)
     text = dr.render_text(document, notes=notes)
     assert text.count("판정 불가 — ") == 2
+
+
+def test_a_role_table_that_is_not_utf8_is_unreadable_not_a_crash(
+    world: World, tmp_path: Path
+) -> None:
+    """역할표를 **디코딩**하지 못하는 것도 «판독 불가» 다 — 일지 전체가 멎지 않는다.
+
+    실패 입력: 역할표 내용이 단일 바이트 ``0xff``. 파일 부재와 같은 길을 타야
+    하는데 ``UnicodeDecodeError`` 가 올라와 그 저녁의 일지가 아예 나지 않았다.
+    """
+    from services.dashboard.routes.tos_days import TosDaysDocument
+
+    broken = tmp_path / "not-utf8.yaml"
+    broken.write_bytes(b"\xff")
+    document, notes = _build(world, roles_path=broken)
+    assert document["strategy_summary"] is None
+    strategy = _tenant(document, STRATEGY_TREE)
+    assert [day["date"] for day in strategy["days"]] == list(TOTAL_DAYS)
+    assert [note.text for note in notes if CANARY_TREE in note.text]
+    assert not any(note.blocking for note in notes)
+    assert dr.render_text(document, notes=notes).count("판정 불가 — ") == 2
+    TosDaysDocument.model_validate(document)
 
 
 def test_a_stock_tenant_the_role_table_omits_leaves_the_summary_out(
