@@ -17,10 +17,12 @@
 마다 자기 기록이 말하는 날을 모아 그 날의 수를 그 세대에서 읽고, FIFO 와 보유는 세대를
 넘지 않는다(새 잎은 빈 장부로 시작한다). 셀 수 없는 날은 0 이 아니라 **모름**이다.
 
-판정(``clean``)은 **구간과 무관**하다 — 같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은
-값이어야 한다. 라이브 세대의 미해결 주문은 그 날과 그 **뒤의 모든 날**을 더럽히고(아직
-체결될 수 있다), 보관된 세대의 미해결과 런타임이 비체결로 닫은 주문은 자기 날만
-더럽힌다(:func:`_unresolved_taints` · :func:`_still_open`). 그 날의 잔고 평탄 해제
+판정(``clean``)은 **구간과 무관**하고 **잎을 보관해도 지난 날이 바뀌지 않는다** — 같은
+날은 어떤 ``--from``/``--to`` 로 봐도, 그 잎이 지금 어느 자리에 있어도 같은 값이어야
+한다. 라이브 세대의 미해결 주문은 그 날과 그 **뒤의 모든 날**을 더럽히고(아직 체결될
+수 있다), 보관된 세대의 미해결은 그 세대가 **마지막으로 선 날**까지 더럽히고(살아 있던
+동안 그렇게 났다 — 뒤의 세대는 자기 장부로 판정한다), 런타임이 비체결로 닫은 주문은
+자기 날만 더럽힌다(:func:`_taint_span` · :func:`_still_open`). 그 날의 잔고 평탄 해제
 시도가 원장의 거부로 끝났으면(``broker_flat_release_refusals``) 그 날도 깨끗한 날이
 아니다 — 뒤에 그 예약이 어떻게 됐는지는 이 도구가 읽지 않는다. 상태판의 «깨끗한
 거래일 누적» 도 이 판정을 그대로 센다(:func:`tree_day_verdicts`) — 깨끗한 하루의
@@ -233,7 +235,7 @@ LIVE_GENERATION = "live"
 
 #: 계약의 ``generation_state`` — 그 미해결·체결이 **지금 도는 잎**의 것인가, 보관된 잎의
 #: 것인가. 판정은 이 둘을 가른다: 라이브의 미해결 주문은 아직 체결될 수 있고, 보관된
-#: 잎의 것은 이력이다(:func:`_unresolved_taints`).
+#: 잎의 것은 그 세대가 살아 있던 날까지만 더럽힌다(:func:`_taint_span`).
 GENERATION_LIVE = "live"
 GENERATION_ARCHIVED = "archived"
 
@@ -1304,10 +1306,7 @@ def _stray_cells(
         "leaf_generation": gen.tag,
         "generation_state": gen.state,
         "taints": _taints_entry(
-            archived=gen.archived,
-            day_key=entry["date"],
-            day_keys=rendered_dates,
-            forward=False,
+            gen, day_key=entry["date"], day_keys=rendered_dates, forward=False
         ),
     }
 
@@ -1653,73 +1652,74 @@ def _boundary_notes(generations: Sequence[_Generation]) -> dict[str, dict[str, A
     return out
 
 
+#: 끝이 없는 구간의 끝 — 어떤 ``YYYYMMDD`` 보다 크다(라이브 세대의 미해결).
+_OPEN_END = "99999999"
+
+
+def _taint_span(
+    gen: _Generation, day_key: str | None, *, forward: bool
+) -> tuple[str, str] | None:
+    """이 한 건이 «깨끗한 날» 에서 빼는 날들 — 닫힌 구간. 빼지 않으면 ``None``.
+
+    라이브 세대의 미해결 주문은 브로커에 아직 살아 있을 수 있어 **뒷날에도** 체결될 수
+    있다 — 그 날부터 끝이 없다(잎이 그 주문을 해결로 적으면 그때부터 빠진다). 날을
+    정할 수 없으면 모든 날이다. 보관된 세대의 미해결은 그 세대가 **마지막으로 선
+    날**까지다. 런타임이 비체결로 닫은 것(:func:`_still_open` 이 거짓)과 이미 관측된
+    체결은 자기 날만이다.
+    """
+    # SAFETY: 런타임이 «브로커가 받지 않았다» 로 닫은 주문을 아직 열린 주문처럼 다루면 그 날 뒤의 모든 날이 영영 깨끗한 날에서 빠진다 — 그 주문은 다시 채워지지 않는다
+    if not forward:
+        return None if day_key is None else (day_key, day_key)
+    if not gen.archived:
+        return ("" if day_key is None else day_key, _OPEN_END)
+    # SAFETY: 보관된 세대의 미해결을 그 세대의 마지막 날 뒤까지 더럽히면 그 tenant 의 깨끗한 날이 영구히 0 에 묶인다 — 런타임은 보관 잎을 더 추적하지 않으므로 그 주문은 증거에서 결코 «해결됨» 이 될 수 없고, 다음 세대는 빈 장부로 시작한다
+    # SAFETY: 거꾸로 그 날만 더럽히면 잎을 보관하는 순간 멎어 있던 날들이 소급해서 «깨끗» 이 된다(#1361) — 잎 교체는 멎은 tenant 를 푸는 유일한 길인데 그 조치가 게이트 기록의 수를 바꾼다
+    last = gen.last_day
+    if last is None:
+        return None
+    return (day_key or gen.first_day or last, last)
+
+
 @dataclass(frozen=True)
 class _Taints:
     """미해결 주문이 더럽히는 날 — **구간과 무관하게** 정해진다.
 
-    같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은 판정이어야 한다. 그래서 판정의
-    입력은 구간이 아니라 세대와 날이다: 아직 체결될 수 있는 라이브 세대의 미해결은
-    그 날**부터**, 보관된 세대의 것과 비체결로 닫힌 것은 그 날**만**이다.
+    같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은 판정이어야 하고, 그 잎이 지금 라이브
+    자리에 있든 보관으로 옮겨졌든 같아야 한다. 그래서 판정의 입력은 구간도 자리도 아니라
+    세대와 날이다(:func:`_taint_span`).
     """
 
-    every_day: bool
-    live_from: str | None
-    own_days: frozenset[str]
+    spans: tuple[tuple[str, str], ...]
 
     def hits(self, day_key: str) -> bool:
         """그 날이 미해결 주문 때문에 깨끗한 날이 아닌가."""
-        if self.every_day:
-            return True
-        if self.live_from is not None and self.live_from <= day_key:
-            return True
-        return day_key in self.own_days
+        return any(start <= day_key <= end for start, end in self.spans)
 
 
 def _unresolved_taints(generations: Sequence[_Generation]) -> _Taints:
-    """세대별 미해결 주문 → :class:`_Taints`.
-
-    라이브 세대의 미해결 주문은 브로커에 아직 살아 있을 수 있어 **뒷날에도** 체결될 수
-    있다 — 그 날과 그 뒤의 모든 날을 «깨끗한 날» 에서 뺀다(잎이 그 주문을 해결로 적으면
-    그때부터 빠진다). 날을 정할 수 없으면 모든 날이다. 보관된 세대의 미해결과, 런타임이
-    비체결로 닫은 것(:func:`_still_open` 이 거짓)은 자기 날만 뺀다.
-    """
-    # SAFETY: 보관된 세대의 미해결을 라이브처럼 뒷날까지 더럽히면 그 tenant 의 깨끗한 날이 영구히 0 에 묶인다 — 잎은 모의 계좌가 빈 것을 확인한 뒤에만 보관되고(런북 §7.2-f-1) 런타임은 보관 잎을 더 추적하지 않으므로 그 주문은 증거에서 결코 «해결됨» 이 될 수 없다
-    every_day = False
-    live_from: str | None = None
-    own: set[str] = set()
+    """세대별 미해결 주문 → :class:`_Taints`. 건마다 :func:`_taint_span` 이 날들을 말한다."""
+    spans: list[tuple[str, str]] = []
     for gen in generations:
-        if gen.archived:
-            own |= set(gen.unresolved)
-            continue
-        for day_key, entries in gen.unresolved.items():
-            # SAFETY: 런타임이 «브로커가 받지 않았다» 로 닫은 주문을 라이브 미해결처럼 다루면 그 날 뒤의 모든 날이 영영 깨끗한 날에서 빠진다 — 그 주문은 다시 채워지지 않는다
-            if not any(entry[STILL_OPEN_KEY] for entry in entries):
-                own.add(day_key)
-                continue
-            live_from = day_key if live_from is None else min(live_from, day_key)
-        if any(entry[STILL_OPEN_KEY] for entry in gen.undated):
-            every_day = True
-    return _Taints(every_day=every_day, live_from=live_from, own_days=frozenset(own))
+        dated = [
+            (day_key, entry)
+            for day_key, entries in gen.unresolved.items()
+            for entry in entries
+        ]
+        for day_key, entry in dated + [(None, entry) for entry in gen.undated]:
+            span = _taint_span(gen, day_key, forward=entry[STILL_OPEN_KEY])
+            if span is not None:
+                spans.append(span)
+    return _Taints(spans=tuple(spans))
 
 
 def _taints_entry(
-    *,
-    archived: bool,
-    day_key: str | None,
-    day_keys: Sequence[str],
-    forward: bool,
+    gen: _Generation, *, day_key: str | None, day_keys: Sequence[str], forward: bool
 ) -> bool:
-    """이 한 건이 구간의 어느 날을 «깨끗한 날» 에서 빼나 — 계약의 ``taints``.
-
-    ``forward`` 는 «아직 체결될 수 있다»(라이브 세대의 미해결 주문)다 — 그 날과 뒤의
-    모든 날을 뺀다. 이미 관측된 체결은 그 날만 뺀다. 보관된 세대의 것은 자기 날만이고,
-    날을 정할 수 없는 보관 세대의 것은 아무 날도 빼지 않는다(이력이다).
-    """
-    if day_key is None:
-        return not archived and bool(day_keys)
-    if forward and not archived:
-        return any(day_key <= rendered for rendered in day_keys)
-    return day_key in day_keys
+    """이 한 건이 구간의 어느 날을 «깨끗한 날» 에서 빼나 — 계약의 ``taints``."""
+    span = _taint_span(gen, day_key, forward=forward)
+    return span is not None and any(
+        span[0] <= rendered <= span[1] for rendered in day_keys
+    )
 
 
 @dataclass(frozen=True)
@@ -2217,7 +2217,8 @@ def _outside_days(
 
     행이 없는 날의 미해결을 조용히 버리면 «구간 전부 미해결 0» 이 된다. 이 목록에
     있다는 것이 곧 «이 구간의 판정을 바꾼다» 는 뜻은 아니다 — 그것은 ``taints`` 가
-    말한다(보관된 세대의 것과 구간 뒤의 날에 열린 것은 바꾸지 않는다).
+    말한다(구간 뒤의 날에 열린 것과, 그 세대가 산 날이 구간에 닿지 않는 보관 세대의
+    것은 바꾸지 않는다).
     """
     start_key = day_keys[0] if day_keys else None
     end_key = day_keys[-1] if day_keys else None
@@ -2240,7 +2241,7 @@ def _outside_days(
                     "leaf_generation": gen.tag,
                     "generation_state": gen.state,
                     "taints": _taints_entry(
-                        archived=gen.archived,
+                        gen,
                         day_key=day_key,
                         day_keys=day_keys,
                         forward=entry[STILL_OPEN_KEY],
@@ -2256,12 +2257,11 @@ def _outside_days(
                 "why": OUTSIDE_UNDATED,
                 "leaf_generation": gen.tag,
                 "generation_state": gen.state,
-                "taints": entry[STILL_OPEN_KEY]
-                and _taints_entry(
-                    archived=gen.archived,
+                "taints": _taints_entry(
+                    gen,
                     day_key=None,
                     day_keys=day_keys,
-                    forward=True,
+                    forward=entry[STILL_OPEN_KEY],
                 ),
             }
             for entry in gen.undated
@@ -3374,8 +3374,8 @@ def _clean_days_label(counts: Mapping[str, int]) -> str:
 
 
 #: 판정을 바꾸지 않는 집계 밖 항목에 붙는 말. 목록에 **있다**는 것과 날을 뺀다는 것은
-#: 다르다 — 보관된 세대의 미해결은 이력이고(그 잎은 모의 계좌가 빈 것을 확인한 뒤에만
-#: 보관된다), 구간 뒤의 날에 열린 주문은 그 전 날을 더럽히지 않는다.
+#: 다르다 — 보관된 세대의 미해결은 그 세대가 산 날까지만 더럽히고, 구간 뒤의 날에 열린
+#: 주문은 그 전 날을 더럽히지 않는다.
 HISTORY_NOTE = "이력 · 이 구간의 «깨끗한 날» 수에 영향이 없다"
 
 

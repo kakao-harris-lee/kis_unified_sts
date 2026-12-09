@@ -2543,11 +2543,11 @@ HISTORY_WORLD: dict[str, Any] = {
 
 
 def test_an_unresolved_order_in_an_archived_generation_is_history(world: World) -> None:
-    """보관된 잎의 미해결은 그 날만 더럽힌다 — 그 tenant 의 뒷날을 영구히 묶지 않는다.
+    """보관된 잎의 미해결은 그 세대가 산 날까지만 더럽힌다 — 뒷 세대의 날을 묶지 않는다.
 
-    잎은 모의 계좌가 빈 것을 확인한 뒤에만 보관되고(런북 §7.2-f-1) 런타임은 보관 잎을
-    더 추적하지 않으므로, 그 주문은 증거에서 결코 «해결됨» 이 될 수 없다. 라이브처럼
-    다루면 그 tenant 의 깨끗한 날이 영구히 0 이다.
+    런타임은 보관 잎을 더 추적하지 않으므로 그 주문은 증거에서 결코 «해결됨» 이 될 수
+    없다. 라이브처럼 끝없이 다루면 그 tenant 의 깨끗한 날이 영구히 0 이다. ``gen-old``
+    는 12-03 하루만 살았으므로 그 날뿐이다.
     """
     write_generations(world, **HISTORY_WORLD)
     tenant = _tenant(_document(world), STRATEGY_TREE)
@@ -2559,6 +2559,133 @@ def test_an_unresolved_order_in_an_archived_generation_is_history(world: World) 
     # 라이브 세대의 미해결(12-09)은 그 날부터 앞으로 더럽힌다 — 그 날뿐이다(구간의 끝).
     assert _day(tenant, "2026-12-09")["clean"] is False
     assert tenant["totals"]["days_clean"] == 2
+
+
+#: 운영이 쓰는 보관 이름 — ``<종목>.gen<N>.<보관한 날>`` (런북 §7.2-f-1).
+STUCK_TAG = "gen3.20261209"
+
+#: 12-04 의 진입 지정가가 접수 뒤 체결되지 않은 잎 — 그 뒤의 날은 손절·목표를 한 봉도
+#: 평가하지 못한다(호스트 000660 의 12-07~12-09 모양 · #1348).
+STUCK_BARS = [
+    *round_trip("20261203", "t1"),
+    unresolved_send("20261204", "0900", "t2", side="BUY"),
+    *round_trip("20261207", "t3"),
+    *round_trip("20261209", "t4"),
+]
+
+
+def archive_live_leaf(world: World, tag: str = STUCK_TAG) -> Path:
+    """라이브 자리의 잎을 **내용을 바꾸지 않고** 보관 자리로 옮긴다 — 잎 교체의 앞 절반."""
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    moved = parent / "archive" / f"{STRATEGY_SYMBOL}.{tag}"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(parent / STRATEGY_SYMBOL), str(moved))
+    return moved
+
+
+def _verdict_counts(document: dict[str, Any]) -> dict[str, Any]:
+    """판정으로 읽히는 수 전부 — 날짜별 ``clean`` · tenant 합계 · 전략 합계."""
+    tenant = _tenant(document, STRATEGY_TREE)
+    return {
+        "clean": [(day["date"], day["clean"]) for day in tenant["days"]],
+        "totals": {
+            key: tenant["totals"][key] for key in ("days_clean", "days_total", "days")
+        },
+        "strategy_summary": document["strategy_summary"]["days"],
+        "clean_days": dr.clean_days(document),
+    }
+
+
+def test_archiving_a_stuck_leaf_does_not_change_a_past_days_verdict(
+    world: World,
+) -> None:
+    """잎을 보관해도 그 세대가 살아 있던 날의 판정과 수는 그대로다(#1361).
+
+    멎은 tenant 를 푸는 길은 잎 교체뿐인데, 그 조치가 멎어 있던 날들을 소급해서 깨끗하게
+    만들면 같은 명령·같은 잎 입력에서 게이트 기록의 표가 재생성되지 않는다.
+    """
+    write_generations(world, archived={}, live=STUCK_BARS)
+    before = _verdict_counts(_document(world))
+
+    archive_live_leaf(world)
+    after = _verdict_counts(_document(world))
+
+    assert before["clean"] == [
+        ("2026-12-03", True),
+        ("2026-12-04", False),
+        ("2026-12-07", False),
+        ("2026-12-08", False),
+        ("2026-12-09", False),
+    ]
+    assert before["totals"]["days_clean"] == 1
+    assert after == before
+
+
+def test_a_generation_opened_after_the_archived_one_is_judged_on_its_own(
+    world: World,
+) -> None:
+    """새 잎은 빈 장부로 시작한다 — 보관된 세대의 미해결은 그 세대의 마지막 날이 끝이다."""
+    write_generations(
+        world,
+        archived={
+            "gen3.20261207": [
+                *round_trip("20261203", "g1"),
+                unresolved_send("20261204", "0900", "g2", side="BUY"),
+                *round_trip("20261207", "g3"),
+            ]
+        },
+        live=round_trip("20261209", "g4"),
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    assert [(day["date"], day["clean"]) for day in tenant["days"]] == [
+        ("2026-12-03", True),
+        ("2026-12-04", False),
+        ("2026-12-07", False),
+        ("2026-12-08", False),
+        ("2026-12-09", True),
+    ]
+    assert tenant["totals"]["days_clean"] == 2
+    assert _day(tenant, "2026-12-09")["leaf_generation"] == dr.LIVE_GENERATION
+
+
+def test_an_undated_unresolved_order_in_an_archived_generation_taints_its_days(
+    world: World,
+) -> None:
+    """날을 정할 수 없는 미해결은 그 세대가 산 날 전부를 뺀다 — 보관이 그 수를 바꾸지 않는다.
+
+    라이브였을 때 이 한 건은 모든 날을 뺐다(날을 모르니 어느 날일 수도 있다). 보관 뒤에
+    아무 날도 빼지 않으면 같은 결손이다.
+    """
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(
+        parent / "archive" / f"{STRATEGY_SYMBOL}.{STUCK_TAG}",
+        STRATEGY_SYMBOL,
+        [
+            *round_trip("20261203", "u1"),
+            *round_trip("20261204", "u2"),
+            *round_trip("20261207", "u3"),
+        ],
+        UNDATED_SEND,
+    )
+    write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, round_trip("20261209", "u4"))
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    (entry,) = tenant["unresolved_outside_days"]
+    assert (entry["why"], entry["generation_state"], entry["taints"]) == (
+        dr.OUTSIDE_UNDATED,
+        dr.GENERATION_ARCHIVED,
+        True,
+    )
+    assert [(day["date"], day["clean"]) for day in tenant["days"]] == [
+        ("2026-12-03", False),
+        ("2026-12-04", False),
+        ("2026-12-07", False),
+        ("2026-12-08", False),
+        ("2026-12-09", True),
+    ]
+    assert tenant["totals"]["days_clean"] == 1
 
 
 def test_a_live_unresolved_order_taints_the_days_after_it(world: World) -> None:
