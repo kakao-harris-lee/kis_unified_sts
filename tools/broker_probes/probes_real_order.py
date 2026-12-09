@@ -1,12 +1,10 @@
-"""REAL-MONEY order-emitting probe — the ONLY module here that can place a live order."""
+"""P-R5-PRE (GET-only real-account preflight) and the P-R5 id, which only refuses."""
 
 from __future__ import annotations
 
 import argparse
-import json
-import time
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -36,13 +34,10 @@ from tools.broker_probes.common import (
     build_auth_config,
     dry_run_banner,
     http_json,
-    is_rate_limited,
     mask_account,
     probe_token_cache_dir,
     require_account,
     resolve_credentials,
-    resolve_out_dir,
-    summarize_latencies,
     warn_shared_token_cache,
 )
 from tools.broker_probes.probes_order import (
@@ -50,9 +45,6 @@ from tools.broker_probes.probes_order import (
     Tick,
     TickPrice,
     _CallPacer,
-    effective_interval_ms,
-    odno_key,
-    record_odno_wire_format,
     snap_to_tick,
 )
 from tools.broker_probes.registry import ProbeSpec, get
@@ -63,8 +55,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MARKET_SCHEDULE_CONFIG = _REPO_ROOT / "config" / "market_schedule.yaml"
 
 
-_ORDER_PATH = "/uapi/domestic-futureoption/v1/trading/order"
-_CANCEL_PATH = "/uapi/domestic-futureoption/v1/trading/order-rvsecncl"
 _INQUIRE_PATH = "/uapi/domestic-futureoption/v1/trading/inquire-ccnl"
 
 _PRICE_PATH = "/uapi/domestic-futureoption/v1/quotations/inquire-price"
@@ -132,23 +122,6 @@ def assert_inquire_tr_matches_sot() -> str:
     return sot
 
 
-REAL_ORDER_CONFIRM_FLAG = "--i-understand-this-places-real-orders"
-_CONFIRM_DEST = "i_understand_this_places_real_orders"
-
-HARD_MAX_QUANTITY = 1
-
-HARD_MAX_SAMPLES = 10
-
-DEFAULT_REAL_SAMPLES = 3
-
-HARD_MAX_RAMP_ATTEMPTS = 4
-
-HARD_MAX_CANCEL_RETRIES = 5
-
-HARD_MAX_STAGE1_AGE_S = 3600.0
-
-HARD_MAX_PAGES = 10
-
 DEFAULT_REAL_RESTING_OFFSET_PCT = 5.0
 
 DEFAULT_MIN_TOUCH_DISTANCE_PCT = 3.0
@@ -157,7 +130,6 @@ DEFAULT_MIN_SESSION_REMAINING_S = 1800.0
 
 
 VERDICT_PREFLIGHT_READY = "READY_FOR_STAGE_2"
-VERDICT_COMPLETED = "COMPLETED"
 
 ABORT_FINGERPRINT_MISMATCH = "ABORT_ACCOUNT_FINGERPRINT_MISMATCH"
 ABORT_MARKET_CLOSED = "ABORT_MARKET_CLOSED"
@@ -173,17 +145,6 @@ ABORT_PRICE_BAND_UNREADABLE = "ABORT_PRICE_BAND_UNREADABLE"
 ABORT_PRICE_OUTSIDE_BAND = "ABORT_RESTING_PRICE_OUTSIDE_DAILY_BAND"
 ABORT_PRICE_TOO_CLOSE = "ABORT_RESTING_PRICE_TOO_CLOSE_TO_TOUCH"
 ABORT_PRICE_OFF_TICK = "ABORT_RESTING_PRICE_NOT_A_TICK_MULTIPLE"
-ABORT_NOTIONAL_CAP = "ABORT_NOTIONAL_CAP_EXCEEDED"
-ABORT_CUMULATIVE_NOTIONAL_CAP = "ABORT_CUMULATIVE_NOTIONAL_CAP_EXCEEDED"
-ABORT_SAMPLE_CAP = "ABORT_SAMPLE_CAP_EXCEEDED"
-ABORT_QUANTITY_CAP = "ABORT_QUANTITY_CAP_EXCEEDED"
-ABORT_FILL_DETECTED = "ABORT_FILL_DETECTED"
-ABORT_FILL_STATE_UNKNOWN = "ABORT_FILL_STATE_UNKNOWN"
-ABORT_CANCEL_FAILED = "ABORT_CANCEL_FAILED_ORDER_MAY_BE_RESTING"
-ABORT_STAGE1_MISSING = "ABORT_STAGE1_ARTIFACT_MISSING_OR_UNREADABLE"
-ABORT_STAGE1_UNUSABLE = "ABORT_STAGE1_ARTIFACT_NOT_A_PASSING_PREFLIGHT"
-ABORT_STAGE1_STALE = "ABORT_STAGE1_ARTIFACT_STALE"
-ABORT_SUBMIT_REJECTED = "ABORT_SUBMIT_REJECTED"
 
 
 class RealOrderAbort(ProbeError):
@@ -203,33 +164,6 @@ def assert_real_host(url: str) -> None:
             f"real-order probe refused: host {host!r} is not the real host "
             f"{REAL_HOST!r} (url={url!r}). This probe measures the REAL "
             "environment; a call to any other host would mislabel the result."
-        )
-
-
-def assert_real_trading_tr(tr_id: str) -> None:
-    """Reject a trading TR that is not a real (non-``V``-prefixed) TR."""
-    tr = (tr_id or "").strip().upper()
-    if not tr:
-        raise SafetyViolation("empty tr_id passed to a real trading call")
-    if tr.startswith("V"):
-        raise SafetyViolation(
-            f"trading TR {tr!r} is a MOCK (V-prefixed) TR and must not be sent "
-            "to the real host (config/kis/tr_ids.yaml: real = TTT*/STTN*/CTF*, "
-            "mock = VTT*/VTF*)."
-        )
-
-
-def assert_real_order_confirmation(args: argparse.Namespace) -> None:
-    """Refuse live mode without the long-form authorisation flag."""
-    if not getattr(args, "confirm", False):
-        return
-    if getattr(args, _CONFIRM_DEST, False) is not True:
-        raise SafetyViolation(
-            "REFUSED: live mode on a REAL brokerage account requires the "
-            f"explicit flag {REAL_ORDER_CONFIRM_FLAG}. It is spelled out in full "
-            "and argparse abbreviation is disabled for this probe, so no prefix "
-            "of it will do. Re-read docs/runbooks/kis-capability-probes.md "
-            "§5.7 before passing it."
         )
 
 
@@ -365,8 +299,7 @@ def assert_order_available(deposit_output: Any, parsed: Any) -> dict[str, Any]:
     if usable is None or usable <= 0:
         raise RealOrderAbort(
             ABORT_ORDER_AVAILABLE_ZERO,
-            f"order-available amount is zero or unreadable ({record}). Stage 2 "
-            "cannot be authorised. Per operator policy the real futures account "
+            f"order-available amount is zero or unreadable ({record}). Per operator policy the real futures account "
             "is deliberately never funded, so a true zero is a TERMINAL verdict "
             "(not a fundable state). Only if the amount is UNREADABLE (not a "
             "genuine zero) fix the wiring and re-run stage 1.",
@@ -648,87 +581,6 @@ def assert_resting_plan_price(
         )
 
 
-@dataclass
-class RunBudget:
-    """The single gate every order in this run passes through."""
-
-    max_samples: int
-    max_notional_krw: Decimal
-    max_cumulative_notional_krw: Decimal
-    orders_sent: int = 0
-    cumulative_notional_krw: Decimal = Decimal(0)
-
-    def authorize(self, plan: RestingPlan) -> None:
-        if plan.quantity > HARD_MAX_QUANTITY:
-            raise RealOrderAbort(
-                ABORT_QUANTITY_CAP,
-                f"quantity {plan.quantity} exceeds the hard cap "
-                f"{HARD_MAX_QUANTITY}. This ceiling is not configurable.",
-            )
-        if plan.notional_krw > self.max_notional_krw:
-            raise RealOrderAbort(
-                ABORT_NOTIONAL_CAP,
-                f"order notional {plan.notional_krw} KRW exceeds "
-                f"--max-notional-krw {self.max_notional_krw}. Arithmetic: "
-                f"max(touch, price) x multiplier x qty = "
-                f"{plan.notional_krw}.",
-            )
-        if self.orders_sent + 1 > self.max_samples:
-            raise RealOrderAbort(
-                ABORT_SAMPLE_CAP,
-                f"this would be order {self.orders_sent + 1} of an authorised "
-                f"{self.max_samples}.",
-            )
-        projected = self.cumulative_notional_krw + plan.notional_krw
-        if projected > self.max_cumulative_notional_krw:
-            raise RealOrderAbort(
-                ABORT_CUMULATIVE_NOTIONAL_CAP,
-                f"cumulative notional would reach {projected} KRW, over the "
-                f"authorised {self.max_cumulative_notional_krw}.",
-            )
-        self.orders_sent += 1
-        self.cumulative_notional_krw = projected
-
-    def describe(self) -> dict[str, Any]:
-        return {
-            "max_samples": self.max_samples,
-            "max_notional_krw": str(self.max_notional_krw),
-            "max_cumulative_notional_krw": str(self.max_cumulative_notional_krw),
-            "orders_sent": self.orders_sent,
-            "cumulative_notional_krw": str(self.cumulative_notional_krw),
-            "cumulative_is_turnover_not_exposure": (
-                "Cumulative notional bounds total TURNOVER. Peak exposure is "
-                "bounded separately and structurally: exactly one order is live "
-                "at a time because each is cancelled and verified before the "
-                "next is planned, and quantity is capped at "
-                f"{HARD_MAX_QUANTITY} contract."
-            ),
-        }
-
-
-def build_real_futures_order_body(
-    *,
-    cano: str,
-    acnt_prdt_cd: str,
-    plan: RestingPlan,
-) -> dict[str, str]:
-    """The ONLY order-body builder that targets a real account."""
-    return {
-        "ORD_PRCS_DVSN_CD": "02",
-        "CANO": cano,
-        "ACNT_PRDT_CD": acnt_prdt_cd,
-        "SLL_BUY_DVSN_CD": "02" if plan.side == "BUY" else "01",
-        "SHTN_PDNO": plan.symbol,
-        "ORD_QTY": str(plan.quantity),
-        "UNIT_PRICE": plan.price.wire,
-        "NMPR_TYPE_CD": "01",
-        "KRX_NMPR_CNDT_CD": "0",
-        "CTAC_TLNO": "",
-        "FUOP_ITEM_DVSN_CD": "",
-        "ORD_DVSN_CD": "01",
-    }
-
-
 class PreflightClient:
     """Stage 1's transport. GET-only, allowlisted, paced. No order path exists."""
 
@@ -759,226 +611,6 @@ class PreflightClient:
         return status, parsed, text
 
 
-class RealOrderClient:
-    """Stage 2's transport. Can POST an order to a real account."""
-
-    def __init__(
-        self,
-        creds: Any,
-        auth_manager: Any,
-        run: ProbeRun,
-        budget: RunBudget,
-        *,
-        pace_s: float,
-        timeout: float = 15.0,
-    ) -> None:
-        import requests
-
-        from shared.execution.tr_ids import get_tr_ids
-
-        self.creds = creds
-        self.auth = auth_manager
-        self.run = run
-        self.budget = budget
-        self.session = requests.Session()
-        self.timeout = timeout
-        self.tr_ids = get_tr_ids()
-        self.pacer = _CallPacer(pace_s)
-        self._last_send_monotonic: float | None = None
-
-    def close(self) -> None:
-        self.session.close()
-
-    def _request(
-        self,
-        method: str,
-        url: str,
-        tr_id: str,
-        *,
-        params: dict[str, Any] | None = None,
-        body: dict[str, Any] | None = None,
-    ) -> tuple[int, dict[str, Any], float, str]:
-        """The one socket site: host-asserted, header-first, then paced, then sent."""
-        assert_real_host(url)
-        headers = dict(self.auth.get_auth_headers())
-        headers["tr_id"] = tr_id
-        headers["custtype"] = "P"
-        self._last_send_monotonic = self.pacer.wait()
-        return http_json(
-            self.session,
-            method,
-            url,
-            headers=headers,
-            params=params,
-            json_body=body,
-            timeout=self.timeout,
-        )
-
-    def last_send_instant(self) -> float:
-        if self._last_send_monotonic is None:
-            raise ProbeError("last_send_instant() called before any request")
-        return self._last_send_monotonic
-
-    def trading_call(
-        self,
-        method: str,
-        path: str,
-        tr_id: str,
-        *,
-        params: dict[str, Any] | None = None,
-        body: dict[str, Any] | None = None,
-    ) -> tuple[int, dict[str, Any], float, str]:
-        url = f"{REAL_BASE_URL}{path}"
-        assert_real_host(url)
-        assert_real_trading_tr(tr_id)
-        return self._request(method, url, tr_id, params=params, body=body)
-
-    def quote_call(
-        self, path: str, tr_id: str, params: dict[str, Any]
-    ) -> dict[str, Any]:
-        url = f"{REAL_BASE_URL}{path}"
-        assert_real_host(url)
-        _status, parsed, _ms, _text = self._request("GET", url, tr_id, params=params)
-        return parsed
-
-    def quote(self, symbol: str) -> dict[str, Any]:
-        return self.quote_call(
-            _PRICE_PATH,
-            _PRICE_TR,
-            {"FID_COND_MRKT_DIV_CODE": "F", "FID_INPUT_ISCD": symbol},
-        )
-
-    def submit_resting(
-        self, plan: RestingPlan
-    ) -> tuple[str | None, dict[str, Any], int]:
-        """Authorise, re-assert, build, send. In that order, with no shortcut."""
-        assert_resting_plan_price(
-            price=plan.price,
-            touch=plan.touch,
-            tick=plan.price.tick,
-            band_low=plan.band_low,
-            band_high=plan.band_high,
-            min_distance_pct=plan.min_distance_pct,
-        )
-        self.budget.authorize(plan)
-        body = build_real_futures_order_body(
-            cano=self.creds.cano, acnt_prdt_cd=self.creds.acnt_prdt_cd, plan=plan
-        )
-        tr_id = self.tr_ids["futures_order_day_real"]
-        status, parsed, _ms, _text = self.trading_call(
-            "POST", _ORDER_PATH, tr_id, body=body
-        )
-        odno = str((parsed.get("output") or {}).get("ODNO") or "").strip()
-        accepted = status == 200 and _ok(parsed) and bool(odno)
-        self.run.observe(
-            submit={
-                "tr_id": tr_id,
-                "http_status": status,
-                "rt_cd": parsed.get("rt_cd"),
-                "msg_cd": parsed.get("msg_cd"),
-                "msg1": parsed.get("msg1"),
-                "odno": odno or None,
-                "body": body,
-            }
-        )
-        return (odno if accepted else None), parsed, status
-
-    def cancel(self, odno: str, qty: int) -> dict[str, Any]:
-        """``RVSE_CNCL_DVSN_CD='02'`` — cancel, mirroring ``executor.py``."""
-        body = {
-            "ORD_PRCS_DVSN_CD": "02",
-            "CANO": self.creds.cano,
-            "ACNT_PRDT_CD": self.creds.acnt_prdt_cd,
-            "RVSE_CNCL_DVSN_CD": "02",
-            "ORGN_ODNO": odno,
-            "ORD_QTY": str(qty),
-            "UNIT_PRICE": "0",
-            "NMPR_TYPE_CD": "01",
-            "KRX_NMPR_CNDT_CD": "0",
-            "RMN_QTY_YN": "Y",
-            "CTAC_TLNO": "",
-            "FUOP_ITEM_DVSN_CD": "",
-            "ORD_DVSN_CD": "01",
-        }
-        tr_id = self.tr_ids["futures_cancel_day_real"]
-        _status, parsed, _ms, _text = self.trading_call(
-            "POST", _CANCEL_PATH, tr_id, body=body
-        )
-        return parsed
-
-    def inquire(
-        self,
-        symbol: str,
-        *,
-        odno: str = "",
-        fk200: str = "",
-        nk200: str = "",
-    ) -> dict[str, Any]:
-        """Mirror of ``executor.py``'s inquire-ccnl params, with usable ctx keys."""
-        tr_id = assert_inquire_tr_matches_sot()
-        day = datetime.now(KST).date().strftime("%Y%m%d")
-        params = {
-            "CANO": self.creds.cano,
-            "ACNT_PRDT_CD": self.creds.acnt_prdt_cd,
-            "STRT_ORD_DT": day,
-            "END_ORD_DT": day,
-            "SLL_BUY_DVSN_CD": "00",
-            "CCLD_NCCS_DVSN": "00",
-            "SORT_SQN": "DS",
-            "STRT_ODNO": odno,
-            "PDNO": symbol,
-            "MKET_ID_CD": "",
-            "CTX_AREA_FK200": fk200,
-            "CTX_AREA_NK200": nk200,
-        }
-        _status, parsed, _ms, _text = self.trading_call(
-            "GET", _INQUIRE_PATH, tr_id, params=params
-        )
-        return parsed
-
-
-FILL_NONE = "NO_FILL"
-FILL_PARTIAL_OR_FULL = "FILLED"
-FILL_UNKNOWN = "UNKNOWN"
-
-
-def classify_fill(row: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Read a fill state off one inquire-ccnl row. Never guesses."""
-    filled = _int_field(row, "tot_ccld_qty")
-    record = {
-        "tot_ccld_qty": filled,
-        "qty_remaining": _int_field(row, "qty"),
-        "ord_qty": _int_field(row, "ord_qty"),
-        "avg_idx": str(_decimal_field(row, "avg_idx") or ""),
-        "odno": str(row.get("odno", "")).strip(),
-    }
-    if filled is None:
-        return FILL_UNKNOWN, record
-    if filled > 0:
-        return FILL_PARTIAL_OR_FULL, record
-    return FILL_NONE, record
-
-
-def assert_no_fill(row: dict[str, Any], *, context: str) -> dict[str, Any]:
-    """Abort the run on a fill, or on an unreadable fill state."""
-    state, record = classify_fill(row)
-    if state == FILL_PARTIAL_OR_FULL:
-        raise RealOrderAbort(
-            ABORT_FILL_DETECTED,
-            f"FILL DETECTED at {context}: {record}. The run stops here and "
-            "places no further order. The account now holds a position — "
-            "flatten it manually (runbook §5.7) and record the fill.",
-        )
-    if state == FILL_UNKNOWN:
-        raise RealOrderAbort(
-            ABORT_FILL_STATE_UNKNOWN,
-            f"fill state UNREADABLE at {context}: {record}. Refusing to read an "
-            "unanswered field as 'did not fill'. Stop, inspect the account, and "
-            "report the row verbatim.",
-        )
-    return record
-
-
 def _preflight_setup(
     spec: ProbeSpec, args: argparse.Namespace
 ) -> tuple[ProbeRun, PreflightClient | None, Any]:
@@ -998,8 +630,8 @@ def _preflight_setup(
         read_only_attestation=(
             "Stage 1 can issue GET requests only, against "
             "tools/broker_probes/probes_real_order.py::PREFLIGHT_ALLOWLIST. It "
-            "never constructs an order body: build_real_futures_order_body is "
-            "unreachable from this code path."
+            "never constructs an order body: this module holds no order-body "
+            "builder and no order path."
         ),
         allowlist=[{"tr_id": e.tr_id, "path": e.path} for e in PREFLIGHT_ALLOWLIST],
     )
@@ -1079,19 +711,17 @@ def probe_real_preflight(args: argparse.Namespace) -> ProbeRun:
         run.measure("preflight_verdict", VERDICT_PREFLIGHT_READY)
         run.measure(
             "stage_2_authorisation",
-            "This artifact is a PRECONDITION for stage 2, not an authorisation "
-            "to run it. Stage 2 additionally requires --confirm, "
-            f"{REAL_ORDER_CONFIRM_FLAG}, --max-notional-krw, and it re-takes "
-            "every assertion above against the live broker.",
+            "Stage 2 is permanently refused (root CLAUDE.md non-negotiable "
+            "rule), so this artifact authorises nothing. It records the "
+            "GET-only account state observed at this instant.",
         )
     except RealOrderAbort as abort:
         run.error(str(abort))
         run.measure("preflight_verdict", abort.verdict)
         run.measure(
             "abort_is_a_result",
-            "Stage 1 stopped and recorded why. This artifact must NOT be passed "
-            "to stage 2 — stage 2 requires preflight_verdict == "
-            f"{VERDICT_PREFLIGHT_READY!r} and refuses anything else.",
+            "Stage 1 stopped and recorded why. Stage 2 is permanently refused, "
+            "so this verdict is terminal and not a state to wait out.",
         )
     finally:
         if client is not None:
@@ -1272,612 +902,15 @@ def _plan_from_quote(
     )
 
 
-def load_stage1_artifact(
-    path_text: str, *, max_age_s: float, expect_fingerprint: str, symbol: str
-) -> dict[str, Any]:
-    """Load and validate a stage-1 artifact. Passing is necessary, not sufficient."""
-    if not str(path_text or "").strip():
-        raise RealOrderAbort(
-            ABORT_STAGE1_MISSING,
-            "--stage1-artifact is required for live mode: stage 2 will not run "
-            "without a preflight a human has reviewed.",
-        )
-    path = Path(path_text).expanduser()
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001 — an unreadable precondition aborts
-        raise RealOrderAbort(
-            ABORT_STAGE1_MISSING,
-            f"could not read stage-1 artifact {path}: {type(exc).__name__}: {exc}",
-        ) from exc
-    if not isinstance(payload, dict):
-        raise RealOrderAbort(ABORT_STAGE1_MISSING, f"{path} is not a JSON object")
-
-    measurements = payload.get("measurements")
-    measurements = measurements if isinstance(measurements, dict) else {}
-    credentials = payload.get("credentials")
-    credentials = credentials if isinstance(credentials, dict) else {}
-    problems: list[str] = []
-    if payload.get("probe_id") != "P-R5-PRE":
-        problems.append(f"probe_id is {payload.get('probe_id')!r}, not 'P-R5-PRE'")
-    if payload.get("mode") != "live":
-        problems.append(f"mode is {payload.get('mode')!r}, not 'live' (a dry run)")
-    if payload.get("environment") != ENV_REAL:
-        problems.append(
-            f"environment is {payload.get('environment')!r}, not {ENV_REAL}"
-        )
-    if measurements.get("preflight_verdict") != VERDICT_PREFLIGHT_READY:
-        problems.append(
-            f"preflight_verdict is {measurements.get('preflight_verdict')!r}, not "
-            f"{VERDICT_PREFLIGHT_READY!r}"
-        )
-    if payload.get("errors"):
-        problems.append(f"the preflight recorded errors: {payload['errors']}")
-    fingerprint = str(credentials.get("account_fingerprint", "")).strip().lower()
-    if fingerprint != str(expect_fingerprint or "").strip().lower():
-        problems.append(
-            f"the preflight ran against fingerprint {fingerprint!r}, not the "
-            f"expected {expect_fingerprint!r}"
-        )
-    planned_symbol = ""
-    plan_record = measurements.get("resting_plan")
-    if isinstance(plan_record, dict):
-        planned_symbol = str(plan_record.get("symbol", ""))
-    if planned_symbol != symbol:
-        problems.append(
-            f"the preflight planned {planned_symbol!r}, not --symbol {symbol!r}"
-        )
-    if problems:
-        raise RealOrderAbort(
-            ABORT_STAGE1_UNUSABLE,
-            f"stage-1 artifact {path} is not a passing preflight for this run: "
-            + "; ".join(problems),
-        )
-
-    age_s = _artifact_age_s(payload)
-    if age_s is None:
-        raise RealOrderAbort(
-            ABORT_STAGE1_STALE,
-            f"stage-1 artifact {path} carries no parseable finished_at_utc, so "
-            "its freshness cannot be established.",
-        )
-    if age_s > float(max_age_s):
-        raise RealOrderAbort(
-            ABORT_STAGE1_STALE,
-            f"stage-1 artifact {path} is {age_s:.0f}s old, over the "
-            f"{max_age_s:.0f}s limit. Account state has had time to change: "
-            "re-run stage 1.",
-        )
-    return {
-        "path": str(path),
-        "artifact_id": payload.get("artifact_id"),
-        "age_s": round(age_s, 1),
-        "max_age_s": float(max_age_s),
-        "preflight_verdict": measurements.get("preflight_verdict"),
-        "account_fingerprint": fingerprint,
-        "revalidation_note": (
-            "Every assertion in this file is re-taken live below. The file "
-            "proves a human ran and reviewed a preflight; it is not evidence "
-            "about the account's CURRENT state."
-        ),
-    }
-
-
-def _artifact_age_s(payload: dict[str, Any]) -> float | None:
-    stamp = payload.get("finished_at_utc") or payload.get("started_at_utc")
-    try:
-        finished = datetime.fromisoformat(str(stamp))
-    except (TypeError, ValueError):
-        return None
-    if finished.tzinfo is None:
-        finished = finished.replace(tzinfo=UTC)
-    return max(0.0, (datetime.now(UTC) - finished).total_seconds())
-
-
-@dataclass
-class _TrialOutcome:
-    latency_ms: float | None = None
-    censored: bool = False
-    polls: int = 0
-    odno: str = ""
-    fill: dict[str, Any] = field(default_factory=dict)
-
-
-def _build_budget(args: argparse.Namespace) -> RunBudget:
-    """Turn the CLI caps into the run's single authorisation gate."""
-    if args.samples > HARD_MAX_SAMPLES:
-        raise RealOrderAbort(
-            ABORT_SAMPLE_CAP,
-            f"--samples {args.samples} exceeds the hard cap {HARD_MAX_SAMPLES}.",
-        )
-    if args.samples < 1:
-        raise RealOrderAbort(ABORT_SAMPLE_CAP, "--samples must be at least 1.")
-    if args.quantity > HARD_MAX_QUANTITY:
-        raise RealOrderAbort(
-            ABORT_QUANTITY_CAP,
-            f"--quantity {args.quantity} exceeds the hard cap " f"{HARD_MAX_QUANTITY}.",
-        )
-    if args.order_class_ramp_attempts > HARD_MAX_RAMP_ATTEMPTS:
-        raise RealOrderAbort(
-            ABORT_SAMPLE_CAP,
-            f"--order-class-ramp-attempts {args.order_class_ramp_attempts} "
-            f"exceeds the hard cap {HARD_MAX_RAMP_ATTEMPTS}.",
-        )
-    if args.max_notional_krw is None or Decimal(str(args.max_notional_krw)) <= 0:
-        raise RealOrderAbort(
-            ABORT_NOTIONAL_CAP,
-            "--max-notional-krw is required and must be positive. Compute it "
-            "from the stage-1 artifact: multiplier x touch x quantity, plus "
-            "whatever headroom you are willing to authorise.",
-        )
-    per_order = Decimal(str(args.max_notional_krw))
-    total_orders = int(args.samples) + int(args.order_class_ramp_attempts)
-    cumulative = (
-        Decimal(str(args.max_cumulative_notional_krw))
-        if args.max_cumulative_notional_krw is not None
-        else per_order * Decimal(total_orders)
-    )
-    if cumulative <= 0:
-        raise RealOrderAbort(
-            ABORT_CUMULATIVE_NOTIONAL_CAP,
-            "--max-cumulative-notional-krw must be positive.",
-        )
-    return RunBudget(
-        max_samples=total_orders,
-        max_notional_krw=per_order,
-        max_cumulative_notional_krw=cumulative,
-    )
-
-
 def probe_real_order(args: argparse.Namespace) -> ProbeRun:
-    """P-R5 — REAL-MONEY accept→query-visible latency. Places real orders."""
-    spec = get("P-R5")
-    if not args.symbol:
-        raise ProbeError("--symbol is required (e.g. A05609 for the mini contract)")
-    assert_real_order_confirmation(args)
-    assert_no_live_futures_config()
-    warn_shared_token_cache()
-
-    run = ProbeRun(
-        probe_id=spec.probe_id,
-        title=spec.title,
-        mode="live" if args.confirm else "dry-run",
-        environment=spec.environment,
-        args=vars(args),
-    )
-    creds = resolve_credentials("futures", is_real=True)
-    require_account(creds)
-    run.credentials = creds.describe()
-    client: RealOrderClient | None = None
-    unresolved: list[str] = []
-    try:
-        budget = _build_budget(args)
-        run.measure("budget", budget.describe())
-        assert_account_fingerprint(
-            str(run.credentials.get("account_fingerprint", "")),
-            args.expect_account_fingerprint,
-        )
-        if not args.confirm:
-            _dry_run_report(run, args, spec)
-            return run
-        run.measure(
-            "stage1_artifact",
-            load_stage1_artifact(
-                args.stage1_artifact,
-                max_age_s=min(float(args.stage1_max_age_s), HARD_MAX_STAGE1_AGE_S),
-                expect_fingerprint=args.expect_account_fingerprint,
-                symbol=args.symbol,
-            ),
-        )
-        from shared.kis.auth import KISAuthManager
-
-        cfg = build_auth_config(creds, probe_token_cache_dir(args.token_cache_dir))
-        client = RealOrderClient(
-            creds,
-            KISAuthManager(cfg, use_singleton=False),
-            run,
-            budget,
-            pace_s=probes_order.pace_interval_s(args),
-        )
-        _run_stage2(run, args, client, budget, unresolved)
-        run.measure("verdict", VERDICT_COMPLETED)
-    except RealOrderAbort as abort:
-        run.error(str(abort))
-        run.measure("verdict", abort.verdict)
-        run.measure(
-            "abort_is_a_result",
-            "The run stopped and recorded why. provenance_class is NOT_MEASURED "
-            "because errors is non-empty, so nothing here can be cited as a "
-            "measurement — but the abort itself is evidence and is preserved.",
-        )
-    finally:
-        if client is not None:
-            _final_sweep(client, run, args, unresolved)
-            client.close()
-        _record_scope(run)
-    return run
-
-
-def _run_stage2(
-    run: ProbeRun,
-    args: argparse.Namespace,
-    client: RealOrderClient,
-    budget: RunBudget,
-    unresolved: list[str],
-) -> None:
-    """Re-validate live, then measure, then ramp, then walk one page set."""
-    run.measure(
-        "market_session_revalidated",
-        assert_market_open(
-            datetime.now(KST), min_remaining_s=float(args.min_session_remaining_s)
-        ),
-    )
-    contract, tick, contract_record = resolve_smallest_contract(args.symbol)
-    run.measure("contract", contract_record)
-    multiplier = int(contract.multiplier_krw_per_point)
-
-    latencies: list[float] = []
-    for trial in range(int(args.samples)):
-        plan = _plan_for_trial(run, args, client, tick, multiplier)
-        if trial == 0:
-            run.measure("resting_plan_first_trial", plan.describe())
-        outcome = _one_trial(run, args, client, plan, trial, unresolved)
-        if outcome.latency_ms is not None:
-            latencies.append(outcome.latency_ms)
-        time.sleep(float(args.inter_trial_s))
-
-    run.measure(
-        "B_broker_query_consistency_candidate_real",
-        summarize_latencies(
-            latencies, margin_pct=float(args.margin_pct), label="accept_to_visible_ms"
-        ),
-    )
-    run.measure("poll_granularity_ms", effective_interval_ms(args.poll_ms, args))
-    run.measure(
-        "granularity_note",
-        "Each sample carries up to one poll interval of additive error, and the "
-        "recorded granularity is the EFFECTIVE interval max(--poll-ms, "
-        "--pace-s): the pacer floors polling, so a smaller --poll-ms did not "
-        "happen. An approved bound must exceed max_observed + this value "
-        "(runbook §8.3); recording the requested interval would understate the "
-        "additive error, and that direction of error is fail-open.",
-    )
-    run.measure(
-        "runtime_calibration_target",
-        {
-            "config_key": "config/execution.yaml::futures_fill_check_timeout_seconds",
-            "current_value_s": 1.0,
-            "mock_reference_p50_ms": 2632.9,
-            "mock_reference_artifact": "P-5-20260731T014143Z",
-            "instruction": (
-                "The measurement above is the real-environment input this key "
-                "was waiting for (wave-3b D-2 NOT-IN-SCOPE). It does NOT change "
-                "the key: the change is a separate reviewed commit, and the "
-                "value it should take is a decision about the runtime's fill "
-                "policy, not a number this probe emits."
-            ),
-        },
-    )
-    run.measure(
-        "censored_trials", sum(1 for o in run.observations if o.get("censored"))
-    )
-    _order_class_ramp(run, args, client, tick, multiplier, unresolved)
-    _page_size_walk(run, args, client)
-
-
-def _plan_for_trial(
-    run: ProbeRun,
-    args: argparse.Namespace,
-    client: RealOrderClient,
-    tick: Tick,
-    multiplier: int,
-) -> RestingPlan:
-    """One quote, then one plan. The quote is paced like everything else."""
-    quote = client.quote(args.symbol)
-    return _plan_from_quote(run, args, quote, tick, multiplier)
-
-
-def _one_trial(
-    run: ProbeRun,
-    args: argparse.Namespace,
-    client: RealOrderClient,
-    plan: RestingPlan,
-    trial: int,
-    unresolved: list[str],
-) -> _TrialOutcome:
-    """Submit, measure visibility, check for a fill, cancel, verify. Abort on any doubt."""
-    outcome = _TrialOutcome()
-    odno, parsed, _status = client.submit_resting(plan)
-    if odno is None:
-        raise RealOrderAbort(
-            ABORT_SUBMIT_REJECTED,
-            f"trial {trial}: the broker refused the order ({_reject(parsed)}). "
-            "Stopping rather than retrying: a rejection on a real account is a "
-            "precondition finding, and the campaign's rule is to report a "
-            "호가단위/limit rejection verbatim instead of adjusting the price by "
-            "hand.",
-        )
-    outcome.odno = odno
-    unresolved.append(odno)
-    t0 = client.last_send_instant()
-    deadline = time.monotonic() + float(args.visibility_timeout_s)
-    seen_at: float | None = None
-    while time.monotonic() < deadline:
-        outcome.polls += 1
-        listing = client.inquire(args.symbol, odno=odno)
-        rows = _rows(listing)
-        record_odno_wire_format(run, [odno], rows)
-        mine = [r for r in rows if odno_key(r.get("odno")) == odno_key(odno)]
-        if mine:
-            seen_at = time.monotonic()
-            outcome.fill = assert_no_fill(mine[0], context=f"trial {trial} visibility")
-            break
-        time.sleep(float(args.poll_ms) / 1000.0)
-
-    if seen_at is None:
-        outcome.censored = True
-        run.error(
-            f"trial {trial}: ODNO {odno} never appeared within "
-            f"{args.visibility_timeout_s}s — a CENSORED sample, which must not "
-            "be dropped when computing the maximum."
-        )
-        run.observe(trial=trial, censored=True, polls=outcome.polls, odno=odno)
-    else:
-        outcome.latency_ms = (seen_at - t0) * 1000.0
-        run.observe(
-            trial=trial,
-            odno=odno,
-            latency_ms=round(outcome.latency_ms, 2),
-            polls=outcome.polls,
-            fill=outcome.fill,
-        )
-    _cancel_and_verify(run, args, client, plan, odno, trial, unresolved)
-    return outcome
-
-
-def _cancel_and_verify(
-    run: ProbeRun,
-    args: argparse.Namespace,
-    client: RealOrderClient,
-    plan: RestingPlan,
-    odno: str,
-    trial: int,
-    unresolved: list[str],
-) -> None:
-    """Cancel, retry within a bounded budget, verify, and abort the run if it fails."""
-    attempts = min(int(args.cancel_retry_attempts), HARD_MAX_CANCEL_RETRIES)
-    last = ""
-    for attempt in range(1, attempts + 1):
-        parsed = client.cancel(odno, plan.quantity)
-        ok = _ok(parsed)
-        last = _reject(parsed)
-        run.observe(
-            cancel={
-                "trial": trial,
-                "attempt": attempt,
-                "odno": odno,
-                "accepted": ok,
-                "msg1": parsed.get("msg1"),
-            }
-        )
-        if ok:
-            verification = client.inquire(args.symbol, odno=odno)
-            mine = [
-                r
-                for r in _rows(verification)
-                if odno_key(r.get("odno")) == odno_key(odno)
-            ]
-            if mine:
-                assert_no_fill(mine[0], context=f"trial {trial} post-cancel")
-            run.observe(
-                cancel_verified={
-                    "trial": trial,
-                    "odno": odno,
-                    "rows_for_odno": len(mine),
-                    "authority": (
-                        "the broker's cancel response is the authority on "
-                        "cancellability (2026-07-31 semantics #2); the row is "
-                        "read only to confirm no fill happened."
-                    ),
-                }
-            )
-            if odno in unresolved:
-                unresolved.remove(odno)
-            return
-        time.sleep(probes_order.pace_interval_s(args))
-    raise RealOrderAbort(
-        ABORT_CANCEL_FAILED,
-        f"trial {trial}: CANCEL FAILED after {attempts} attempts for ODNO "
-        f"{odno} (last: {last}). ⚠ THIS ORDER MAY STILL BE RESTING ON A REAL "
-        "ACCOUNT. Cancel it by hand via HTS/MTS now. No further order is placed.",
-    )
-
-
-def _order_class_ramp(
-    run: ProbeRun,
-    args: argparse.Namespace,
-    client: RealOrderClient,
-    tick: Tick,
-    multiplier: int,
-    unresolved: list[str],
-) -> None:
-    """A short, bounded SUBMIT-class pacing ramp. Stops at the first throttle."""
-    attempts = int(args.order_class_ramp_attempts)
-    if attempts <= 0:
-        run.skip(
-            "order-class pacing ramp",
-            "--order-class-ramp-attempts is 0, so no order-class rate "
-            "observation was taken. The order-class limit stays UNESTABLISHED; "
-            "do not substitute P-13's query-class value for it.",
-        )
-        return
-    base = probes_order.pace_interval_s(args)
-    steps: list[dict[str, Any]] = []
-    throttled_at_ms: float | None = None
-    clean_at_ms: float | None = None
-    for step in range(attempts):
-        interval_s = max(
-            float(args.order_class_ramp_floor_s),
-            base - step * float(args.order_class_ramp_step_s),
-        )
-        plan = _plan_for_trial(run, args, client, tick, multiplier)
-        time.sleep(interval_s)
-        odno, parsed, status = client.submit_resting(plan)
-        rate_limited = is_rate_limited(
-            status, parsed, str(parsed.get("msg1", ""))
-        ) or _is_throttle(parsed)
-        record = {
-            "step": step,
-            "submit_interval_ms": round(interval_s * 1000.0, 1),
-            "accepted": odno is not None,
-            "throttled": rate_limited,
-            "rt_cd": parsed.get("rt_cd"),
-            "msg_cd": parsed.get("msg_cd"),
-            "msg1": parsed.get("msg1"),
-        }
-        steps.append(record)
-        run.observe(order_class_ramp=record)
-        if odno is not None:
-            unresolved.append(odno)
-            clean_at_ms = round(interval_s * 1000.0, 1)
-            _cancel_and_verify(run, args, client, plan, odno, 1000 + step, unresolved)
-        if rate_limited:
-            throttled_at_ms = round(interval_s * 1000.0, 1)
-            break
-        if odno is None:
-            break
-    run.measure(
-        "order_class_rate_observation",
-        {
-            "endpoint_class": "submit (선물옵션 주문) — CANCEL class NOT measured",
-            "steps": steps,
-            "clean_submit_interval_ms": clean_at_ms,
-            "throttled_submit_interval_ms": throttled_at_ms,
-            "bracket_semantics": (
-                "clean_submit_interval_ms is an UPPER bound on the interval the "
-                "broker tolerates (it worked) and throttled_submit_interval_ms a "
-                "LOWER bound on what it refuses. Report the bracket, never a "
-                "point estimate, and never as an approved value."
-            ),
-            "candidate_only": True,
-            "no_extrapolation": (
-                "This is the SUBMIT class on ONE real account in ONE session. It "
-                "does not transfer to the CANCEL class, to the QUERY class "
-                "(P-13), to another account, or to 모의투자."
-            ),
-        },
-    )
-
-
-def _is_throttle(parsed: Any) -> bool:
-    """The broker's throttle fingerprint, as the runtime already recognises it."""
-    if not isinstance(parsed, dict):
-        return False
-    blob = f"{parsed.get('msg_cd', '')} {parsed.get('msg1', '')}"
-    return "EGW00201" in blob or "초당 거래건수를 초과" in blob
-
-
-def _page_size_walk(
-    run: ProbeRun, args: argparse.Namespace, client: RealOrderClient
-) -> None:
-    """One GET-only continuation walk, so the REAL page size is observed once."""
-    max_pages = min(int(args.max_pages), HARD_MAX_PAGES)
-    pages: list[dict[str, Any]] = []
-    fk200 = nk200 = ""
-    stopped_by_us = False
-    for page in range(max_pages):
-        listing = client.inquire(args.symbol, fk200=fk200, nk200=nk200)
-        rows = _rows(listing)
-        next_fk = str(listing.get("ctx_area_fk200") or "").strip()
-        next_nk = str(listing.get("ctx_area_nk200") or "").strip()
-        pages.append(
-            {
-                "page": page,
-                "rows": len(rows),
-                "rt_cd": listing.get("rt_cd"),
-                "next_fk200_present": bool(next_fk),
-                "next_nk200_present": bool(next_nk),
-            }
-        )
-        run.observe(page_walk=pages[-1])
-        if not rows or (not next_fk and not next_nk):
-            break
-        if (next_fk, next_nk) == (fk200, nk200):
-            run.error("continuation keys did not advance — stopping the page walk")
-            break
-        fk200, nk200 = next_fk, next_nk
-        if page == max_pages - 1:
-            stopped_by_us = True
-    run.measure(
-        "real_page_size",
-        {
-            "pages_walked": len(pages),
-            "page_size_observed": max((p["rows"] for p in pages), default=0),
-            "continuation_supported": any(
-                p["next_fk200_present"] or p["next_nk200_present"] for p in pages
-            ),
-            "total_rows_established": not stopped_by_us,
-            "walk_terminated_by_our_max_pages": stopped_by_us,
-            "honesty_note": (
-                "If walk_terminated_by_our_max_pages is true the total row "
-                "count is UNESTABLISHED — we stopped, the broker did not. Only "
-                "the per-page size is established, and only as observed here."
-            ),
-            "mock_does_not_transfer": (
-                "Mock observed 15 rows/page (P-5b-20260731T014917Z) against an "
-                "official 'up to 100'. That is a MOCK observation; this walk "
-                "neither inherits nor confirms it."
-            ),
-        },
-    )
-
-
-def _final_sweep(
-    client: RealOrderClient,
-    run: ProbeRun,
-    args: argparse.Namespace,
-    unresolved: list[str],
-) -> None:
-    """Last-chance cancel for anything still registered, then shout about leftovers."""
-    for odno in list(unresolved):
-        try:
-            parsed = client.cancel(odno, int(args.quantity))
-            ok = _ok(parsed)
-            run.observe(final_sweep_cancel=odno, accepted=ok, msg=parsed.get("msg1"))
-            if ok:
-                unresolved.remove(odno)
-        except Exception as exc:  # noqa: BLE001 — a sweep must never mask results
-            run.observe(final_sweep_exception=f"{type(exc).__name__}: {exc}")
-    if unresolved:
-        run.error(
-            "⚠ UNRESOLVED REAL ORDERS: "
-            + ", ".join(unresolved)
-            + " — these may still be RESTING on a real account. Cancel them by "
-            "hand via HTS/MTS immediately (runbook §5.7)."
-        )
-
-
-def _dry_run_report(run: ProbeRun, args: argparse.Namespace, spec: ProbeSpec) -> None:
-    """Show the exact live-mode preconditions without contacting the broker."""
-    dry_run_banner(spec)
-    run.observe(
-        would_send=(
-            f"{args.samples} resting BUY limit order(s) + "
-            f"{args.order_class_ramp_attempts} ramp order(s) on a REAL account, "
-            "each cancelled and verified immediately"
-        ),
-        live_mode_requires=[
-            "--confirm",
-            REAL_ORDER_CONFIRM_FLAG,
-            "--expect-account-fingerprint <hex>",
-            "--max-notional-krw <krw>",
-            "--stage1-artifact <path to a fresh READY P-R5-PRE artifact>",
-        ],
-        body_shape=(
-            "The order body is built only in live mode, from a plan that has "
-            "passed the distance/tick/band assertions and the budget. A dry run "
-            "has no quote and therefore no plan and no body."
-        ),
+    # SAFETY: keeps the P-R5 id from being wired back to a real-account futures order path
+    raise SafetyViolation(
+        "P-R5 stage 2 is permanently refused: it would submit a real futures order "
+        "to the real account, which the non-negotiable rule in the root CLAUDE.md "
+        "forbids (never fund the real futures account or emit real futures "
+        "orders). No flag, config value or environment variable lifts this. For "
+        "order-latency and page-size bounds use the mock probe P-5 and its derived "
+        "ceiling; P-R5-PRE remains available as a GET-only read."
     )
 
 
@@ -1896,78 +929,25 @@ def _record_scope(run: ProbeRun) -> None:
             ),
             "approval": (
                 "approval_status is UNAPPROVED_CANDIDATE. Sample adequacy is the "
-                "Bounds-Approver's judgement, not this probe's — and n here is "
-                f"small by design (hard cap {HARD_MAX_SAMPLES}) because every "
-                "sample costs real exposure."
+                "Bounds-Approver's judgement, not this probe's."
             ),
         },
     )
 
 
 def add_real_order_args(parser: argparse.ArgumentParser) -> None:
-    """Flags for the two real-money stages."""
+    """Flags for P-R5-PRE."""
     parser.allow_abbrev = False
-    parser.set_defaults(
-        price_offset_pct=DEFAULT_REAL_RESTING_OFFSET_PCT,
-        samples=DEFAULT_REAL_SAMPLES,
-    )
-    parser.add_argument(
-        REAL_ORDER_CONFIRM_FLAG,
-        dest=_CONFIRM_DEST,
-        action="store_true",
-        help=(
-            "REQUIRED for live mode. Acknowledges that this probe submits orders "
-            "to a REAL brokerage account with real capital at risk. No "
-            "abbreviation of this flag is accepted."
-        ),
-    )
+    parser.set_defaults(price_offset_pct=DEFAULT_REAL_RESTING_OFFSET_PCT)
     parser.add_argument(
         "--expect-account-fingerprint",
         default="",
         help=(
-            "REQUIRED. The SHA-256 account fingerprint the probe is authorised "
-            "to trade (12 hex chars, as printed in any prior artifact's "
-            "credentials.account_fingerprint). A mismatch aborts, so a "
-            "mis-wired credential cannot reach an unintended account."
-        ),
-    )
-    parser.add_argument(
-        "--max-notional-krw",
-        type=float,
-        default=None,
-        help=(
-            "REQUIRED for live mode, no default. Per-order ceiling in KRW, "
-            "checked against max(touch, resting_price) x "
-            "multiplier_krw_per_point x quantity."
-        ),
-    )
-    parser.add_argument(
-        "--max-cumulative-notional-krw",
-        type=float,
-        default=None,
-        help=(
-            "Ceiling on total TURNOVER across the run. Defaults to "
-            "--max-notional-krw x (samples + ramp attempts). Peak EXPOSURE is "
-            "bounded structurally instead: one order is live at a time."
-        ),
-    )
-    parser.add_argument(
-        "--stage1-artifact",
-        default="",
-        help=(
-            "REQUIRED for live mode. Path to a fresh P-R5-PRE artifact whose "
-            "preflight_verdict is READY_FOR_STAGE_2. Stage 2 re-takes every "
-            "assertion in it against the live broker."
-        ),
-    )
-    parser.add_argument(
-        "--stage1-max-age-s",
-        type=float,
-        default=1800.0,
-        help=(
-            "How stale a stage-1 artifact may be (default 1800 s, hard cap "
-            f"{HARD_MAX_STAGE1_AGE_S:.0f} s). Account state changes; an old "
-            "preflight attests to a state that no longer holds."
+            "REQUIRED for a P-R5-PRE live GET run. The SHA-256 fingerprint of "
+            "the account the preflight is expected to read (12 hex chars, as "
+            "printed in any prior artifact's credentials.account_fingerprint). "
+            "A mismatch aborts, so a mis-wired credential cannot read an "
+            "unintended account."
         ),
     )
     parser.add_argument(
@@ -1992,81 +972,13 @@ def add_real_order_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
-        "--cancel-retry-attempts",
-        type=int,
-        default=3,
-        help=(
-            f"Bounded cancel retries (default 3, hard cap "
-            f"{HARD_MAX_CANCEL_RETRIES}). Exhausting them aborts the whole run "
-            "and reports the ODNO."
-        ),
-    )
-    parser.add_argument(
-        "--order-class-ramp-attempts",
-        type=int,
-        default=2,
-        help=(
-            f"SUBMIT-class pacing ramp steps (default 2, hard cap "
-            f"{HARD_MAX_RAMP_ATTEMPTS}, 0 disables). Each step is a full guarded "
-            "trial; the ramp stops at the first throttle."
-        ),
-    )
-    parser.add_argument(
-        "--order-class-ramp-step-s",
-        type=float,
-        default=0.3,
-        help="How much to tighten the submit interval per ramp step.",
-    )
-    parser.add_argument(
-        "--order-class-ramp-floor-s",
-        type=float,
-        default=0.4,
-        help=(
-            "Floor on the ramped submit interval. The ramp probes for a throttle "
-            "boundary; it does not try to find the breaking point."
-        ),
-    )
-    parser.add_argument(
         "--pace-s",
         type=float,
         default=DEFAULT_PACE_S,
         help=(
-            f"Minimum interval between ANY two broker calls (default "
-            f"{DEFAULT_PACE_S}s), quote/submit/cancel/inquire alike. Same "
-            "measured basis as the mock harness (P-13 bracketed the query class "
-            "at clean 1.0 rps / throttled 2.0 rps); the order class is known to "
-            "be TIGHTER, which is what --order-class-ramp-attempts observes."
+            f"Minimum interval between any two P-R5-PRE GET calls (default "
+            f"{DEFAULT_PACE_S}s). Same measured basis as the mock harness "
+            "(P-13 bracketed the query class at clean 1.0 rps / throttled "
+            "2.0 rps)."
         ),
     )
-    parser.add_argument(
-        "--poll-ms",
-        type=float,
-        default=200.0,
-        help=(
-            "Requested visibility poll interval. Floored by --pace-s; the "
-            "artifact records the EFFECTIVE value."
-        ),
-    )
-    parser.add_argument(
-        "--visibility-timeout-s",
-        type=float,
-        default=30.0,
-        help="Give up on a trial after this. Expiry stays CENSORED.",
-    )
-    parser.add_argument(
-        "--inter-trial-s", type=float, default=2.0, help="Pause between trials."
-    )
-    parser.add_argument(
-        "--max-pages",
-        type=int,
-        default=5,
-        help=(
-            f"End-of-run continuation walk cap (default 5, hard cap "
-            f"{HARD_MAX_PAGES}). If our cap ends the walk, the total row count "
-            "is recorded as UNESTABLISHED."
-        ),
-    )
-
-
-def write(run: ProbeRun, spec: ProbeSpec, args: argparse.Namespace) -> None:
-    run.write(spec, resolve_out_dir(args))

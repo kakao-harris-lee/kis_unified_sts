@@ -27,7 +27,9 @@ from .test_kis_mock_e2e_honesty import (
     _sealed_mock_deployment,
 )
 
-pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
+pytestmark = pytest.mark.usefixtures(
+    "_hermetic_network_guard", "_hermetic_write_guard", "_short_app_key_interval"
+)
 
 _ODNO = "0000004470"
 _FOREIGN_ODNO = "0000009999"

@@ -27,12 +27,22 @@
 # No overlap with the existing jobs: test.yml / devcontainer.yml / ruff.yml /
 # tos-*.yml are Python-only. This is the only workflow that installs node.
 #
-# NOT a required check, and it MUST NOT BECOME ONE while it is path-gated.
-# Two things to know before anyone edits the ruleset:
+# The second job, `ui-image`, builds Dockerfile.strategy_builder_ui and smokes
+# the running container. It does not overlap docker.yml either: that workflow
+# builds Dockerfile.dashboard only, and only on tags / releases / dispatch, so
+# until this job existed nothing in CI had ever built the UI image. It also does
+# not duplicate the `ui` job above: that one runs the suite on the RUNNER
+# (`npm ci` + lint/build/tsc/vitest), while this one exercises the Dockerfile —
+# its stage graph, its build context, its production-only runtime tree, its
+# healthcheck and `next start`. Neither can fail for the other's reason.
 #
-#   1. The status context is NOT the job id `ui`. GitHub reports the job's
-#      `name:` below, so the context is literally
-#      "UI suite (lint + build + tsc + vitest)". Adding `ui` to a ruleset names
+# NEITHER job is a required check, and they MUST NOT BECOME ONE while this
+# workflow is path-gated. Two things to know before anyone edits the ruleset:
+#
+#   1. The status context is NOT the job id `ui` (nor `ui-image`). GitHub
+#      reports each job's `name:` below, so the contexts are literally
+#      "UI suite (lint + build + tsc + vitest)" and
+#      "UI image (docker build + /tos smoke)". Adding `ui` to a ruleset names
 #      a context that never reports.
 #   2. Even spelled correctly it would block every non-UI PR FOREVER. A
 #      required context that never reports stays "Expected — waiting for status
@@ -96,6 +106,22 @@ on:
       - 'tos/runtime/tests/fixtures/**'
       - 'tests/fixtures/**'
       - 'caddy/Caddyfile'
+      # Inputs of the `ui-image` job (the UI container image). The Dockerfile is
+      # named because a Dockerfile-ONLY PR must run that job: PR #1291 changed
+      # only this Dockerfile plus `bun.lock`, and it was that lockfile under
+      # strategy-builder-ui/ — not the Dockerfile — that happened to match this
+      # filter. `.dockerignore` decides what reaches the build context, so an
+      # entry added there can break the image as surely as the Dockerfile can.
+      # Cost of the second entry: a `.dockerignore` edit aimed at the Python
+      # image also runs the UI suite above (~70s). Accepted.
+      #
+      # docker-compose.yml is deliberately NOT listed. The image job hardcodes
+      # the context and build args compose passes rather than reading them, so a
+      # compose-side change to `build:` is not covered here either way, and
+      # listing it would run this whole workflow on every compose edit — most of
+      # which are Python-side.
+      - 'Dockerfile.strategy_builder_ui'
+      - '.dockerignore'
       # This workflow.
       - '.github/workflows/ui.yml'
   pull_request:
@@ -114,9 +140,9 @@ on:
 #
 # Be precise about what is pinned: ONLY the dependency tree. `npm ci` installs
 # from the committed lockfile, so npm packages cannot move between runs. The
-# TOOLCHAIN does float — `node-version: '20'` resolves to whatever 20.x the
+# TOOLCHAIN does float — `node-version: '22'` resolves to whatever 22.x the
 # runner currently has, `ubuntu-latest` is re-imaged, and `actions/*@v4` moves
-# within v4 (this head's run is already annotated "Node.js 20 is deprecated …
+# within v4 (runs are annotated "Node.js 20 is deprecated …
 # actions/checkout@v4, actions/setup-node@v4 … forced to run on Node.js 24",
 # which is the actions' own runtime, not the node these steps use). So a
 # toolchain-side break is possible between runs; it just surfaces on the next
@@ -149,33 +175,40 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          # Chosen to match Dockerfile.strategy_builder_ui (`FROM node:20-slim`).
-          # Next 16.4.6 requires >= 20.9 (as 16.1.6 before it); node:20-slim is
-          # 20.20.
+          # Chosen to match Dockerfile.strategy_builder_ui (`FROM node:22-slim`).
+          #
+          # Why 22 and not 20. vitest 5.1.2 declares
+          # `engines.node: ^22.12.0 || ^24 || >=26`, so node 20 ran it with an
+          # EBADENGINE warning — unsupported, not merely old. Node 20 also went
+          # end-of-life on 2026-04-30 (nodejs/Release schedule.json); 22 ("Jod")
+          # is maintained to 2027-04-30. Next 16.4.6 requires >= 20.9, so it is
+          # satisfied either way. 24 and 26 are also LTS lines, but moving one
+          # major at a time keeps this pair re-checkable; whichever is picked,
+          # CI and the image move TOGETHER.
           #
           # What a green run does and does not prove. It proves the suite passes
           # on the same MAJOR engine line the image uses, nothing stricter: both
-          # sides float inside 20.x and have already differed (CI resolved
-          # 20.20.2 while the image's node:20-slim was 20.20.1). And the
-          # Dockerfile is OUTSIDE this workflow's `paths`, so if its base image
-          # is bumped to 22 this job does not run and this `'20'` silently stops
-          # matching it. Treat the pair as a convention to re-check when the
-          # image moves, not as an enforced invariant.
-          node-version: '20'
+          # sides float inside 22.x and have differed before on the 20 line (CI
+          # resolved 20.20.2 while the image's node:20-slim was 20.20.1). The
+          # Dockerfile is now INSIDE this workflow's `paths`, so a base-image
+          # bump at least runs this job; nothing compares the two numbers, so
+          # the pair is still a convention to re-check when the image moves, not
+          # an enforced invariant.
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: strategy-builder-ui/package-lock.json
 
       - name: Install dependencies
         id: install
-        # `npm ci`, NOT the Dockerfile's `npm install --legacy-peer-deps`.
-        # Verified on node 20.20.1 / npm 10.8.2 (what node:20-slim ships) against
-        # the then-committed lockfileVersion-3 package-lock.json: exit 0, 559
-        # packages, no peer-dep conflict. The 2026-12-03 security refresh
-        # (next 16.4.6, axios ^1.21.0) was re-verified only on node 24.12.0 /
-        # npm 11.11.0: exit 0, 487 packages, no peer-dep conflict; the node 20
-        # verdict for that lock is this job's own run, not a local measurement.
-        # The Dockerfile's flag predates both refreshes and is left alone here
-        # (changing the image is out of scope).
+        # `npm ci`, the same command the Dockerfile's build stage runs since
+        # #1291 (it was `npm install --legacy-peer-deps` there, which skipped a
+        # peer dep and broke the image build).
+        # Verified on node 20.20.1 / npm 10.8.2 against the then-committed
+        # lockfileVersion-3 package-lock.json: exit 0, 559 packages, no peer-dep
+        # conflict. The 2026-12-03 security refresh (next 16.4.6, axios
+        # ^1.21.0) was re-verified only on node 24.12.0 / npm 11.11.0: exit 0,
+        # 487 packages, no peer-dep conflict. No local node 22 measurement
+        # exists for this lock — this job's own run is the verdict.
         # `npm ci` is the stronger choice for CI on purpose: it fails if
         # package.json and package-lock.json have drifted, which `npm install`
         # silently repairs.
@@ -220,3 +253,107 @@ jobs:
         # `npm run test` is the project's own entry point (`vitest run`), so CI
         # runs what a contributor runs and follows the script if it changes.
         run: npm run test
+
+  ui-image:
+    name: UI image (docker build + /tos smoke)
+    runs-on: ubuntu-latest
+    # Backstop only. Measured on this job's first run (PR #1292, cold): build
+    # graph ~50s — `npm ci --omit=dev` 15.7s, `npm ci` 11.5s, COPY source 4.2s,
+    # `npm run build` 10.6s, export 17.2s — then the smoke 7s. 216 MiB image.
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # SAFETY: until #1291 (2026-12-03) this Dockerfile could not build at all — `npm install --legacy-peer-deps` skipped the peer dep `@testing-library/dom` so `next build`'s type check failed — and no CI job built it (docker.yml builds Dockerfile.dashboard only; the `ui` job above runs npm on the runner), so the first failure would have been a host redeploy.
+      - name: Build UI image
+        uses: docker/build-push-action@v5
+        with:
+          # Same context and build args docker-compose.yml's
+          # `strategy-builder-ui` service uses, so a green run here is a build
+          # compose can reproduce. NEXT_PUBLIC_* is a dummy: it is baked into
+          # the client bundle, so a real key must never reach a CI build.
+          context: .
+          file: Dockerfile.strategy_builder_ui
+          build-args: |
+            NEXT_PUBLIC_API_KEY=ci-dummy-not-a-real-key
+          # No push and no registry login: this job proves the image BUILDS and
+          # SERVES. Publishing stays docker.yml's job, on tags/releases.
+          push: false
+          # `load: true` hands the image to the local docker daemon for the
+          # smoke below, which is why this stays single-platform (amd64 only —
+          # `--load` cannot import a multi-arch manifest).
+          load: true
+          tags: kis-strategy-builder-ui:ci
+          # NO `cache-from`/`cache-to: type=gha` here, unlike docker.yml's
+          # dashboard build. Measured on this job's first run: the whole build
+          # graph took ~50s, while `exporting to GitHub Actions Cache` (mode=max)
+          # took 148.6s of which 31.8s was just "preparing build cache for
+          # export" — i.e. the cache cost 3x the build it would save, on EVERY
+          # run, and a cold scope (which is exactly the base-image bump this job
+          # exists to catch) pays it in full. Two `npm ci` runs against a
+          # committed lockfile plus a turbopack compile are simply not slow
+          # enough to cache. Revisit if the build graph passes a few minutes.
+
+      - name: Smoke the built image (/tos 200, / → /tos)
+        run: |
+          set -euo pipefail
+          image=kis-strategy-builder-ui:ci
+
+          size=$(docker image inspect "$image" --format '{{.Size}}')
+          echo "image size: $((size / 1024 / 1024)) MiB ($size bytes)"
+          echo "UI image size: $((size / 1024 / 1024)) MiB" >> "$GITHUB_STEP_SUMMARY"
+
+          # No dashboard here. /tos is a client component and / is a
+          # `redirect()`, so both answer without the API; nothing in this smoke
+          # needs KIS_BUILDER_API_BASE to resolve.
+          docker run -d --name ui-smoke -p 3100:3100 "$image"
+
+          # Bounded wait on the image's OWN healthcheck — the same probe
+          # docker-compose.yml's `depends_on: service_healthy` gates caddy on.
+          # --start-period=20s --interval=30s, so ~30s of `starting` is normal.
+          deadline=$((SECONDS + 180))
+          while :; do
+            health=$(docker inspect -f '{{.State.Health.Status}}' ui-smoke 2>/dev/null || echo gone)
+            state=$(docker inspect -f '{{.State.Status}}' ui-smoke 2>/dev/null || echo gone)
+            [ "$health" = healthy ] && break
+            if [ "$health" = unhealthy ] || [ "$state" != running ] || [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::container never became healthy (health=$health state=$state)"
+              docker inspect -f '{{json .State.Health}}' ui-smoke || true
+              docker logs ui-smoke || true
+              exit 1
+            fi
+            sleep 3
+          done
+          echo "healthcheck: healthy after ${SECONDS}s"
+
+          tos=$(curl -sS -o "$RUNNER_TEMP/tos.html" -w '%{http_code}' http://localhost:3100/tos)
+          echo "GET /tos -> $tos"
+          if [ "$tos" != 200 ]; then
+            echo "::error::GET /tos returned $tos, expected 200"
+            docker logs ui-smoke || true
+            exit 1
+          fi
+
+          root=$(curl -sS -o /dev/null -D "$RUNNER_TEMP/root.h" -w '%{http_code}' http://localhost:3100/)
+          loc=$(grep -i '^location:' "$RUNNER_TEMP/root.h" | tr -d '\r' | awk '{print $2}' || true)
+          echo "GET / -> $root (location: ${loc:-<none>})"
+          case "$root" in
+            30[12378]) ;;
+            *)
+              echo "::error::GET / returned $root, expected a redirect to /tos"
+              docker logs ui-smoke || true
+              exit 1
+              ;;
+          esac
+          if [ "$loc" != /tos ]; then
+            echo "::error::GET / redirected to '${loc:-<none>}', expected /tos"
+            exit 1
+          fi
+
+      - name: Remove the smoke container
+        if: ${{ always() }}
+        run: docker rm -f ui-smoke 2>/dev/null || true
