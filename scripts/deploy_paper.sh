@@ -11,11 +11,18 @@
 # was retired 2026-11-13; it is in git history).
 #
 # NOTE (legacy cleanup L1, 2026-11-07): the 24 legacy compose services and their profiles
-# are gone from docker-compose.yml — the surviving stack (dashboard, strategy-builder-ui,
-# caddy, redis, prometheus) carries no profile.
+# are gone from docker-compose.yml — the surviving default stack (dashboard,
+# strategy-builder-ui, caddy, redis) carries no profile. `prometheus` moved behind the
+# `metrics` profile (nothing exports metrics any more), but that does NOT take it out of a
+# redeploy: `compose ps --services --status running` lists a service whose container is
+# running even when its profile is off (measured: it lists cloudflared too), and naming a
+# profiled service on the command line enables it. So auto-detect keeps rebuilding and
+# recreating prometheus until someone retires the container:
+#   docker compose --env-file .env.paper stop prometheus
+#   docker compose --env-file .env.paper rm -f prometheus
 #
 # NOTE (legacy cleanup L3, 2026-11-08): L1 predicted this script would go with the rest
-# of scripts/. It did not: the five surviving containers are redeployed with it, and
+# of scripts/. It did not: the surviving containers are redeployed with it, and
 # docker-compose.yml's TOS_OPERATOR_PROJECTION_DIR comment and
 # docs/runbooks/tos-paper-projection-connection.md
 # all name it as the procedure. It is live operator tooling, not legacy runtime.
@@ -38,7 +45,8 @@
 # Env overrides (config-driven, no hardcoded creds):
 #   DEPLOY_ENV_FILE     (default .env.paper)
 #   DEPLOY_SERVICES     (default: auto-detected running services)
-#   DEPLOY_PROFILES     (default: "" — the surviving stack has no profiled service)
+#   DEPLOY_PROFILES     (default: "" — the default stack has no profiled service;
+#                        `test`/`tunnel`/`metrics` are opt-in)
 #   DASHBOARD_HOST_PORT (default 5081)
 #   DEPLOY_VERIFY_WAIT  (default 12)  seconds to wait before verifying
 #   DEPLOY_RESTART_WATCH(default 20)  seconds to watch RestartCount for a crash-loop
@@ -58,7 +66,9 @@ DASHBOARD_HOST_PORT="${DASHBOARD_HOST_PORT:-5081}"
 VERIFY_WAIT_SECONDS="${DEPLOY_VERIFY_WAIT:-12}"
 RESTART_WATCH_SECONDS="${DEPLOY_RESTART_WATCH:-20}"
 # Empty by default: every profiled legacy service was removed from
-# docker-compose.yml in the legacy cleanup L1, so there is no profile to pass.
+# docker-compose.yml in the legacy cleanup L1. The profiles that remain
+# (`test`, `tunnel`, `metrics`) are opted into explicitly — the tunnel through its
+# own runbook commands (docs/runbooks/cloudflare-tunnel.md), or here via --profiles.
 DEFAULT_PROFILES=""
 PROFILES="${DEPLOY_PROFILES-$DEFAULT_PROFILES}"
 

@@ -1,6 +1,6 @@
 ---
 name: ops-monitor
-description: "TOS 운영 모니터링 전문가. sts tos status/perf 상태판, CP-3 tenant 세션 cron(08:38~08:57 KST)·paper 상주 세션(08:45/15:45), 콜드 백업, docker 스택(dashboard·ui·caddy·redis·prometheus), Redis DB 1, 호스트 자원. 읽기 전용."
+description: "TOS 운영 모니터링 전문가. sts tos status/perf 상태판, CP-3 tenant 세션 cron(08:38~08:57 KST)·paper 상주 세션(08:45/15:45), 콜드 백업, docker 스택(dashboard·ui·caddy·redis, prometheus 는 metrics 프로파일), Redis DB 1, 호스트 자원. 읽기 전용."
 model: sonnet
 ---
 
@@ -18,7 +18,7 @@ CP-3 tenant 세션들, 그리고 읽기 전용 운영자 표면(dashboard + UI)�
 | 종목·날짜별 체결/손익 | `sts tos perf` — tenant 잎 evidence 만 읽는다 |
 | 바별 «왜 이 결정이었나» | `sts tos inspect <session> --from --to` |
 | 바 내보내기 | `sts tos export-bars <session>` |
-| Docker 스택 | `docker compose ps` — `dashboard`·`strategy-builder-ui`·`caddy`·`redis`·`prometheus` |
+| Docker 스택 | `docker compose ps` — 기본 4개 `dashboard`·`strategy-builder-ui`·`caddy`·`redis` (+ 프로파일: `tunnel` 의 `cloudflared`, `metrics` 의 `prometheus`) |
 | 웹 표면 | `http://localhost:${DASHBOARD_HOST_PORT:-5081}` · `GET /health` |
 | Redis | `redis-cli -n 1 INFO memory` (DB 1 전용) |
 | Prometheus | `monitoring/prometheus/prometheus.yml` — 자기 자신만 긁는다. 경보 규칙은 2026-12-03 에 퇴역(삭제된 `trading_*` 메트릭) |

@@ -253,13 +253,23 @@ services:
       - trading-network
 
   # =============================================================================
-  # Prometheus (메트릭 수집)
+  # Prometheus (profile: metrics — 기본 스택에 없다)
+  #
+  # 살아남은 컴포넌트 중 어떤 것도 HTTP 로 메트릭을 내보내지 않는다. 대시보드의
+  # `/metrics` 라우트는 레거시 제거 L4 에서 사라졌고(`services/dashboard/middleware/auth.py`
+  # 주석), `tos/`·`tools/` 에는 exporter 가 없다. 그래서 이 서비스를 띄워도 닿는
+  # 수집 대상은 «Prometheus 자신» 하나뿐이다 — 플랫폼을 감시하지 않는다.
+  # 운영자 결정(`docs/plans/2026-11-29-tos-full-loop-trial-plan.md` §8 결정 4)대로
+  # 기본 스택에서 빼고 프로파일로 남겨 되돌릴 수 있게 한다.
+  # 켜려면: `docker compose --profile metrics up -d prometheus`
   # =============================================================================
   prometheus:
+    profiles: ["metrics"]
     image: prom/prometheus:v2.48.0
     container_name: ${COMPOSE_PROJECT_NAME:-kis}-prometheus
     restart: unless-stopped
     ports:
+      # 프로파일을 켤 때만 예약되는 루프백 전용 포트 (docs/ports.md).
       - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
     volumes:
       - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro

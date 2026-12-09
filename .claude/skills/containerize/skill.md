@@ -14,7 +14,7 @@ description: "컨테이너/개발환경 작업 절차. Dockerfile·docker-compos
 - 무엇을 바꾸나: `Dockerfile.dashboard` / `Dockerfile.test` / `Dockerfile.strategy_builder_ui` /
   compose 프로파일 / Dev Container / `.dockerignore`
   (레거시 런타임 이미지 `Dockerfile`·`Dockerfile.prod` 는 2026-11 에 삭제됐다)
-- 기본 스택 5개: `dashboard` · `strategy-builder-ui` · `caddy` · `redis` · `prometheus`.
+- 기본 스택 4개: `dashboard` · `strategy-builder-ui` · `caddy` · `redis`. `prometheus` 는 `metrics` 프로파일 뒤에 있다.
   `test` 프로파일에 `tests` · `redis-test`.
 - 영향 받는 파일과 의존 서비스(Redis, Caddy, dashboard) 확인
 
