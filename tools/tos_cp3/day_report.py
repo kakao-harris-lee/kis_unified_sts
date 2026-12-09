@@ -461,7 +461,8 @@ def load_stock_roles(path: Path = TENANTS_FILE) -> dict[str, dict[str, str]]:
 
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
+    # SAFETY: 디코딩 실패도 «판독 불가» 다 — 올려보내면 그 저녁의 일지가 통째로 나지 않는다
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return {}
     tenants = raw.get("tenants") if isinstance(raw, dict) else None
     if not isinstance(tenants, list):
@@ -2915,21 +2916,33 @@ _AMOUNTS_NOT_SUMMED = "출처를 확인할 수 없어 더하지 않는다"
 
 
 def _amounts_not_summed(source: str | None, tenants: int) -> bool:
-    """그 묶음의 금액을 더하지 않는가 — 출처를 모르는 tenant 가 둘 이상일 때.
+    """그 묶음의 금액을 더하지 않는가 — 출처가 갈리거나 모르는 tenant 가 둘 이상일 때.
 
     ``broker_scopes.yaml`` 을 읽지 못해 전송이 ``None`` 인 묶음과, 가린 뒤 이름이
-    같아져 한 줄로 묶인 묶음이 모두 여기로 온다. 둘 다 그 tenant 들의 실제 전송이
-    같다고 말할 수 없다.
+    같아져 실제 전송이 서로 다른 채 한 줄로 묶인 묶음이 모두 여기로 온다
+    (:func:`_bucket_source`). 둘 다 그 tenant 들의 실제 전송이 같다고 말할 수 없다.
     """
     # SAFETY: 출처가 서로 다를 수 있는 손익을 수 하나로 내면 운영자가 섞인 수로 운영 구간의 계속/중단을 정한다
     return source is None and tenants > 1
+
+
+def _bucket_source(bucket: Sequence[dict[str, Any]]) -> str | None:
+    """그 묶음이 공개할 출처 — 구성원이 모두 같은 출처를 말할 때만 그 값이다.
+
+    전송 **이름**으로 되묻지 않는다: 가린 이름은 :data:`SOURCE_BY_TRANSPORT` 에
+    없으므로, 이름에서 구하면 가려진 구간의 멀쩡한 묶음이 전부 «출처 모름» 이 되고
+    tenant 행의 ``source``(가리기 전 이름에서 구한 값)와 갈린다. 읽는 쪽도 같은
+    규칙으로 대조한다(``services/dashboard/routes/tos_days.py``).
+    """
+    sources = {tenant["source"] for tenant in bucket}
+    return sources.pop() if len(sources) == 1 else None
 
 
 def _transport_row(
     name: str | None, bucket: Sequence[dict[str, Any]]
 ) -> dict[str, Any]:
     """한 전송의 전략 합계 줄. 금액을 더하지 않는 묶음은 금액 칸만 ``None`` 이다."""
-    source = source_of(name)
+    source = _bucket_source(bucket)
     unsummed = _amounts_not_summed(source, len(bucket))
     return {
         "transport": name,

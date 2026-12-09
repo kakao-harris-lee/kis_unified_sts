@@ -157,6 +157,7 @@ _VALID_DOCUMENT: dict[str, Any] = {
             "label": "SK하이닉스",
             "role": "strategy",
             "transport": "KIS_MOCK",
+            "source": "real",
             "error": None,
             "generations": [
                 _generation(
@@ -236,6 +237,7 @@ _VALID_DOCUMENT: dict[str, Any] = {
             "label": "삼성전자",
             "role": "strategy",
             "transport": "SYNTHETIC",
+            "source": "synthetic",
             "error": None,
             "generations": [_generation("live", "2026-12-03", "2026-12-09", fills=10)],
             "unresolved_outside_days": [],
@@ -498,7 +500,9 @@ def test_a_valid_document_is_served_with_every_tenant(
     assert served["pnl_basis_note"] == "수수료·세금·슬리피지 전"
     tenant = served["tenants"][0]
     assert served["cost_assumptions"] is None
-    assert tenant["source"] is None and tenant["cost_contract"] is None
+    assert tenant["source"] == "real"
+    # An optional key this fixture omits reads as «모름», never as a fact.
+    assert tenant["cost_contract"] is None
     assert tenant["generations"][0]["risk"] is None
     day = tenant["days"][0]
     for key in (
@@ -1010,13 +1014,13 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
                 "transport": "KIS_MOCK",
                 "source": "real",
                 "tenants": 1,
-                "round_trips": 7,
-                "wins": 4,
-                "pnl_krw": 12345.5,
+                "round_trips": 2,
+                "wins": 1,
+                "pnl_krw": -500,
                 "commission_krw": None,
                 "tax_krw": None,
                 "pnl_after_costs_krw": None,
-                "cost_contracts": ["kr-stock", None],
+                "cost_contracts": [None],
                 "days": {"clean": 3, "total": 5, "pending": 0},
             },
             # A tenant whose transport could not be read: «모름» is a key of its
@@ -1025,9 +1029,9 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
                 "transport": None,
                 "source": None,
                 "tenants": 1,
-                "round_trips": 0,
-                "wins": 0,
-                "pnl_krw": None,
+                "round_trips": 5,
+                "wins": 3,
+                "pnl_krw": 4800,
                 "commission_krw": None,
                 "tax_krw": None,
                 "pnl_after_costs_krw": None,
@@ -1038,7 +1042,7 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
     }
     first, second, *rest = _VALID_DOCUMENT["tenants"]
     counted = {**first, "totals": {**first["totals"], "days": summary["days"]}}
-    unknown_transport = {**second, "transport": None}
+    unknown_transport = {**second, "transport": None, "source": None}
     _write(
         document,
         {
@@ -1058,7 +1062,8 @@ def _whole_summary() -> dict[str, Any]:
 
     The KIS_MOCK tenant's 12-08 and 12-09 are dirty, the SYNTHETIC one's five
     days are clean, and the window as a whole is «3 / 5». Every cost cell is
-    unknown because neither tenant's totals carry one.
+    unknown because neither tenant's totals carry one, and every ``cost_contract``
+    is ``None`` because neither tenant names one.
     """
     return {
         "days": {"clean": 3, "total": 5, "pending": 0},
@@ -1073,7 +1078,7 @@ def _whole_summary() -> dict[str, Any]:
                 "commission_krw": None,
                 "tax_krw": None,
                 "pnl_after_costs_krw": None,
-                "cost_contracts": ["kr-stock"],
+                "cost_contracts": [None],
                 "days": {"clean": 3, "total": 5, "pending": 0},
             },
             {
@@ -1328,24 +1333,42 @@ def _transport_line(
 
 
 def _one_day_tenant(name: str, transport: str, pnl_krw: int) -> dict[str, Any]:
-    """A strategy tenant whose whole window is one clean day (invented figures)."""
+    """A strategy tenant whose whole window is one clean day (invented figures).
+
+    ``source`` follows the transport, as the exporter's own ``source_of`` does:
+    the summary line's source is its members' source, never a name of its own.
+    """
     mock = _VALID_DOCUMENT["tenants"][0]
     return {
         **mock,
         "tenant": name,
         "transport": transport,
+        "source": {"KIS_MOCK": "real", "SYNTHETIC": "synthetic"}.get(transport),
         "days": [_clean_day("2026-12-09", pnl_krw=pnl_krw)],
-        "totals": {**mock["totals"], "pnl_krw": pnl_krw, "days": dict(_ONE_DAY)},
+        "totals": {
+            **mock["totals"],
+            "round_trips": 0,
+            "wins": 0,
+            "pnl_krw": pnl_krw,
+            "days": dict(_ONE_DAY),
+        },
     }
 
 
 def _running_day_document(counts: dict[str, int]) -> dict[str, Any]:
-    """One strategy tenant, one day, still running — so the day is PENDING."""
+    """One strategy tenant, one day, still running — so the day is PENDING.
+
+    Its PnL is unknown rather than zero, as the exporter's own total is while
+    one of the window's days has no figure yet.
+    """
     tenant = {
         **_VALID_DOCUMENT["tenants"][0],
-        "days": [_clean_day("2026-12-09", clean=None, end_check=None)],
+        "days": [_clean_day("2026-12-09", clean=None, end_check=None, pnl_krw=None)],
         "totals": {
             **_VALID_DOCUMENT["tenants"][0]["totals"],
+            "round_trips": 0,
+            "wins": 0,
+            "pnl_krw": None,
             "days": dict(counts),
         },
     }
@@ -1468,6 +1491,99 @@ def test_a_transport_total_is_unknown_when_one_of_its_tenants_is(
     _refused(client)
 
 
+def test_two_transports_with_their_amounts_swapped_are_refused(
+    client: TestClient, document: Path
+) -> None:
+    """전송 줄 · 인원을 그대로 두고 금액만 맞바꾼 요약 — 합성의 손실이 KIS 모의의 수가 된다."""
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": _two_transports_one_day(),
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=-90),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=100),
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_a_transport_line_naming_a_cost_contract_its_tenants_do_not_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """비용 계약 목록이 구성원의 것과 다르면 그 줄의 비용 후 손익은 다른 율로 깎인 수다."""
+    mock, synthetic = _two_transports_one_day()
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [{**mock, "cost_contract": "kr-stock"}, synthetic],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line(
+                        "KIS_MOCK", "real", pnl_krw=100, cost_contracts=["kr-futures"]
+                    ),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=-90),
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_a_transport_line_counting_round_trips_its_tenants_did_not_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """왕복·승도 구성원의 합이다 — 줄에서 부풀리면 승률이 다른 표본의 것이 된다."""
+    mock, synthetic = _two_transports_one_day()
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [mock, synthetic],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=100, round_trips=9),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=-90),
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_amounts_summed_over_an_unknown_source_are_refused(
+    client: TestClient, document: Path
+) -> None:
+    """출처를 확인할 수 없는 두 손익이 수 하나로 실리면 거부한다 — 생산자는 ``null`` 로 낸다."""
+    mock, synthetic = _two_transports_one_day()
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [
+                {**mock, "transport": None, "source": None},
+                {**synthetic, "transport": None, "source": None},
+            ],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line(
+                        None, None, tenants=2, pnl_krw=10, cost_contracts=[None, None]
+                    )
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
 def _produced(*tenants: dict[str, Any]) -> dict[str, Any]:
     blocks = [
         {
@@ -1501,6 +1617,25 @@ _PRODUCED_SHAPES: dict[str, Any] = {
         t("a", [True, False, None, True, True]),
         t("b", [True, True, True, True, None], transport="SYNTHETIC"),
         t("d", [False] * 5, transport="SYNTHETIC"),
+    ],
+    # The exporter's own «출처 모름» shapes: alone its one tenant's amounts are
+    # that tenant's, in pairs they are not summed at all.
+    "one_tenant_of_an_unknown_source": lambda t: [
+        t("u", [True] * 5, transport=None, pnl_krw=100)
+    ],
+    "two_tenants_of_an_unknown_source": lambda t: [
+        t("u", [True] * 5, transport=None, pnl_krw=100),
+        t("v", [True] * 5, transport=None, pnl_krw=-90),
+    ],
+    "a_tenant_whose_amount_is_unknown": lambda t: [
+        t("a", [True] * 5, pnl_krw=None),
+        t("b", [True] * 5, pnl_krw=250),
+    ],
+    # Fractional costs: the line is the exporter's exact Decimal sum, and this
+    # tier must read it back as such rather than as its own float arithmetic.
+    "fractional_costs_on_one_transport": lambda t: [
+        t("a", [True] * 5, commission_krw=100.005),
+        t("b", [True] * 5, commission_krw=100.02),
     ],
 }
 

@@ -42,8 +42,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
 
@@ -606,6 +608,85 @@ class DaysStrategySummary(BaseModel):
 #: unknown as soon as one member tenant's own total is unknown.
 _SUMMED_AMOUNTS = ("pnl_krw", "commission_krw", "tax_krw", "pnl_after_costs_krw")
 
+#: Both sides add won-scale amounts as exact ``Decimal`` values and render the
+#: result through one ``float`` conversion, so only a last-bit difference can
+#: separate them — far below the 0.001 won a configured cost rate produces, and
+#: far below the 1 won a swapped or inflated figure would move.
+_AMOUNT_TOLERANCE = 1e-9
+
+
+def _transport_source(bucket: list[DaysTenant]) -> str | None:
+    """The source that line may publish — its members', when they all agree.
+
+    The exporter's ``_bucket_source``, restated: a transport NAME cannot answer
+    this, because the exporter masks the name before grouping and a masked name
+    has no source at all. Reading the name instead of the members is what made
+    this tier refuse every document of a window whose pin path happened to equal
+    the transport name (Codex re-review, HIGH).
+    """
+    sources = {tenant.source for tenant in bucket}
+    return sources.pop() if len(sources) == 1 else None
+
+
+def _summed(bucket: list[DaysTenant], key: str) -> Decimal | None:
+    """One cell of the members' totals, added the way the exporter's ``_sum_cell``
+    adds it: exactly, and unknown as soon as one member's own value is unknown."""
+    total = Decimal(0)
+    for tenant in bucket:
+        value = None if tenant.totals is None else getattr(tenant.totals, key)
+        if value is None:
+            return None
+        total += Decimal(str(value))
+    return total
+
+
+def _amount_agrees(amount: int | float, expected: Decimal) -> bool:
+    """An integer won must match exactly; a fractional one to the last bit."""
+    if isinstance(amount, int):
+        return Decimal(amount) == expected
+    return math.isclose(
+        amount,
+        float(expected),
+        rel_tol=_AMOUNT_TOLERANCE,
+        abs_tol=_AMOUNT_TOLERANCE,
+    )
+
+
+def _check_amounts(
+    line: DaysTransportSummary, bucket: list[DaysTenant], source: str | None
+) -> None:
+    """Every figure on the line, recomputed from the tenants it covers.
+
+    Checking only that no member was unknown let a line keep its transport, its
+    source and its tenant count while carrying another transport's money: the
+    KIS mock line could report the SYNTHETIC tenant's loss and the synthetic
+    line the mock account's gain (Codex re-review, HIGH).
+    """
+    for key in ("round_trips", "wins"):
+        counted = _summed(bucket, key)
+        if counted is not None and Decimal(getattr(line, key)) != counted:
+            raise ValueError("a transport count differs from its tenants'")
+    # SAFETY: 출처가 갈리거나 모르는 묶음의 금액은 더한 수가 아니라 «모름» 이다 — 섞인 수를 내면 운영자가 그것으로 구간의 계속/중단을 정한다
+    unsummed = source is None and len(bucket) > 1
+    for key in _SUMMED_AMOUNTS:
+        amount = getattr(line, key)
+        if unsummed:
+            if amount is not None:
+                raise ValueError(
+                    "a transport total is a number where its source is unknown"
+                )
+            continue
+        expected = _summed(bucket, key)
+        if expected is None:
+            # SAFETY: 구성원 하나가 «모름» 인데 줄이 숫자면 모르는 돈이 0 으로 합쳐진 것이다
+            if amount is not None:
+                raise ValueError(
+                    "a transport total is a number where a tenant's is unknown"
+                )
+            continue
+        if amount is None or not _amount_agrees(amount, expected):
+            raise ValueError("a transport total is not its tenants' sum")
+
 
 def _check_transports(summary: DaysStrategySummary, strategy: list[DaysTenant]) -> None:
     """One line per transport the strategy tenants actually have, and only one.
@@ -628,17 +709,13 @@ def _check_transports(summary: DaysStrategySummary, strategy: list[DaysTenant]) 
         bucket = buckets[transport]
         if line.tenants != len(bucket):
             raise ValueError("transport tenants differ from the strategy tenants")
-        if any(t.source is not None and t.source != line.source for t in bucket):
+        source = _transport_source(bucket)
+        if line.source != source:
             raise ValueError("a transport line names a source its tenants do not")
+        if line.cost_contracts != [tenant.cost_contract for tenant in bucket]:
+            raise ValueError("a transport line names cost contracts its tenants do not")
         _check_counts(line.days, [day for t in bucket for day in t.days or []])
-        for key in _SUMMED_AMOUNTS:
-            if getattr(line, key) is None:
-                continue
-            # SAFETY: 구성원 하나가 «모름» 인데 줄이 숫자면 모르는 돈이 0 으로 합쳐진 것이다
-            if any(t.totals is None or getattr(t.totals, key) is None for t in bucket):
-                raise ValueError(
-                    "a transport total is a number where a tenant's is unknown"
-                )
+        _check_amounts(line, bucket, source)
 
 
 class TosDaysDocument(BaseModel):
