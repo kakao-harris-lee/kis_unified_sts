@@ -1600,6 +1600,7 @@ def test_the_built_document_carries_the_summary_and_per_tenant_day_counts(
 def test_the_built_summary_groups_redacted_transport_names_once(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """가린 뒤 같아진 이름은 한 줄이지만, 그 줄의 금액은 더한 수가 아니다."""
     blocks = {
         STRATEGY_TREE: _totals_tenant(
             "a",
@@ -1632,7 +1633,7 @@ def test_the_built_summary_groups_redacted_transport_names_once(
     assert entry["source"] is None
     assert entry["tenants"] == 2
     assert (entry["round_trips"], entry["wins"]) == (3, 2)
-    assert entry["commission_krw"] == 12
+    assert entry["commission_krw"] is None
     assert entry["days"] == _days(4, 5)
     assert document["strategy_summary"] == dr.strategy_summary(document["tenants"])
     lines = dr._strategy_total_lines(document)
@@ -1656,10 +1657,100 @@ def test_a_pin_path_equal_to_a_document_key_does_not_rename_that_key(
     world: World,
 ) -> None:
     """고정 파일 경로가 키와 같아도 내보낸 문서의 필드 이름은 그대로여야 한다."""
+    from services.dashboard.routes.tos_days import TosDaysDocument
+
     document, _ = _build(world, env={dr.SESSION_REF_ENV: "tax_krw"})
     day = _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
     assert "tax_krw" in day
     assert redact.PATH_PLACEHOLDER not in day
+    (entry,) = document["strategy_summary"]["transports"]
+    assert "tax_krw" in entry
+    assert redact.PATH_PLACEHOLDER not in entry
+    TosDaysDocument.model_validate(document)
+
+
+AMOUNT_CELLS = ("pnl_krw", "commission_krw", "tax_krw", "pnl_after_costs_krw")
+
+
+def _unknown_source_pair() -> list[dict[str, Any]]:
+    """전송을 읽지 못한 전략 tenant 둘 — 실제 전송도 손익의 출처도 서로 다를 수 있다."""
+    return [
+        _with_costs(
+            _totals_tenant("a", [True] * 5, transport=None, pnl_krw=100, round_trips=1),
+            commission_krw=1,
+            tax_krw=2,
+            pnl_after_costs_krw=97,
+        ),
+        _with_costs(
+            _totals_tenant("b", [True] * 5, transport=None, pnl_krw=-90, round_trips=2),
+            commission_krw=3,
+            tax_krw=4,
+            pnl_after_costs_krw=-97,
+        ),
+    ]
+
+
+def test_two_tenants_of_an_unknown_source_do_not_have_their_amounts_summed() -> None:
+    """출처를 확인할 수 없는 두 손익은 수 하나로 나지 않는다."""
+    tenants = _unknown_source_pair()
+    (entry,) = dr.strategy_summary(tenants)["transports"]
+    assert (entry["transport"], entry["source"]) == (None, None)
+    assert [entry[cell] for cell in AMOUNT_CELLS] == [None] * len(AMOUNT_CELLS)
+    assert (entry["tenants"], entry["round_trips"]) == (2, 3)
+    assert entry["days"] == _days(5, 5)
+    assert [t["totals"]["pnl_krw"] for t in tenants] == [100, -90]
+
+
+def test_one_tenant_of_an_unknown_source_still_reports_its_own_amounts() -> None:
+    """tenant 가 하나뿐인 «전송 모름» 줄은 더한 것이 아니라 그 tenant 의 값이다."""
+    tenants = [_totals_tenant("u", [True] * 5, transport=None, pnl_krw=100)]
+    (entry,) = dr.strategy_summary(tenants)["transports"]
+    assert (entry["tenants"], entry["pnl_krw"]) == (1, 100)
+
+
+def test_the_text_says_an_unknown_sources_amounts_were_not_summed() -> None:
+    lines = dr._strategy_total_lines(_summarized(_unknown_source_pair()))
+    (line,) = [text for text in lines if text.startswith("전략 합계")]
+    assert "손익 — (출처를 확인할 수 없어 더하지 않는다)" in line
+    assert "손익 10" not in line
+
+
+def test_an_unreadable_role_table_leaves_the_strategy_summary_out(
+    world: World, tmp_path: Path
+) -> None:
+    """역할표를 읽지 못하면 카나리아가 전략으로 세어지므로 합계를 내지 않는다."""
+    document, notes = _build(world, roles_path=tmp_path / "gone.yaml")
+    assert document["strategy_summary"] is None
+    stock = [t for t in document["tenants"] if t["tenant"] != FUTURES_TREE]
+    assert {t["role"] for t in stock} == {dr.ROLE_STRATEGY}
+    assert [note.text for note in notes if CANARY_TREE in note.text]
+    assert not any(note.blocking for note in notes)
+    text = dr.render_text(document, notes=notes)
+    assert text.count("판정 불가 — ") == 2
+
+
+def test_a_stock_tenant_the_role_table_omits_leaves_the_summary_out(
+    world: World,
+) -> None:
+    """선언된 카나리아는 그대로지만, 역할이 없는 주식 tenant 가 있으면 합계는 없다."""
+    world.roles.write_text(
+        'schema: "tos-stock-tenants/1"\ntenants:\n'
+        f'  - {{symbol: "{CANARY_SYMBOL}", name: "합성카나리아", role: "canary"}}\n',
+        encoding="utf-8",
+    )
+    document, notes = _build(world)
+    assert document["strategy_summary"] is None
+    assert _tenant(document, CANARY_TREE)["role"] == dr.ROLE_CANARY
+    assert [note.text for note in notes if STRATEGY_TREE in note.text]
+
+
+def test_a_futures_tree_is_not_waiting_for_a_role_in_the_stock_table(
+    world: World,
+) -> None:
+    """선물 트리는 역할표를 보지 않는다 — 그 트리 때문에 합계가 빠지지는 않는다."""
+    document, _ = _build(world)
+    assert _tenant(document, FUTURES_TREE)["role"] == dr.ROLE_SIGNAL_ONLY
+    assert document["strategy_summary"] is not None
 
 
 def test_the_text_reads_the_summary_instead_of_counting_again() -> None:

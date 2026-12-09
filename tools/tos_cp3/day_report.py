@@ -488,6 +488,20 @@ def _role_of(tenant: export_symbols.Tenant, roles: dict[str, dict[str, str]]) ->
     return ROLE_CANARY if declared == CANARY_ROLE_NAME else ROLE_STRATEGY
 
 
+def _role_undeclared(
+    tenant: export_symbols.Tenant, roles: dict[str, dict[str, str]]
+) -> bool:
+    """역할표가 이 주식 트리의 역할을 말하지 않나 — 역할표를 읽지 못한 경우를 포함한다.
+
+    :func:`_role_of` 는 그런 트리를 «전략» 으로 낸다. 주식이 아닌 트리는 역할표를
+    보지 않으므로 여기서도 묻지 않는다.
+    """
+    # SAFETY: 역할을 모르는 주식 트리를 «전략» 과 구별하지 않으면 선언상 카나리아의 실적이 전략 합계에 들어간다
+    return tenant.market == export_symbols.KIND_STOCK and not roles.get(
+        tenant.symbol or "", {}
+    ).get("role")
+
+
 def _label_of(
     tenant: export_symbols.Tenant, roles: dict[str, dict[str, str]]
 ) -> str | None:
@@ -2889,6 +2903,49 @@ def _sum_cell(tenants: Sequence[dict[str, Any]], key: str) -> int | float | None
     return _cell(sum((Decimal(str(value)) for value in values), Decimal(0)))
 
 
+#: 역할을 모르는 주식 tenant 가 있어 전략 합계를 내지 않았다는 말. CLI 의 머리 줄과
+#: 전략 합계 자리가 같은 말을 쓴다.
+_SUMMARY_UNJUDGEABLE = "판정 불가 — 역할표가 어떤 주식 tenant 의 역할을 말하지 않는다"
+
+#: 묶음의 금액 칸. 출처를 확인할 수 없는 묶음에서는 더하지 않는다.
+_AMOUNT_CELLS = ("pnl_krw", "commission_krw", "tax_krw", "pnl_after_costs_krw")
+
+#: 더하지 않은 금액 자리에 수 대신 나는 말(CLI).
+_AMOUNTS_NOT_SUMMED = "출처를 확인할 수 없어 더하지 않는다"
+
+
+def _amounts_not_summed(source: str | None, tenants: int) -> bool:
+    """그 묶음의 금액을 더하지 않는가 — 출처를 모르는 tenant 가 둘 이상일 때.
+
+    ``broker_scopes.yaml`` 을 읽지 못해 전송이 ``None`` 인 묶음과, 가린 뒤 이름이
+    같아져 한 줄로 묶인 묶음이 모두 여기로 온다. 둘 다 그 tenant 들의 실제 전송이
+    같다고 말할 수 없다.
+    """
+    # SAFETY: 출처가 서로 다를 수 있는 손익을 수 하나로 내면 운영자가 섞인 수로 운영 구간의 계속/중단을 정한다
+    return source is None and tenants > 1
+
+
+def _transport_row(
+    name: str | None, bucket: Sequence[dict[str, Any]]
+) -> dict[str, Any]:
+    """한 전송의 전략 합계 줄. 금액을 더하지 않는 묶음은 금액 칸만 ``None`` 이다."""
+    source = source_of(name)
+    unsummed = _amounts_not_summed(source, len(bucket))
+    return {
+        "transport": name,
+        "source": source,
+        "tenants": len(bucket),
+        "round_trips": sum(t["totals"]["round_trips"] for t in bucket),
+        "wins": sum(t["totals"]["wins"] for t in bucket),
+        **{
+            key: (None if unsummed else _sum_cell(bucket, key)) for key in _AMOUNT_CELLS
+        },
+        "cost_contracts": [t["cost_contract"] for t in bucket],
+        # SAFETY: tenant 의 `days_clean` 을 더하지 않고 그 전송의 tenant 들을 날짜로 다시 센다 — 더하면 전략 tenant 2개 × 5거래일이 «8 / 10» 이 되어 머리 줄·화면의 «3 / 5» 와 갈린다
+        "days": count_days(day for t in bucket for day in t["days"]),
+    }
+
+
 def strategy_summary(tenants: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """전략 tenant 만의 합계 — 카나리아 · 신호만은 빼고, 전송별로 따로 더한다.
 
@@ -2905,29 +2962,7 @@ def strategy_summary(tenants: Sequence[dict[str, Any]]) -> dict[str, Any]:
         order.append(None)
     return {
         "days": count_days(day for tenant in strategy for day in tenant["days"]),
-        "transports": [
-            {
-                "transport": name,
-                "source": source_of(name),
-                "tenants": len(bucket),
-                "round_trips": sum(t["totals"]["round_trips"] for t in bucket),
-                "wins": sum(t["totals"]["wins"] for t in bucket),
-                **{
-                    key: _sum_cell(bucket, key)
-                    for key in (
-                        "pnl_krw",
-                        "commission_krw",
-                        "tax_krw",
-                        "pnl_after_costs_krw",
-                    )
-                },
-                "cost_contracts": [t["cost_contract"] for t in bucket],
-                # SAFETY: tenant 의 `days_clean` 을 더하지 않고 그 전송의 tenant 들을 날짜로 다시 센다 — 더하면 전략 tenant 2개 × 5거래일이 «8 / 10» 이 되어 머리 줄·화면의 «3 / 5» 와 갈린다
-                "days": count_days(day for t in bucket for day in t["days"]),
-            }
-            for name in order
-            for bucket in (by_transport[name],)
-        ],
+        "transports": [_transport_row(name, by_transport[name]) for name in order],
     }
 
 
@@ -2959,6 +2994,7 @@ def build_document(
     calendar_notes: list[Note] = []
     revisions: set[str] = set()
     unreadable_sessions = 0
+    undeclared_roles = False
     for tenant in export_symbols.discover_tenants(
         config_dir=config_dir, tree_glob=tree_glob
     ):
@@ -2969,6 +3005,14 @@ def build_document(
                 Note(
                     f"{tenant.tree_id}: 캘린더를 읽지 못해 구간의 모든 날을 행으로 냈다"
                     f" — {calendar_error}"
+                )
+            )
+        if _role_undeclared(tenant, roles):
+            undeclared_roles = True
+            errors.append(
+                Note(
+                    f"{tenant.tree_id}: 역할표({roles_path.name})가 이 주식 tenant 의"
+                    " 역할을 말하지 않는다 — 전략 합계를 내지 않는다"
                 )
             )
         mine = sessions.get(tenant.tree_id, {})
@@ -3056,7 +3100,10 @@ def build_document(
         }
         for block in tenants
     ]
-    document["strategy_summary"] = strategy_summary(labelled)
+    # SAFETY: 역할을 모르는 주식 tenant 가 하나라도 있으면 합계를 내지 않는다 — 내면 그 수가 「전략 tenant 의 실적」 이 아니라 「역할을 못 읽은 트리까지 더한 수」 다
+    document["strategy_summary"] = (
+        None if undeclared_roles else strategy_summary(labelled)
+    )
     redacted = redact.redact_mapping(
         document, account_values=account_values, extra_paths=extra_paths
     )
@@ -3423,14 +3470,19 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
     window = document["window"]
     revision = document["revision"]
     unreadable = revision.get("unreadable_sessions") or 0
+    summary = document["strategy_summary"]
+    days_label = (
+        _SUMMARY_UNJUDGEABLE
+        if summary is None
+        else f"{_clean_days_label(summary['days'])} (전략 tenant 의 날)"
+    )
     lines = [
         "sts tos day — tenant·날짜별 진입·청산·손익 (읽기 전용)",
         "",
         f"리비전: {revision['sha'] or '모름'}"
         f" ({'고정됨' if revision['pinned'] else '고정 안 됨'})"
         + (f" · 리비전을 읽지 못한 세션 {unreadable}" if unreadable else ""),
-        f"구간: {window['from']} ~ {window['to']}"
-        f" · {_clean_days_label(document['strategy_summary']['days'])} (전략 tenant 의 날)",
+        f"구간: {window['from']} ~ {window['to']} · {days_label}",
         f"손익: {document['pnl_basis_note']} · 서로 다른 출처의 손익은 더하지 않는다",
         *_cost_assumption_lines(document),
         "",
@@ -3501,12 +3553,20 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
 
 
 def _strategy_total_lines(document: dict[str, Any]) -> list[str]:
-    transports = document["strategy_summary"]["transports"]
+    summary = document["strategy_summary"]
+    if summary is None:
+        return [f"전략 tenant 합계: {_SUMMARY_UNJUDGEABLE}"]
+    transports = summary["transports"]
     if not transports:
         return ["전략 tenant 합계: (없음)"]
     lines = []
     for entry in transports:
-        pnl = "모름" if entry["pnl_krw"] is None else _money(entry["pnl_krw"])
+        if _amounts_not_summed(entry["source"], entry["tenants"]):
+            pnl = f"{_money(None)} ({_AMOUNTS_NOT_SUMMED})"
+        elif entry["pnl_krw"] is None:
+            pnl = "모름"
+        else:
+            pnl = _money(entry["pnl_krw"])
         lines.append(
             f"전략 합계 ({entry['transport'] or '전송 모름'}"
             f" · {entry['source'] or '출처 모름'}):"
