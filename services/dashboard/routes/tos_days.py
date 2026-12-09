@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import os
 import time
 from decimal import Decimal
@@ -608,12 +607,6 @@ class DaysStrategySummary(BaseModel):
 #: unknown as soon as one member tenant's own total is unknown.
 _SUMMED_AMOUNTS = ("pnl_krw", "commission_krw", "tax_krw", "pnl_after_costs_krw")
 
-#: Both sides add won-scale amounts as exact ``Decimal`` values and render the
-#: result through one ``float`` conversion, so only a last-bit difference can
-#: separate them — far below the 0.001 won a configured cost rate produces, and
-#: far below the 1 won a swapped or inflated figure would move.
-_AMOUNT_TOLERANCE = 1e-9
-
 
 def _transport_source(bucket: list[DaysTenant]) -> str | None:
     """The source that line may publish — its members', when they all agree.
@@ -641,15 +634,15 @@ def _summed(bucket: list[DaysTenant], key: str) -> Decimal | None:
 
 
 def _amount_agrees(amount: int | float, expected: Decimal) -> bool:
-    """An integer won must match exactly; a fractional one to the last bit."""
+    """Exact: both sides add the same ``Decimal`` values and convert once.
+
+    The exporter sums its tenants' amounts as exact ``Decimal`` values and
+    renders the result through one ``float`` conversion; this side repeats
+    that on the same rows, so a figure that differs at all is another figure.
+    """
     if isinstance(amount, int):
         return Decimal(amount) == expected
-    return math.isclose(
-        amount,
-        float(expected),
-        rel_tol=_AMOUNT_TOLERANCE,
-        abs_tol=_AMOUNT_TOLERANCE,
-    )
+    return amount == float(expected)
 
 
 def _check_amounts(
