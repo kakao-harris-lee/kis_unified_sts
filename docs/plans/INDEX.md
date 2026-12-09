@@ -74,6 +74,7 @@
 | [2026-12-02-tos-r2-wave2-briefs.md](2026-12-02-tos-r2-wave2-briefs.md) | R2 물결 2 지시문 — M6(Kimi) · M7(Codex) · M8 · M4(Claude). |
 | [2026-12-02-tos-exit-unblock-design.md](2026-12-02-tos-exit-unblock-design.md) | 청산 막힘 해소 설계(등급 A) — #1242 · #1243 · #1244. 적용은 Gate 1 뒤. |
 | [2026-12-02-tos-resting-exit-cancel-design.md](2026-12-02-tos-resting-exit-cancel-design.md) | 떠 있는 청산 주문 취소 설계(등급 A) — 약정 흐름 밖의 취소 전송 경로 · 장 마감 전 쓸기. 적용은 Gate 1 뒤. |
+| [2026-12-09-tos-day-order-expiry-design.md](2026-12-09-tos-day-order-expiry-design.md) | **운영자 승인 대기** — 날 넘긴 미체결 지정가 종결 설계(등급 A · DR-0007 안) — #1348. 거래일이 끝난 접수 주문을 그 날짜의 조회가 «체결 0» 을 두 번 말할 때 `EXPIRED` 로 닫는다. 증인과 관측자가 술어 하나를 함께 쓴다. 측정(12-09): 만료된 행은 잔여 수량이 그대로 남고 체결된 행은 체결로 보인다. 구현은 승인 뒤 |
 | [2026-12-01-tos-r0-baseline.md](2026-12-01-tos-r0-baseline.md) | R0 측정 기록(12-01 저녁) — 고정 상태 · digest · golden · status · day · perf, A1–A6 착지, R1 `BLOCKED` 판정과 푸는 순서. |
 | [2026-11-29-tos-full-loop-trial-plan.md](2026-11-29-tos-full-loop-trial-plan.md) | **현행 — 구간 1 의 절차.** 운영자가 며칠 연속 거래를 돌려 진입 → 청산 → 성과를 직접 확인한다. 운영 리비전 고정 · 준비 A1–A6(11-30~12-02) · 운영 구간 1(12-03~12-09, 5거래일) · 두 리뷰 항목의 배치 · 외부 위임 D1–D11 · 운영자 결정 6건. |
 | [2026-12-01-tos-futures-no-send-memo.md](2026-12-01-tos-futures-no-send-memo.md) | A6 측정 기록 — 선물 LONG·SHORT의 날짜별 봉·진입·청산·전송과 정지 사유, 진입 차단 비교식, #1212 대응 및 잔여 막힘. |
