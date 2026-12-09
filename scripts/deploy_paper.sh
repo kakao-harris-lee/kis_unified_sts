@@ -22,7 +22,7 @@
 #   docker compose --env-file .env.paper rm -f prometheus
 #
 # NOTE (legacy cleanup L3, 2026-11-08): L1 predicted this script would go with the rest
-# of scripts/. It did not: the five surviving containers are redeployed with it, and
+# of scripts/. It did not: the surviving containers are redeployed with it, and
 # docker-compose.yml's TOS_OPERATOR_PROJECTION_DIR comment and
 # docs/runbooks/tos-paper-projection-connection.md
 # all name it as the procedure. It is live operator tooling, not legacy runtime.

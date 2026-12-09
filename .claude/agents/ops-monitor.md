@@ -1,6 +1,6 @@
 ---
 name: ops-monitor
-description: "TOS 운영 모니터링 전문가. sts tos status/perf 상태판, CP-3 tenant 세션 cron(08:38~08:57 KST)·paper 상주 세션(08:45/15:45), 콜드 백업, docker 스택(dashboard·ui·caddy·redis·prometheus), Redis DB 1, 호스트 자원. 읽기 전용."
+description: "TOS 운영 모니터링 전문가. sts tos status/perf 상태판, CP-3 tenant 세션 cron(08:38~08:57 KST)·paper 상주 세션(08:45/15:45), 콜드 백업, docker 스택(dashboard·ui·caddy·redis, prometheus 는 metrics 프로파일), Redis DB 1, 호스트 자원. 읽기 전용."
 model: sonnet
 ---
 

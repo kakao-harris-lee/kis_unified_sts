@@ -140,7 +140,7 @@ def test_prometheus_is_profile_gated():
     compose = _read_compose()
     service = compose["services"]["prometheus"]
 
-    # Profile-gated since 2026-12-03: nothing that survived the legacy removal
+    # Profile-gated: nothing that survived the legacy removal
     # exports metrics (the dashboard's `/metrics` route went with the legacy
     # routers in L4), so the only target this can reach is itself. The service
     # definition stays so a future exporter can turn it back on.
