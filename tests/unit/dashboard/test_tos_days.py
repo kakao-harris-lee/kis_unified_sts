@@ -1019,6 +1019,8 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
                 "cost_contracts": ["kr-stock", None],
                 "days": {"clean": 3, "total": 5, "pending": 0},
             },
+            # A tenant whose transport could not be read: «모름» is a key of its
+            # own, never folded into a named transport's line.
             {
                 "transport": None,
                 "source": None,
@@ -1030,15 +1032,20 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
                 "tax_krw": None,
                 "pnl_after_costs_krw": None,
                 "cost_contracts": [None],
-                "days": {"clean": 0, "total": 0, "pending": 0},
+                "days": {"clean": 5, "total": 5, "pending": 0},
             },
         ],
     }
-    first, *rest = _VALID_DOCUMENT["tenants"]
+    first, second, *rest = _VALID_DOCUMENT["tenants"]
     counted = {**first, "totals": {**first["totals"], "days": summary["days"]}}
+    unknown_transport = {**second, "transport": None}
     _write(
         document,
-        {**_VALID_DOCUMENT, "strategy_summary": summary, "tenants": [counted, *rest]},
+        {
+            **_VALID_DOCUMENT,
+            "strategy_summary": summary,
+            "tenants": [counted, unknown_transport, *rest],
+        },
     )
     body = _get(client)["document"]
     assert body["strategy_summary"] == summary
@@ -1046,23 +1053,42 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
 
 
 def _whole_summary() -> dict[str, Any]:
-    counts = {"clean": 3, "total": 5, "pending": 0}
+    """The summary the exporter writes for ``_VALID_DOCUMENT``'s two strategy
+    tenants — one line per transport, each counting only its own tenant's rows.
+
+    The KIS_MOCK tenant's 12-08 and 12-09 are dirty, the SYNTHETIC one's five
+    days are clean, and the window as a whole is «3 / 5». Every cost cell is
+    unknown because neither tenant's totals carry one.
+    """
     return {
-        "days": dict(counts),
+        "days": {"clean": 3, "total": 5, "pending": 0},
         "transports": [
             {
                 "transport": "KIS_MOCK",
                 "source": "real",
-                "tenants": 2,
+                "tenants": 1,
                 "round_trips": 2,
                 "wins": 1,
-                "pnl_krw": 10,
-                "commission_krw": 1.5,
+                "pnl_krw": -500,
+                "commission_krw": None,
                 "tax_krw": None,
                 "pnl_after_costs_krw": None,
                 "cost_contracts": ["kr-stock"],
-                "days": dict(counts),
-            }
+                "days": {"clean": 3, "total": 5, "pending": 0},
+            },
+            {
+                "transport": "SYNTHETIC",
+                "source": "synthetic",
+                "tenants": 1,
+                "round_trips": 5,
+                "wins": 3,
+                "pnl_krw": 4800,
+                "commission_krw": None,
+                "tax_krw": None,
+                "pnl_after_costs_krw": None,
+                "cost_contracts": [None],
+                "days": {"clean": 5, "total": 5, "pending": 0},
+            },
         ],
     }
 
@@ -1172,6 +1198,9 @@ def _one_dirty_day_document(summary_days: dict[str, int]) -> dict[str, Any]:
             {
                 **_whole_summary()["transports"][0],
                 "tenants": 1,
+                # This tenant carries no totals at all, so the line's own sums
+                # are unknown and the day counts are the only claim left.
+                "pnl_krw": None,
                 "days": dict(summary_days),
             }
         ],
@@ -1211,7 +1240,23 @@ def _contradiction_dirty_days_all_clean(doc: dict[str, Any]) -> None:
 
 
 def _contradiction_transport_tenants_differ(doc: dict[str, Any]) -> None:
-    doc["strategy_summary"]["transports"][0]["tenants"] = 1
+    doc["strategy_summary"]["transports"][0]["tenants"] = 2
+
+
+def _contradiction_a_clean_day_left_out(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 2, "total": 4, "pending": 0}
+
+
+def _contradiction_transport_leaves_a_clean_day_out(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["transports"][0]["days"] = {
+        "clean": 2,
+        "total": 4,
+        "pending": 0,
+    }
+
+
+def _contradiction_a_transport_line_left_out(doc: dict[str, Any]) -> None:
+    del doc["strategy_summary"]["transports"][1]
 
 
 def _contradiction_transport_days_beyond_the_days(doc: dict[str, Any]) -> None:
@@ -1239,6 +1284,9 @@ def _contradiction_tenant_calls_dirty_days_clean(doc: dict[str, Any]) -> None:
         _contradiction_pending_beyond_the_days,
         _contradiction_dirty_days_all_clean,
         _contradiction_transport_tenants_differ,
+        _contradiction_a_clean_day_left_out,
+        _contradiction_transport_leaves_a_clean_day_out,
+        _contradiction_a_transport_line_left_out,
         _contradiction_transport_days_beyond_the_days,
         _contradiction_tenant_counts_more_days_than_rows,
         _contradiction_tenant_calls_dirty_days_clean,
@@ -1251,6 +1299,172 @@ def test_a_summary_that_contradicts_the_tenant_rows_is_refused_whole(
     doc["tenants"][0]["totals"]["days"] = {"clean": 3, "total": 5, "pending": 0}
     contradict(doc)
     _write(document, doc)
+    _refused(client)
+
+
+#: One trading day, judged clean — the counts the exporter writes for a window
+#: whose every row is that one day.
+_ONE_DAY: dict[str, int] = {"clean": 1, "total": 1, "pending": 0}
+
+
+def _transport_line(
+    transport: str | None, source: str | None, **overrides: Any
+) -> dict[str, Any]:
+    """One transport's summary line, every amount unknown until a test says so."""
+    return {
+        "transport": transport,
+        "source": source,
+        "tenants": 1,
+        "round_trips": 0,
+        "wins": 0,
+        "pnl_krw": None,
+        "commission_krw": None,
+        "tax_krw": None,
+        "pnl_after_costs_krw": None,
+        "cost_contracts": [None],
+        "days": dict(_ONE_DAY),
+        **overrides,
+    }
+
+
+def _one_day_tenant(name: str, transport: str, pnl_krw: int) -> dict[str, Any]:
+    """A strategy tenant whose whole window is one clean day (invented figures)."""
+    mock = _VALID_DOCUMENT["tenants"][0]
+    return {
+        **mock,
+        "tenant": name,
+        "transport": transport,
+        "days": [_clean_day("2026-12-09", pnl_krw=pnl_krw)],
+        "totals": {**mock["totals"], "pnl_krw": pnl_krw, "days": dict(_ONE_DAY)},
+    }
+
+
+def _running_day_document(counts: dict[str, int]) -> dict[str, Any]:
+    """One strategy tenant, one day, still running — so the day is PENDING."""
+    tenant = {
+        **_VALID_DOCUMENT["tenants"][0],
+        "days": [_clean_day("2026-12-09", clean=None, end_check=None)],
+        "totals": {
+            **_VALID_DOCUMENT["tenants"][0]["totals"],
+            "days": dict(counts),
+        },
+    }
+    return {
+        **_VALID_DOCUMENT,
+        "tenants": [tenant],
+        "strategy_summary": {
+            "days": dict(counts),
+            "transports": [_transport_line("KIS_MOCK", "real", days=dict(counts))],
+        },
+    }
+
+
+def test_a_day_still_running_counted_as_a_clean_day_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """진행 중인 하루를 «깨끗한 날 1 / 1» 로 받으면 운영자가 구간을 하루 앞질러 읽는다."""
+    _write(document, _running_day_document({"clean": 1, "total": 1, "pending": 0}))
+    _refused(client)
+
+
+def test_the_exporters_own_counts_for_a_day_still_running_are_served(
+    client: TestClient, document: Path
+) -> None:
+    _write(document, _running_day_document({"clean": 0, "total": 0, "pending": 1}))
+    assert _get(client)["available"] is True
+
+
+def _two_transports_one_day() -> list[dict[str, Any]]:
+    return [
+        _one_day_tenant("cp3-mock-tenant", "KIS_MOCK", 100),
+        _one_day_tenant("cp3-synthetic-tenant", "SYNTHETIC", -90),
+    ]
+
+
+def test_a_second_transports_tenant_folded_into_one_line_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """합성 전송의 손익이 KIS 모의 줄의 수가 되면 거부한다 — 출처가 다른 수는 한 합계가 아니다."""
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": _two_transports_one_day(),
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", tenants=2, pnl_krw=10)
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_the_same_day_summarized_once_per_transport_is_served(
+    client: TestClient, document: Path
+) -> None:
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": _two_transports_one_day(),
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=100),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=-90),
+                ],
+            },
+        },
+    )
+    assert _get(client)["available"] is True
+
+
+def test_a_transport_summarized_twice_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """한 전송이 두 줄이면 거부한다 — tenant 수의 총합은 맞아도 그 전송이 두 번 읽힌다."""
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [
+                _one_day_tenant("cp3-mock-a", "KIS_MOCK", 100),
+                _one_day_tenant("cp3-mock-b", "KIS_MOCK", -90),
+            ],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=100),
+                    _transport_line("KIS_MOCK", "real", pnl_krw=-90),
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_a_transport_total_is_unknown_when_one_of_its_tenants_is(
+    client: TestClient, document: Path
+) -> None:
+    """구성원 하나가 «모름» 인데 줄이 숫자면 모르는 돈이 0 으로 합쳐진 것이다."""
+    mock, synthetic = _two_transports_one_day()
+    unknown = {**mock, "totals": {**mock["totals"], "pnl_krw": None}}
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [unknown, synthetic],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=100),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=-90),
+                ],
+            },
+        },
+    )
     _refused(client)
 
 

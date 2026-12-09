@@ -423,21 +423,35 @@ class DaysCounts(BaseModel):
         return self
 
 
-def _dated(days: list[DaysDay] | None) -> tuple[set[str], set[str]]:
-    """Distinct dates of the rows, and those with at least one dirty row."""
-    rows = [day for day in days or [] if day.date is not None]
-    return (
-        {day.date for day in rows if day.date is not None},
-        {day.date for day in rows if day.date is not None and day.clean is False},
-    )
+def _counted(days: list[DaysDay] | None) -> tuple[int, int, int]:
+    """The rows' own ``(clean, total, pending)``, by the exporter's rule.
+
+    The exporter remains the sole counter; this restates the one rule it counts
+    by — ``tools/tos_cp3/day_report.py::count_days``, which groups the rows BY
+    DATE and judges each date whole: one dirty row makes the date dirty, one
+    unjudged row (``clean: None``) makes it pending, and a pending date is
+    outside ``total`` altogether. Checking only necessary conditions admitted a
+    summary that dropped a clean day, and one that counted a day still running
+    as «깨끗한 날 1 / 1» (Codex review, HIGH).
+    """
+    marks: dict[str, list[bool | None]] = {}
+    for day in days or []:
+        if day.date is not None:
+            marks.setdefault(day.date, []).append(day.clean)
+    clean = pending = 0
+    for date_marks in marks.values():
+        if any(mark is False for mark in date_marks):
+            continue
+        if any(mark is None for mark in date_marks):
+            pending += 1
+            continue
+        clean += 1
+    return clean, len(marks) - pending, pending
 
 
-def _check_counts(counts: DaysCounts, dates: set[str], dirty: set[str]) -> None:
-    """Necessary conditions only; the exporter stays the sole counter."""
-    if counts.total + counts.pending > len(dates):
-        raise ValueError("counted days exceed the days that exist")
-    if len(dirty) > counts.total - counts.clean:
-        raise ValueError("a dirty day is counted clean")
+def _check_counts(counts: DaysCounts, days: list[DaysDay] | None) -> None:
+    if (counts.clean, counts.total, counts.pending) != _counted(days):
+        raise ValueError("day counts differ from the rows they count")
 
 
 class DaysTotals(BaseModel):
@@ -557,7 +571,7 @@ class DaysTenant(BaseModel):
     @model_validator(mode="after")
     def _totals_do_not_contradict_the_rows(self) -> DaysTenant:
         if self.totals is not None and self.totals.days is not None:
-            _check_counts(self.totals.days, *_dated(self.days))
+            _check_counts(self.totals.days, self.days)
         return self
 
 
@@ -586,6 +600,45 @@ class DaysStrategySummary(BaseModel):
 
     days: DaysCounts
     transports: list[DaysTransportSummary]
+
+
+#: The amounts the exporter sums with ``_sum_cell``, which reports the sum as
+#: unknown as soon as one member tenant's own total is unknown.
+_SUMMED_AMOUNTS = ("pnl_krw", "commission_krw", "tax_krw", "pnl_after_costs_krw")
+
+
+def _check_transports(summary: DaysStrategySummary, strategy: list[DaysTenant]) -> None:
+    """One line per transport the strategy tenants actually have, and only one.
+
+    Comparing the tenant TOTAL alone let a single line claim another
+    transport's tenant as its own, which is how a SYNTHETIC tenant's PnL could
+    be served as the KIS mock account's realized figure (Codex review, HIGH).
+    """
+    buckets: dict[str | None, list[DaysTenant]] = {}
+    for tenant in strategy:
+        buckets.setdefault(tenant.transport, []).append(tenant)
+    lines: dict[str | None, DaysTransportSummary] = {}
+    for line in summary.transports:
+        if line.transport in lines:
+            raise ValueError("a transport is summarized twice")
+        lines[line.transport] = line
+    if set(lines) != set(buckets):
+        raise ValueError("the summarized transports are not the tenants' transports")
+    for transport, line in lines.items():
+        bucket = buckets[transport]
+        if line.tenants != len(bucket):
+            raise ValueError("transport tenants differ from the strategy tenants")
+        if any(t.source is not None and t.source != line.source for t in bucket):
+            raise ValueError("a transport line names a source its tenants do not")
+        _check_counts(line.days, [day for t in bucket for day in t.days or []])
+        for key in _SUMMED_AMOUNTS:
+            if getattr(line, key) is None:
+                continue
+            # SAFETY: 구성원 하나가 «모름» 인데 줄이 숫자면 모르는 돈이 0 으로 합쳐진 것이다
+            if any(t.totals is None or getattr(t.totals, key) is None for t in bucket):
+                raise ValueError(
+                    "a transport total is a number where a tenant's is unknown"
+                )
 
 
 class TosDaysDocument(BaseModel):
@@ -619,19 +672,11 @@ class TosDaysDocument(BaseModel):
         if self.strategy_summary is None:
             return self
         strategy = [t for t in self.tenants or [] if t.role == "strategy"]
-        dates: set[str] = set()
-        dirty: set[str] = set()
-        for tenant in strategy:
-            tenant_dates, tenant_dirty = _dated(tenant.days)
-            dates |= tenant_dates
-            dirty |= tenant_dirty
-        summary = self.strategy_summary
-        _check_counts(summary.days, dates, dirty)
-        for transport in summary.transports:
-            if transport.days.total + transport.days.pending > len(dates):
-                raise ValueError("transport counts days that do not exist")
-        if sum(t.tenants for t in summary.transports) != len(strategy):
-            raise ValueError("transport tenants differ from the strategy tenants")
+        _check_counts(
+            self.strategy_summary.days,
+            [day for tenant in strategy for day in tenant.days or []],
+        )
+        _check_transports(self.strategy_summary, strategy)
         return self
 
 
