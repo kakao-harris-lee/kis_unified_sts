@@ -103,6 +103,7 @@ Gate 1 이 아니다.
 | 명령 | 수치 | 기록 |
 | --- | --- | --- |
 | `sts tos export-bars <세션> --out-dir <디렉터리>` 열 번 뒤 `sts tos day --from 2026-12-03 --to 2026-12-09 --bars-dir <디렉터리>` (`r2/integration` `7b1999fa`) | §1 ~ §3 의 일지 · 손절 집행 수치. 종료코드 1(«읽지 못한 것 ✗» 줄이 있는 날의 값으로 보인다 — 확인하지 않았다) | 호스트 `~/.local/state/kis/w1-gate-20261209/day.txt` · `bars/` |
+| 같은 명령을 잎 보관 뒤(22:55)에 다시 | 000660 «깨끗 3 / 5» · 전략 합계 «깨끗한 날 3 / 5» — **이 문서의 1 / 5 와 다르다.** 보관된 세대의 미해결이 «이력» 으로 바뀌어 12-08 · 12-09 가 깨끗한 날로 세어진다(#1361). 이 문서의 수는 보관 전(15:47)의 출력이고 그 날들의 사실(전 봉 `QUANTITY_UNSETTLED`)과 맞는 쪽이다 | 같은 디렉터리의 `day.txt` 가 보관 전 출력이다 |
 | 세션별 `session_end_check.json` | §2 의 종료 점검 | `~/.local/state/tos/cp3-sessions/stock-{000660,005380}-r1-<날짜>/` |
 | 세션별 `producer/producer-summary.json` 의 `counters` | §2 의 발행/늦은 봉 | 같은 디렉터리 |
 | cron 로그의 «운영 구간 고정» · 알림 줄 | `f8cb66fd03b9` 다섯 날 · 12-04 · 12-07 알림 | `~/.local/state/tos/cp3-stock-{000660,005380}-tenant-daily.cron.log` |
