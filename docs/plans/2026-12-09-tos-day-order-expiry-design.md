@@ -140,7 +140,8 @@ live 에는 적용하지 않는다. DR-0005(주문번호 없는 송신)와 DR-00
   이상이 되면 `EXPIRED`(사유 `day_order_lapsed`)를 낸다. **수량 칸은 비운다** — 커널은 비체결 종류에 수량이 실리면
   거부한다(`tos/src/tos/engine/records.py::_fill_shape_consistent`). «체결 0» 은 숫자가 아니라 종류가 말하고,
   대사도 그렇게 읽는다(`recon/service.py::_asserts_zero_execution`).
-  - 거래일을 날짜 복구로 얻은 시도는 세지 않는다(§2 범위).
+  - 거래일을 날짜 복구로 얻은 시도는 세지 않는다(§2 범위). «ACK 에 찍힌 날짜인가» 는 날짜 값이 아니라 **출처**로
+    가린다(송신을 시작할 때 찍는 값 — `transport/kis_mock/adapter.py::_stamp_send`) — 테스트로 고정한다.
   - 계수는 프로세스 메모리에 둔다. 재시작하면 다시 센다 — 늦어질 뿐 틀리지 않는다.
   - 첫 관측 때 증거 행 하나(`FILL_OBSERVER_DAY_ORDER_LAPSE_SEEN`, 시도당 한 번 — `OVERDUE` 와 같은 억제), 행이 없는
     완전한 읽기에도 하나(`…_NOT_VISIBLE`, 시도당 한 번)를 쓴다. 근거 사고는 §1 의 13 이다: 성공한 읽기 89번이 흔적을
