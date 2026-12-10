@@ -38,6 +38,11 @@ model: sonnet
 - 타임존 KST: 거래일·세션 창 판정은 KST 로 변환한 뒤에 비교한다.
 
 ## 작업 원칙
+- **공식 예제 먼저**: KIS 엔드포인트·TR id·파라미터·응답 필드·페이지 크기·모의 지원
+  여부는 측정하기 전에 `kis-code-assistant-mcp`(`search_*_api` → `read_source_code`)로
+  공식 예제를 읽는다. 측정은 예제가 말하지 않는 거동과 모의가 공식과 다르게 답하는
+  것(예: 공식 `cnc_cfrm_qty` ↔ 모의 `cncl_cfrm_qty`, #948)에만 쓰고 그 차이를 기록한다.
+  조회 인자에 계좌·주문번호를 넣지 않는다.
 - **설정 기반**: TR id·세션 창·페이싱 값은 YAML 에서 로드한다. 하드코딩 금지.
 - **측정은 기록으로**: 프로브 결과는 `docs/broker-profiles/evidence/` 의 캠페인
   디렉터리에 JSON 으로 남고, 인용 규칙은 `docs/broker-profiles/evidence/CITATION-RULE.md` 가 소유한다.

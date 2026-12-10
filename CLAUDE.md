@@ -109,6 +109,11 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
   actively maintained open-source/GitHub libraries through their official docs;
   check license, maintenance, security, and runtime compatibility. Do not copy
   library source into the tree or build a bespoke replacement when one fits.
+- KIS API facts (endpoints, TR ids, parameters, response fields, page sizes, mock
+  support) come from the official examples first: query `kis-code-assistant-mcp`
+  before designing, probing, or diagnosing, and put that instruction in subagent
+  briefs. Measure only what the examples do not state or what 모의 answers
+  differently, and record the difference beside the measurement.
 - Prefer a proven library over custom infrastructure, but do not add a dependency
   for a trivial standard-library composition. Declare direct dependencies and pin
   or lock them according to the owning package's conventions. TOS additions still
