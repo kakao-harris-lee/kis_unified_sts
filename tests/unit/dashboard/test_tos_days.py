@@ -573,7 +573,9 @@ def test_a_window_whose_identifiers_collide_with_the_redaction_rules_is_served(
     path equal to the account placeholder's own word. The summary line's
     contract list used to be masked a second time (``..._<<경로>>``), this tier
     then refused the whole document, and the page said «아직 거래 일지가
-    없습니다» on a window that had exported fine.
+    없습니다» on a window that had exported fine. ``redacted`` stays false:
+    there is nothing left for this tier to strip, because the exporter masked
+    every one of those values exactly once.
     """
     exported = exporter_cases.redaction_case(
         report_world,
@@ -586,7 +588,6 @@ def test_a_window_whose_identifiers_collide_with_the_redaction_rules_is_served(
     body = _get(client)
     assert body["available"] is True
     assert body["reason"] is None
-    # Nothing left for this tier to strip: the exporter already masked it once.
     assert body["redacted"] is False
     served = body["document"]
     masked = exporter_cases.symbol_named_contract(
