@@ -91,6 +91,8 @@ _BOOT_OFFSET_S = _wrapper_default("BOOT_OFFSET_S")
 _FLAT_TRIES = _wrapper_default("FLAT_CHECK_TRIES")
 _FLAT_SLEEP_S = _wrapper_default("FLAT_CHECK_SLEEP_S")
 _FLAT_CEILING_S = _wrapper_default("FLAT_CHECK_CEILING_S")
+#: 끊긴 세션의 보유 읽기 상한 (#1359) — 래퍼가 정본이다.
+_HOLDING_CEILING_S = _wrapper_default("HOLDING_READ_CEILING_S")
 
 _SYMBOL_REF = re.search(
     r"^STOCK_ENV_INSTRUMENT_REF='([^']+)'",
@@ -214,10 +216,17 @@ import os
 import pathlib
 import sys
 
-pathlib.Path(os.environ["FAKE_DAYS_ARGV"]).write_text(
-    "\\n".join(sys.argv[1:]) + "\\n", encoding="utf-8"
+argv = sys.argv[1:]
+if "--export" in argv:
+    pathlib.Path(os.environ["FAKE_DAYS_ARGV"]).write_text(
+        "\\n".join(argv) + "\\n", encoding="utf-8"
+    )
+    sys.exit(int(os.environ.get("FAKE_DAYS_RC", "0")))
+pathlib.Path(os.environ["FAKE_DAYS_READ_ARGV"]).write_text(
+    "\\n".join(argv) + "\\n", encoding="utf-8"
 )
-sys.exit(int(os.environ.get("FAKE_DAYS_RC", "0")))
+sys.stdout.write(os.environ.get("FAKE_DAYS_READ_STDOUT", ""))
+sys.exit(int(os.environ.get("FAKE_DAYS_READ_RC", "0")))
 """
 
 _STUB_COMPOSE_CLI = '''"""Test stub of tos_runtime.compose.cli."""
@@ -383,6 +392,7 @@ class Env:
         self.approval_argv = tmp / "approval-argv.txt"
         self.export_argv = tmp / "export-argv.txt"
         self.days_argv = tmp / "days-argv.txt"
+        self.days_read_argv = tmp / "days-read-argv.txt"
         self.flat_argv = tmp / "flat-argv.txt"
         self.flat_counter = tmp / "flat-attempts.txt"
         self.clock_argv = tmp / "clock-argv.txt"
@@ -398,6 +408,7 @@ class Env:
             "FAKE_APPROVAL_OUT": str(self.approval_argv),
             "FAKE_EXPORT_ARGV": str(self.export_argv),
             "FAKE_DAYS_ARGV": str(self.days_argv),
+            "FAKE_DAYS_READ_ARGV": str(self.days_read_argv),
             "FAKE_FLAT_ARGV": str(self.flat_argv),
             "FAKE_FLAT_COUNTER": str(self.flat_counter),
             "FAKE_CLOCK_ARGV": str(self.clock_argv),
@@ -1037,7 +1048,10 @@ def test_stock_open_day_hands_the_runner_the_env_examples_tenant_values(
     ):
         assert expected in out, out
     assert (session / "runner.pid").read_text(encoding="utf-8").strip().isdigit()
-    assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
+    # No account fingerprint here, so step 6c ends «모름» — and #1359: the day's
+    # last line carries that instead of «정상».
+    assert "일일 세션 종료" in r.stdout
+    assert "종료 점검: 잔고를 확인하지 못했다 (모름) rc=2" in r.stdout
     assert _git("rev-parse", "HEAD", cwd=_stock_wt(env, _OPEN_DAY)) == _git(
         "rev-parse", "origin/main", cwd=env.main
     )
@@ -1101,7 +1115,11 @@ def test_stock_a_failed_approval_write_alerts_but_does_not_kill_the_session(
     assert r.returncode == 0, r.stdout
     assert "write-standing-approval rc=1" in r.stdout
     assert "상시 승인 쓰기 실패" in r.stdout and "notify-body" in r.stdout
-    assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
+    # No account fingerprint here either: step 6c is «모름» and #1359 puts it on
+    # the last line in place of «정상». The approval failure still does not fail
+    # the session, which is what this test is about.
+    assert "일일 세션 종료" in r.stdout
+    assert "종료 점검: 잔고를 확인하지 못했다 (모름) rc=2" in r.stdout
 
 
 def test_stock_a_transport_key_missing_from_the_operation_file_is_refused(
@@ -3310,6 +3328,300 @@ def test_m1b_a_futures_session_is_not_marked(env: Env) -> None:
     r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY)
     assert r.returncode == 0, r.stdout
     assert not (_long_session_dir(env) / ".end_check_expected").exists()
+
+
+# --- 끊긴 세션의 알림에 보유를 싣는다 (#1359 ① · 런북 §7.2-f-2) ---------------
+# 2026-12-04: 호스트가 장중에 멎고 재부팅됐다. 알림은 「세션이 끊겼다 — 종료 점검이
+# 돌지 않았다」뿐이어서 1주씩 남은 보유를 아무도 듣지 못했고, 그 보유는 주말을 넘었다.
+# 끊긴 세션은 자동으로 다시 뜨지 않으므로(`CATCH-UP SKIP`) 그 알림이 운영자가 손으로
+# 정리할 유일한 계기다. 보유는 디스크의 증거에서 읽는다 — 리더는 세션 꼬리가 돌리는
+# 하루 보고서(`day_report.py --json` 의 `holding_at_close`)이고 브로커에 묻지 않는다.
+
+_READ_TENANT = f"cp3-setup-d-stock-{_STOCK_LEGACY_SYMBOL}"
+
+
+def _days_document(*, day: str, holding: int, tenant: str = _READ_TENANT) -> str:
+    """`day_report.py --json` 문서에서 래퍼가 읽는 것만 — 그 tenant 의 그 날 행."""
+    return json.dumps(
+        {
+            "schema": "tos-days/1",
+            "window": {"from": day, "to": day},
+            "tenants": [
+                {
+                    "tenant": tenant,
+                    "symbol": _STOCK_LEGACY_SYMBOL,
+                    "days": [{"date": day, "holding_at_close": holding}],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _session_tree(env: Env, session: Path) -> Path:
+    """그 세션이 돈 워크트리 — 래퍼는 하루 보고서를 거기서 돌린다(세션 리비전)."""
+    tree = env.state / "measure" / f"wt-cp3-{session.name}"
+    _write(tree / "tools/tos_cp3/day_report.py", _STUB_DAY_REPORT, 0o755)
+    return tree
+
+
+def _catchup_cut(env: Env, **extra: str) -> subprocess.CompletedProcess[str]:
+    return env.daily(
+        "STOCK",
+        "--catch-up",
+        "08:53",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_NOW="09:10",
+        **extra,
+    )
+
+
+def test_1359_a_cut_sessions_telegram_carries_the_last_known_holding(
+    env: Env,
+) -> None:
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    tree = _session_tree(env, session)
+    r = _catchup_cut(
+        env, FAKE_DAYS_READ_STDOUT=_days_document(day=_OPEN_DAY, holding=1)
+    )
+    assert r.returncode == 0, r.stdout
+    assert "세션이 끊겼다 — 종료 점검이 돌지 않았다" in r.stdout
+    assert (
+        f"{_STOCK_LEGACY_SYMBOL} 마지막으로 아는 보유 1주"
+        " (세션이 끊기기 전 기록 · 브로커 조회가 아니다)" in r.stdout
+    )
+    assert f"상한 {_HOLDING_CEILING_S}s · 코드 {tree}" in r.stdout
+    assert env.days_read_argv.read_text(encoding="utf-8").splitlines() == [
+        "--json",
+        "--from",
+        _OPEN_DAY,
+        "--to",
+        _OPEN_DAY,
+        "--state-dir",
+        str(env.state),
+    ]
+    assert _flat_argv(env) == []
+    # 기록의 `holding_qty` 는 브로커의 답이다 — 증거의 수를 거기에 적지 않는다.
+    doc = json.loads((session / "session_end_check.json").read_text(encoding="utf-8"))
+    assert doc["outcome"] == "unknown" and doc["reason"] == "interrupted"
+    assert doc["holding_qty"] is None and doc["open_order_count"] is None
+
+
+def test_1359_a_holding_of_zero_is_still_said(env: Env) -> None:
+    """증거가 0 이라고 말하는 것은 답이다 — 그래도 「평탄」이라고는 하지 않는다."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env, FAKE_DAYS_READ_STDOUT=_days_document(day=_OPEN_DAY, holding=0)
+    )
+    assert r.returncode == 0, r.stdout
+    assert "마지막으로 아는 보유 0주" in r.stdout
+    assert "평탄한지 알 수 없다" in r.stdout
+
+
+def test_1359_a_holding_it_could_not_read_is_said_out_loud(env: Env) -> None:
+    """읽지 못한 보유를 줄에서 **빼지** 않는다 — 침묵은 「보유 없음」으로 읽힌다."""
+    _data_parents(env)
+    # 그 세션의 워크트리가 이미 없다(지워졌다 · 이 보고 전의 리비전).
+    _cut_stock_session(env, _OPEN_DAY)
+    r = _catchup_cut(env)
+    assert r.returncode == 0, r.stdout
+    assert "세션이 끊겼다 — 종료 점검이 돌지 않았다" in r.stdout
+    assert f"{_STOCK_LEGACY_SYMBOL} 보유를 읽지 못했다 — 계좌를 직접 확인" in r.stdout
+    assert not env.days_read_argv.exists()
+
+
+def test_1359_a_refused_read_is_not_a_quantity(env: Env) -> None:
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(env, FAKE_DAYS_READ_RC="2")
+    assert r.returncode == 0, r.stdout
+    assert "보유를 읽지 못했다 — 계좌를 직접 확인" in r.stdout
+    assert "하루 보고서 rc=2" in r.stdout
+
+
+def test_1359_another_tenants_row_is_not_this_tenants_holding(env: Env) -> None:
+    """한 문서에 다섯 tenant 가 있다 — 남의 행을 이 tenant 의 보유로 읽지 않는다."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        FAKE_DAYS_READ_STDOUT=_days_document(
+            day=_OPEN_DAY, holding=7, tenant=f"cp3-setup-d-stock-{_STOCK_SYMBOLS[1]}"
+        ),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "7주" not in r.stdout
+    assert "보유를 읽지 못했다 — 계좌를 직접 확인" in r.stdout
+
+
+def test_1359_an_uncountable_day_is_still_an_answer(env: Env) -> None:
+    """하루 보고서의 rc 1 은 「셀 수 없는 것이 있다」다 — 문서는 온전하다."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        FAKE_DAYS_READ_RC="1",
+        FAKE_DAYS_READ_STDOUT=_days_document(day=_OPEN_DAY, holding=2),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "마지막으로 아는 보유 2주" in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("knob", "ceiling"),
+    [
+        ("08", "8"),
+        ("0", str(_HOLDING_CEILING_S)),
+        ("00", str(_HOLDING_CEILING_S)),
+        ("", str(_HOLDING_CEILING_S)),
+        ("abc", str(_HOLDING_CEILING_S)),
+        ("30", "30"),
+    ],
+)
+def test_1359_a_ceiling_knob_the_wrapper_cannot_use_cannot_stop_the_report(
+    env: Env, knob: str, ceiling: str
+) -> None:
+    """`timeout 0s` 는 상한을 아예 없애고 `08` 은 8진수 산술로 셸을 중단시킨다."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        CP3_DAILY_HOLDING_READ_CEILING_S=knob,
+        FAKE_DAYS_READ_STDOUT=_days_document(day=_OPEN_DAY, holding=1),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "value too great for base" not in r.stdout + r.stderr
+    assert f"상한 {ceiling}s" in r.stdout
+    assert "마지막으로 아는 보유 1주" in r.stdout
+
+
+def test_1359_the_regular_runs_sweep_reads_the_previous_sessions_day(
+    env: Env,
+) -> None:
+    """두 번째 자리도 같은 리더를 쓴다 — 읽는 날은 **그 세션의** 거래일이다."""
+    _data_parents(env)
+    cut = _cut_stock_session(env, "2026-10-23")
+    _session_tree(env, cut)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+        FAKE_DAYS_READ_STDOUT=_days_document(day="2026-10-23", holding=3),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "마지막으로 아는 보유 3주" in r.stdout
+    assert env.days_read_argv.read_text(encoding="utf-8").splitlines()[1:5] == [
+        "--from",
+        "2026-10-23",
+        "--to",
+        "2026-10-23",
+    ]
+    # 오늘 세션은 평소대로 돌고 점검됐다 — 브로커 조회는 오늘 것 하나뿐이다.
+    assert len(_flat_argv(env)) == 1
+    assert _end_check(env)["outcome"] == "flat"
+
+
+def test_1359_a_futures_catchup_reads_no_holding(env: Env) -> None:
+    """synthetic venue: 다음 거래일로 넘어갈 브로커 보유가 없다."""
+    _data_parents(env)
+    session = env.state / "cp3-sessions" / f"long-{_OPEN_DAY.replace('-', '')}"
+    session.mkdir(parents=True)
+    (session / "runner.pid").write_text("2\n", encoding="utf-8")
+    _session_tree(env, session)
+    r = env.daily(
+        "LONG", "--catch-up", "08:38", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
+    )
+    assert r.returncode == 0, r.stdout
+    assert "CATCH-UP SKIP" in r.stdout
+    assert "보유" not in r.stdout
+    assert not env.days_read_argv.exists()
+
+
+# --- 어긋나는 두 알림이 이어 나가지 않는다 (#1359 ② · 래퍼 step 7) ------------
+# 2026-12-07: 15:42:00 에 「세션 종료 점검 — 평탄하지 않다」 가 나가고 12초 뒤 「일일
+# 세션 종료 rc=0 — 정상」 이 나갔다 — 뒤의 것이 앞의 것을 덮어 읽힌다. 종료 코드는
+# 그대로다(미평탄 저녁은 실패한 세션이 아니다); 바뀌는 것은 그 줄의 문구뿐이다.
+
+
+def test_1359_a_not_flat_evening_does_not_end_the_day_as_normal(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_RC="3",
+        FAKE_FLAT_STDOUT=_flat_out(*_HELD_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "세션 종료 점검 — 평탄하지 않다" in r.stdout
+    assert "일일 세션 종료" in r.stdout
+    assert "종료 점검: 평탄하지 않다 (보유 1주)" in r.stdout
+    assert "rc=0 — 정상" not in r.stdout
+
+
+def test_1359_a_flat_evening_still_ends_the_day_as_normal(env: Env) -> None:
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
+    assert "rc=0 — 정상" in r.stdout
+    assert "종료 점검:" not in r.stdout
+
+
+def test_1359_an_inherited_verdict_does_not_reach_a_flat_evenings_line(
+    env: Env,
+) -> None:
+    """cron 환경이 실어 보낸 값 하나로 평탄한 저녁이 「평탄하지 않다」로 나가면 안 된다."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        END_CHECK_SUMMARY="평탄하지 않다 (보유 9주)",
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "9주" not in r.stdout
+    assert "rc=0 — 정상" in r.stdout
+
+
+def test_1359_a_tool_absent_evening_carries_that_verdict_too(env: Env) -> None:
+    _data_parents(env)
+    _remove_from_origin(env, "tools/tos_cp3/ops/mock_flat_check.py")
+    r = env.daily("STOCK", CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
+    assert r.returncode == 0, r.stdout
+    assert "SESSION-END SKIPPED" in r.stdout
+    assert "종료 점검: 돌리지 못했다 (모름)" in r.stdout
+    assert "rc=0 — 정상" not in r.stdout
+
+
+def test_1359_a_failed_session_keeps_its_failure_line(env: Env) -> None:
+    """미평탄 저녁은 실패한 세션이 아니고, 실패한 세션의 줄은 그대로 실패 줄이다."""
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_TEST_STUB_RC="3",
+        FAKE_FLAT_RC="3",
+        FAKE_FLAT_STDOUT=_flat_out(*_HELD_LINES),
+    )
+    assert r.returncode == 3, r.stdout
+    assert "일일 세션 실패" in r.stdout and "rc=3" in r.stdout
+    assert "일일 세션 종료" not in r.stdout
 
 
 def test_low2_a_holding_quantity_it_could_not_read_is_not_zero(env: Env) -> None:
