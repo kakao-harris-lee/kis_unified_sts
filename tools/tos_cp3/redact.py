@@ -14,6 +14,11 @@
 :func:`redact_document` 는 완성된 문서를 통째로 걸어 **모든 문자열 잎**(과 키)을
 지운다. 새 필드는 기본적으로 지워진 채 나간다.
 
+면제는 선언으로만 열린다(:class:`DocumentPolicy`) — 읽는 쪽이 값의 **뜻**으로
+대조하는 닫힌 어휘(``schema`` · ``role`` · 날짜)와, 반대로 키가 **자료**인 셈
+매핑(``exits_by_rule``)이다. 어느 쪽도 「이 문서의 키는 전부 코드의 글자」 를 전제하지
+않는다: 자료인 키는 이름으로 선언하고 그 키는 값과 같이 지운다.
+
 **기본은 경로를 통째로 지우는 것이다.** basename 만 남기는 선택지가 있지만, 이
 저장소의 basename 은 잎 이름(``A05612``)이나 계좌 지문처럼 **그 자체가 식별자**인
 경우가 많다. 가장 안전한 쪽을 고른다 — :data:`PATH_PLACEHOLDER` 하나로 바꾼다.
@@ -27,14 +32,17 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 __all__ = [
     "ACCOUNT_ENV_SUBSTRING",
     "ACCOUNT_PLACEHOLDER",
+    "DEFAULT_POLICY",
     "IDENTIFIER_KEYS",
     "PATH_PLACEHOLDER",
     "SHA_KEYS",
+    "DocumentPolicy",
     "account_values_from_env",
     "redact_document",
     "redact_mapping",
@@ -180,6 +188,39 @@ def _masks_account_pattern(key: str | None, value: str) -> bool:
     return not (key in SHA_KEYS and _COMMIT_SHA.fullmatch(value))
 
 
+@dataclass(frozen=True)
+class DocumentPolicy:
+    """그 문서의 이름들에 관한 선언 — 무엇이 닫힌 어휘이고 무엇이 자료인가.
+
+    기본값은 이 모듈의 원래 규칙이다(모든 키와 값을 지우고 면제는 :data:`SHA_KEYS` ·
+    :data:`IDENTIFIER_KEYS` 뿐). 읽는 쪽이 필드 **이름**과 **값의 뜻**으로 대조하는
+    문서만 이 선언을 건넨다.
+
+    ``vocabulary`` 는 「키 이름 → 그 어휘의 모양」 이고, 값이 **그 모양일 때만** 그 잎을
+    그대로 둔다 — :data:`SHA_KEYS` 와 같은 규칙이다(키 이름만으로 면제하지 않는다).
+    닫힌 어휘의 낱말은 비밀이 무엇이든 그 자리에 있으므로 가려서 숨길 것이 없고,
+    가리면 읽는 쪽이 그 값의 뜻을 잃는다 — ``schema`` 한 글자가 바뀌면 문서 전체가
+    «모르는 스키마» 이고, ``role`` 이 바뀌면 전략 tenant 가 하나도 없는 문서가 된다.
+    그 모양이 아닌 값은 그 필드에서도 전과 같이 지운다.
+
+    ``count_maps`` 는 키가 **자료**인 셈 매핑들의 이름이다(``exits_by_rule`` 의 규칙
+    id 는 선언에서, ``impossible_by_reason`` 의 사유 코드는 런타임 기록에서 온다).
+    그 키에는 계좌 값과 경로를 그대로 걸고, 지운 뒤 같아진 칸은 더해서 합친다.
+
+    ``mask_keys`` 를 끄면 키는 하나도 바뀌지 않는다(``count_maps`` 는 예외다). 읽는
+    쪽이 필드 이름으로 대조하는 문서에서 끈다 — 설정된 계좌 값이 그 이름 중 하나와
+    같으면(``…ACCOUNT…=tax_krw``) 그 필드가 사라져 문서가 통째로 거부된다.
+    """
+
+    vocabulary: Mapping[str, re.Pattern[str]] = field(default_factory=dict)
+    count_maps: frozenset[str] = frozenset()
+    mask_keys: bool = True
+
+
+#: 선언이 없는 문서의 규칙 — 모든 키와 값을 지운다.
+DEFAULT_POLICY = DocumentPolicy()
+
+
 def account_values_from_env(
     environ: Mapping[str, str] | None = None,
 ) -> frozenset[str]:
@@ -255,12 +296,43 @@ def redact_text(
     return out
 
 
+def _redact_counts(
+    value: Mapping[Any, Any],
+    *,
+    account_values: Sequence[str],
+    extra_paths: Sequence[str],
+    policy: DocumentPolicy,
+) -> dict[Any, Any]:
+    """키가 자료인 셈 매핑 — 키에도 계좌·경로를 걸고, 같아진 칸은 **더해서** 합친다."""
+    out: dict[Any, Any] = {}
+    for key, item in value.items():
+        name = (
+            redact_text(key, account_values=account_values, extra_paths=extra_paths)
+            if isinstance(key, str)
+            else key
+        )
+        counted = redact_document(
+            item, account_values=account_values, extra_paths=extra_paths, policy=policy
+        )
+        previous = out.get(name)
+        # SAFETY: 지운 뒤 이름이 같아진 두 칸을 더하지 않고 덮으면 그 날의 건수가 조용히 줄어든다
+        if (
+            name in out
+            and isinstance(previous, (int, float))
+            and isinstance(counted, (int, float))
+        ):
+            out[name] = previous + counted
+        else:
+            out[name] = counted
+    return out
+
+
 def redact_document(
     value: Any,
     *,
     account_values: Iterable[str] = (),
     extra_paths: Iterable[str] = (),
-    redact_keys: bool = True,
+    policy: DocumentPolicy = DEFAULT_POLICY,
     _key: str | None = None,
 ) -> Any:
     """문서를 통째로 걸으며 **모든** 문자열(키와 값)을 :func:`redact_text` 에 건다.
@@ -272,15 +344,16 @@ def redact_document(
     ``extra_paths`` 는 통째 치환이라, 상대 경로가 키의 부분 문자열이면 그 필드의 이름이
     바뀐다(#1306). 패턴 규칙과 ``account_values`` 는 키에도 그대로 적용한다.
 
-    ``redact_keys=False`` 면 키는 **하나도** 바뀌지 않는다. 읽는 쪽이 필드 *이름*으로
-    대조하는 문서를 닫는 자리에서만 쓴다(``tos-days/1``): 그 문서의 키는 전부 생산자
-    코드의 글자이거나 선언에서 온 식별자여서 가릴 것이 없는데, 설정된 계좌 값이 그중
-    한 이름과 같으면(``…ACCOUNT…=tax_krw``) 그 필드가 사라져 문서 하나가 통째로
-    거부된다. 값은 그대로 다 지운다.
+    ``policy`` 는 그 문서가 자기 이름들에 대해 선언하는 예외다(:class:`DocumentPolicy`).
+    선언이 없으면 위 규칙 그대로다.
     """
     values = tuple(account_values)
     paths = tuple(extra_paths)
     if isinstance(value, str):
+        shape = policy.vocabulary.get(_key) if _key is not None else None
+        # SAFETY: 닫힌 어휘는 그 **모양일 때만** 면제한다 — 키 이름만 보고 면제하면 그 자리에 든 자유 텍스트나 계좌가 공개 표면으로 나간다
+        if shape is not None and shape.fullmatch(value):
+            return value
         return redact_text(
             value,
             account_values=values,
@@ -288,16 +361,20 @@ def redact_document(
             mask_account_pattern=_masks_account_pattern(_key, value),
         )
     if isinstance(value, Mapping):
+        if _key in policy.count_maps:
+            return _redact_counts(
+                value, account_values=values, extra_paths=paths, policy=policy
+            )
         return {
             (
                 redact_text(key, account_values=values)
-                if redact_keys and isinstance(key, str)
+                if policy.mask_keys and isinstance(key, str)
                 else key
             ): redact_document(
                 item,
                 account_values=values,
                 extra_paths=paths,
-                redact_keys=redact_keys,
+                policy=policy,
                 _key=key,
             )
             for key, item in value.items()
@@ -308,7 +385,7 @@ def redact_document(
                 item,
                 account_values=values,
                 extra_paths=paths,
-                redact_keys=redact_keys,
+                policy=policy,
                 _key=_key,
             )
             for item in value
@@ -321,7 +398,7 @@ def redact_mapping(
     *,
     account_values: Iterable[str] = (),
     extra_paths: Iterable[str] = (),
-    redact_keys: bool = True,
+    policy: DocumentPolicy = DEFAULT_POLICY,
 ) -> dict[str, Any]:
     """문서 하나를 지운 결과 — 최상위가 매핑임을 타입으로 말하는 입구.
 
@@ -333,7 +410,7 @@ def redact_mapping(
         dict(document),
         account_values=account_values,
         extra_paths=extra_paths,
-        redact_keys=redact_keys,
+        policy=policy,
     )
     if not isinstance(redacted, dict):  # pragma: no cover - 위 분기상 닿지 않는다
         raise TypeError("redact_document가 매핑을 돌려주지 않았다")
