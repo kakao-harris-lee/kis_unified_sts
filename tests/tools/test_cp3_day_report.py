@@ -2390,6 +2390,79 @@ def test_fills_outside_the_aggregate_reach_the_day_rows(
     assert "짝 없는 매도" in text
 
 
+#: 거래일이 없는 집계 밖 체결 하나 — 주문(``SEND_SEALED``)이 없어 방향도 날도 모른다.
+UNDATED_STRAY_FILL = [
+    (
+        3,
+        "FILL_OBSERVED",
+        {
+            "attempt_id": "y-1",
+            "broker_execution_id": "61",
+            "kind": "FULL_FILL",
+            "filled_quantity": "1",
+            "remaining_quantity": "0",
+            "reason": "filled",
+        },
+    )
+]
+
+
+def test_an_undated_stray_fill_in_a_live_generation_taints_every_day(
+    world: World,
+) -> None:
+    """날을 모르는 집계 밖 체결은 라이브 세대에서 모든 날을 뺀다 — 칸이 그 판정과 같아야 한다.
+
+    화면은 ``taints`` 가 참인 항목에만 경고를 단다. 모든 날을 빼면서 칸을 거짓으로 적으면
+    운영자는 전부 더러운 표를 보고 그 원인 항목을 어디서도 찾지 못한다.
+    """
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(
+        parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, STRATEGY_BARS, UNDATED_STRAY_FILL
+    )
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    (entry,) = tenant["unattributed_fills"]
+    assert (entry["date"], entry["generation_state"], entry["taints"]) == (
+        None,
+        dr.GENERATION_LIVE,
+        True,
+    )
+    assert all(day["clean"] is False for day in tenant["days"])
+    assert tenant["totals"]["days_clean"] == 0
+
+
+def test_an_undated_stray_fill_in_an_archived_generation_taints_no_day(
+    world: World,
+) -> None:
+    """보관된 세대의 날 모르는 집계 밖 체결은 어느 날도 빼지 않는다 — 칸도 판정과 같이 거짓."""
+    parent = world.cfg.state_dir / f"{STRATEGY_TREE}-data"
+    shutil.rmtree(parent / STRATEGY_SYMBOL)
+    write_leaf(
+        parent / "archive" / f"{STRATEGY_SYMBOL}.{ARCHIVE_TAG}",
+        STRATEGY_SYMBOL,
+        [*round_trip("20261203", "s1"), *round_trip("20261204", "s2")],
+        UNDATED_STRAY_FILL,
+    )
+    write_leaf(parent / STRATEGY_SYMBOL, STRATEGY_SYMBOL, round_trip("20261207", "s3"))
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+
+    (entry,) = tenant["unattributed_fills"]
+    assert (entry["date"], entry["generation_state"], entry["taints"]) == (
+        None,
+        dr.GENERATION_ARCHIVED,
+        False,
+    )
+    # 그 세대의 날은 그 세대의 기록으로 판정한다 — 12-08 은 부팅 거부, 12-09 는 기록 없음.
+    assert [(day["date"], day["clean"]) for day in tenant["days"]] == [
+        ("2026-12-03", True),
+        ("2026-12-04", True),
+        ("2026-12-07", True),
+        ("2026-12-08", False),
+        ("2026-12-09", False),
+    ]
+
+
 def test_a_session_whose_revision_cannot_be_read_breaks_the_pin(world: World) -> None:
     """«고정됨» 은 구간의 모든 세션이 그 커밋에서 돌았다는 뜻이다 — 읽히지 않으면 모른다."""
     sessions_root = world.cfg.state_dir / sb.load_config().tenant_sessions_subdir

@@ -1297,16 +1297,29 @@ def _stray_entries(
     return unattributed, unmatched
 
 
+def _stray_taints_every_day(entry: Mapping[str, Any]) -> bool:
+    """이 집계 밖 체결이 그 tenant 의 **모든 날**을 빼나 — 날짜 행과 ``taints`` 가 읽는 한 자리.
+
+    날을 모르는 체결은 라이브 세대에서 어느 날의 것일 수도 있다. 보관된 세대의 것은
+    어느 날도 빼지 않는다 — 날을 모르고 그 잎은 더 자라지 않는다.
+    """
+    return entry["date"] is None and entry["generation_state"] == GENERATION_LIVE
+
+
 def _stray_cells(
     entry: dict[str, Any], gen: _Generation, rendered_dates: Sequence[str]
 ) -> dict[str, Any]:
     """집계 밖 체결 하나에 세대와 판정 영향을 붙인다 — 이미 관측된 체결은 그 날만 뺀다."""
+    cells = {**entry, "leaf_generation": gen.tag, "generation_state": gen.state}
+    # SAFETY: 모든 날을 빼는 이 한 건의 칸을 거짓으로 적으면 화면이 모든 날을 더럽다고 그리면서 그 원인 항목에는 경고를 달지 않는다 — 운영자가 왜 더러운지 찾을 자리가 없다
     return {
-        **entry,
-        "leaf_generation": gen.tag,
-        "generation_state": gen.state,
-        "taints": _taints_entry(
-            gen, day_key=entry["date"], day_keys=rendered_dates, forward=False
+        **cells,
+        "taints": (
+            bool(rendered_dates)
+            if _stray_taints_every_day(cells)
+            else _taints_entry(
+                gen, day_key=entry["date"], day_keys=rendered_dates, forward=False
+            )
         ),
     }
 
@@ -2441,8 +2454,7 @@ def tenant_block(
     }
     # SAFETY: 라이브 세대에서 날을 정할 수 없는 집계 밖 체결을 어느 날에도 묻지 않으면 세지 못한 체결이 그 구간의 성과 0·무사고로 읽힌다
     stray_everywhere = any(
-        entry["date"] is None and entry["generation_state"] == GENERATION_LIVE
-        for entry in unattributed + unmatched
+        _stray_taints_every_day(entry) for entry in unattributed + unmatched
     )
     # SAFETY: 판정을 구간에 의존하게 하면 같은 날이 --from/--to 에 따라 깨끗/더럽으로 뒤집혀 «깨끗한 날 누적» 이 볼 때마다 달라진다
     taints = _unresolved_taints(generations)
