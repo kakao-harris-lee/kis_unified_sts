@@ -649,7 +649,7 @@ class TestTheProducerJournalKindReadsAtBoot:
 
 
 _MEASURED_BOOT_READ_OVERSHOOT_MS = 158
-"""Issue #1367's worst measured 2026-12-10 overshoot: 005380's 1158 ms past the 1000 ms bound."""
+"""#1367's measured overshoot (005380: 1158 ms past 1000), added to whatever bound is in force."""
 
 
 def _freshness_bound_ms(config_dir: Path) -> int:
@@ -736,7 +736,7 @@ class TestTheBootReadOnTheProductionClockPath:
         custody_root: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Issue #1367, reproduced on the composed wiring: the boot read's own 1158 ms."""
+        """#1367 on the composed wiring: the boot read's reading ages past THIS fixture's bound."""
         pinned = fx.LAST_MINUTE_OF_DAY_UNIX_MS
         fx.pin_system_clock(monkeypatch, pinned)
         trading_date = datetime.fromtimestamp(
@@ -781,7 +781,7 @@ class TestTheBootReadOnTheProductionClockPath:
         custody_root: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Issue #1367's second path, on the COMPOSED wiring: the venue service's own"""
+        """#1367's second path: the held band's date bond, past THIS fixture's freshness bound."""
         pinned = fx.LAST_MINUTE_OF_DAY_UNIX_MS
         fx.pin_system_clock(monkeypatch, pinned)
         trading_date = datetime.fromtimestamp(
