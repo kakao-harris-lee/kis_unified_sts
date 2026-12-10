@@ -568,6 +568,47 @@ def test_exported_document_survives_the_route(
     )
 
 
+def test_a_window_whose_identifiers_collide_with_the_redaction_rules_is_served(
+    client: TestClient,
+    document: Path,
+    report_world: exporter_cases.World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The exporter's output for the collision Codex found still reaches the page.
+
+    Input: an account value equal to the tenant's symbol — so the symbol is
+    masked inside the tenant name AND inside its cost-contract name — and a pin
+    path equal to the account placeholder's own word. The summary line's
+    contract list used to be masked a second time (``..._<<경로>>``), this tier
+    then refused the whole document, and the page said «아직 거래 일지가
+    없습니다» on a window that had exported fine. ``redacted`` stays false:
+    there is nothing left for this tier to strip, because the exporter masked
+    every one of those values exactly once.
+    """
+    exported = exporter_cases.redaction_case(
+        report_world,
+        tmp_path,
+        monkeypatch,
+        alias=exporter_cases.STRATEGY_SYMBOL,
+        session_ref="계좌",
+    )
+    _write(document, exported)
+    body = _get(client)
+    assert body["available"] is True
+    assert body["reason"] is None
+    assert body["redacted"] is False
+    served = body["document"]
+    masked = exporter_cases.symbol_named_contract(
+        exporter_cases.redact.ACCOUNT_PLACEHOLDER
+    )
+    (line,) = served["strategy_summary"]["transports"]
+    assert line["cost_contracts"] == [masked]
+    assert [
+        t["cost_contract"] for t in served["tenants"] if t["role"] == "strategy"
+    ] == [masked]
+
+
 def test_the_stop_verdicts_reach_the_body_verbatim(
     client: TestClient, document: Path
 ) -> None:

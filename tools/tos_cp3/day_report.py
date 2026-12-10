@@ -50,6 +50,7 @@ import bisect
 import datetime as _dt
 import json
 import os
+import re
 import sys
 import unicodedata
 from collections import Counter, deque
@@ -94,6 +95,7 @@ __all__ = [
     "DAYS_SUBDIR",
     "DEFAULT_WINDOW_DAYS",
     "DOCUMENT_NAME",
+    "DOCUMENT_POLICY",
     "END_CHECK_DISAGREEMENT",
     "END_CHECK_FILE",
     "END_CHECK_FLAT",
@@ -117,12 +119,14 @@ __all__ = [
     "SLIPPAGE_NOT_APPLIED",
     "SOURCE_REAL",
     "SOURCE_SYNTHETIC",
+    "STOP_EXECUTION_VERDICTS",
     "STOP_NOT_SENT",
     "STOP_PARTIAL",
     "STOP_RULE_ABSENT",
     "STOP_RULE_IDS_KEY",
     "STOP_RULE_UNKNOWN",
     "STOP_UNFILLED",
+    "SUMMARY_LABELS",
     "TENANTS_FILE",
     "DayVerdict",
     "boot_result",
@@ -291,6 +295,45 @@ END_CHECK_UNREADABLE = "unreadable_record"
 #: 증거(원장 FIFO)와 브로커 조회가 «마감에 주식이 남았는가» 에서 갈릴 때의 말. 어느
 #: 쪽이 맞는지 이 도구는 모른다 — **갈렸다는 것 자체가 발견**이다.
 END_CHECK_DISAGREEMENT = "증거와 브로커 조회가 어긋난다"
+
+STOP_EXECUTION_VERDICTS = (
+    "UNOBSERVED",
+    STOP_NOT_SENT,
+    "QUERY_FAILED",
+    STOP_UNFILLED,
+    "OBSERVED",
+    STOP_PARTIAL,
+)
+
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ISO_SECONDS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}")
+
+
+def _one_of(*values: str) -> re.Pattern[str]:
+    """그 값들 중 하나와 **정확히** 같을 때만 맞는 모양."""
+    return re.compile("|".join(re.escape(value) for value in values))
+
+
+# SAFETY: 닫힌 어휘는 **그 모양일 때만** 면제한다 — 모양을 보지 않고 키 이름만으로 면제하면 그 자리에 든 자유 텍스트와 계좌가 공개 표면으로 나간다
+DOCUMENT_POLICY = redact.DocumentPolicy(
+    vocabulary={
+        "schema": _one_of(DAYS_SCHEMA),
+        "role": _one_of(ROLE_STRATEGY, ROLE_CANARY, ROLE_SIGNAL_ONLY),
+        "boot": _one_of(BOOT_OK, BOOT_REFUSED, BOOT_NOT_RUN, BOOT_RUNNING),
+        "outcome": _one_of(*sorted(_END_CHECK_OUTCOMES)),
+        "generation_state": _one_of(GENERATION_LIVE, GENERATION_ARCHIVED),
+        "verdict": _one_of(*STOP_EXECUTION_VERDICTS),
+        "decision_bar_precision": _one_of(PRECISION_BAR, PRECISION_SECOND),
+        "send_started_time_precision": _one_of(PRECISION_BAR, PRECISION_SECOND),
+        "fill_observed_bar_precision": _one_of(PRECISION_BAR, PRECISION_SECOND),
+        "date": _ISO_DATE,
+        "from": _ISO_DATE,
+        "to": _ISO_DATE,
+        "generated_at": _ISO_SECONDS,
+    },
+    count_maps=frozenset({"exits_by_rule", "impossible_by_reason", "by_proof_status"}),
+    mask_keys=False,
+)
 
 BROKER_SCOPES_FILE = "broker_scopes.yaml"
 CALENDAR_FILE = "calendar.yaml"
@@ -2986,10 +3029,18 @@ def _transport_row(
     }
 
 
+SUMMARY_LABELS = ("transport", "source", "cost_contract")
+
+
 def strategy_summary(tenants: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """전략 tenant 만의 합계 — 카나리아 · 신호만은 빼고, 전송별로 따로 더한다.
 
     tenant 블록만의 순수 함수다. CLI 텍스트와 화면이 같은 값을 읽도록 문서에 한 번 싣는다.
+
+    :data:`SUMMARY_LABELS` 는 읽는 쪽이 tenant 행과 합계 줄 사이에서 **같은 값인지
+    대조하는** 이름표다(``services/dashboard/routes/tos_days.py::_check_transports``).
+    합계는 그 셋을 건네받은 블록에서 그대로 베끼고 다시 가리지 않으므로, 호출자가
+    **가린 뒤의 값**을 건네야 한다.
     """
     strategy = [tenant for tenant in tenants if tenant["role"] == ROLE_STRATEGY]
     by_transport: dict[str | None, list[dict[str, Any]]] = {}
@@ -3121,7 +3172,14 @@ def build_document(
     # 대시보드가 그대로 브라우저에 보낸다(``export_symbols`` 의 같은 이유).
     account_values = redact.account_values_from_env()
     extra_paths = [str(cfg.state_dir), str(pin_path)]
-    # SAFETY: 묶음의 이름표(전송 · 비용 계약)만 먼저 가려 묶는다 — 가리기 전에 묶으면 가려진 뒤 같아지는 이름이 한 이름의 두 줄로 남고, 가린 문서의 키로 세면 키가 바뀐 문서에서 `KeyError` 로 내보내기가 멎는다
+    # SAFETY: 이 문서의 이름과 닫힌 어휘는 읽는 쪽이 대조하는 공개 계약이다 — 설정된 계좌 값이 키 이름이나 `schema` · `role` · 날짜와 같아져 그것이 바뀌면 그 구간의 일지가 통째로 «일지 없음» 이 된다
+    redacted = redact.redact_mapping(
+        document,
+        account_values=account_values,
+        extra_paths=extra_paths,
+        policy=DOCUMENT_POLICY,
+    )
+    # SAFETY: 묶음의 이름표(전송 · 출처 · 비용 계약)는 tenant 행에 실린 그 값이어야 한다 — 한 번 더 가리면 자리 표시의 낱말이 또 가려져(`<계좌>` → `<<경로>>`) 읽는 쪽의 대조가 어긋나 그 구간의 일지가 통째로 거부되고, 가리기 전에 묶으면 가려진 뒤 같아지는 이름이 한 이름의 두 줄로 남는다
     labelled = [
         {
             **block,
@@ -3135,17 +3193,14 @@ def build_document(
                         extra_paths=extra_paths,
                     )
                 )
-                for key in ("transport", "cost_contract")
+                for key in SUMMARY_LABELS
             },
         }
         for block in tenants
     ]
     # SAFETY: 역할을 모르는 주식 tenant 가 하나라도 있으면 합계를 내지 않는다 — 내면 그 수가 「전략 tenant 의 실적」 이 아니라 「역할을 못 읽은 트리까지 더한 수」 다
-    document["strategy_summary"] = (
+    redacted["strategy_summary"] = (
         None if undeclared_roles else strategy_summary(labelled)
-    )
-    redacted = redact.redact_mapping(
-        document, account_values=account_values, extra_paths=extra_paths
     )
     return redacted, errors + calendar_notes
 
