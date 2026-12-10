@@ -85,8 +85,15 @@ __all__ = [
 ]
 
 BandReaderFactory = Callable[
-    [BandSourceConfig, int | None, tuple[PriceBandTick, ...] | None], BandReader
+    [
+        BandSourceConfig,
+        int | None,
+        tuple[PriceBandTick, ...] | None,
+        Callable[[], str | None],
+    ],
+    BandReader,
 ]
+"""The band reader is built with the trading-date reader the SERVICE binds, never its own."""
 
 _KIS_ORDER_CASH_WIRE_CODEC_KIND = "kis-order-cash-v1"
 
@@ -263,7 +270,6 @@ def build_kis_band_reader_factory(
     monotonic: MonotonicSource,
     evidence_sink: EvidenceRecorder,
     credential_sessions_cell: KisCredentialSessionsCell,
-    trading_date_reader: Callable[[], str | None],
 ) -> BandReaderFactory:
     """The production :data:`BandReaderFactory` — a KIS band reader on the ``kis_quote``"""
 
@@ -271,6 +277,7 @@ def build_kis_band_reader_factory(
         band_source: BandSourceConfig,
         tick_size: int | None,
         price_band_ticks: tuple[PriceBandTick, ...] | None,
+        trading_date_reader: Callable[[], str | None],
     ) -> BandReader:
         assert isinstance(band_source, KisQuoteGetBandSource)
         mock_rest_base, real_rest_base = resolve_kis_instance_rest_bases(broker_scopes)
@@ -327,7 +334,6 @@ def build_producer_journal_band_reader_factory(
     *,
     monotonic: MonotonicSource,
     evidence_sink: EvidenceRecorder,
-    trading_date_reader: Callable[[], str | None],
 ) -> BandReaderFactory:
     """The production :data:`BandReaderFactory` for ``kind: "producer_journal"`` (CP-3 band"""
 
@@ -335,6 +341,7 @@ def build_producer_journal_band_reader_factory(
         band_source: BandSourceConfig,
         tick_size: int | None,
         price_band_ticks: tuple[PriceBandTick, ...] | None,
+        trading_date_reader: Callable[[], str | None],
     ) -> BandReader:
         assert isinstance(band_source, ProducerJournalBandSource)
         reader = ProducerJournalBandReader(
@@ -357,7 +364,6 @@ def build_band_reader_factory(
     monotonic: MonotonicSource,
     evidence_sink: EvidenceRecorder,
     credential_sessions_cell: KisCredentialSessionsCell,
-    trading_date_reader: Callable[[], str | None],
 ) -> BandReaderFactory:
     """The one :data:`BandReaderFactory` the compose root passes in — it dispatches on the"""
     kis_factory = build_kis_band_reader_factory(
@@ -366,22 +372,25 @@ def build_band_reader_factory(
         monotonic=monotonic,
         evidence_sink=evidence_sink,
         credential_sessions_cell=credential_sessions_cell,
-        trading_date_reader=trading_date_reader,
     )
     journal_factory = build_producer_journal_band_reader_factory(
         monotonic=monotonic,
         evidence_sink=evidence_sink,
-        trading_date_reader=trading_date_reader,
     )
 
     def _factory(
         band_source: BandSourceConfig,
         tick_size: int | None,
         price_band_ticks: tuple[PriceBandTick, ...] | None,
+        trading_date_reader: Callable[[], str | None],
     ) -> BandReader:
         if isinstance(band_source, ProducerJournalBandSource):
-            return journal_factory(band_source, tick_size, price_band_ticks)
-        return kis_factory(band_source, tick_size, price_band_ticks)
+            return journal_factory(
+                band_source, tick_size, price_band_ticks, trading_date_reader
+            )
+        return kis_factory(
+            band_source, tick_size, price_band_ticks, trading_date_reader
+        )
 
     return _factory
 
@@ -432,16 +441,18 @@ def build_venue_service(
     )
     band_reader: BandReader | None = None
     if loaded_policy.band_source is not None:
-        if band_reader_factory is None:
+        if band_reader_factory is None or trading_date_reader is None:
             raise VenueBandSourceUnwired(
                 f"{config_dir / VENUE_POLICY_CONFIG_NAME}: _runtime.band_source is declared "
-                "but this compose root supplied no band_reader_factory — refusing to boot a "
-                "policy whose declared source would never be read"
+                "but this compose root supplied no band_reader_factory or no "
+                "trading_date_reader — refusing to boot a policy whose declared source "
+                "would never be read"
             )
         band_reader = band_reader_factory(
             loaded_policy.band_source,
             loaded_policy.policy.shape_constraints.tick_size,
             loaded_policy.policy.shape_constraints.price_band_ticks,
+            trading_date_reader,
         )
     service = VenueConstraintService(
         loaded_policy=loaded_policy,

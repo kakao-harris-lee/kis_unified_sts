@@ -41,7 +41,7 @@ from tos_runtime.compose._session_wiring import (
     CALENDAR_CONFIG_NAME,
     SessionInboxCell,
     apply_session_wiring,
-    build_egress_trading_date_reader,
+    build_refreshing_trading_date_reader,
     build_session_facts_owner,
 )
 from tos_runtime.compose._standing_wiring import build_standing_approval
@@ -170,6 +170,9 @@ def compose_paper_runtime(
     trading_date_reader = lambda: session_facts_owner.trading_date_now(  # noqa: E731
         construction.instrument_class
     )
+    refreshing_trading_date_reader = build_refreshing_trading_date_reader(
+        trading_date_reader, time_service=boot.infra.time_service
+    )
     credential_sessions_cell = KisCredentialSessionsCell()
     broker_facts = build_broker_facts(
         config_dir=config_dir,
@@ -225,9 +228,8 @@ def compose_paper_runtime(
             monotonic=boot.infra.monotonic_source,
             evidence_sink=evidence_recorder(boot.infra.evidence_store, boot.identity),
             credential_sessions_cell=credential_sessions_cell,
-            trading_date_reader=trading_date_reader,
         ),
-        trading_date_reader=trading_date_reader,
+        trading_date_reader=refreshing_trading_date_reader,
     )
 
     entry_close_bound_reader = DurableEntryCloseBoundReader(
@@ -336,9 +338,7 @@ def compose_paper_runtime(
         instance_document=boot.instance_document,
         transport_kind=transport_kind,
         transport_config=boot.transport_config,
-        trading_date_now=build_egress_trading_date_reader(
-            trading_date_reader, time_service=boot.infra.time_service
-        ),
+        trading_date_now=refreshing_trading_date_reader,
         send_time_now=session_facts_owner.local_time_now,
         credential_sessions_cell=credential_sessions_cell,
         venue_ledger=venue_ledger.ledger,

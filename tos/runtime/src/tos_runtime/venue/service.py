@@ -165,6 +165,7 @@ class VenueConstraintService:
         self._trading_date_reader = trading_date_reader
         self._band: BandObservation | None = None
         self._boot_band_read_owed = False
+        self._date_blocked_band_read_owed = False
 
     @property
     def shape_constraints(self) -> VenueShapeConstraints:
@@ -175,8 +176,10 @@ class VenueConstraintService:
         """The current tick generation's ``VenueConstraintSnapshot`` — issued"""
         generation = self._tick_generation_reader()
         band_transition = self._enforce_trading_date_bond()
+        band_read_owed = self._date_blocked_read_due()
         if (
             not band_transition
+            and not band_read_owed
             and self.last_snapshot is not None
             and generation == self._cached_tick_generation
         ):
@@ -188,6 +191,9 @@ class VenueConstraintService:
         )
         if phase_changed and self.last_snapshot is not None:
             self._read_band("phase_change")
+        elif band_read_owed:
+            self._date_blocked_band_read_owed = False
+            band_transition = self._read_band("boot") is not None or band_transition
         elif self.last_snapshot is None and self._boot_band_read_owed:
             self._read_band("boot")
         if self.last_snapshot is None:
@@ -198,25 +204,43 @@ class VenueConstraintService:
             return self.last_snapshot
         return self._issue_snapshot(phase, generation)
 
+    def _trading_date_now(self) -> str | None:
+        """The current KST trading date, or ``None`` with no reader wired / no trusted clock."""
+        return (
+            None if self._trading_date_reader is None else self._trading_date_reader()
+        )
+
+    def _date_blocked_read_due(self) -> bool:
+        """Whether a band read an unavailable trading date blocked can be made now (#1367)."""
+        return (
+            self._date_blocked_band_read_owed and self._trading_date_now() is not None
+        )
+
     def _enforce_trading_date_bond(self) -> bool:
         """Drop a held band whose trading date is not the current one (plan §4.4a)."""
         if self._band is None:
             return False
-        current = (
-            None if self._trading_date_reader is None else self._trading_date_reader()
-        )
+        current = self._trading_date_now()
         if current is not None and current == self._band.trading_date:
             return False
+        if current is None:
+            # SAFETY: an unavailable trading date is "unknown", not "the date changed" — without owing the read back, a band dropped here never returns before the 15:30 phase change and every exit stops at the venue stage (#1367)
+            self._date_blocked_band_read_owed = True
         self._set_band(None)
         return True
 
-    def _read_band(self, instant: str) -> None:
+    def _read_band(self, instant: str) -> BandObservation | None:
         """Read the declared band source once, if ``instant`` is one the policy declared."""
         if self._band_reader is None or instant not in self._band_read_on:
-            return
+            return None
         self._set_band(self._band_reader())
+        # SAFETY: a read the trading date refused stays owed until the date is back — the clock, not the journal, is what was missing, and the bandless tenant admits neither an entry nor an exit meanwhile (#1367)
+        self._date_blocked_band_read_owed = (
+            self._band is None and self._trading_date_now() is None
+        )
         if instant == "boot":
             self._boot_band_read_owed = self._band is None
+        return self._band
 
     def _set_band(self, band: BandObservation | None) -> None:
         self._band = band

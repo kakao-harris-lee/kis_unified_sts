@@ -14,7 +14,7 @@ from tos.time import HealthState
 from tos.workload import RuntimeIdentity
 from tos_runtime.calendar.config import load_calendar_config
 from tos_runtime.compose._session_wiring import (
-    build_egress_trading_date_reader,
+    build_refreshing_trading_date_reader,
     build_session_facts_owner,
 )
 from tos_runtime.compose._transport_wiring import TransportKind
@@ -223,7 +223,7 @@ def stack(tmp_path: Path):
         time_evidence=time_evidence,
         store=store,
         plain_reader=plain_reader,
-        egress_reader=build_egress_trading_date_reader(
+        egress_reader=build_refreshing_trading_date_reader(
             trading_date_reader=plain_reader, time_service=time_service
         ),
     )

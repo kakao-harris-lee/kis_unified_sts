@@ -1009,3 +1009,228 @@ class TestTheBandIsReadAtBoot:
 
         assert reads.count == 0
         assert service.shape_constraints.price_max == 500
+
+
+def _journal_bytes(*, trading_date: str = _TRADING_DATE) -> bytes:
+    """The journal tail every test below starts from: one usable ``cp3-band/1`` line."""
+    return (
+        json.dumps(_producer_journal_line(trading_date=trading_date)).encode("utf-8")
+        + b"\n"
+    )
+
+
+def _journal_stack(
+    tmp_path: Path,
+    evidence_store: SqliteEvidenceStore,
+    *,
+    date_reader: _FakeReader,
+    journal: bytes | None,
+) -> tuple[VenueConstraintService, _Sink, _FakeReader, _FakeReader]:
+    """A REAL :class:`ProducerJournalBandReader` and the service sharing ONE trading-date"""
+    journal_path = tmp_path / "band.jsonl"
+    if journal is not None:
+        journal_path.write_bytes(journal)
+    path = write_fixture_venue_policy(
+        tmp_path,
+        venue_policy_yaml(
+            price_min="null",
+            price_max="null",
+            tick_size="2",
+            min_quantity="1",
+            max_quantity="10",
+            runtime_extra=producer_journal_band_source_runtime_extra(
+                instrument=_INSTRUMENT, band_journal_path=str(journal_path)
+            ),
+        ),
+    )
+    loaded = load_venue_constraint_policy(path, scheme=SCHEME)
+    assert isinstance(loaded.band_source, ProducerJournalBandSource)
+    sink = _Sink()
+    reader = ProducerJournalBandReader(
+        band_source=loaded.band_source,
+        monotonic=_Monotonic(),
+        evidence_sink=sink,
+        trading_date_reader=date_reader,
+        tick_size=loaded.policy.shape_constraints.tick_size,
+    )
+    phase = _FakeReader("REGULAR")
+    generation = _FakeReader(1)
+    service = VenueConstraintService(
+        loaded_policy=loaded,
+        scheme=SCHEME,
+        session_phase_reader=phase,
+        tick_generation_reader=generation,
+        evidence_store=evidence_store,
+        environment_label="test-env",
+        route_fields=InstrumentRouteFields(),
+        broker_capability_profile_version=None,
+        broker_capability_profile_digest=None,
+        activated_member_digest="fixture-activation-digest",
+        band_reader=reader.read,
+        trading_date_reader=date_reader,
+    )
+    return service, sink, phase, generation
+
+
+def _outcomes(sink: _Sink) -> list[tuple[str, Any]]:
+    return [(fields["outcome"], fields.get("reason")) for _, fields in sink.rows]
+
+
+class TestADateBlockedBandReadIsOwedBack:
+    """Issue #1367 — "the trading date was unknown" is owed back; every other refusal is not."""
+
+    def test_a_date_blocked_boot_read_is_read_back_at_a_later_snapshot(
+        self, tmp_path: Path, evidence_store: SqliteEvidenceStore
+    ) -> None:
+        """The incident's own shape: refused at boot, then recovered mid-session with no phase"""
+        date = _FakeReader(None)
+        service, sink, phase, generation = _journal_stack(
+            tmp_path, evidence_store, date_reader=date, journal=_journal_bytes()
+        )
+        assert _outcomes(sink) == [("REFUSED", "trading_date_unavailable")]
+
+        first = service.snapshot()
+        assert first.critical_input_snapshot_digest is None
+        assert _outcomes(sink) == [
+            ("REFUSED", "trading_date_unavailable"),
+            ("REFUSED", "trading_date_unavailable"),
+        ]
+
+        generation.value = 2
+        service.snapshot()
+        generation.value = 3
+        service.snapshot()
+        assert len(sink.rows) == 2
+
+        date.value = _TRADING_DATE
+        generation.value = 4
+        recovered = service.snapshot()
+
+        assert phase.value == "REGULAR"
+        assert [fields["outcome"] for _, fields in sink.rows] == [
+            "REFUSED",
+            "REFUSED",
+            "OBSERVED",
+        ]
+        assert service.shape_constraints.price_max == _UPPER
+        assert recovered.max_age == f"trading_date_kst:{_TRADING_DATE}"
+        assert recovered.critical_input_snapshot_digest is not None
+        assert first.constraint_generation is not None
+        assert recovered.constraint_generation == first.constraint_generation + 1
+
+    def test_the_recovered_band_is_read_once_not_once_per_snapshot(
+        self, tmp_path: Path, evidence_store: SqliteEvidenceStore
+    ) -> None:
+        """The bound on the owed read: it is discharged by the read that succeeds."""
+        date = _FakeReader(None)
+        service, sink, _phase, generation = _journal_stack(
+            tmp_path, evidence_store, date_reader=date, journal=_journal_bytes()
+        )
+        service.snapshot()
+        date.value = _TRADING_DATE
+        generation.value = 2
+        service.snapshot()
+        assert len(sink.rows) == 3
+
+        for step in (3, 4, 5):
+            generation.value = step
+            service.snapshot()
+
+        assert len(sink.rows) == 3
+        assert service.shape_constraints.price_max == _UPPER
+
+    def test_a_held_band_dropped_by_an_unknown_date_returns_without_a_phase_change(
+        self, tmp_path: Path, evidence_store: SqliteEvidenceStore
+    ) -> None:
+        """#1367's second path: nothing is admissible while the date is unknown, and the band"""
+        date = _FakeReader(_TRADING_DATE)
+        service, sink, phase, generation = _journal_stack(
+            tmp_path, evidence_store, date_reader=date, journal=_journal_bytes()
+        )
+        assert sink.only()["outcome"] == "OBSERVED"
+        first = service.snapshot()
+        assert first.max_age == f"trading_date_kst:{_TRADING_DATE}"
+
+        date.value = None
+        generation.value = 2
+        dropped = service.snapshot()
+
+        assert service.shape_constraints.price_max is None
+        assert dropped.max_age is None
+        assert (
+            service.decide(
+                action_class=ActionClass.NEW_LONG,
+                shape=_shape(110_000),
+                candidate_command=None,
+            ).result
+            is OrderAdmissibilityResult.UNKNOWN
+        )
+        generation.value = 3
+        service.snapshot()
+        assert len(sink.rows) == 1
+
+        date.value = _TRADING_DATE
+        generation.value = 4
+        back = service.snapshot()
+
+        assert phase.value == "REGULAR"
+        assert [fields["outcome"] for _, fields in sink.rows] == [
+            "OBSERVED",
+            "OBSERVED",
+        ]
+        assert service.shape_constraints.price_max == _UPPER
+        assert back.max_age == f"trading_date_kst:{_TRADING_DATE}"
+        assert (
+            service.decide(
+                action_class=ActionClass.NEW_LONG,
+                shape=_shape(110_000),
+                candidate_command=None,
+            ).result
+            is OrderAdmissibilityResult.ADMISSIBLE
+        )
+
+    def test_a_real_trading_date_change_still_drops_the_band_and_owes_nothing(
+        self, tmp_path: Path, evidence_store: SqliteEvidenceStore
+    ) -> None:
+        """The clause the recovery must not swallow: a CHANGED date is not an unknown one."""
+        date = _FakeReader(_TRADING_DATE)
+        service, sink, _phase, generation = _journal_stack(
+            tmp_path, evidence_store, date_reader=date, journal=_journal_bytes()
+        )
+        service.snapshot()
+
+        date.value = "20261012"
+        generation.value = 2
+        dropped = service.snapshot()
+
+        assert service.shape_constraints.price_max is None
+        assert dropped.max_age is None
+        for step in (3, 4, 5):
+            generation.value = step
+            service.snapshot()
+
+        assert len(sink.rows) == 1
+        assert service.shape_constraints.price_max is None
+
+    def test_a_read_refused_for_another_reason_keeps_the_single_boot_retry(
+        self, tmp_path: Path, evidence_store: SqliteEvidenceStore
+    ) -> None:
+        """An absent journal is not the clock's fault: exactly the base code's one retry."""
+        date = _FakeReader(_TRADING_DATE)
+        service, sink, _phase, generation = _journal_stack(
+            tmp_path, evidence_store, date_reader=date, journal=None
+        )
+        assert _outcomes(sink) == [("REFUSED", "journal_absent")]
+
+        service.snapshot()
+        assert _outcomes(sink) == [
+            ("REFUSED", "journal_absent"),
+            ("REFUSED", "journal_absent"),
+        ]
+
+        for step in (2, 3, 4):
+            generation.value = step
+            service.snapshot()
+
+        assert len(sink.rows) == 2
+        assert service.shape_constraints.price_max is None

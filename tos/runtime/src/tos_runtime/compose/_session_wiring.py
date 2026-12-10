@@ -25,7 +25,7 @@ __all__ = [
     "RetiredConfigPresent",
     "SessionInboxCell",
     "apply_session_wiring",
-    "build_egress_trading_date_reader",
+    "build_refreshing_trading_date_reader",
     "build_session_facts_owner",
 ]
 
@@ -94,14 +94,14 @@ def build_session_facts_owner(
     )
 
 
-def build_egress_trading_date_reader(
+def build_refreshing_trading_date_reader(
     trading_date_reader: Callable[[], str | None],
     *,
     time_service: TrustworthyTimeService,
 ) -> Callable[[], str | None]:
-    """The EGRESS stamp's trading-date reader: ``trading_date_reader``, with the trusted"""
+    """``trading_date_reader``, retried once after ONE fresh trusted-time evaluation when it"""
 
-    def _egress_trading_date_now() -> str | None:
+    def _trading_date_now() -> str | None:
         trading_date = trading_date_reader()
         if trading_date is not None:
             return trading_date
@@ -109,14 +109,14 @@ def build_egress_trading_date_reader(
             time_service.evaluate()
         except Exception as exc:  # noqa: BLE001 - an unevaluable clock is "no date"
             print(
-                "egress trading date: time evaluation failed, stamping no date — "
+                "trading date: time evaluation failed, reporting no date — "
                 f"{type(exc).__name__}: {exc}",
                 file=sys.stderr,
             )
             return None
         return trading_date_reader()
 
-    return _egress_trading_date_now
+    return _trading_date_now
 
 
 def apply_session_wiring(

@@ -535,7 +535,7 @@ def test_a_dateless_ack_is_recovered_from_the_broker_and_releases_once(
     _set_observer_config(config_dir, ack_date_recovery_lookback_trading_days=1)
     with monkeypatch.context() as patch:
         patch.setattr(
-            "tos_runtime.compose.root.build_egress_trading_date_reader",
+            "tos_runtime.compose.root.build_refreshing_trading_date_reader",
             lambda *_a, **_k: (lambda: None),
         )
         runtime = _boot(tmp_path, config_dir, data_dir, custody_root)
