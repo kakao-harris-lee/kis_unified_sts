@@ -22,6 +22,7 @@ from tos_runtime.transport.kis_quote.config import (
     read_declared_instrument,
 )
 from tos_runtime.venue import VenuePolicyConfigError, load_venue_constraint_policy
+from tos_runtime.venue.band_journal import ProducerJournalBandReader
 
 from ..venue._documents import (
     band_source_runtime_extra,
@@ -37,6 +38,7 @@ from .conftest import (
     _VENUE_POLICY_INSTRUMENT_CLASS,
 )
 from .test_compose_root import (
+    FakeMonotonicSource,
     _action_flow_inputs_for,
     _aggregate_inputs,
     _compose,
@@ -646,6 +648,16 @@ class TestTheProducerJournalKindReadsAtBoot:
             runtime.evidence_store.close()
 
 
+_MEASURED_BOOT_READ_OVERSHOOT_MS = 158
+"""Issue #1367's worst measured 2026-12-10 overshoot: 005380's 1158 ms past the 1000 ms bound."""
+
+
+def _freshness_bound_ms(config_dir: Path) -> int:
+    """This fixture's OWN conservative freshness bound (production's stock trees declare 1000)."""
+    raw = yaml.safe_load((config_dir / "time.yaml").read_text(encoding="utf-8"))
+    return int(raw["MAX_time_conservative_freshness_age_ms"])
+
+
 class TestTheBootReadOnTheProductionClockPath:
     """The boot read against the clock reference PRODUCTION wires, not the suite's fixed one."""
 
@@ -657,6 +669,7 @@ class TestTheBootReadOnTheProductionClockPath:
         custody_root: Path,
         *,
         trading_date: str,
+        monotonic_source: Any = None,
     ) -> Any:
         journal = tmp_path / "band.jsonl"
         line = TestTheProducerJournalKindReadsAtBoot()._band_line(
@@ -674,6 +687,7 @@ class TestTheBootReadOnTheProductionClockPath:
             construction=fx.construction_config(),
             aggregate_risk_inputs_provider=_aggregate_inputs,
             action_flow_inputs_provider=_action_flow_inputs_for(facts),
+            monotonic_source=monotonic_source,
             transport_kind=TransportKind.SYNTHETIC,
         )
         facts.runtime = runtime
@@ -710,6 +724,94 @@ class TestTheBootReadOnTheProductionClockPath:
             assert (row["price_min"], row["price_max"]) == (98_746, 115_918)
             assert _payloads(runtime, "VENUE_SNAPSHOT_ISSUED") == []
             assert runtime.venue.shape_constraints.price_max == 115_918
+        finally:
+            runtime.rcl_log.close()
+            runtime.evidence_store.close()
+
+    def test_the_composed_boot_read_survives_config_loading_that_ages_the_reading_out(
+        self,
+        tmp_path: Path,
+        config_dir: Path,
+        data_dir: Path,
+        custody_root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Issue #1367, reproduced on the composed wiring: the boot read's own 1158 ms."""
+        pinned = fx.LAST_MINUTE_OF_DAY_UNIX_MS
+        fx.pin_system_clock(monkeypatch, pinned)
+        trading_date = datetime.fromtimestamp(
+            pinned / 1000, tz=timezone(timedelta(hours=9))
+        ).strftime("%Y%m%d")
+        clock = FakeMonotonicSource()
+        aged_out_ms = _freshness_bound_ms(config_dir) + _MEASURED_BOOT_READ_OVERSHOOT_MS
+        real_read = ProducerJournalBandReader.read
+
+        def _after_slow_config_loading(reader: ProducerJournalBandReader) -> Any:
+            clock.next_value += aged_out_ms
+            return real_read(reader)
+
+        monkeypatch.setattr(
+            ProducerJournalBandReader, "read", _after_slow_config_loading
+        )
+
+        runtime = self._boot_on_the_production_clock(
+            tmp_path,
+            config_dir,
+            data_dir,
+            custody_root,
+            trading_date=trading_date,
+            monotonic_source=clock,
+        )
+        try:
+            _reach_trusted(runtime)
+            (row,) = _payloads(runtime, "VENUE_BAND_OBSERVED")
+
+            assert row["outcome"] == "OBSERVED"
+            assert row["trading_date"] == trading_date
+            assert runtime.venue.shape_constraints.price_max == 115_918
+        finally:
+            runtime.rcl_log.close()
+            runtime.evidence_store.close()
+
+    def test_the_composed_band_keeps_its_bounds_when_the_reading_ages_out(
+        self,
+        tmp_path: Path,
+        config_dir: Path,
+        data_dir: Path,
+        custody_root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Issue #1367's second path, on the COMPOSED wiring: the venue service's own"""
+        pinned = fx.LAST_MINUTE_OF_DAY_UNIX_MS
+        fx.pin_system_clock(monkeypatch, pinned)
+        trading_date = datetime.fromtimestamp(
+            pinned / 1000, tz=timezone(timedelta(hours=9))
+        ).strftime("%Y%m%d")
+        clock = FakeMonotonicSource()
+
+        runtime = self._boot_on_the_production_clock(
+            tmp_path,
+            config_dir,
+            data_dir,
+            custody_root,
+            trading_date=trading_date,
+            monotonic_source=clock,
+        )
+        try:
+            _reach_trusted(runtime)
+            assert runtime.venue.shape_constraints.price_max == 115_918
+            assert runtime.session_facts is not None
+
+            clock.next_value += (
+                _freshness_bound_ms(config_dir) + _MEASURED_BOOT_READ_OVERSHOOT_MS
+            )
+
+            assert runtime.session_facts.trading_date_now(fx.INSTRUMENT_CLASS) is None
+            snapshot = runtime.venue.snapshot()
+
+            assert runtime.venue.shape_constraints.price_max == 115_918
+            assert snapshot.max_age == f"trading_date_kst:{trading_date}"
+            assert len(_payloads(runtime, "VENUE_BAND_OBSERVED")) == 1
         finally:
             runtime.rcl_log.close()
             runtime.evidence_store.close()
