@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,10 @@ from tests.tools import test_cp3_day_report as exporter_cases
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_days.py"
 _REASONS_FIXTURE = _REPO_ROOT / "tests" / "fixtures" / "tos" / "days-reasons.json"
+
+#: The exporter stamps ``generated_at`` in KST (``status_board.KST``); restated
+#: here, because this suite must not import the host-side exporter for a zone.
+_KST = timezone(timedelta(hours=9))
 
 #: A quiet evening: the broker read agrees with TOS's own ledger (note ⑰).
 _FLAT_CHECK: dict[str, Any] = {
@@ -519,6 +525,9 @@ def test_a_valid_document_is_served_with_every_tenant(
         "broker_flat_release_refusals",
     ):
         assert day[key] is None
+    # The age is the document's own `generated_at`, not the file's mtime
+    # (#1358) — this fixture was stamped on 12-09, so a file written just now
+    # is not «방금 내보냄».
     assert body["age_seconds"] is not None and body["age_seconds"] >= 0
 
 
@@ -977,7 +986,13 @@ def test_the_tenant_totals_reach_the_body(client: TestClient, document: Path) ->
     """합계는 납품업체가 계산한 값을 그대로 옮긴다 — 이 계층은 다시 세지 않는다."""
     _write(document, _VALID_DOCUMENT)
     tenants = _get(client)["document"]["tenants"]
+    # This fixture is a document written before the window cells existed: the
+    # four of them read «모름», and the page shows «—» rather than counting.
     assert tenants[0]["totals"] == {
+        "entries": None,
+        "exits": None,
+        "holding_at_close": None,
+        "unresolved_count": None,
         "round_trips": 2,
         "wins": 1,
         "pnl_krw": -500,
@@ -991,6 +1006,79 @@ def test_the_tenant_totals_reach_the_body(client: TestClient, document: Path) ->
     # A signal-only tenant has no round trip to sum — null, never zero.
     assert tenants[3]["totals"]["round_trips"] is None
     assert tenants[3]["totals"]["pnl_krw"] is None
+
+
+#: The window cells ``_VALID_DOCUMENT``'s first tenant's rows actually add up
+#: to: 12-03 and 12-04 entered and exited once each, 12-08 entered once and left
+#: one attempt unresolved, and the LAST day (12-09, a refused boot) closed on
+#: zero — not 12-08's one share.
+_WINDOW_CELLS: dict[str, Any] = {
+    "entries": 3,
+    "exits": 2,
+    "holding_at_close": 0,
+    "unresolved_count": 1,
+}
+
+
+def _window_cells(**cells: Any) -> dict[str, Any]:
+    """``_VALID_DOCUMENT`` with these window cells on its first tenant."""
+    first, *rest = _VALID_DOCUMENT["tenants"]
+    return {
+        **_VALID_DOCUMENT,
+        "tenants": [{**first, "totals": {**first["totals"], **cells}}, *rest],
+    }
+
+
+def _uncounted_tenant(**cells: Any) -> dict[str, Any]:
+    """The same, on the tenant whose 12-04 no session ran: its counts are unknown."""
+    *rest, last = _VALID_DOCUMENT["tenants"]
+    return {
+        **_VALID_DOCUMENT,
+        "tenants": [*rest, {**last, "totals": {**last["totals"], **cells}}],
+    }
+
+
+def test_the_window_cells_reach_the_body(client: TestClient, document: Path) -> None:
+    """#1358: 구간의 진입 · 청산 · 마감 보유 · 미해결 — 화면이 CLI 와 같은 칸을 읽는다."""
+    _write(document, _window_cells(**_WINDOW_CELLS))
+    totals = _get(client)["document"]["tenants"][0]["totals"]
+    assert {key: totals[key] for key in _WINDOW_CELLS} == _WINDOW_CELLS
+
+
+@pytest.mark.parametrize(
+    ("key", "wrong"),
+    [
+        ("entries", 4),
+        ("exits", 1),
+        ("unresolved_count", 0),
+        # 12-08 의 보유 1 주를 적은 문서 — 마감 보유는 **마지막** 날짜 행의 값이다.
+        ("holding_at_close", 1),
+    ],
+)
+def test_a_window_cell_that_is_not_the_rows_own_figure_is_refused(
+    client: TestClient, document: Path, key: str, wrong: int
+) -> None:
+    """합계 행의 네 수는 그 아래 표에서 다시 나와야 한다 — 다르면 문서를 거부한다."""
+    _write(document, _window_cells(**{**_WINDOW_CELLS, key: wrong}))
+    _refused(client)
+
+
+def test_a_window_total_over_a_day_nobody_counted_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """날 하나의 건수를 모르는데 수를 적으면 모르는 날이 0 으로 합쳐진 것이다."""
+    _write(document, _uncounted_tenant(entries=1))
+    _refused(client)
+
+
+def test_the_same_tenant_is_served_when_its_window_total_says_unknown(
+    client: TestClient, document: Path
+) -> None:
+    """그 tenant 의 구간 합은 «모름» 이어야 하고, «모름» 은 그대로 실린다."""
+    _write(document, _uncounted_tenant(entries=None))
+    body = _get(client)
+    assert body["available"] is True, body["reason"]
+    assert body["document"]["tenants"][-1]["totals"]["entries"] is None
 
 
 def test_a_document_before_the_summary_is_served_with_null_summary_fields(
@@ -1654,6 +1742,63 @@ def test_no_host_path_reaches_the_body(client: TestClient, document: Path) -> No
     _write(document, _VALID_DOCUMENT)
     assert "/home/deploy" not in json.dumps(_get(client))
     assert str(document) not in json.dumps(_get(client))
+
+
+def _stamped(generated_at: object) -> dict[str, Any]:
+    return {**_VALID_DOCUMENT, "generated_at": generated_at}
+
+
+def test_the_age_follows_the_documents_stamp_and_not_the_files_time(
+    client: TestClient, document: Path
+) -> None:
+    """#1358: 오래된 export 를 복사하면 파일 시각은 새로워지지만 문서는 그대로다.
+
+    두 방향을 함께 본다 — 방금 쓴 파일의 옛 문서는 «6일 전» 이고, 옛 파일의 방금
+    문서는 «방금» 이다. 파일 수정 시각을 보던 동안 앞의 것이 «0초 전 내보냄» 이었다.
+    """
+    old = datetime.now(_KST) - timedelta(days=6)
+    _write(document, _stamped(old.isoformat(timespec="seconds")))
+    assert _get(client)["age_seconds"] == pytest.approx(6 * 86400, abs=600)
+
+    _write(document, _stamped(datetime.now(_KST).isoformat(timespec="seconds")))
+    backdated = (datetime.now(_KST) - timedelta(days=6)).timestamp()
+    os.utime(document, (backdated, backdated))
+    assert _get(client)["age_seconds"] == pytest.approx(0, abs=600)
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [None, "", "어제 저녁", "2026-12-09T16:05:00"],
+    ids=["absent", "empty", "not-a-timestamp", "no-timezone"],
+)
+def test_a_document_whose_generation_time_is_unknown_reports_no_age(
+    client: TestClient, document: Path, stamp: object
+) -> None:
+    """시각을 모르면 경과도 «모름» 이다 — 시간대 없는 값은 어느 순간도 가리키지 않는다."""
+    _write(document, _stamped(stamp))
+    body = _get(client)
+    assert body["available"] is True, body["reason"]
+    assert body["age_seconds"] is None
+
+
+def test_a_document_stamped_in_the_future_reports_no_age(
+    client: TestClient, document: Path
+) -> None:
+    """호스트 시계가 앞서 간 적이 있다 — 음수 경과를 «0초 전» 으로 내지 않는다."""
+    ahead = datetime.now(_KST) + timedelta(hours=3)
+    _write(document, _stamped(ahead.isoformat(timespec="seconds")))
+    body = _get(client)
+    assert body["available"] is True, body["reason"]
+    assert body["age_seconds"] is None
+
+
+def test_an_unreadable_document_reports_no_age_at_all(
+    client: TestClient, document: Path
+) -> None:
+    """읽지 못한 문서에는 내세울 생성 시각이 없다 — 파일 시각을 그 이름으로 내지 않는다."""
+    _write(document, "{not json")
+    body = _get(client)
+    assert (body["available"], body["age_seconds"]) == (False, None)
 
 
 def test_a_missing_document_is_absent(client: TestClient, document: Path) -> None:
