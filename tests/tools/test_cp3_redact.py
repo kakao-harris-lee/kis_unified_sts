@@ -149,3 +149,23 @@ def test_a_real_account_value_is_removed_even_from_an_identifier_key() -> None:
         {"broker_execution_id": "5020591501"}, account_values={"5020591501"}
     )
     assert out["broker_execution_id"] == "<계좌>"
+
+
+def test_the_walk_can_be_told_to_leave_every_key_alone() -> None:
+    """키를 **이름으로 대조하는** 문서는 키가 하나 바뀌면 통째로 거부된다.
+
+    설정된 계좌 값이 그 이름 중 하나와 같으면(``…ACCOUNT…=tax_krw``) 그 필드가
+    사라진다. 그래서 그런 문서를 닫는 자리는 키를 그대로 두고 — 값은 그대로 다 지운다.
+    """
+    out = r.redact_document(
+        {
+            "tax_krw": "/home/deploy/x",
+            "계좌 50205915": {"5020591501": "acct 5020591501"},
+        },
+        account_values={"5020591501"},
+        redact_keys=False,
+    )
+    assert list(out) == ["tax_krw", "계좌 50205915"]
+    assert out["tax_krw"] == r.PATH_PLACEHOLDER
+    assert list(out["계좌 50205915"]) == ["5020591501"]
+    assert out["계좌 50205915"]["5020591501"] == f"acct {r.ACCOUNT_PLACEHOLDER}"

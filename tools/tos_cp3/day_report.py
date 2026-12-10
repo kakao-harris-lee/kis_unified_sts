@@ -121,6 +121,7 @@ __all__ = [
     "STOP_RULE_IDS_KEY",
     "STOP_RULE_UNKNOWN",
     "STOP_UNFILLED",
+    "SUMMARY_LABELS",
     "TENANTS_FILE",
     "DayVerdict",
     "boot_result",
@@ -2959,10 +2960,18 @@ def _transport_row(
     }
 
 
+SUMMARY_LABELS = ("transport", "source", "cost_contract")
+
+
 def strategy_summary(tenants: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """전략 tenant 만의 합계 — 카나리아 · 신호만은 빼고, 전송별로 따로 더한다.
 
     tenant 블록만의 순수 함수다. CLI 텍스트와 화면이 같은 값을 읽도록 문서에 한 번 싣는다.
+
+    :data:`SUMMARY_LABELS` 는 읽는 쪽이 tenant 행과 합계 줄 사이에서 **같은 값인지
+    대조하는** 이름표다(``services/dashboard/routes/tos_days.py::_check_transports``).
+    합계는 그 셋을 건네받은 블록에서 그대로 베끼고 다시 가리지 않으므로, 호출자가
+    **가린 뒤의 값**을 건네야 한다.
     """
     strategy = [tenant for tenant in tenants if tenant["role"] == ROLE_STRATEGY]
     by_transport: dict[str | None, list[dict[str, Any]]] = {}
@@ -3094,7 +3103,14 @@ def build_document(
     # 대시보드가 그대로 브라우저에 보낸다(``export_symbols`` 의 같은 이유).
     account_values = redact.account_values_from_env()
     extra_paths = [str(cfg.state_dir), str(pin_path)]
-    # SAFETY: 묶음의 이름표(전송 · 비용 계약)만 먼저 가려 묶는다 — 가리기 전에 묶으면 가려진 뒤 같아지는 이름이 한 이름의 두 줄로 남고, 가린 문서의 키로 세면 키가 바뀐 문서에서 `KeyError` 로 내보내기가 멎는다
+    # SAFETY: 이 문서의 키는 읽는 쪽이 이름으로 대조하는 공개 계약이다 — 설정된 계좌 값이 키 이름과 같으면(`…ACCOUNT…=tax_krw`) 그 필드가 사라져 그 구간의 일지가 통째로 «일지 없음» 이 된다
+    redacted = redact.redact_mapping(
+        document,
+        account_values=account_values,
+        extra_paths=extra_paths,
+        redact_keys=False,
+    )
+    # SAFETY: 묶음의 이름표(전송 · 출처 · 비용 계약)는 tenant 행에 실린 그 값이어야 한다 — 한 번 더 가리면 자리 표시의 낱말이 또 가려져(`<계좌>` → `<<경로>>`) 읽는 쪽의 대조가 어긋나 그 구간의 일지가 통째로 거부되고, 가리기 전에 묶으면 가려진 뒤 같아지는 이름이 한 이름의 두 줄로 남는다
     labelled = [
         {
             **block,
@@ -3108,17 +3124,14 @@ def build_document(
                         extra_paths=extra_paths,
                     )
                 )
-                for key in ("transport", "cost_contract")
+                for key in SUMMARY_LABELS
             },
         }
         for block in tenants
     ]
     # SAFETY: 역할을 모르는 주식 tenant 가 하나라도 있으면 합계를 내지 않는다 — 내면 그 수가 「전략 tenant 의 실적」 이 아니라 「역할을 못 읽은 트리까지 더한 수」 다
-    document["strategy_summary"] = (
+    redacted["strategy_summary"] = (
         None if undeclared_roles else strategy_summary(labelled)
-    )
-    redacted = redact.redact_mapping(
-        document, account_values=account_values, extra_paths=extra_paths
     )
     return redacted, errors + calendar_notes
 

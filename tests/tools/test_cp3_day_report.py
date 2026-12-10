@@ -14,9 +14,10 @@ from __future__ import annotations
 import datetime as dt
 import itertools
 import json
+import os
 import shutil
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -5131,3 +5132,374 @@ def test_a_day_whose_only_record_is_a_release_belongs_to_that_generation(
     # 봉도 해제도 없는 다른 날들은 여전히 «모름» 이다 — 바뀌는 것은 12-04 뿐이다.
     missing = [note.text for note in notes if "그날의 기록이 없다" in note.text]
     assert missing and not any("2026-12-04" in text for text in missing)
+
+
+# --------------------------------------------------------------------------- #
+# 가리기 — 한 번만 가리고, 그 값을 tenant 행과 합계 줄이 함께 쓴다
+# --------------------------------------------------------------------------- #
+
+ALIAS_ENV = "REVIEW_ACCOUNT_ALIAS"
+SECOND_SYMBOL = "000002"
+SYNTHETIC_STOCK_SYMBOL = "000004"
+WIDE_SYMBOLS = (STRATEGY_SYMBOL, CANARY_SYMBOL, SECOND_SYMBOL, SYNTHETIC_STOCK_SYMBOL)
+
+
+def symbol_named_contract(symbol: str) -> str:
+    """그 종목의 계약 이름 — 출하 설정처럼 **종목 코드를 이름에 담는다**.
+
+    출하 ``config/execution.yaml`` 의 주식 계약은 ``krx_stock_005930`` 이다. 그 모양이
+    이 결함의 운반체다: 지울 값이 종목과 같으면 계약 이름 **안에서** 가려지고, 그
+    가려진 이름이 tenant 행과 합계 줄 두 곳에 실린다.
+    """
+    return f"synthetic_stock_{symbol}"
+
+
+def write_symbol_named_contracts(path: Path) -> Path:
+    """네 종목과 선물의 합성 ``execution.yaml`` — 계약 이름이 종목을 담는 모양."""
+    path.write_text(
+        "stock_contract_spec:\n"
+        + "".join(
+            f"  {symbol_named_contract(symbol)}:\n"
+            + _SPEC_BODY.format(rate=COMMISSION_RATE, prefix=symbol)
+            for symbol in WIDE_SYMBOLS
+        )
+        + "futures_contract_spec:\n"
+        + f"  {FUTURES_CONTRACT}:\n"
+        + _SPEC_BODY.format(rate=COMMISSION_RATE, prefix=FUTURES_INSTRUMENT)
+        + "cost_assumptions:\n"
+        + f"  stock_sell_tax_rate: {SELL_TAX_RATE}\n"
+        + "  hypothetical_slippage: null\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.fixture
+def wide_world(world: World) -> World:
+    """전략 주식 tenant 둘이 한 전송을 쓰고 셋째가 다른 전송을 쓰는 세계.
+
+    기본 세계의 전략 tenant 는 하나뿐이라 합계 줄의 ``cost_contracts`` 가 한 칸이고
+    전송 묶음도 하나다. 읽는 쪽이 대조하는 것은 **목록과 그 순서**이므로, 그 대조가
+    실제로 걸리는 모양(한 전송에 둘 · 전송 둘 · 카나리아 하나)을 여기서 만든다.
+    """
+    sessions_root = world.cfg.state_dir / sb.load_config().tenant_sessions_subdir
+    for symbol, environment in (
+        (SECOND_SYMBOL, "MOCK_VTS"),
+        (SYNTHETIC_STOCK_SYMBOL, "SYNTHETIC"),
+    ):
+        spec = TreeSpec(
+            tree_id=f"cp3-setup-d-stock-{symbol}",
+            market="stock",
+            symbol=symbol,
+            environment=environment,
+            rules=(ENTRY_RULE, TARGET_RULE, STOP_RULE),
+        )
+        write_tree(world.trees, spec)
+        leaf = write_leaf(
+            world.cfg.state_dir / f"{spec.tree_id}-data" / symbol, symbol, STRATEGY_BARS
+        )
+        write_session(
+            sessions_root,
+            label=f"stock-{symbol}-r1",
+            day="20261203",
+            spec=spec,
+            leaf=leaf,
+            outcome="ended",
+        )
+    world.roles.write_text(
+        'schema: "tos-stock-tenants/1"\ntenants:\n'
+        f'  - {{symbol: "{STRATEGY_SYMBOL}", name: "합성전자", role: "experiment-a"}}\n'
+        f'  - {{symbol: "{CANARY_SYMBOL}", name: "합성카나리아", role: "canary"}}\n'
+        f'  - {{symbol: "{SECOND_SYMBOL}", name: "합성화학", role: "experiment-b"}}\n'
+        f'  - {{symbol: "{SYNTHETIC_STOCK_SYMBOL}", name: "합성중공업",'
+        ' role: "experiment-c"}\n',
+        encoding="utf-8",
+    )
+    return world
+
+
+def only_these_account_values(
+    monkeypatch: pytest.MonkeyPatch, alias: str | None
+) -> None:
+    """이 과정의 계좌 환경을 시험이 **전부** 정한다.
+
+    ``account_values_from_env`` 는 이름에 ``ACCOUNT`` 가 든 변수를 모두 읽으므로,
+    호스트에 그런 변수가 하나라도 있으면 같은 시험이 호스트마다 다른 값을 지운다.
+    """
+    for name in list(os.environ):
+        if redact.ACCOUNT_ENV_SUBSTRING in name.upper():
+            monkeypatch.delenv(name, raising=False)
+    if alias is not None:
+        monkeypatch.setenv(ALIAS_ENV, alias)
+
+
+def _string_values(value: Any) -> Iterator[str]:
+    """문서의 문자열 **값**들 — 키는 빼고.
+
+    키는 스키마가 정한 이름이고 가리기가 바꾸지 않는다(``redact_keys=False``). 지울
+    값이 그 이름 중 하나와 같을 때 「남았다」 로 읽히지 않도록 값만 본다.
+    """
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _string_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _string_values(item)
+
+
+def _keys(value: Any) -> set[str]:
+    """문서의 모든 키 — 한 자리라도 이름이 바뀌면 읽는 쪽이 그 필드를 못 찾는다."""
+    found: set[str] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found.add(key)
+            found |= _keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            found |= _keys(item)
+    return found
+
+
+def _survives(document: dict[str, Any], value: str) -> bool:
+    """가려졌어야 할 값이 문서의 문자열 값에 남았나 — 자리 표시 **안**은 빼고.
+
+    자리 표시가 그 낱말을 담을 수 있다(``<계좌>`` 의 «계좌»). 한 번만 가린 문서에도
+    그 자리 표시는 남으므로, 자리 표시를 먼저 지운 뒤에 찾는다.
+    """
+    rendered = "\u0000".join(_string_values(document))
+    for placeholder in (redact.PATH_PLACEHOLDER, redact.ACCOUNT_PLACEHOLDER):
+        rendered = rendered.replace(placeholder, "")
+    return value in rendered
+
+
+def _labels_agree(document: dict[str, Any]) -> None:
+    """합계 줄의 이름표가 그 줄이 덮는 tenant 행과 같은 공개 값인가.
+
+    읽는 쪽의 대조를 그대로 다시 한다
+    (``services/dashboard/routes/tos_days.py::_check_transports``) — 거기서 거부되면
+    그 구간의 일지가 통째로 «일지 없음» 이 되므로, 어긋나는 자리를 여기서 이름으로 짚는다.
+    """
+    strategy = [t for t in document["tenants"] if t["role"] == dr.ROLE_STRATEGY]
+    buckets: dict[str | None, list[dict[str, Any]]] = {}
+    for tenant in strategy:
+        buckets.setdefault(tenant["transport"], []).append(tenant)
+    lines = {
+        line["transport"]: line for line in document["strategy_summary"]["transports"]
+    }
+    assert len(lines) == len(document["strategy_summary"]["transports"])
+    assert set(lines) == set(buckets)
+    for name, line in lines.items():
+        bucket = buckets[name]
+        assert line["tenants"] == len(bucket)
+        assert line["cost_contracts"] == [t["cost_contract"] for t in bucket]
+        sources = {t["source"] for t in bucket}
+        assert line["source"] == (sources.pop() if len(sources) == 1 else None)
+
+
+def redaction_case(
+    world: World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    alias: str | None = None,
+    session_ref: str | None = None,
+) -> dict[str, Any]:
+    """그 가리기 설정에서 생산자가 내놓는 문서 — 계약 이름이 종목을 담는 세계에서."""
+    only_these_account_values(monkeypatch, alias)
+    return _document(
+        world,
+        execution_config=write_symbol_named_contracts(tmp_path / "execution.yaml"),
+        env={
+            dr.SESSION_REF_ENV: str(world.pin if session_ref is None else session_ref)
+        },
+    )
+
+
+def test_the_summary_and_the_tenant_rows_name_one_public_contract(
+    wide_world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex 3회째 지적의 재현 입력 — 계좌 별명이 종목과 같고 고정 경로가 «계좌» 다.
+
+    실패하던 값: 합계 줄의 계약 이름만 두 번 가려져
+    ``synthetic_stock_<<경로>>`` 가 됐다(자리 표시 ``<계좌>`` 의 낱말이 문서를 닫는
+    두 번째 패스에서 다시 경로로 걸린다). tenant 행은 ``synthetic_stock_<계좌>`` 였고,
+    읽는 쪽의 목록 대조가 어긋나 그 구간의 일지가 통째로 «일지 없음» 이 됐다.
+    """
+    from services.dashboard.routes.tos_days import TosDaysDocument
+
+    document = redaction_case(
+        wide_world, tmp_path, monkeypatch, alias=STRATEGY_SYMBOL, session_ref="계좌"
+    )
+    masked = symbol_named_contract(redact.ACCOUNT_PLACEHOLDER)
+    masked_tree = f"cp3-setup-d-stock-{redact.ACCOUNT_PLACEHOLDER}"
+    assert _tenant(document, masked_tree)["cost_contract"] == masked
+    (line,) = [
+        entry
+        for entry in document["strategy_summary"]["transports"]
+        if entry["transport"] == "KIS_MOCK"
+    ]
+    assert line["cost_contracts"] == [masked, symbol_named_contract(SECOND_SYMBOL)]
+    assert not _survives(document, STRATEGY_SYMBOL)
+    _labels_agree(document)
+    TosDaysDocument.model_validate(document)
+
+
+def _captured_build(
+    world: World, config: Path
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """기준 문서와, 그것을 만든 **가리기 앞의** tenant 블록들.
+
+    블록 하나는 잎의 세 저장소를 읽어 만든다. 설정마다 그것을 다시 읽으면 아래 훑기가
+    분 단위가 되므로, 블록을 한 번 만들어 설정마다 같은 입력으로 쓴다 — 훑는 것은
+    블록을 만드는 길이 아니라 그 블록을 문서로 닫는 길(가리기와 합계)이다.
+    """
+    blocks: dict[str, dict[str, Any]] = {}
+    real = dr.tenant_block
+
+    def capture(*, tenant: Any, **kwargs: Any) -> tuple[dict[str, Any], list[Any]]:
+        block, errors = real(tenant=tenant, **kwargs)
+        blocks[tenant.tree_id] = block
+        return block, errors
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dr, "tenant_block", capture)
+        document = _document(world, execution_config=config)
+    return document, blocks
+
+
+def _replay_blocks(blocks: dict[str, dict[str, Any]]) -> Any:
+    """같은 블록을 다시 내는 ``tenant_block`` — 설정마다 사본을 준다."""
+
+    def replay(*, tenant: Any, **_: Any) -> tuple[dict[str, Any], list[Any]]:
+        return json.loads(json.dumps(blocks[tenant.tree_id])), []
+
+    return replay
+
+
+def _published_identifiers(document: dict[str, Any]) -> list[str]:
+    """그 문서가 싣는 식별자 · 그 조각 · 자리 표시의 낱말 · 계약의 키 이름.
+
+    훑기의 후보다. 「가릴 값이 문서의 무엇과 같아지면 깨지나」 를 묻는 것이므로,
+    후보는 손으로 고르지 않고 **문서에서 거둔다** — 필드가 하나 늘면 후보도 늘어난다.
+    """
+    names: set[str] = {
+        redact.PATH_PLACEHOLDER,
+        redact.ACCOUNT_PLACEHOLDER,
+        redact.PATH_PLACEHOLDER.strip("<>"),
+        redact.ACCOUNT_PLACEHOLDER.strip("<>"),
+    }
+    names.update(document)
+    for tenant in document["tenants"]:
+        names.update(tenant)
+        names.update(tenant["totals"])
+        for value in (
+            tenant["tenant"],
+            tenant["symbol"],
+            tenant["transport"],
+            tenant["source"],
+            tenant["cost_contract"],
+        ):
+            if value:
+                names.add(value)
+        names.add(tenant["tenant"].rsplit("-", 1)[0])
+        if tenant["cost_contract"]:
+            names.add(tenant["cost_contract"].rsplit("_", 1)[0])
+    for line in document["strategy_summary"]["transports"]:
+        names.update(line)
+        names.update(line["days"])
+    return sorted(name for name in names if name)
+
+
+ALIAS_PATH_PAIRS = (
+    (STRATEGY_SYMBOL, "계좌"),
+    (STRATEGY_SYMBOL, "경로"),
+    (STRATEGY_SYMBOL, "KIS_MOCK"),
+    ("KIS_MOCK", "계좌"),
+    ("tax_krw", "tax_krw"),
+    ("cost_contracts", "KIS_MOCK"),
+    ("synthetic_stock", "계좌"),
+    ("transport", "synthetic"),
+)
+
+
+def test_no_redaction_setting_can_split_the_summary_from_the_tenant_rows(
+    wide_world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """부류를 고정한다 — 가릴 값이 문서의 어느 식별자·키 이름과 같아도 문서는 선다.
+
+    세 사례가 같은 부류였다: 가릴 값이 전송 이름과 같을 때(``KIS_MOCK``), 키 이름과
+    같을 때(``tax_krw``), 그리고 계약 이름 **안**에 있을 때(종목). 그래서 설정을
+    하나씩 고치지 않고, 문서가 싣는 식별자를 전부 거둬 차례로 「가릴 값」 으로 세운다.
+
+    설정마다 묻는 것은 넷이다. (ⓐ) 읽는 쪽이 그 문서를 받아들이는가,
+    (ⓑ) 가려졌어야 할 값이 값 어디에도 남지 않았는가, (ⓒ) 합계 줄의 이름표가 그
+    줄이 덮는 tenant 행과 같은가, (ⓓ) 필드 이름이 하나도 바뀌지 않았고 그 이름들이
+    애초에 가릴 것이 없는 이름인가(그래서 생산자가 키를 가리지 않아도 되는가).
+
+    ``ALIAS_PATH_PAIRS`` 는 별명과 경로가 **동시에** 식별자와 같아지는 설정이다 —
+    한 번 가린 값이 다른 규칙에 다시 걸리는 모양이고, Codex 재현 입력이 그중 하나다.
+    """
+    from services.dashboard.routes.tos_days import TosDaysDocument
+
+    config = write_symbol_named_contracts(tmp_path / "execution.yaml")
+    only_these_account_values(monkeypatch, None)
+    baseline, blocks = _captured_build(wide_world, config)
+    TosDaysDocument.model_validate(baseline)
+    _labels_agree(baseline)
+    candidates = _published_identifiers(baseline)
+    assert len(candidates) >= 40
+
+    settings = [
+        *((name, None) for name in candidates),
+        *((None, name) for name in candidates),
+        *ALIAS_PATH_PAIRS,
+    ]
+    assert len(settings) >= 120
+    monkeypatch.setattr(dr, "tenant_block", _replay_blocks(blocks))
+    state_dir = str(wide_world.cfg.state_dir)
+    for alias, session_ref in settings:
+        why = f"alias={alias!r} session_ref={session_ref!r}"
+        only_these_account_values(monkeypatch, alias)
+        ref = session_ref if session_ref is not None else str(wide_world.pin)
+        document, _ = _build(
+            wide_world, execution_config=config, env={dr.SESSION_REF_ENV: ref}
+        )
+        try:
+            TosDaysDocument.model_validate(document)
+        except Exception as exc:  # noqa: BLE001 - 설정을 말하는 실패로 다시 올린다
+            raise AssertionError(f"읽는 쪽이 거부한다 ({why}): {exc}") from exc
+        hidden = [state_dir, str(dr.pin_revision({dr.SESSION_REF_ENV: ref})[1])]
+        if alias is not None and len(alias.strip()) >= 6:
+            hidden.append(alias)
+        for value in hidden:
+            assert not _survives(document, value), f"{value!r} 가 남았다 ({why})"
+        _labels_agree(document)
+        assert _keys(document) == _keys(baseline), why
+        for key in _keys(document):
+            assert redact.redact_text(key) == key, f"키가 가릴 값을 담았다: {key!r}"
+
+
+def test_an_account_value_equal_to_a_document_key_renames_nothing(
+    wide_world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """설정된 계좌 값이 필드 이름과 같아도 그 필드는 사라지지 않는다.
+
+    실패 입력: 이름에 ``ACCOUNT`` 가 든 변수의 값이 ``tax_krw`` 인 과정. 가리기가
+    문서의 **키**까지 걸던 동안 그 이름이 ``<계좌>`` 로 바뀌어 합계 줄의 필수 칸이
+    사라지고, 읽는 쪽이 문서를 통째로 거부했다. #1306 은 같은 부류의 입구 하나
+    (``extra_paths``)만 막았다.
+    """
+    from services.dashboard.routes.tos_days import TosDaysDocument
+
+    document = redaction_case(wide_world, tmp_path, monkeypatch, alias="tax_krw")
+    (line,) = [
+        entry
+        for entry in document["strategy_summary"]["transports"]
+        if entry["transport"] == "KIS_MOCK"
+    ]
+    assert "tax_krw" in line
+    assert redact.ACCOUNT_PLACEHOLDER not in line
+    assert "tax_krw" in _day(_tenant(document, STRATEGY_TREE), "2026-12-03")
+    TosDaysDocument.model_validate(document)

@@ -260,6 +260,7 @@ def redact_document(
     *,
     account_values: Iterable[str] = (),
     extra_paths: Iterable[str] = (),
+    redact_keys: bool = True,
     _key: str | None = None,
 ) -> Any:
     """문서를 통째로 걸으며 **모든** 문자열(키와 값)을 :func:`redact_text` 에 건다.
@@ -270,6 +271,12 @@ def redact_document(
     키에는 호출자가 건넨 ``extra_paths`` 만 걸지 않는다 — 키는 스키마가 정한 이름이고
     ``extra_paths`` 는 통째 치환이라, 상대 경로가 키의 부분 문자열이면 그 필드의 이름이
     바뀐다(#1306). 패턴 규칙과 ``account_values`` 는 키에도 그대로 적용한다.
+
+    ``redact_keys=False`` 면 키는 **하나도** 바뀌지 않는다. 읽는 쪽이 필드 *이름*으로
+    대조하는 문서를 닫는 자리에서만 쓴다(``tos-days/1``): 그 문서의 키는 전부 생산자
+    코드의 글자이거나 선언에서 온 식별자여서 가릴 것이 없는데, 설정된 계좌 값이 그중
+    한 이름과 같으면(``…ACCOUNT…=tax_krw``) 그 필드가 사라져 문서 하나가 통째로
+    거부된다. 값은 그대로 다 지운다.
     """
     values = tuple(account_values)
     paths = tuple(extra_paths)
@@ -283,13 +290,27 @@ def redact_document(
     if isinstance(value, Mapping):
         return {
             (
-                redact_text(key, account_values=values) if isinstance(key, str) else key
-            ): redact_document(item, account_values=values, extra_paths=paths, _key=key)
+                redact_text(key, account_values=values)
+                if redact_keys and isinstance(key, str)
+                else key
+            ): redact_document(
+                item,
+                account_values=values,
+                extra_paths=paths,
+                redact_keys=redact_keys,
+                _key=key,
+            )
             for key, item in value.items()
         }
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return [
-            redact_document(item, account_values=values, extra_paths=paths, _key=_key)
+            redact_document(
+                item,
+                account_values=values,
+                extra_paths=paths,
+                redact_keys=redact_keys,
+                _key=_key,
+            )
             for item in value
         ]
     return value
@@ -300,6 +321,7 @@ def redact_mapping(
     *,
     account_values: Iterable[str] = (),
     extra_paths: Iterable[str] = (),
+    redact_keys: bool = True,
 ) -> dict[str, Any]:
     """문서 하나를 지운 결과 — 최상위가 매핑임을 타입으로 말하는 입구.
 
@@ -308,7 +330,10 @@ def redact_mapping(
     않도록 여기서 한 번 좁힌다.
     """
     redacted = redact_document(
-        dict(document), account_values=account_values, extra_paths=extra_paths
+        dict(document),
+        account_values=account_values,
+        extra_paths=extra_paths,
+        redact_keys=redact_keys,
     )
     if not isinstance(redacted, dict):  # pragma: no cover - 위 분기상 닿지 않는다
         raise TypeError("redact_document가 매핑을 돌려주지 않았다")
