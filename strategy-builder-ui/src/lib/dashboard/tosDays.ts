@@ -293,6 +293,16 @@ export interface TosDaysStrategySummary {
 }
 
 export interface TosDaysTotals {
+  /** The window's entries, as the exporter summed them; absent in older documents. */
+  entries?: number | null;
+  exits?: number | null;
+  /**
+   * The LAST day row's closing holding — `null` is «모름», and a window with no
+   * trading day did not close flat. Never a sum: a holding carries, it does not add.
+   */
+  holding_at_close?: number | null;
+  /** Unresolved attempts over the window's days, counted per day by the exporter. */
+  unresolved_count?: number | null;
   round_trips?: number | null;
   wins?: number | null;
   pnl_krw?: number | null;

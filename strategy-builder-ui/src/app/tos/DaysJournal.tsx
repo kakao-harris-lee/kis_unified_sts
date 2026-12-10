@@ -61,6 +61,9 @@ import { RESPONSIVE_CELL_CLASS } from './responsive';
 import Term from './Term';
 import type { DaysRead, SessionsRead } from './queries';
 
+/** No age to show, because the document names no generation time (#1358). */
+const GENERATED_AT_UNKNOWN = '생성 시각 미상';
+
 const labels: Record<DaysState, string> = {
   loading: '거래 일지를 불러오는 중',
   error: '거래 일지 조회 연결 오류',
@@ -98,6 +101,18 @@ function countCell(
   if (value != null) return value.toLocaleString('ko-KR');
   if (notApplicable) return '해당 없음';
   return isMeasuredDay(day) ? UNKNOWN : '—';
+}
+
+/**
+ * One cell of a tenant's window totals, exactly as the exporter wrote it.
+ *
+ * «—» means the document carries no figure — an export written before these
+ * cells existed, or a window whose rows could not all be counted. The page
+ * never adds the day rows up itself: the CLI, this tier and the screen must
+ * read one number, and a second counter is a second answer (#1358).
+ */
+function totalCell(value: number | null | undefined): string {
+  return value == null ? '—' : value.toLocaleString('ko-KR');
 }
 
 /** One realized figure — sign, hue and word, with the fallback basis named. */
@@ -799,9 +814,18 @@ function DayTable({
           {totals && (
             <tr role="row" className="block rounded-lg border-2 border-slate-300 px-3 py-1 font-medium lg:table-row lg:rounded-none lg:border-0 lg:border-t-2 lg:px-0 lg:py-0 dark:border-slate-600">
               <th role="rowheader" scope="row" className="block py-2 pr-3 text-left lg:table-cell">합계</th>
-              <td role="cell" data-label="부팅" className={`${RESPONSIVE_CELL_CLASS} text-slate-500 dark:text-slate-400`}>—</td>
-              <td role="cell" data-label="진입" className={`${RESPONSIVE_CELL_CLASS} text-slate-500 dark:text-slate-400`}>—</td>
-              <td role="cell" data-label="청산" className={`${RESPONSIVE_CELL_CLASS} text-slate-500 dark:text-slate-400`}>—</td>
+              {/* The clean-day count sits where the CLI's own totals row puts
+                  it, under 부팅: the 보유 and 미해결 columns carry the window's
+                  figures, which the operator reads against the CLI (#1358). */}
+              <td
+                role="cell"
+                data-label="깨끗한 날"
+                className={`${RESPONSIVE_CELL_CLASS} text-xs font-normal text-slate-500 dark:text-slate-400`}
+              >
+                {dayCountLabel ?? '—'}
+              </td>
+              <td role="cell" data-label="진입" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>{totalCell(totals.entries)}</td>
+              <td role="cell" data-label="청산" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>{totalCell(totals.exits)}</td>
               <td role="cell" data-label="왕복(승)" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>
                 <div>
                   {totals.round_trips == null ? (
@@ -834,16 +858,12 @@ function DayTable({
                   <td role="cell" data-label="비용 후" className={`${RESPONSIVE_CELL_CLASS} lg:text-right`}><AfterCostMoney value={totals.pnl_after_costs_krw} absence={absences.after_costs} assumptions={assumptions} /></td>
                 </>
               )}
-              {dayCountLabel && (
-                <td
-                  role="cell"
-                  data-label="깨끗한 날"
-                  colSpan={2}
-                  className={`${RESPONSIVE_CELL_CLASS} text-xs font-normal text-slate-500 lg:text-right dark:text-slate-400`}
-                >
-                  {dayCountLabel}
-                </td>
-              )}
+              <td role="cell" data-label="보유" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:text-right`}>
+                {totalCell(totals.holding_at_close)}
+              </td>
+              <td role="cell" data-label="미해결" className={`${RESPONSIVE_CELL_CLASS} tabular-nums lg:pr-0 lg:text-right`}>
+                {totalCell(totals.unresolved_count)}
+              </td>
             </tr>
           )}
         </tbody>
@@ -867,7 +887,16 @@ function TenantMoney({ value }: { value: number | null | undefined }) {
   );
 }
 
-const NO_SUMMARY = '이 문서에는 합계가 없습니다 — 다음 내보내기부터 표시됩니다';
+/**
+ * What the screen says where the strategy summary would be.
+ *
+ * It promised «다음 내보내기부터 표시됩니다», and that was false: the exporter
+ * writes `strategy_summary: null` deliberately when the role table cannot be
+ * read or a stock tenant declares no role, and the next export then says the
+ * same thing. The sentence states what the document holds and nothing more
+ * (#1358); the reason is in `sts tos day`'s own 읽지 못한 것 list.
+ */
+const NO_SUMMARY = '이 문서에는 전략 tenant 합계가 없습니다';
 
 /**
  * The window's totals — one line per transport, strategy tenants only.
@@ -978,6 +1007,15 @@ export default function DaysJournal({
   const summaryDays = cleanDaysLabel(document?.strategy_summary?.days);
   const sha = shortSha(document?.revision?.sha);
   const unreadableSessions = document?.revision?.unreadable_sessions ?? 0;
+  // The age is the document's own `generated_at`, so a document whose stamp is
+  // missing or unparsable has none — and «생성 시각 미상» is what the operator
+  // reads then, never «0초 전 내보냄» over a six-day-old export (#1358).
+  const ageNote =
+    document == null
+      ? null
+      : response?.age_seconds != null
+        ? ageLabel(response.age_seconds)
+        : GENERATED_AT_UNKNOWN;
 
   return (
     <section
@@ -1007,7 +1045,7 @@ export default function DaysJournal({
         )}
         <p className="mt-2 text-xs">
           {document?.generated_at ? `납품 시각 ${document.generated_at}` : '납품 시각 알 수 없음'}
-          {response?.age_seconds != null ? ` · ${ageLabel(response.age_seconds)}` : ''}
+          {ageNote ? ` · ${ageNote}` : ''}
         </p>
       </div>
 
