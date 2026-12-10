@@ -43,7 +43,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
@@ -460,10 +460,21 @@ class DaysTotals(BaseModel):
 
     ``days_clean`` counts the days that booted ok, closed flat and left no
     unresolved attempt — the exporter's definition, restated on the page.
+
+    ``entries``, ``exits``, ``holding_at_close`` and ``unresolved_count`` are
+    the four cells the CLI's totals row prints. They are optional because a
+    document written before the exporter carried them has none, and the page
+    then shows «—» rather than a number it computed itself (#1358).
+    ``holding_at_close`` is the LAST day row's closing holding, and ``None``
+    is «모름» — a window with no trading day did not close flat.
     """
 
     model_config = ConfigDict(extra="ignore")
 
+    entries: int | None = None
+    exits: int | None = None
+    holding_at_close: int | None = None
+    unresolved_count: int | None = None
     round_trips: int | None = None
     wins: int | None = None
     pnl_krw: int | float | None = None
@@ -473,6 +484,57 @@ class DaysTotals(BaseModel):
     tax_krw: int | float | None = None
     pnl_after_costs_krw: int | float | None = None
     days: DaysCounts | None = None
+
+
+def _summed_count(days: list[DaysDay] | None, key: str) -> int | None:
+    """The rows' own sum of one count column, by the exporter's rule.
+
+    ``tools/tos_cp3/day_report.py::_count_total``, restated: unknown as soon as
+    one row's own count is unknown, because a sum over the days it could be
+    counted on is not the window's figure.
+    """
+    total = 0
+    for day in days or []:
+        value: int | None = getattr(day, key)
+        if value is None:
+            return None
+        total += value
+    return total
+
+
+def _unresolved_counted(days: list[DaysDay] | None) -> int | None:
+    """The window's unresolved attempts — the exporter counts the list per day."""
+    total = 0
+    for day in days or []:
+        if day.unresolved is None:
+            return None
+        total += len(day.unresolved)
+    return total
+
+
+def _check_window_totals(totals: DaysTotals, days: list[DaysDay] | None) -> None:
+    """The four window cells, recomputed from the rows they cover.
+
+    A stated figure must be the rows' own; ``None`` is «the document does not
+    say» and is left alone, so a document written before these cells existed
+    still loads. The exporter is the sole counter — this restates its rule to
+    refuse a totals row that contradicts the table beneath it, which is how the
+    CLI and the page could print different windows from one document (#1358).
+    """
+    for key, counted in (
+        ("entries", _summed_count(days, "entries")),
+        ("exits", _summed_count(days, "exits")),
+        ("unresolved_count", _unresolved_counted(days)),
+    ):
+        stated = getattr(totals, key)
+        if stated is not None and stated != counted:
+            raise ValueError("a window total differs from the rows it counts")
+    # SAFETY: 마감 보유는 마지막 날짜 행의 값이다 — 다른 날의 보유를 그 자리에 적으면 운영자가 구간을 평탄하게 끝낸 것으로 읽는다
+    last = days[-1] if days else None
+    if totals.holding_at_close is not None and (
+        last is None or totals.holding_at_close != last.holding_at_close
+    ):
+        raise ValueError("the closing holding is not the last day's")
 
 
 class DaysGeneration(BaseModel):
@@ -571,8 +633,11 @@ class DaysTenant(BaseModel):
 
     @model_validator(mode="after")
     def _totals_do_not_contradict_the_rows(self) -> DaysTenant:
-        if self.totals is not None and self.totals.days is not None:
+        if self.totals is None:
+            return self
+        if self.totals.days is not None:
             _check_counts(self.totals.days, self.days)
+        _check_window_totals(self.totals, self.days)
         return self
 
 
@@ -768,10 +833,31 @@ class TosDaysResponse(BaseModel):
     # operators get it from the server log line in `_unavailable` instead.
 
 
+def _age_seconds(generated_at: str | None) -> float | None:
+    """Seconds since the EXPORTER wrote the document, by its own timestamp.
+
+    Not the file's modification time: restoring a backup or copying the export
+    gives the file a fresh mtime, and the banner then read «0초 전 내보냄» beside
+    a ``generated_at`` from six days earlier (#1358). A stamp that is missing,
+    unparsable or carries no timezone names no instant, so the age is unknown
+    and the page says the generation time is unknown. A stamp in the future is
+    unknown too (the host's clock has run ahead before), never a negative age.
+    """
+    if generated_at is None:
+        return None
+    try:
+        stamp = datetime.fromisoformat(generated_at)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        return None
+    delta = (datetime.now(UTC) - stamp).total_seconds()
+    return delta if delta >= 0 else None
+
+
 def _unavailable(
     reason: str,
     path: Path,
-    age_seconds: float | None = None,
     level: int = logging.WARNING,
 ) -> TosDaysResponse:
     """The one unavailable shape, logged at a level that matches the cause.
@@ -786,38 +872,33 @@ def _unavailable(
     return TosDaysResponse(
         available=False,
         reason=reason,
-        age_seconds=age_seconds,
+        age_seconds=None,
         document=None,
     )
 
 
 def _read_document(path: Path) -> TosDaysResponse:
-    """Read and validate the document, or report why not."""
-    age_seconds: float | None = None
+    """Read and validate the document, or report why not.
+
+    An unavailable read reports no age at all: the age this route publishes is
+    the document's own ``generated_at``, and a document it could not parse has
+    no timestamp it may stand behind.
+    """
     try:
-        # The exporter atomically replaces the file; read age and content from
-        # the same open inode so a concurrent export cannot mix generations.
         with path.open(encoding="utf-8") as stream:
-            mtime = os.fstat(stream.fileno()).st_mtime
-            delta = time.time() - mtime
-            age_seconds = delta if delta >= 0 else None
             payload = json.load(stream)
     except FileNotFoundError:
         return _unavailable("days document absent", path, level=logging.INFO)
     except (UnicodeError, json.JSONDecodeError) as exc:
-        return _unavailable(f"invalid json: {type(exc).__name__}", path, age_seconds)
+        return _unavailable(f"invalid json: {type(exc).__name__}", path)
     except OSError as exc:
         # NOT a data-format problem: a 0700 directory or a uid mismatch on the
         # mount. It gets its own reason so the operator looks at permissions
         # rather than at the exporter's output.
-        return _unavailable(
-            f"cannot read days document: {type(exc).__name__}", path, age_seconds
-        )
+        return _unavailable(f"cannot read days document: {type(exc).__name__}", path)
 
     if not isinstance(payload, dict):
-        return _unavailable(
-            "invalid json: top-level value is not an object", path, age_seconds
-        )
+        return _unavailable("invalid json: top-level value is not an object", path)
 
     schema = payload.get("schema")
     if not isinstance(schema, str) or schema != _SUPPORTED_SCHEMA:
@@ -826,7 +907,6 @@ def _read_document(path: Path) -> TosDaysResponse:
             f"unsupported schema (expected {_SUPPORTED_SCHEMA}, "
             f"got {type(schema).__name__})",
             path,
-            age_seconds,
         )
 
     # Redact before validating — `boot_reason` and the unresolved `reason` are
@@ -846,12 +926,12 @@ def _read_document(path: Path) -> TosDaysResponse:
         # Exception type only. Pydantic's `str(exc)` embeds `input_value=...`,
         # i.e. the offending slice of a file this body would then echo to a
         # browser; the invalid-JSON branch above makes the same reduction.
-        return _unavailable(f"schema mismatch: {type(exc).__name__}", path, age_seconds)
+        return _unavailable(f"schema mismatch: {type(exc).__name__}", path)
 
     return TosDaysResponse(
         available=True,
         reason=None,
-        age_seconds=age_seconds,
+        age_seconds=_age_seconds(document.generated_at),
         redacted=redacted,
         document=document,
     )

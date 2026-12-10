@@ -234,7 +234,18 @@ function kisMockStrategy(): TosDaysTenant {
       }),
       refusedDay('2026-12-09', '필드 digest 불일치 — 고정 리비전과 다름'),
     ],
-    totals: { round_trips: 2, wins: 1, pnl_krw: -500, days_clean: 3, days_total: 5, days: { clean: 3, total: 5, pending: 0 } },
+    totals: {
+      entries: 3,
+      exits: 2,
+      holding_at_close: 0,
+      unresolved_count: 1,
+      round_trips: 2,
+      wins: 1,
+      pnl_krw: -500,
+      days_clean: 3,
+      days_total: 5,
+      days: { clean: 3, total: 5, pending: 0 },
+    },
   };
 }
 
@@ -306,7 +317,18 @@ function syntheticStrategy(): TosDaysTenant {
         decisions: { proposals: 2, sends: 2, halt: null },
       }),
     ],
-    totals: { round_trips: 5, wins: 3, pnl_krw: 4800, days_clean: 5, days_total: 5, days: { clean: 5, total: 5, pending: 0 } },
+    totals: {
+      entries: 5,
+      exits: 5,
+      holding_at_close: 0,
+      unresolved_count: 0,
+      round_trips: 5,
+      wins: 3,
+      pnl_krw: 4800,
+      days_clean: 5,
+      days_total: 5,
+      days: { clean: 5, total: 5, pending: 0 },
+    },
   };
 }
 
@@ -384,7 +406,18 @@ function canary(): TosDaysTenant {
       }),
       ...DATES.slice(1).map((date) => cleanDay(date)),
     ],
-    totals: { round_trips: 1, wins: 1, pnl_krw: 100, days_clean: 5, days_total: 5, days: { clean: 5, total: 5, pending: 0 } },
+    totals: {
+      entries: 1,
+      exits: 1,
+      holding_at_close: 0,
+      unresolved_count: 0,
+      round_trips: 1,
+      wins: 1,
+      pnl_krw: 100,
+      days_clean: 5,
+      days_total: 5,
+      days: { clean: 5, total: 5, pending: 0 },
+    },
   };
 }
 
@@ -418,7 +451,18 @@ function signalOnlyLong(): TosDaysTenant {
       signalDay('2026-12-08', 0),
       signalDay('2026-12-09', 3),
     ],
-    totals: { round_trips: null, wins: null, pnl_krw: null, days_clean: 5, days_total: 5, days: { clean: 5, total: 5, pending: 0 } },
+    totals: {
+      entries: 0,
+      exits: 0,
+      holding_at_close: null,
+      unresolved_count: 0,
+      round_trips: null,
+      wins: null,
+      pnl_krw: null,
+      days_clean: 5,
+      days_total: 5,
+      days: { clean: 5, total: 5, pending: 0 },
+    },
   };
 }
 
@@ -452,7 +496,18 @@ function signalOnlyShort(): TosDaysTenant {
       signalDay('2026-12-08', 0),
       signalDay('2026-12-09', 0),
     ],
-    totals: { round_trips: null, wins: null, pnl_krw: null, days_clean: 4, days_total: 5, days: { clean: 4, total: 5, pending: 0 } },
+    totals: {
+      entries: null,
+      exits: null,
+      holding_at_close: null,
+      unresolved_count: 0,
+      round_trips: null,
+      wins: null,
+      pnl_krw: null,
+      days_clean: 4,
+      days_total: 5,
+      days: { clean: 4, total: 5, pending: 0 },
+    },
   };
 }
 

@@ -55,6 +55,10 @@ def test_each_strategy_source_has_its_own_totals(world, tmp_path: Path):
     for tenant in strategies:
         assert tenant["totals"] == {
             **dict(zip(keys, expected_amounts[tenant["source"]], strict=True)),
+            "entries": 1,
+            "exits": 1,
+            "holding_at_close": 0,
+            "unresolved_count": 0,
             "round_trips": 1,
             "wins": 1,
             "days_clean": 1,

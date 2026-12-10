@@ -2204,6 +2204,14 @@ def _total_cell(
     return _cell(sum((Decimal(str(value)) for value in values), Decimal(0)))
 
 
+def _count_total(day_blocks: Sequence[dict[str, Any]], key: str) -> int | None:
+    """구간의 건수 합 — 날 하나라도 모르면 ``None``(아는 것만 더해 0 으로 메우지 않는다)."""
+    values = [day[key] for day in day_blocks]
+    if any(value is None for value in values):
+        return None
+    return int(sum(values))
+
+
 def _resolve_symbol(
     tenant: export_symbols.Tenant,
     sessions: dict[str, status_board.TenantSession],
@@ -2690,6 +2698,13 @@ def tenant_block(
             "unmatched_sell_fills": unmatched,
             "days": day_blocks,
             "totals": {
+                "entries": _count_total(day_blocks, "entries"),
+                "exits": _count_total(day_blocks, "exits"),
+                # SAFETY: 날짜 행이 없는 구간의 마감 보유를 0 으로 적으면 운영자가 «구간을 평탄하게 끝냈다» 로 읽는다 — 모르는 것은 «모름» 이다
+                "holding_at_close": (
+                    day_blocks[-1]["holding_at_close"] if day_blocks else None
+                ),
+                "unresolved_count": sum(len(day["unresolved"]) for day in day_blocks),
                 "round_trips": sum(day["round_trips"] for day in day_blocks),
                 "wins": sum(day["wins"] for day in day_blocks),
                 "pnl_krw": (
@@ -3177,6 +3192,11 @@ def _money(value: Any) -> str:
     return f"{value:,}"
 
 
+def _count_cell(value: int | None) -> str:
+    """건수·수량 한 칸 — ``None`` 은 «모름» 이고 0 이 아니다(``_money`` 와 같은 표시)."""
+    return "—" if value is None else str(value)
+
+
 ROLE_LABELS = {
     ROLE_STRATEGY: "전략",
     ROLE_CANARY: "카나리아",
@@ -3548,7 +3568,6 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
                 _day_notes(day, role=role, transport=tenant["transport"])
             )
         totals = tenant["totals"]
-        last = tenant["days"][-1] if tenant["days"] else None
         lines.append(
             _row(
                 [
@@ -3556,14 +3575,14 @@ def render_text(document: dict[str, Any], *, notes: Sequence[Note] = ()) -> str:
                     ("⚠ " if _tenant_warned(tenant) else "")
                     + f"깨끗 {totals['days']['clean']}/{totals['days']['total']}"
                     + _pending_tail(totals["days"]["pending"]),
-                    str(sum(day["entries"] for day in tenant["days"])),
-                    str(sum(day["exits"] for day in tenant["days"])),
+                    _count_cell(totals["entries"]),
+                    _count_cell(totals["exits"]),
                     str(totals["round_trips"]),
                     str(totals["wins"]),
                     _money(totals["pnl_krw"]),
                     _money(totals["pnl_after_costs_krw"]),
-                    "0" if last is None else str(last["holding_at_close"]),
-                    str(sum(len(day["unresolved"]) for day in tenant["days"])),
+                    _count_cell(totals["holding_at_close"]),
+                    _count_cell(totals["unresolved_count"]),
                 ]
             )
         )

@@ -293,9 +293,70 @@ describe('DaysJournal — the K1 acceptance fixture', () => {
     const clean = footer.getByText('깨끗한 날 3 / 5');
     expect(clean).toBeInTheDocument();
     expect(clean.closest('td')).toHaveAttribute('data-label', '깨끗한 날');
-    expect(clean.closest('td')).toHaveAttribute('colspan', '2');
     expect(footer.getByText('-500원')).toBeInTheDocument();
     expect(footer.getByText('승 1')).toBeInTheDocument();
+  });
+
+  it('reads the window’s entries, exits, holding and unresolved off the document', async () => {
+    // The four cells read «—» while they lived only in the CLI (#1358). The
+    // clean-day count moved under 부팅, where the CLI's own totals row puts it.
+    renderPanel();
+    const cells = within(dayRow(await tableFor(/SK하이닉스/), '합계')).getAllByRole('cell');
+    expect(cells[0]).toHaveTextContent('깨끗한 날 3 / 5');
+    expect(cells[1]).toHaveTextContent('3'); // 진입
+    expect(cells[2]).toHaveTextContent('2'); // 청산
+    expect(cells[cells.length - 2]).toHaveTextContent('0'); // 보유 — 마지막 날은 평탄
+    expect(cells[cells.length - 1]).toHaveTextContent('1'); // 미해결
+    for (const [index, label] of [[1, '진입'], [2, '청산']] as const) {
+      expect(cells[index]).toHaveAttribute('data-label', label);
+    }
+    expect(cells[cells.length - 2]).toHaveAttribute('data-label', '보유');
+    expect(cells[cells.length - 1]).toHaveAttribute('data-label', '미해결');
+  });
+
+  it('prints the document’s window cells rather than counting the rows again', async () => {
+    // Recounting here would print 3 · 2 · 0 · 1 — the CLI and the page must
+    // read one number, so the footer follows the document even when it differs.
+    const document = daysDocument();
+    document.tenants![0].totals = {
+      ...document.tenants![0].totals,
+      entries: 9,
+      exits: 8,
+      holding_at_close: 7,
+      unresolved_count: 6,
+    };
+    mocked.mockResolvedValue(response({ document }));
+    renderPanel();
+    const cells = within(dayRow(await tableFor(/SK하이닉스/), '합계')).getAllByRole('cell');
+    expect(cells[1]).toHaveTextContent('9');
+    expect(cells[2]).toHaveTextContent('8');
+    expect(cells[cells.length - 2]).toHaveTextContent('7');
+    expect(cells[cells.length - 1]).toHaveTextContent('6');
+  });
+
+  it('shows «—» for a window cell the document does not carry, and computes nothing', async () => {
+    const document = daysDocument();
+    for (const key of ['entries', 'exits', 'holding_at_close', 'unresolved_count'] as const) {
+      delete document.tenants![0].totals![key];
+    }
+    mocked.mockResolvedValue(response({ document }));
+    renderPanel();
+    const cells = within(dayRow(await tableFor(/SK하이닉스/), '합계')).getAllByRole('cell');
+    for (const index of [1, 2, cells.length - 2, cells.length - 1]) {
+      expect(cells[index]).toHaveTextContent('—');
+    }
+  });
+
+  it('leaves a window the exporter could not count whole as «—», never as zero', async () => {
+    // The SHORT tenant's 12-04 never ran, so the exporter's own entries and
+    // exits for the window are null — a 0 there would claim «기회가 없었다».
+    renderPanel();
+    const block = await foldedBlock(/코스피200 미니 SHORT/);
+    const cells = within(dayRow(block, '합계')).getAllByRole('cell');
+    expect(cells[1]).toHaveTextContent('—'); // 진입
+    expect(cells[2]).toHaveTextContent('—'); // 청산
+    expect(cells[cells.length - 2]).toHaveTextContent('—'); // 보유
+    expect(cells[cells.length - 1]).toHaveTextContent('0'); // 미해결 — 날마다 읽었다
   });
 
   it('marks a PnL that fell back to the limit price, and never calls it a fill price', async () => {
@@ -369,7 +430,10 @@ describe('DaysJournal — the K1 acceptance fixture', () => {
 });
 
 describe('DaysJournal — the summary the document carries', () => {
-  const NO_SUMMARY = '이 문서에는 합계가 없습니다 — 다음 내보내기부터 표시됩니다';
+  // The sentence promised «다음 내보내기부터 표시됩니다» until #1358: the
+  // exporter writes `strategy_summary: null` deliberately when it cannot judge
+  // the roles, and the next export says the same thing.
+  const NO_SUMMARY = '이 문서에는 전략 tenant 합계가 없습니다';
 
   it('shows the header, transport and tenant-footer counts exactly as the document wrote them', async () => {
     mocked.mockResolvedValue(response());
@@ -427,6 +491,8 @@ describe('DaysJournal — the summary the document carries', () => {
     renderPanel();
     const strip = await headerStrip();
     expect(within(strip).getByText(NO_SUMMARY)).toBeInTheDocument();
+    // …and it no longer promises that the next export will carry one.
+    expect(screen.queryByText(/다음 내보내기/)).not.toBeInTheDocument();
     const block = (await screen.findByText('전략 합계')).closest('div') as HTMLElement;
     expect(within(block).getByText(NO_SUMMARY)).toBeInTheDocument();
     expect(within(block).queryAllByRole('listitem')).toHaveLength(0);
@@ -1183,6 +1249,47 @@ describe('DaysJournal — costs, risk and execution evidence', () => {
     expect(block).toHaveTextContent('12,000원');
     expect(block).not.toHaveTextContent('+12,000원');
     expect(block).toHaveTextContent('-9,000원');
+  });
+});
+
+describe('DaysJournal — when the document was generated', () => {
+  /**
+   * The banner line under the state sentence: 납품 시각 · 내보낸 지.
+   *
+   * It waits for the fixture's own stamp: the loading banner carries the same
+   * label with no values, so an unscoped findBy passes before the read lands.
+   */
+  async function stampLine(): Promise<HTMLElement> {
+    return (await screen.findByText(/납품 시각 2026/)).closest('p') as HTMLElement;
+  }
+
+  it('shows the generation time and how long ago the exporter wrote it', async () => {
+    mocked.mockResolvedValue(response({ age_seconds: 42 }));
+    renderPanel();
+    const line = await stampLine();
+    expect(line).toHaveTextContent('납품 시각 2026-12-09T16:05:00+09:00');
+    expect(line).toHaveTextContent('42초 전 내보냄');
+  });
+
+  it('says the generation time is unknown instead of «방금 내보냄» when the age is null', async () => {
+    // The age now comes from the document's own `generated_at`, so a null age
+    // is «we cannot tell», and the file's modification time may not stand in
+    // for it: a restored backup read «0초 전 내보냄» beside a six-day-old
+    // stamp (#1358).
+    mocked.mockResolvedValue(response({ age_seconds: null }));
+    renderPanel();
+    const line = await stampLine();
+    expect(line).toHaveTextContent('생성 시각 미상');
+    expect(line).not.toHaveTextContent('전 내보냄');
+  });
+
+  it('says nothing about an age when there is no document at all', async () => {
+    mocked.mockResolvedValue(
+      response({ available: false, reason: 'days document absent', document: null, age_seconds: null }),
+    );
+    renderPanel();
+    expect(await screen.findByText('납품 시각 알 수 없음')).toBeInTheDocument();
+    expect(screen.queryByText(/생성 시각 미상/)).not.toBeInTheDocument();
   });
 });
 

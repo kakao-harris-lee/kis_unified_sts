@@ -1014,6 +1014,10 @@ def test_every_contract_key_is_present(world: World) -> None:
         "basis_note",
     }
     assert set(tenant["totals"]) == {
+        "entries",
+        "exits",
+        "holding_at_close",
+        "unresolved_count",
         "round_trips",
         "wins",
         "pnl_krw",
@@ -1210,6 +1214,45 @@ def test_clean_days_need_a_boot_no_holding_and_no_unresolved(world: World) -> No
     assert totals["round_trips"] == 2
     assert totals["wins"] == 1
     assert totals["pnl_krw"] == (TARGET_KRW - ENTRY_KRW) + (STOP_KRW - ENTRY_KRW)
+
+
+def test_the_window_totals_carry_the_entries_exits_holding_and_unresolved(
+    world: World,
+) -> None:
+    """#1358: 구간의 진입 · 청산 · 마감 보유 · 미해결이 ``totals`` 에 실린다.
+
+    세 소비자(CLI · API · 화면)가 같은 칸을 읽게 하려면 생산자가 한 번 세야 한다 —
+    이 네 값이 없던 동안 화면의 합계 행은 그 자리에 «—» 를 보였다.
+    """
+    tenant = _tenant(_document(world), STRATEGY_TREE)
+    totals = tenant["totals"]
+    assert totals["entries"] == 3
+    assert totals["exits"] == 2
+    assert totals["unresolved_count"] == 1
+    assert totals["entries"] == sum(day["entries"] for day in tenant["days"])
+    assert totals["exits"] == sum(day["exits"] for day in tenant["days"])
+    assert totals["unresolved_count"] == sum(
+        len(day["unresolved"]) for day in tenant["days"]
+    )
+    assert totals["holding_at_close"] == tenant["days"][-1]["holding_at_close"] == 1
+
+
+def test_a_window_without_a_trading_day_does_not_claim_a_closing_holding(
+    world: World,
+) -> None:
+    """날짜 행이 없으면 마감 보유는 0 이 아니라 «모름» 이다 — 평탄하게 끝났다는 말이 아니다."""
+    document, _ = _build(world, start=dt.date(2026, 12, 5), end=dt.date(2026, 12, 6))
+    totals = _tenant(document, STRATEGY_TREE)["totals"]
+    assert totals["days"] == {"clean": 0, "total": 0, "pending": 0}
+    assert totals["holding_at_close"] is None
+    assert (totals["entries"], totals["exits"], totals["unresolved_count"]) == (0, 0, 0)
+
+
+def test_an_uncountable_day_leaves_the_window_entries_unknown() -> None:
+    """날 하나의 건수를 모르면 구간의 합도 «모름» 이다 — 아는 날만 더해 0 으로 메우지 않는다."""
+    blocks = [{"entries": 2, "exits": 1}, {"entries": None, "exits": 0}]
+    assert dr._count_total(blocks, "entries") is None
+    assert dr._count_total(blocks, "exits") == 1
 
 
 def test_the_top_line_counts_only_the_strategy_tenants_days(world: World) -> None:
@@ -1856,6 +1899,26 @@ def test_the_totals_row_shows_the_holding_and_the_unresolved_count(
     # (이 세계의 종목은 계약 규격에 없어 율이 미설정이다) · 보유 1 · 미해결 1
     assert strategy == [
         ["합계", "깨끗", "3/5", "3", "2", "2", "1", "500", "—", "1", "1"]
+    ]
+
+
+def test_the_totals_row_prints_the_documents_own_window_cells(world: World) -> None:
+    """#1358: 합계 줄은 문서의 ``totals`` 를 읽는다 — 날짜 행을 다시 세지 않는다.
+
+    문서의 네 칸을 바꿔 적으면 줄도 그 값을 적는다. 다시 센다면 3 · 2 · 1 · 1 이 나온다.
+    """
+    document, notes = _build(world)
+    _tenant(document, STRATEGY_TREE)["totals"].update(
+        {"entries": 9, "exits": 8, "holding_at_close": None, "unresolved_count": 7}
+    )
+    lines = [
+        line.split()
+        for line in dr.render_text(document, notes=notes).splitlines()
+        if line.startswith("합계")
+    ]
+    strategy = [cells for cells in lines if cells[1] == "깨끗" and cells[2] == "3/5"]
+    assert strategy == [
+        ["합계", "깨끗", "3/5", "9", "8", "2", "1", "500", "—", "—", "7"]
     ]
 
 
