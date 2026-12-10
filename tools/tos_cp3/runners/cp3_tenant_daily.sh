@@ -119,9 +119,14 @@
 #      WITHOUT it ever running (a host reboot, a killed wrapper) is reported by
 #      the two paths below — gate d and the start of the run path — as one
 #      telegram and an `unknown`/`interrupted` record in THAT session directory.
-#      Neither of those asks the broker, and neither restarts anything.
+#      Neither of those asks the broker, and neither restarts anything; that
+#      telegram carries the session's LAST KNOWN holding off the evidence on disk
+#      (the day report), and says so when it could not be read (#1359).
 #   7. one telegram line at the end: rc 0/143 is a normal end, anything else is a
-#      failure line. Pre-runner refusals (1-3, 5b, fetch, worktree) are failure lines.
+#      failure line. A normal end whose step-6c check was NOT flat carries that
+#      verdict in place of «정상» — the exit code does not change, but the day's
+#      last line must not read as overriding the alert 12 seconds before it
+#      (#1359). Pre-runner refusals (1-3, 5b, fetch, worktree) are failure lines.
 #      A step-5 SKIP sends nothing, with ONE exception: a closure the BROKER named
 #      on a day no calendar lists sends one INFORMATIONAL line (not a failure), at
 #      most once a day for the whole host — the message that gets the date into the
@@ -210,6 +215,17 @@
 #   CP3_DAILY_END_CHECK_WAIT_CEILING_S  43200 (12 h) — `--session-end-check`'s
 #                           bound on waiting for that session's runner to exit,
 #                           and CP3_DAILY_END_CHECK_WAIT_POLL_S (60) the interval.
+#   CP3_DAILY_HOLDING_READ_CEILING_S  30 — the bound on the interrupted report's
+#                           own read of the day report (#1359), the one that puts
+#                           that session's LAST KNOWN holding in the telegram.
+#                           Disk only, no broker. A read that does not finish
+#                           inside it is said out loud («보유를 읽지 못했다»).
+#                           30 s and not more: the run path's own sweep reads
+#                           BEFORE this tenant's boot, and the three stock lines
+#                           are 2 minutes apart with a token minute each — a
+#                           longer worst case pushes one tenant's boot into the
+#                           next one's token minute. The real report takes 10-12 s
+#                           for a one-day window, so this is ~3× its measured cost.
 #   CP3_DAILY_CLOCK_CHECK_SERVERS  "time.google.com time.cloudflare.com
 #                           pool.ntp.org" — the SNTP servers step 5c asks
 #                           (space-separated, each `host` or `host:port`). Three
@@ -884,6 +900,98 @@ runner_alive() {
   return 1
 }
 
+# last_known_holding SESSION_DIR TRADING_DATE — that session's LAST KNOWN holding,
+# into $LAST_HOLDING_LINE, one line for the interrupted report below.
+#
+# From the EVIDENCE already on disk, never the broker: this runs the morning after
+# (or at `@reboot`), where a balance read would be about another trading day's
+# book. The reader is the day report (`day_report.py --json`), the same tool the
+# session's own tail runs — its `holding_at_close` is the 증거의 마감 보유, so the
+# quantity in the telegram is the one `sts tos day` shows for that day. Run from
+# THAT session's own worktree, like step 6c, and bounded: the second caller below
+# is in front of the morning's boot.
+#
+# The number is NOT written into session_end_check.json. That record's
+# `holding_qty` is the BROKER's answer, and the day report refuses a day whose
+# evidence and broker reading disagree (day_report._end_check_disagrees).
+# SAFETY: 증거의 보유를 종료 점검 기록의 `holding_qty` 로 적지 않는다 — 그러면 하루 보고서가 증거를 증거와 대조하는 셈이어서, 브로커와 갈린 날이 조용히 「일치」로 지나간다
+#
+# WHAT THE SELECTOR BELOW DEMANDS BEFORE IT BELIEVES A NUMBER. `holding_at_close`
+# is 0 in three different situations, and only one of them is «비었다» (measured
+# against the real day report on synthetic state, #1366 리뷰 HIGH):
+#   ① 증거를 읽었고 보유가 0      → tenant `error` null · 그 날에 선 세대 있음
+#   ② 잎의 evidence 를 못 열었다  → tenant `error` 있음 · `generations` 빈 목록
+#   ③ 잎이 아예 없다(빈 state)    → tenant `error` null · `generations` 빈 목록
+# ②③ 에서 `_holding` 은 읽은 세대만 더하므로 0 을 답한다. 그래서 수는 그 날에 **선**
+# 세대(`from` ≤ 그 거래일)가 문서에 있을 때만 수로 받는다. 세대가 서 있는데 그 날의
+# 기록만 없는 날(이월)은 받는다 — 이월이 바로 「마지막으로 아는 보유」다.
+# SAFETY: 세지 못한 0 을 아는 수로 적지 않는다 — 「보유 0주」 는 비었다는 보고이고, 그것이 이 알림이 막으려던 침묵과 같아진다 (#1366 리뷰 HIGH)
+#
+# The report's own rc is NOT the gate: rc 1 is «셀 수 없는 것이 하나 있다», and it
+# is raised by another tenant's day or by an end-check disagreement just as often
+# as by this one — the document is whole either way, so the tenant's own cells
+# decide.
+HOLDING_READ_CEILING_S=${CP3_DAILY_HOLDING_READ_CEILING_S:-30}
+# `timeout 0s` disables the ceiling, and a `08` would be an octal abort here.
+HOLDING_READ_CEILING_S=$(positive_int "$HOLDING_READ_CEILING_S" 30)
+
+last_known_holding() {
+  local sdir=$1 day=$2 tree out err answer qty open_n read_rc
+  # SAFETY: 읽지 못한 보유를 줄에서 빼지 않는다 — 끊긴 세션의 알림은 운영자가 손으로 정리할 유일한 계기이고, 침묵은 「보유 없음」으로 읽힌다 (2026-12-04 · #1359)
+  LAST_HOLDING_LINE='보유를 읽지 못했다 — 계좌를 직접 확인'
+  tree=$STATE/measure/wt-cp3-${sdir##*/}
+  if [ ! -f "$tree/tools/tos_cp3/day_report.py" ]; then
+    log "SESSION-END INTERRUPTED 보유를 읽지 못했다 — $tree/tools/tos_cp3/day_report.py 가 없다"
+    return 0
+  fi
+  out=$sdir/last-holding.out
+  err=$sdir/last-holding.err
+  log "SESSION-END INTERRUPTED 보유 읽기 — 하루 보고서 $day (디스크만 · 상한 ${HOLDING_READ_CEILING_S}s · 코드 $tree)"
+  timeout --kill-after=5s "${HOLDING_READ_CEILING_S}s" \
+    "$PY" "$tree/tools/tos_cp3/day_report.py" --json \
+    --from "$day" --to "$day" --state-dir "$STATE" >"$out" 2>"$err"
+  read_rc=$?
+  answer=$("$PY" -P -c 'import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    document = json.load(fh)
+found = [t for t in document["tenants"] if t["tenant"] == sys.argv[2]]
+tenant = found[0] if len(found) == 1 else None
+rows = [] if tenant is None else [d for d in tenant["days"] if d["date"] == sys.argv[3]]
+if tenant is None:
+    print("no|문서에 이 tenant 의 항목이 하나로 있지 않다")
+elif tenant.get("error"):
+    print("no|%s" % tenant["error"])
+elif not [g for g in tenant["generations"] if g.get("from") and g["from"] <= sys.argv[3]]:
+    print("no|그 거래일에 선 잎 세대가 문서에 없다 — 증거를 읽지 못했다")
+elif len(rows) != 1:
+    print("no|그 거래일의 행이 문서에 하나로 있지 않다")
+else:
+    print("held|%s|%s" % (rows[0]["holding_at_close"], len(rows[0]["unresolved"])))' \
+    "$out" "$TREE" "$day" 2>>"$err")
+  case $answer in
+  held\|*\|*)
+    qty=${answer#held|}
+    open_n=${qty#*|}
+    qty=${qty%%|*}
+    ;;
+  *)
+    log "SESSION-END INTERRUPTED 보유를 읽지 못했다 — ${answer#no|} (하루 보고서 rc=$read_rc · $out · $err)"
+    return 0
+    ;;
+  esac
+  case $qty$open_n in '' | *[!0-9]*)
+    log "SESSION-END INTERRUPTED 보유를 읽지 못했다 — 수량·미해결이 수가 아니다 (하루 보고서 rc=$read_rc · $out · $err)"
+    return 0
+    ;;
+  esac
+  log "SESSION-END INTERRUPTED 보유 ${qty}주 · 미해결 ${open_n}건 — 증거의 마감 보유 ($day · $out)"
+  LAST_HOLDING_LINE="마지막으로 아는 보유 ${qty}주"
+  # 보유는 아무도 관측하지 못한 체결을 빼고 센다 — 미해결 시도가 있으면 그 수도 말한다.
+  [ "$open_n" -gt 0 ] && LAST_HOLDING_LINE="$LAST_HOLDING_LINE · 미해결 ${open_n}건"
+  LAST_HOLDING_LINE="$LAST_HOLDING_LINE (세션이 끊기기 전 기록 · 브로커 조회가 아니다)"
+  return 0
+}
+
 # report_interrupted_session SESSION_DIR TRADING_DATE — a STOCK session that ended
 # without the step-6c check ever running: a host reboot or a killed wrapper takes
 # the whole tail of this script with it. One telegram, one `unknown` record, and
@@ -891,7 +999,10 @@ runner_alive() {
 #
 # It asks NO broker: this path runs the morning after (or at `@reboot`), when the
 # answer would be about a different trading day's book. «모름» is the answer, and
-# the operator's hand check (§7.2-f-2) is the next step.
+# the operator's hand check (§7.2-f-2) is the next step. The telegram still carries
+# the LAST KNOWN holding off the evidence on disk (`last_known_holding` above), and
+# says so when it could not be read — the operator is not told to go and look
+# without being told what that session was last seen holding (#1359).
 #
 # It reports only a session whose own directory carries `.end_check_expected` —
 # the marker the run path below writes for a STOCK session it will itself check.
@@ -904,8 +1015,10 @@ report_interrupted_session() {
   [ -e "$sdir/session_end_check.json" ] && return 0
   log "SESSION-END INTERRUPTED $SYMBOL $day — 세션이 종료 점검 없이 끝났다 ($sdir)"
   write_session_end_check "$sdir" "$day" unknown null null null interrupted
+  last_known_holding "$sdir" "$day"
   notify "CP-3 tenant $DIR 세션이 끊겼다 — 종료 점검이 돌지 않았다 ($day)
 $SYMBOL 이 평탄한지 알 수 없다 — 그 세션은 종료 점검 전에 끝났다(호스트 재부팅 · 래퍼 강제종료). 평탄으로 보지 않는다.
+$SYMBOL $LAST_HOLDING_LINE
 할 일: 다음 장중에 $SYMBOL 의 보유·미체결을 손으로 확인한다 — 런북 §7.2-f-2
 세션 $sdir"
   return 0
@@ -1038,6 +1151,11 @@ resolve_account_fp() {
 # Reads $SESSION · $WT · $TODAY and this tenant's coordinates, writes only into
 # that session directory, and cannot change any caller's exit code.
 session_end_check() {
+  # $END_CHECK_SUMMARY — this evening's verdict for the LAST telegram of the day
+  # (step 7), empty when there is nothing that line has to carry: a flat evening,
+  # and a futures tenant that has no broker to ask.
+  # SAFETY: 이 요약은 여기서 비워 시작한다 — 초기화하지 않으면 cron 환경이 실어 보낸 값 하나로 평탄한 저녁의 마지막 알림이 「평탄하지 않다」로 나간다
+  END_CHECK_SUMMARY=
   if [ "$MARKET" != stock ]; then
     # Synthetic futures: the venue is the runtime's own ledger, so there is no
     # broker to ask what is left. Nothing else happens here.
@@ -1046,6 +1164,7 @@ session_end_check() {
     log "SESSION-END SKIPPED — $WT/tools/tos_cp3/ops/mock_flat_check.py 가 이 $SESSION_REF_LABEL 리비전에 없다 (세션 결과에는 영향 없다)"
     # SAFETY: 점검 도구가 없는 저녁을 로그 한 줄로만 남기지 않는다 — 침묵은 「평탄」으로 읽히고, 그러면 그날 보유가 남았는지 아무도 묻지 않은 것이 된다
     write_session_end_check "$SESSION" "$TODAY" unknown null null null tool_absent
+    END_CHECK_SUMMARY='돌리지 못했다 (모름)'
     notify "CP-3 tenant $DIR 세션 종료 점검 — 돌리지 못했다 (모름) ($TODAY)
 $SYMBOL 이 평탄한지 알 수 없다 — 이 $SESSION_REF_LABEL 리비전에 점검 도구가 없다. 평탄으로 보지 않는다.
 할 일: 다음 장중에 $SYMBOL 의 보유·미체결을 손으로 확인한다 — 런북 §7.2-f-2
@@ -1053,6 +1172,7 @@ $SYMBOL 이 평탄한지 알 수 없다 — 이 $SESSION_REF_LABEL 리비전에 
   elif ! resolve_account_fp; then
     log "SESSION-END UNKNOWN $SYMBOL rc=2 — $ACCOUNT_FP_ERROR"
     write_session_end_check "$SESSION" "$TODAY" unknown 2
+    END_CHECK_SUMMARY='잔고를 확인하지 못했다 (모름) rc=2'
     notify "CP-3 tenant $DIR 세션 종료 점검 — 잔고를 확인하지 못했다 (모름) ($TODAY) rc=2
 $SYMBOL 이 평탄한지 알 수 없다 — 어느 계좌를 읽어도 되는지 알 수 없어 조회하지 않았다. 평탄으로 보지 않는다.
 할 일: 계좌 지문을 넣고(런북 §7.2-f-2) 다음 장중에 $SYMBOL 의 보유·미체결을 손으로 확인한다.
@@ -1157,6 +1277,7 @@ $SYMBOL 이 평탄한지 알 수 없다 — 어느 계좌를 읽어도 되는지
       flat_left=${flat_left:-남은 것이 보유인지 미체결 주문인지까지는 읽지 못했다}
       log "SESSION-END NOT-FLAT $SYMBOL — $flat_left"
       write_session_end_check "$SESSION" "$TODAY" not_flat 3 "${flat_held:-null}" "${flat_open:-null}"
+      END_CHECK_SUMMARY="평탄하지 않다 ($flat_left)"
       notify "CP-3 tenant $DIR 세션 종료 점검 — 평탄하지 않다 ($TODAY)
 $SYMBOL $flat_left
 포지션이 다음 거래일로 넘어간다. 다음 장중에 정리 — 런북 §7.2-f-1
@@ -1166,6 +1287,7 @@ $SYMBOL $flat_left
       # SAFETY: 조회가 성공하지 않은 날을 평탄이라고 보고하지 않는다 — 「모름」을 「비었다」로 읽으면 익일 보유가 조용히 넘어가고, 이 점검이 있는 이유가 없어진다
       log "SESSION-END UNKNOWN $SYMBOL rc=$flat_rc"
       write_session_end_check "$SESSION" "$TODAY" unknown "$flat_rc" "${flat_held:-null}" "${flat_open:-null}"
+      END_CHECK_SUMMARY="잔고를 확인하지 못했다 (모름) rc=$flat_rc"
       notify "CP-3 tenant $DIR 세션 종료 점검 — 잔고를 확인하지 못했다 (모름) ($TODAY) rc=$flat_rc
 $SYMBOL 이 평탄한지 알 수 없다 — 평탄으로 보지 않는다.
 할 일: 다음 장중에 $SYMBOL 의 보유·미체결을 손으로 확인한다 — 런북 §7.2-f-2
@@ -1871,7 +1993,16 @@ fi
 # Exit codes: runbook §7.2-d 「종료 코드」.
 case $rc in
 0 | 143)
-  notify "CP-3 tenant $DIR 일일 세션 종료 ($TODAY) rc=$rc — 정상
+  # The step-6c verdict rides on THIS line when it is not flat. The exit code is
+  # untouched — a not-flat evening is still a normal end — but «정상» is not what
+  # that evening was.
+  # SAFETY: 종료 점검이 「평탄하지 않다」·「모름」인 저녁에 «정상» 이라고 적지 않는다 — 12초 전에 나간 미평탄 알림을 이 줄이 덮어 읽히고(2026-12-07 000660), 그러면 익일로 넘어간 보유를 아무도 정리하지 않는다
+  if [ -n "${END_CHECK_SUMMARY:-}" ]; then
+    end_verdict="종료 점검: $END_CHECK_SUMMARY"
+  else
+    end_verdict=정상
+  fi
+  notify "CP-3 tenant $DIR 일일 세션 종료 ($TODAY) rc=$rc — $end_verdict
 세션 $SESSION"
   exit "$rc"
   ;;
