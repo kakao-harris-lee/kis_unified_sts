@@ -3339,9 +3339,38 @@ def test_m1b_a_futures_session_is_not_marked(env: Env) -> None:
 
 _READ_TENANT = f"cp3-setup-d-stock-{_STOCK_LEGACY_SYMBOL}"
 
+#: 잎의 evidence 를 열지 못한 tenant 가 실제로 싣는 `error` (day_report.py:1532 의 꼴).
+_UNREADABLE_LEAF = "체결을 읽지 못했다(SessionInputsError) — 이 tenant 의 손익과 깨끗한 날은 셀 수 없다"
 
-def _days_document(*, day: str, holding: int, tenant: str = _READ_TENANT) -> str:
-    """`day_report.py --json` 문서에서 래퍼가 읽는 것만 — 그 tenant 의 그 날 행."""
+
+def _days_document(
+    *,
+    day: str,
+    holding: int,
+    tenant: str = _READ_TENANT,
+    error: str | None = None,
+    standing_from: str | None = "",
+    unresolved: int = 0,
+) -> str:
+    """`day_report.py --json` 문서에서 래퍼가 읽는 칸만, 실제 문서와 같은 꼴로.
+
+    `standing_from` 은 그 날에 선 세대의 `from` 이다 — `None` 은 세대가 하나도 없는
+    문서(잎을 못 읽었거나 잎이 아예 없는 tenant), 기본값은 그 거래일 자신이다.
+    실측으로 고정한 세 경우는 아래 시험들의 주석에 있다.
+    """
+    generations = (
+        []
+        if standing_from is None
+        else [
+            {
+                "tag": "live",
+                "from": day if standing_from == "" else standing_from,
+                "to": day,
+                "fills": 1,
+                "open_quantity_end": holding,
+            }
+        ]
+    )
     return json.dumps(
         {
             "schema": "tos-days/1",
@@ -3350,7 +3379,17 @@ def _days_document(*, day: str, holding: int, tenant: str = _READ_TENANT) -> str
                 {
                     "tenant": tenant,
                     "symbol": _STOCK_LEGACY_SYMBOL,
-                    "days": [{"date": day, "holding_at_close": holding}],
+                    "error": error,
+                    "generations": generations,
+                    "days": [
+                        {
+                            "date": day,
+                            "holding_at_close": holding,
+                            "unresolved": [
+                                {"side": "BUY", "qty": 1} for _ in range(unresolved)
+                            ],
+                        }
+                    ],
                 }
             ],
         },
@@ -3409,7 +3448,11 @@ def test_1359_a_cut_sessions_telegram_carries_the_last_known_holding(
 
 
 def test_1359_a_holding_of_zero_is_still_said(env: Env) -> None:
-    """증거가 0 이라고 말하는 것은 답이다 — 그래도 「평탄」이라고는 하지 않는다."""
+    """경우 ① 읽었고 0 이다 — 답이다. 그래도 「평탄」이라고는 하지 않는다.
+
+    실측(실제 `day_report.build_document`, 합성 state): 읽히는 잎 →
+    `error: null` · 그 날에 선 세대 1개 · `holding_at_close: 0`.
+    """
     _data_parents(env)
     session = _cut_stock_session(env, _OPEN_DAY)
     _session_tree(env, session)
@@ -3419,6 +3462,99 @@ def test_1359_a_holding_of_zero_is_still_said(env: Env) -> None:
     assert r.returncode == 0, r.stdout
     assert "마지막으로 아는 보유 0주" in r.stdout
     assert "평탄한지 알 수 없다" in r.stdout
+
+
+def test_1359_an_unreadable_leaf_is_not_a_holding_of_zero(env: Env) -> None:
+    """경우 ② 잎의 evidence 를 열지 못했다 — 「보유 0주」로 적으면 거짓 보고다.
+
+    실측(실제 `day_report.build_document`, evidence.sqlite3 에 쓰레기 바이트):
+    tenant `error` 가 차고 `generations` 는 **빈 목록**이 되고, 읽은 세대만 더하는
+    `_holding` 이 `holding_at_close: 0` 을 답한다(문서 rc 는 1).
+    """
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        FAKE_DAYS_READ_RC="1",
+        FAKE_DAYS_READ_STDOUT=_days_document(
+            day=_OPEN_DAY, holding=0, error=_UNREADABLE_LEAF, standing_from=None
+        ),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "보유 0주" not in r.stdout
+    assert f"{_STOCK_LEGACY_SYMBOL} 보유를 읽지 못했다 — 계좌를 직접 확인" in r.stdout
+    # 사유는 기록에 남는다 — 운영자가 왜 모르는지 알아야 한다.
+    assert "체결을 읽지 못했다(SessionInputsError)" in r.stdout
+
+
+def test_1359_no_leaf_at_all_is_not_a_holding_of_zero(env: Env) -> None:
+    """경우 ③ 잎이 아예 없다(빈 state·data 디렉터리) — 문서 rc 는 0 이고 보유는 0 이다.
+
+    실측: `error: null` · `generations: []` · `holding_at_close: 0` · rc 0. 읽은
+    것이 없으니 0 은 수가 아니다.
+    """
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        FAKE_DAYS_READ_STDOUT=_days_document(
+            day=_OPEN_DAY, holding=0, standing_from=None
+        ),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "보유 0주" not in r.stdout
+    assert "보유를 읽지 못했다 — 계좌를 직접 확인" in r.stdout
+    assert "그 거래일에 선 잎 세대가 문서에 없다" in r.stdout
+
+
+def test_1359_a_generation_that_starts_after_that_day_is_not_its_holding(
+    env: Env,
+) -> None:
+    """그 날 **뒤에** 열린 잎은 그 날의 장부가 아니다 — 새 잎은 빈 장부로 시작한다."""
+    _data_parents(env)
+    session = _cut_stock_session(env, "2026-10-23")
+    _session_tree(env, session)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+        FAKE_DAYS_READ_STDOUT=_days_document(
+            day="2026-10-23", holding=0, standing_from=_OPEN_DAY
+        ),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "보유 0주" not in r.stdout
+    assert "보유를 읽지 못했다 — 계좌를 직접 확인" in r.stdout
+
+
+def test_1359_the_line_says_how_many_attempts_are_unresolved(env: Env) -> None:
+    """보유는 아무도 관측하지 못한 체결을 빼고 센다 — 미해결이 있으면 그 수도 말한다."""
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        FAKE_DAYS_READ_STDOUT=_days_document(day=_OPEN_DAY, holding=1, unresolved=2),
+    )
+    assert r.returncode == 0, r.stdout
+    assert (
+        f"{_STOCK_LEGACY_SYMBOL} 마지막으로 아는 보유 1주 · 미해결 2건"
+        " (세션이 끊기기 전 기록 · 브로커 조회가 아니다)" in r.stdout
+    )
+
+
+def test_1359_no_unresolved_attempts_add_nothing_to_the_line(env: Env) -> None:
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env, FAKE_DAYS_READ_STDOUT=_days_document(day=_OPEN_DAY, holding=1)
+    )
+    assert r.returncode == 0, r.stdout
+    assert "미해결" not in r.stdout.split("notify-body", 1)[1]
 
 
 def test_1359_a_holding_it_could_not_read_is_said_out_loud(env: Env) -> None:
@@ -3459,8 +3595,13 @@ def test_1359_another_tenants_row_is_not_this_tenants_holding(env: Env) -> None:
     assert "보유를 읽지 못했다 — 계좌를 직접 확인" in r.stdout
 
 
-def test_1359_an_uncountable_day_is_still_an_answer(env: Env) -> None:
-    """하루 보고서의 rc 1 은 「셀 수 없는 것이 있다」다 — 문서는 온전하다."""
+def test_1359_rc_1_with_read_evidence_is_still_an_answer(env: Env) -> None:
+    """rc 1 은 문서 전체에 「셀 수 없는 것이 하나 있다」다 — 게이트가 아니다.
+
+    남의 tenant 의 날이나 종료 점검 불일치만으로도 1 이 된다. 그래서 이 tenant 의
+    칸(`error` 없음 · 그 날에 선 세대 있음)이 판정하고, rc 는 기록에만 남는다.
+    경우 ②③(rc 와 무관하게 읽히지 않은 0)은 위의 두 시험이 막는다.
+    """
     _data_parents(env)
     session = _cut_stock_session(env, _OPEN_DAY)
     _session_tree(env, session)

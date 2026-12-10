@@ -215,13 +215,17 @@
 #   CP3_DAILY_END_CHECK_WAIT_CEILING_S  43200 (12 h) — `--session-end-check`'s
 #                           bound on waiting for that session's runner to exit,
 #                           and CP3_DAILY_END_CHECK_WAIT_POLL_S (60) the interval.
-#   CP3_DAILY_HOLDING_READ_CEILING_S  120 — the bound on the interrupted report's
+#   CP3_DAILY_HOLDING_READ_CEILING_S  30 — the bound on the interrupted report's
 #                           own read of the day report (#1359), the one that puts
 #                           that session's LAST KNOWN holding in the telegram.
 #                           Disk only, no broker. A read that does not finish
-#                           inside it is said out loud («보유를 읽지 못했다»), and
-#                           the bound is what keeps the run path's own sweep from
-#                           holding the morning's boot.
+#                           inside it is said out loud («보유를 읽지 못했다»).
+#                           30 s and not more: the run path's own sweep reads
+#                           BEFORE this tenant's boot, and the three stock lines
+#                           are 2 minutes apart with a token minute each — a
+#                           longer worst case pushes one tenant's boot into the
+#                           next one's token minute. The real report takes 10-12 s
+#                           for a one-day window, so this is ~3× its measured cost.
 #   CP3_DAILY_CLOCK_CHECK_SERVERS  "time.google.com time.cloudflare.com
 #                           pool.ntp.org" — the SNTP servers step 5c asks
 #                           (space-separated, each `host` or `host:port`). Three
@@ -911,12 +915,28 @@ runner_alive() {
 # `holding_qty` is the BROKER's answer, and the day report refuses a day whose
 # evidence and broker reading disagree (day_report._end_check_disagrees).
 # SAFETY: 증거의 보유를 종료 점검 기록의 `holding_qty` 로 적지 않는다 — 그러면 하루 보고서가 증거를 증거와 대조하는 셈이어서, 브로커와 갈린 날이 조용히 「일치」로 지나간다
-HOLDING_READ_CEILING_S=${CP3_DAILY_HOLDING_READ_CEILING_S:-120}
+#
+# WHAT THE SELECTOR BELOW DEMANDS BEFORE IT BELIEVES A NUMBER. `holding_at_close`
+# is 0 in three different situations, and only one of them is «비었다» (measured
+# against the real day report on synthetic state, #1366 리뷰 HIGH):
+#   ① 증거를 읽었고 보유가 0      → tenant `error` null · 그 날에 선 세대 있음
+#   ② 잎의 evidence 를 못 열었다  → tenant `error` 있음 · `generations` 빈 목록
+#   ③ 잎이 아예 없다(빈 state)    → tenant `error` null · `generations` 빈 목록
+# ②③ 에서 `_holding` 은 읽은 세대만 더하므로 0 을 답한다. 그래서 수는 그 날에 **선**
+# 세대(`from` ≤ 그 거래일)가 문서에 있을 때만 수로 받는다. 세대가 서 있는데 그 날의
+# 기록만 없는 날(이월)은 받는다 — 이월이 바로 「마지막으로 아는 보유」다.
+# SAFETY: 세지 못한 0 을 아는 수로 적지 않는다 — 「보유 0주」 는 비었다는 보고이고, 그것이 이 알림이 막으려던 침묵과 같아진다 (#1366 리뷰 HIGH)
+#
+# The report's own rc is NOT the gate: rc 1 is «셀 수 없는 것이 하나 있다», and it
+# is raised by another tenant's day or by an end-check disagreement just as often
+# as by this one — the document is whole either way, so the tenant's own cells
+# decide.
+HOLDING_READ_CEILING_S=${CP3_DAILY_HOLDING_READ_CEILING_S:-30}
 # `timeout 0s` disables the ceiling, and a `08` would be an octal abort here.
-HOLDING_READ_CEILING_S=$(positive_int "$HOLDING_READ_CEILING_S" 120)
+HOLDING_READ_CEILING_S=$(positive_int "$HOLDING_READ_CEILING_S" 30)
 
 last_known_holding() {
-  local sdir=$1 day=$2 tree out err held read_rc
+  local sdir=$1 day=$2 tree out err answer qty open_n read_rc
   # SAFETY: 읽지 못한 보유를 줄에서 빼지 않는다 — 끊긴 세션의 알림은 운영자가 손으로 정리할 유일한 계기이고, 침묵은 「보유 없음」으로 읽힌다 (2026-12-04 · #1359)
   LAST_HOLDING_LINE='보유를 읽지 못했다 — 계좌를 직접 확인'
   tree=$STATE/measure/wt-cp3-${sdir##*/}
@@ -931,28 +951,44 @@ last_known_holding() {
     "$PY" "$tree/tools/tos_cp3/day_report.py" --json \
     --from "$day" --to "$day" --state-dir "$STATE" >"$out" 2>"$err"
   read_rc=$?
-  # rc 1 is «something could not be counted», not a failed read — the document is
-  # whole either way, so the row decides, not the code.
-  held=$("$PY" -P -c 'import json, sys
+  answer=$("$PY" -P -c 'import json, sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     document = json.load(fh)
-rows = [
-    day
-    for tenant in document["tenants"]
-    if tenant["tenant"] == sys.argv[2]
-    for day in tenant["days"]
-    if day["date"] == sys.argv[3]
-]
-print(rows[0]["holding_at_close"] if len(rows) == 1 else "")' \
+found = [t for t in document["tenants"] if t["tenant"] == sys.argv[2]]
+tenant = found[0] if len(found) == 1 else None
+rows = [] if tenant is None else [d for d in tenant["days"] if d["date"] == sys.argv[3]]
+if tenant is None:
+    print("no|문서에 이 tenant 의 항목이 하나로 있지 않다")
+elif tenant.get("error"):
+    print("no|%s" % tenant["error"])
+elif not [g for g in tenant["generations"] if g.get("from") and g["from"] <= sys.argv[3]]:
+    print("no|그 거래일에 선 잎 세대가 문서에 없다 — 증거를 읽지 못했다")
+elif len(rows) != 1:
+    print("no|그 거래일의 행이 문서에 하나로 있지 않다")
+else:
+    print("held|%s|%s" % (rows[0]["holding_at_close"], len(rows[0]["unresolved"])))' \
     "$out" "$TREE" "$day" 2>>"$err")
-  case $held in
-  '' | *[!0-9]*)
-    log "SESSION-END INTERRUPTED 보유를 읽지 못했다 — 하루 보고서 rc=$read_rc ($out · $err)"
+  case $answer in
+  held\|*\|*)
+    qty=${answer#held|}
+    open_n=${qty#*|}
+    qty=${qty%%|*}
+    ;;
+  *)
+    log "SESSION-END INTERRUPTED 보유를 읽지 못했다 — ${answer#no|} (하루 보고서 rc=$read_rc · $out · $err)"
     return 0
     ;;
   esac
-  log "SESSION-END INTERRUPTED 보유 ${held}주 — 증거의 마감 보유 ($day · $out)"
-  LAST_HOLDING_LINE="마지막으로 아는 보유 ${held}주 (세션이 끊기기 전 기록 · 브로커 조회가 아니다)"
+  case $qty$open_n in '' | *[!0-9]*)
+    log "SESSION-END INTERRUPTED 보유를 읽지 못했다 — 수량·미해결이 수가 아니다 (하루 보고서 rc=$read_rc · $out · $err)"
+    return 0
+    ;;
+  esac
+  log "SESSION-END INTERRUPTED 보유 ${qty}주 · 미해결 ${open_n}건 — 증거의 마감 보유 ($day · $out)"
+  LAST_HOLDING_LINE="마지막으로 아는 보유 ${qty}주"
+  # 보유는 아무도 관측하지 못한 체결을 빼고 센다 — 미해결 시도가 있으면 그 수도 말한다.
+  [ "$open_n" -gt 0 ] && LAST_HOLDING_LINE="$LAST_HOLDING_LINE · 미해결 ${open_n}건"
+  LAST_HOLDING_LINE="$LAST_HOLDING_LINE (세션이 끊기기 전 기록 · 브로커 조회가 아니다)"
   return 0
 }
 

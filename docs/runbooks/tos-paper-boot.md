@@ -775,8 +775,8 @@ printf '# 모의 주식 계좌 (세 주식 tenant 공용)\n%s\n' '<모의 주식
 | `SESSION-END NOT-FLAT <종목> — 보유 수량을 읽지 못했다` | 「평탄하지 않다」 | 조회가 그 종목 줄을 **말하는데** 수량이 수가 아니었다. 「보유 0주」로 적지 않는다 — 비었다는 보고가 되기 때문이다. `flat-check.out` 의 마지막 `holdings` 줄을 보고 손으로 확인한다 |
 | `SESSION-END UNKNOWN <종목> rc=<rc>` | 「잔고를 확인하지 못했다 (모름)」 | rc 1 조회 실패(1회 + 최대 2회 재시도 뒤) · rc 2 사전조건(지문 없음 · `.env.mock` 없음) · rc 124 예산 초과. **평탄으로 보지 않는다** — 다음 장중에 손으로 확인한다 |
 | `SESSION-END SKIPPED — … mock_flat_check.py 가 … 리비전에 없다` | 「돌리지 못했다 (모름)」 | 운영 구간이 이 점검 전으로 고정돼 있다(§7.2-e-1). 기록은 `unknown`/`tool_absent`. 평탄으로 보지 않는다 |
-| `SESSION-END INTERRUPTED <종목> <날짜>` | 「세션이 끊겼다 — 종료 점검이 돌지 않았다」 + **보유 한 줄** — `<종목> 마지막으로 아는 보유 N주 (세션이 끊기기 전 기록 · 브로커 조회가 아니다)`, 읽지 못했으면 `<종목> 보유를 읽지 못했다 — 계좌를 직접 확인` (#1359) | 그 세션은 점검 전에 끝났다(호스트 재부팅 · 래퍼 강제종료). 기록은 `unknown`/`interrupted`. 평탄으로 보지 않는다 — 다음 장중에 손으로 확인한다 |
-| `SESSION-END INTERRUPTED 보유 읽기 — 하루 보고서 <날짜> …` / `… 보유를 읽지 못했다` | 위의 보유 한 줄로 나간다 | 보유는 **디스크의 증거**에서 읽는다 — 그 세션의 워크트리에서 `day_report.py --json --from/--to <그 세션의 거래일>` 의 `holding_at_close`(증거의 마감 보유, `sts tos day` 와 같은 수). 이 경로는 브로커에 묻지 않고(그 답은 다른 거래일의 책이다) 상한은 `CP3_DAILY_HOLDING_READ_CEILING_S`(120s). 그 수는 기록의 `holding_qty`(브로커의 답)에 적지 않는다 |
+| `SESSION-END INTERRUPTED <종목> <날짜>` | 「세션이 끊겼다 — 종료 점검이 돌지 않았다」 + **보유 한 줄** — `<종목> 마지막으로 아는 보유 N주[ · 미해결 n건] (세션이 끊기기 전 기록 · 브로커 조회가 아니다)`, 읽지 못했으면 `<종목> 보유를 읽지 못했다 — 계좌를 직접 확인` (#1359) | 그 세션은 점검 전에 끝났다(호스트 재부팅 · 래퍼 강제종료). 기록은 `unknown`/`interrupted`. 평탄으로 보지 않는다 — 다음 장중에 손으로 확인한다 |
+| `SESSION-END INTERRUPTED 보유 읽기 — 하루 보고서 <날짜> …` / `… 보유를 읽지 못했다` | 위의 보유 한 줄로 나간다 | 보유는 **디스크의 증거**에서 읽는다 — 그 세션의 워크트리에서 `day_report.py --json --from/--to <그 세션의 거래일>` 의 `holding_at_close`(증거의 마감 보유, `sts tos day` 와 같은 수). 이 경로는 브로커에 묻지 않고(그 답은 다른 거래일의 책이다) 상한은 `CP3_DAILY_HOLDING_READ_CEILING_S`(30s — 정규 실행의 쓸기는 그 tenant 의 부팅 **앞**이고 주식 세 줄은 2분 간격에 각자 토큰 1분을 쓴다; 실측 10~12s). 수는 그 날에 **선 잎 세대**가 문서에 있고 tenant 의 `error` 가 없을 때만 수로 받는다 — 잎을 못 읽은 0 과 잎이 없는 0 은 「읽지 못했다」다. 그 수는 기록의 `holding_qty`(브로커의 답)에 적지 않는다 |
 
 **끊긴 세션은 누가 알아채나.** 래퍼의 꼬리(내보내기 · 점검 · 하루 보고서)는 세션이 끊기면
 함께 사라지므로, 알아챌 수 있는 두 자리에서 한 번씩 알린다 — ① `@reboot --catch-up` 의
@@ -858,7 +858,7 @@ tenant 가 발급하고 나머지는 그 결과를 읽는다. **세션 디렉터
 되풀이하면 공용 app key 의 슬롯만 먹는다). 손잡이: `CP3_DAILY_ACCOUNT_FP_FILE` ·
 `CP3_DAILY_FLAT_CHECK_TOKEN_CACHE` · `_TRIES`(3) · `_SLEEP_S`(70) · `_CEILING_S`(600) ·
 `_STAGGER_S`(부팅 시차 유도값) · 끊긴 세션의 보유 읽기 상한
-`CP3_DAILY_HOLDING_READ_CEILING_S`(120s · #1359). 시험
+`CP3_DAILY_HOLDING_READ_CEILING_S`(30s · #1359). 시험
 `tests/tools/test_cp3_tenant_daily_cron.py`(`-k "a4 or m1 or m2 or 1359"` · 브로커 호출 0 ·
 가짜 지문).
 
