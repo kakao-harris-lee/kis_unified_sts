@@ -5394,6 +5394,8 @@ def _published_identifiers(document: dict[str, Any]) -> list[str]:
     for tenant in document["tenants"]:
         names.update(tenant)
         names.update(tenant["totals"])
+        names.update(tenant["totals"]["days"])
+        names.update(tenant["days"][0])
         for value in (
             tenant["tenant"],
             tenant["symbol"],
@@ -5449,14 +5451,14 @@ def test_no_redaction_setting_can_split_the_summary_from_the_tenant_rows(
     TosDaysDocument.model_validate(baseline)
     _labels_agree(baseline)
     candidates = _published_identifiers(baseline)
-    assert len(candidates) >= 40
+    assert len(candidates) >= 60
 
     settings = [
         *((name, None) for name in candidates),
         *((None, name) for name in candidates),
         *ALIAS_PATH_PAIRS,
     ]
-    assert len(settings) >= 120
+    assert len(settings) >= 160
     monkeypatch.setattr(dr, "tenant_block", _replay_blocks(blocks))
     state_dir = str(wide_world.cfg.state_dir)
     for alias, session_ref in settings:
