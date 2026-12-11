@@ -36,6 +36,7 @@ __all__ = [
     "TrustedKstDateSource",
     "confirmed_cancel_parents",
     "odno_key",
+    "origin_claims",
 ]
 
 CancelParents = frozenset[tuple[str, str | None, str | None]]
@@ -250,6 +251,23 @@ class KisOrderRow:
     sll_buy_dvsn_cd: str | None = None
     cancel_confirmed_qty: Decimal | None = None
 
+    def day_order_lapsed(
+        self, *, today: str | None, origins: CancelParents = frozenset()
+    ) -> bool:
+        """DR-0007 E1: a DAY order whose trading day ended with nothing executed — the ONE"""
+        # SAFETY: 만료된 행과 오늘 떠 있는 미체결 행은 주문일 말고는 모양이 같다 (모의 실측 2026-12-09 · 12-11) — today 를 모르면 살아 있는 주문을 만료로 읽고 그 예약을 푼다
+        if today is None or self.ord_dt is None or self.ord_dt >= today:
+            return False
+        key = odno_key(self.odno)
+        if key is None or self.cancelled:
+            return False
+        if self.ord_qty is None or self.ord_qty <= 0 or self.tot_ccld_qty != 0:
+            return False
+        if self.rjct_qty is None or self.rjct_qty != 0:
+            return False
+        # SAFETY: 정정이든 취소든 다른 행이 이 주문을 원주문으로 지목하면 결과를 말하는 것은 그 행이다 — 달력만 보고 닫으면 모의가 «별도 행» 으로 적는 취소(#1169)를 만료로 읽는다
+        return (key, self.ord_dt, self.pdno) not in origins
+
     @property
     def cancel_withdrew_remainder(self) -> bool:
         """Whether this row's OWN quantities prove the cancel took the whole working remainder."""
@@ -336,6 +354,15 @@ def confirmed_cancel_parents(rows: Iterable[KisOrderRow]) -> CancelParents:
     )
 
 
+def origin_claims(rows: Iterable[KisOrderRow]) -> CancelParents:
+    """Every ``(원주문 key, 주문일, 종목)`` ANY row of this read names as its 원주문 (정정 · 취소)."""
+    return frozenset(
+        (parent, row.ord_dt, row.pdno)
+        for row in rows
+        if (parent := odno_key(row.orgn_odno)) is not None
+    )
+
+
 class KisStockBrokerWitness:
     """A :class:`~tos_runtime.recon.ports.BrokerWitness` over the real KIS 모의투자 stock"""
 
@@ -348,6 +375,7 @@ class KisStockBrokerWitness:
         date_source: KstDateSource,
         asset: str = "stock",
         date_header_sink: Callable[[str | None], None] | None = None,
+        day_order_expiry: bool = False,
     ) -> None:
         """Wire this witness's dependencies (all injected — no ambient state beyond the"""
         refuse_futures_asset(asset)
@@ -356,6 +384,7 @@ class KisStockBrokerWitness:
         self._credential_session = credential_session
         self._date_source = date_source
         self._date_header_sink = date_header_sink
+        self._day_order_expiry = day_order_expiry
 
     def observe(
         self,
@@ -395,10 +424,18 @@ class KisStockBrokerWitness:
             ) from exc
 
         cancel_parents = confirmed_cancel_parents(rows)
+        origins = origin_claims(rows)
         return WitnessSnapshot(
             observed_at_generation=scope.as_of_generation,
             orders=tuple(
-                self._order_from_row(row, cancel_parents=cancel_parents) for row in rows
+                self._order_from_row(
+                    row,
+                    cancel_parents=cancel_parents,
+                    origins=origins,
+                    today=today,
+                    day_order_expiry=self._day_order_expiry,
+                )
+                for row in rows
             ),
             positions=positions,
             positions_complete=positions_complete,
@@ -674,7 +711,12 @@ class KisStockBrokerWitness:
 
     @staticmethod
     def _order_from_row(
-        row: KisOrderRow, *, cancel_parents: CancelParents = frozenset()
+        row: KisOrderRow,
+        *,
+        cancel_parents: CancelParents = frozenset(),
+        origins: CancelParents = frozenset(),
+        today: str | None = None,
+        day_order_expiry: bool = False,
     ) -> WitnessOrder:
         filled_qty = row.tot_ccld_qty
         remaining_qty = row.rmn_qty
@@ -698,7 +740,12 @@ class KisStockBrokerWitness:
                 else WitnessOrderState.PARTIAL
             )
         elif filled_qty is not None and filled_qty == 0:
-            state = WitnessOrderState.ACKED
+            if day_order_expiry and row.day_order_lapsed(today=today, origins=origins):
+                # SAFETY: 브로커는 만료를 표시하지 않고 잔여 칸에 주문 수량을 그대로 둔다 (모의 실측 2026-12-09) — 그 값을 옮기면 영수증의 «남은 실행 가능 수량 0» 과 어긋나 해제가 영원히 보류된다 (DR-0007 E2)
+                remaining_qty = Decimal("0")
+                state = WitnessOrderState.EXPIRED
+            else:
+                state = WitnessOrderState.ACKED
         else:
             state = WitnessOrderState.UNKNOWN
 
