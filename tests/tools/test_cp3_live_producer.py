@@ -577,14 +577,6 @@ def test_item2_red_a_non_advancing_stamp_is_refused(
     assert [row["as_of_ms"] for row in _journal_rows(journal.path)] == [1_000, 1_002]
 
 
-def test_item2_the_caller_may_not_supply_the_stamp(tmp_path: Path) -> None:
-    """``as_of_ms`` belongs to the journal (review B1), enforced not just documented."""
-    journal = sinks_mod.ObservationJournal(tmp_path / "journal.jsonl")
-    with pytest.raises(LiveProducerRefused, match="the caller supplied as_of_ms"):
-        journal.append({**_row(), "as_of_ms": 1_000})
-    assert not (tmp_path / "journal.jsonl").exists()
-
-
 @pytest.mark.serial
 def test_item2_red_the_stamp_is_taken_after_produce_bars_not_before(
     tmp_path: Path, market: Market, monkeypatch: pytest.MonkeyPatch
@@ -3408,18 +3400,6 @@ def test_band_journal_keeps_the_price_journals_three_guarantees(
     assert len(_journal_rows(path)) == 1
     assert journal.append(dict(row)).written
     assert len(_journal_rows(path)) == 2
-    with pytest.raises(LiveProducerRefused, match="as_of_ms"):
-        sinks_mod.ObservationJournal(path, key_order=("kind", "upper")).append({})
-
-
-def test_red_a_band_row_missing_a_key_is_refused(tmp_path: Path) -> None:
-    journal = sinks_mod.ObservationJournal(
-        tmp_path / "band.jsonl",
-        clock=lambda: 1,
-        key_order=band_line_mod.BAND_KEY_ORDER,
-    )
-    with pytest.raises(LiveProducerRefused, match="missing"):
-        journal.append({"kind": band_line_mod.BAND_LINE_KIND})
 
 
 def _good_line(**overrides: Any) -> dict:

@@ -96,12 +96,8 @@ DEFAULT_HOUR_CLS_CODE = "60"
 
 def raw_stamp(row: dict, day: date) -> datetime | None:
     """Date is checked BEFORE completion/parsing; PW_DATA may include other days."""
-    day_text = str(
-        row.get("stck_bsop_date") or row.get("futs_bsop_date") or day.strftime("%Y%m%d")
-    )
-    hour = str(row.get("stck_cntg_hour") or row.get("futs_cntg_hour") or "")
-    if len(hour) == 4:
-        hour += "00"
+    day_text = str(row.get("stck_bsop_date") or day.strftime("%Y%m%d"))
+    hour = str(row.get("stck_cntg_hour") or "")
     try:
         stamp = datetime.strptime(day_text + hour, "%Y%m%d%H%M%S").replace(tzinfo=KST)
     except ValueError:
