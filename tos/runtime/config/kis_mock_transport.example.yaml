@@ -93,3 +93,22 @@ app_key_request_wait_budget_ms: null
 token_reissue_min_interval_s: null
 request_timeout_s: null
 allow_plaintext_for_tests: false
+# ── 떠 있는 주문의 취소 전송 (설계 docs/plans/2026-12-02-tos-resting-exit-cancel-design.md §4) ──
+# 아래 두 키는 **없는 것이 기본**이고, 없으면 취소 전송 전체가 꺼진다(설계 §2 불변식 6) —
+# 다른 named-TBD 값들과 달리 null 로 적지 않고 아예 주석으로 둔다. null 로 적으면 부팅이
+# «운영자가 값을 대야 한다» 로 거절되지, «취소는 꺼져 있다» 가 되지 않는다. 둘은 한 설정이라
+# 한쪽만 선언하면 로더가 거절한다.
+#
+# cancel_path 는 KIS 공식 예제 order_rvsecncl 의 경로
+# (/uapi/domestic-stock/v1/trading/order-rvsecncl), tr_id_cancel 은 그 예제의 모의
+# (demo) TR id (VTTC0013U) 다. 실전 TR (TTTC0013U) 은 주문 TR 과 같은 가드
+# (_validate_tr_id 의 'T' 접두 금지 + ^V[A-Z]{3}\d{4}[A-Z]$) 에 걸려 부팅이 거절된다.
+# 호스트는 따로 봉인할 것이 없다 — 취소는 위 endpoint_rest_base 로 고정된 같은 클라이언트를
+# 타므로 모의 호스트 봉인이 그대로 적용된다.
+#
+# 본문은 전량 취소만 만든다(RVSE_CNCL_DVSN_CD=02 · QTY_ALL_ORD_YN=Y · ORD_UNPR=0,
+# codec.encode_cancel_fields). ORD_DVSN 과 EXCG_ID_DVSN_CD 는 위 static_body_fields 의
+# 값을 그대로 쓴다 — 취소 본문이 자기만의 주문구분·거래소를 새로 정하지 않는다.
+#
+# cancel_path: /uapi/domestic-stock/v1/trading/order-rvsecncl
+# tr_id_cancel: VTTC0013U
