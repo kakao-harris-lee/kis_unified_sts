@@ -146,7 +146,7 @@ def encode_cancel_fields(
     ord_dvsn: str,
     excg_id_dvsn_cd: str,
 ) -> bytes:
-    """Serialize one KIS ``order_rvsecncl`` 전량취소 body — the official example's ten [필수]"""
+    """One KIS ``order_rvsecncl`` 전량취소 body: the official example's ten [필수] fields."""
     try:
         kis_account = split_kis_account(account)
     except KisAccountError as exc:

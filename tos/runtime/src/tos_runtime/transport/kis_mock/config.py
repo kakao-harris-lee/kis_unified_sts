@@ -357,7 +357,7 @@ def _load_shared_pacer(raw: Any, path: Path) -> tuple[str | None, float | None]:
 
 
 def _load_cancel(raw: Any, path: Path) -> tuple[str | None, str | None]:
-    """The optional 취소 전송 pair (``order_rvsecncl`` path + its 모의 TR id), or ``None``"""
+    """The optional 취소 전송 pair (``order_rvsecncl`` path + 모의 TR id); absent = cancel off."""
     fields = ("cancel_path", "tr_id_cancel")
     if not _require_paired_keys(raw, fields, path):
         return None, None
