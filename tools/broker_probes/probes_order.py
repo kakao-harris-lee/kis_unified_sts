@@ -1287,14 +1287,6 @@ def _stock_ccld_page(
     }
 
 
-def _ccld_row_key(row: dict[str, Any]) -> str | None:
-    """A ccld row's ODNO as a canonical key, or ``None`` when it is not numeric."""
-    try:
-        return odno_key(row.get("odno"))
-    except ProbeError:
-        return None
-
-
 def _ccld_int(row: dict[str, Any], field: str) -> int | None:
     """One 수량 field of a ccld row as an int, or ``None`` if it is not one."""
     raw = row.get(field)
@@ -1313,6 +1305,14 @@ def _stock_holding_qty(rows: list[dict[str, Any]], symbol: str) -> int:
         for r in rows
         if str(r.get("pdno", "")).strip() == symbol
     )
+
+
+def _ccld_row_key(row: dict[str, Any]) -> str | None:
+    """A ccld row's ODNO as a canonical key, or ``None`` when it is not numeric."""
+    try:
+        return odno_key(row.get("odno"))
+    except ProbeError:
+        return None
 
 
 def _comparable_key(placed: Placed) -> str | None:
@@ -1992,83 +1992,8 @@ def probe_p5(args: argparse.Namespace) -> ProbeRun:
     return run
 
 
-def probe_p5b(args: argparse.Namespace) -> ProbeRun:
-    """P-5b OPEN_ORDER_QUERY — continuation-key (CTX_AREA_FK200/NK200) behaviour."""
-    spec = get("P-5b")
-    _require_symbol(args)
-    run, client = _setup(spec, args)
-    if client is None:
-        run.observe(
-            would_send="paged inquire-ccnl walk using response continuation keys"
-        )
-        return run
-    try:
-        pages: list[dict[str, Any]] = []
-        fk200 = nk200 = ""
-        for page in range(args.max_pages):
-            listing = client.inquire_futures(args.symbol, fk200=fk200, nk200=nk200)
-            rows = (
-                listing.get("output1")
-                if isinstance(listing.get("output1"), list)
-                else []
-            )
-            next_fk = str(listing.get("ctx_area_fk200") or "").strip()
-            next_nk = str(listing.get("ctx_area_nk200") or "").strip()
-            pages.append(
-                {
-                    "page": page,
-                    "rows": len(rows),
-                    "rt_cd": listing.get("rt_cd"),
-                    "next_fk200_present": bool(next_fk),
-                    "next_nk200_present": bool(next_nk),
-                    "first_odno": str(rows[0].get("odno", "")).strip() if rows else "",
-                    "last_odno": str(rows[-1].get("odno", "")).strip() if rows else "",
-                }
-            )
-            run.observe(**pages[-1])
-            if not rows or (not next_fk and not next_nk):
-                break
-            if (next_fk, next_nk) == (fk200, nk200):
-                run.error(
-                    "continuation keys did not advance — possible infinite page loop; stopping"
-                )
-                break
-            fk200, nk200 = next_fk, next_nk
-            time.sleep(args.inter_trial_s)
-        run.measure("pages_walked", len(pages))
-        run.measure("page_size_observed", max((p["rows"] for p in pages), default=0))
-        run.measure(
-            "continuation_supported",
-            any(p["next_fk200_present"] or p["next_nk200_present"] for p in pages),
-        )
-        run.measure(
-            "completeness_note",
-            "If total rows across pages exceeds page 1, the runtime's single-page "
-            "read (executor.py:562-563, 575-579) is structurally incomplete and "
-            "open_order_query.completeness must NOT be declared complete.",
-        )
-        if len(pages) == 1 and pages[0]["rows"] == 0:
-            run.skip(
-                "pagination determination",
-                "no rows in the query window — inconclusive, not 'single page'. "
-                "Re-run after P-5 has generated history.",
-            )
-    finally:
-        client.close()
-    return run
-
-
 def add_order_args(parser: argparse.ArgumentParser) -> None:
     """Extra flags used by the order-capable probes."""
-    parser.add_argument(
-        "--gap-ms", type=float, default=200.0, help="P-2: gap between the twin sends."
-    )
-    parser.add_argument(
-        "--settle-seconds",
-        type=float,
-        default=2.0,
-        help="P-2: wait before counting ODNOs.",
-    )
     parser.add_argument(
         "--poll-ms",
         type=float,
@@ -2090,8 +2015,8 @@ def add_order_args(parser: argparse.ArgumentParser) -> None:
             "— quote, submit, cancel and inquire alike. The default is measured, not "
             "chosen: P-13 bracketed this mock account's query class at clean 1.0 rps / "
             "throttled 2.0 rps (EGW00201, artifact P-13-20260729T063120Z), so "
-            f"{DEFAULT_PACE_S}s sits just above the measured clean rate. A --poll-ms or "
-            "--gap-ms below this interval is floored to it and the probe records the "
+            f"{DEFAULT_PACE_S}s sits just above the measured clean rate. A --poll-ms "
+            "below this interval is floored to it and the probe records the "
             "floored value. Lowering it re-opens the throttling failure that produced "
             "P-5-20260729T235001Z (n=0, NOT_MEASURED)."
         ),
@@ -2103,61 +2028,7 @@ def add_order_args(parser: argparse.ArgumentParser) -> None:
         help="Give up on a trial after this.",
     )
     parser.add_argument(
-        "--late-window-s",
-        type=float,
-        default=120.0,
-        help="P-FQP: post-cancel observation window.",
-    )
-    parser.add_argument(
-        "--max-pages", type=int, default=10, help="P-5b: pagination walk cap."
-    )
-    parser.add_argument(
-        "--cancel-unaccounted",
-        action="store_true",
-        help=(
-            "P-8 only: after a lost submit or amend, CANCEL live rows that "
-            "match this trial's order body but that the probe never saw "
-            "placed. Off by default: the 모의 account is shared by the whole "
-            "campaign, so a row the probe cannot account for may belong to "
-            "another probe or to the operator, and cancelling it destroys "
-            "that measurement. Without this flag such rows are recorded in "
-            "measurements.unaccounted_live_orders as FOUND_NOT_CANCELLED and "
-            "the series stops so a human can look. Rows that do NOT match the "
-            "order body are never cancelled, flag or no flag."
-        ),
-    )
-    parser.add_argument(
-        "--allow-fill",
-        action="store_true",
-        help="P-11 only: authorise a marketable order that is expected to FILL.",
-    )
-    parser.add_argument(
-        "--stock-order-type",
-        choices=tuple(_STOCK_ORD_DVSN),
-        default="market",
-        help=(
-            "P-11 only: 주문구분 for the fill order. Default 'market' "
-            f"(ORD_DVSN={_STOCK_ORD_DVSN['market']}, 시장가) because a marketable "
-            "LIMIT did not fill on 모의투자 — artifact P-11-20260730T002715Z was "
-            "accepted at a correctly tick-snapped price 10% above the touch and the "
-            "holding never moved, censoring the measurement. 'limit' "
-            f"(ORD_DVSN={_STOCK_ORD_DVSN['limit']}, 지정가) restores that shape for "
-            "comparison and is the only mode that uses --price-offset-pct or needs "
-            "a broker-reported 호가단위."
-        ),
-    )
-    parser.add_argument(
-        "--balance-timeout-s",
-        type=float,
-        default=120.0,
-        help=(
-            "P-11 only: how long to poll inquire-balance for the fill to appear. "
-            "Separate from --visibility-timeout-s because that default (30s) is "
-            "shared with probes that poll a cheap order listing, while the pacer "
-            "floors polling at --pace-s — 30s is only ~27 balance polls, short "
-            "enough to censor a slow-but-real update. Expiry stays CENSORED; it is "
-            "never converted into a measurement."
-        ),
+        "--max-pages", type=int, default=10, help="Pagination walk cap."
     )
 
 

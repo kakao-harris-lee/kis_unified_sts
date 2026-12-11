@@ -28,9 +28,6 @@ from tools.broker_probes.registry import (  # noqa: E402
 
 _ARG_ADDERS = {
     "tools.broker_probes.probes_order": "add_order_args",
-    "tools.broker_probes.probes_auth": "add_auth_args",
-    "tools.broker_probes.probes_query": "add_query_args",
-    "tools.broker_probes.probes_real": "add_real_args",
     "tools.broker_probes.probes_stock_cancel": "add_stock_cancel_args",
 }
 
