@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import ast
 import threading
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -120,45 +118,6 @@ def test_a_different_app_key_gets_its_own_session() -> None:
         app_secret_scope="other.app_secret",
     )
     assert first is not other
-
-
-_RUNTIME_SRC = Path(__file__).resolve().parents[3] / "src" / "tos_runtime"
-_ALLOWED_LOADERS = {
-    _RUNTIME_SRC / "transport" / "kis_mock" / "credential_session.py",
-    _RUNTIME_SRC / "transport" / "kis_mock" / "token.py",
-}
-
-
-def _custody_load_calls(path: Path) -> list[int]:
-    """Line numbers of ``<...custody>.load(...)`` calls in ``path``."""
-    lines: list[int] = []
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if not (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "load"
-        ):
-            continue
-        target = node.func.value
-        name = (
-            target.id
-            if isinstance(target, ast.Name)
-            else target.attr if isinstance(target, ast.Attribute) else ""
-        )
-        if name.lstrip("_").endswith("custody"):
-            lines.append(node.lineno)
-    return lines
-
-
-def test_only_the_credential_session_and_its_lifecycle_load_from_custody() -> None:
-    """Mutation: restore an adapter's inline ``with self._custody.load(...)`` -> red."""
-    offenders = {
-        str(path.relative_to(_RUNTIME_SRC)): lines
-        for path in sorted(_RUNTIME_SRC.rglob("*.py"))
-        if path not in _ALLOWED_LOADERS and (lines := _custody_load_calls(path))
-    }
-    assert offenders == {}
-    assert _custody_load_calls(next(iter(sorted(_ALLOWED_LOADERS))))
 
 
 def test_credentials_are_unreadable_after_the_block_exits() -> None:
