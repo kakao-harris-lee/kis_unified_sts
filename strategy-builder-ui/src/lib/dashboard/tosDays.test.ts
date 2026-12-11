@@ -3,9 +3,13 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   SUPPORTED_DAYS_SCHEMA,
+  afterCostsExcludesNote,
+  allFillStatesZero,
   bootLabel,
-  cleanDays,
   cleanDaysLabel,
+  costAbsence,
+  costAbsences,
+  costAmountLabel,
   dayNotes,
   daysState,
   decisionsNote,
@@ -13,15 +17,24 @@ import {
   endCheckNote,
   exitBreakdown,
   exitRuleLabel,
+  fillStateItems,
   foldedTenants,
+  hasCostFigures,
   isAcceptedDaysDocument,
   isMeasuredDay,
   isRunningDay,
   isWarningDay,
-  journalTotals,
   positionAbsentLabel,
+  precisionLabel,
+  priceDifferenceLabel,
+  priceLabel,
+  riskCountLabel,
+  riskMoneyLabel,
+  riskPnlLabel,
   roleLabel,
   shortSha,
+  stopVerdictLabel,
+  stopVerdictReason,
   strategyTenants,
   tenantAlerts,
   transportLabel,
@@ -62,14 +75,6 @@ function tenant(overrides: Partial<TosDaysTenant> = {}): TosDaysTenant {
     totals: { round_trips: 2, wins: 1, pnl_krw: -500, days_clean: 3, days_total: 5 },
     ...overrides,
   };
-}
-
-/** `clean` marks over a run of dates, as one tenant's day rows. */
-function daysWith(marks: (boolean | null)[], from = 3): TosDaysDay[] {
-  return marks.map((clean, index) => ({
-    date: `2026-12-${String(from + index).padStart(2, '0')}`,
-    clean,
-  }));
 }
 
 describe('days reason prefixes', () => {
@@ -244,6 +249,29 @@ describe('warning days', () => {
     expect(isWarningDay({ clean: true, holding_at_close: 0 })).toBe(false);
     // A day nobody can judge yet is neither — it is «진행 중».
     expect(isWarningDay({ clean: null, holding_at_close: 1, boot: 'running' })).toBe(false);
+  });
+
+  it('takes a refused flat release from the exporter’s `clean`, not from the list', () => {
+    // The exporter decides it (issue #1317): a day whose last broker-flat
+    // release attempt ended refused is `clean: false`, a running day stays
+    // `null`, and the same list on a day the exporter called clean must not
+    // make the page invent a warning of its own.
+    const refusals = [{
+      reservation_id: 'resv-<계좌>-005930-p1',
+      command_id: 'broker-flat-release-resv-<계좌>-005930-p1',
+      trading_date: '20261203',
+      detail: 'RCL append failed: OSError: disk I/O error',
+    }];
+    expect(isWarningDay({ clean: false, broker_flat_release_refusals: refusals })).toBe(true);
+    expect(
+      isWarningDay({ clean: null, boot: 'running', broker_flat_release_refusals: refusals }),
+    ).toBe(false);
+    expect(isWarningDay({ clean: true, broker_flat_release_refusals: refusals })).toBe(false);
+    // The refusal block under the row is the explanation; no sentence of its
+    // own is minted here, so the list adds nothing to `dayNotes`.
+    expect(
+      dayNotes({ boot: 'ok', clean: false, holding_at_close: 0, unresolved: [], broker_flat_release_refusals: refusals }),
+    ).toEqual([]);
   });
 
   it('unfolds every reason as a sentence, so the hue carries nothing alone', () => {
@@ -515,114 +543,301 @@ describe('aggregation', () => {
     expect(strategyTenants(doc).map((t) => t.tenant)).toEqual(['cp3-setup-d-stock-000660']);
     expect(foldedTenants(doc).map((t) => t.role)).toEqual(['canary', 'signal_only']);
   });
-
-  it('totals per transport — two transports are two lines, never one sum', () => {
-    const totals = journalTotals([
-      strategy({ transport: 'KIS_MOCK' }),
-      strategy({
-        tenant: 'cp3-setup-d-stock-005930',
-        transport: 'SYNTHETIC',
-        totals: { round_trips: 5, wins: 3, pnl_krw: 4800, days_clean: 5, days_total: 5 },
-      }),
-    ]);
-    expect(totals).toHaveLength(2);
-    expect(totals[0]).toMatchObject({ transport: 'KIS_MOCK', tenants: 1, pnl_krw: -500 });
-    expect(totals[1]).toMatchObject({ transport: 'SYNTHETIC', tenants: 1, pnl_krw: 4800 });
-  });
-
-  it('adds tenants sharing one transport, keeping document order', () => {
-    const totals = journalTotals([
-      strategy({ totals: { round_trips: 1, wins: 1, pnl_krw: 100, days_clean: 4, days_total: 5 } }),
-      strategy({
-        tenant: 'cp3-setup-d-stock-005930',
-        totals: { round_trips: 2, wins: 0, pnl_krw: -300, days_clean: 5, days_total: 5 },
-      }),
-    ]);
-    expect(totals).toHaveLength(1);
-    expect(totals[0]).toMatchObject({ tenants: 2, round_trips: 3, wins: 1, pnl_krw: -200 });
-  });
-
-  it('is null — not a silent partial sum — when one tenant’s figure is missing', () => {
-    // Treating the unreadable row as zero would understate the window, the one
-    // way a total here could mislead.
-    const totals = journalTotals([
-      strategy(),
-      strategy({ tenant: 'cp3-setup-d-stock-005930', totals: { round_trips: 1, wins: 1, pnl_krw: null, days_clean: 5, days_total: 5 } }),
-    ]);
-    expect(totals).toHaveLength(1);
-    expect(totals[0].pnl_krw).toBeNull();
-    expect(totals[0].round_trips).toBe(3);
-  });
-
-  it('counts a transport’s clean days by DATE, never by adding each tenant’s', () => {
-    // The exact failing input: two strategy tenants over five trading days,
-    // one of them dirty on two of them. Adding `days_clean` gave «8 / 10» for
-    // a window with five days in it.
-    const totals = journalTotals([
-      strategy({
-        days: daysWith([true, true, true, false, false]),
-        totals: { round_trips: 2, wins: 1, pnl_krw: -500, days_clean: 3, days_total: 5 },
-      }),
-      strategy({
-        tenant: 'cp3-setup-d-stock-005930',
-        days: daysWith([true, true, true, true, true]),
-        totals: { round_trips: 5, wins: 3, pnl_krw: 4800, days_clean: 5, days_total: 5 },
-      }),
-    ]);
-    expect(totals).toHaveLength(1);
-    expect(totals[0].days).toEqual({ clean: 3, total: 5, pending: 0 });
-  });
 });
 
-describe('cleanDays', () => {
-  it('counts the days every strategy tenant came out clean on', () => {
-    expect(
-      cleanDays([
-        tenant({ days: daysWith([true, true, true, false, false]) }),
-        tenant({ tenant: 'b', days: daysWith([true, true, true, true, true]) }),
-      ]),
-    ).toEqual({ clean: 3, total: 5, pending: 0 });
-  });
-
-  it('leaves a day nobody can judge yet out of the denominator', () => {
-    // The failing input: today's row with `clean: null`. Counting it as a
-    // failure read «깨끗한 날 3 / 5» on a window with one day still running.
-    expect(
-      cleanDays([
-        tenant({ days: daysWith([true, true, true, false, null]) }),
-        tenant({ tenant: 'b', days: daysWith([true, true, true, true, null]) }),
-      ]),
-    ).toEqual({ clean: 3, total: 4, pending: 1 });
-  });
-
-  it('lets a dirty row settle a day even beside an undecided one', () => {
-    // The day already has a finding; «진행 중» would hide it.
-    expect(
-      cleanDays([
-        tenant({ days: daysWith([false]) }),
-        tenant({ tenant: 'b', days: daysWith([null]) }),
-      ]),
-    ).toEqual({ clean: 0, total: 1, pending: 0 });
-  });
-
-  it('treats a missing `clean` as undecided rather than as clean', () => {
-    expect(cleanDays([tenant({ days: [{ date: '2026-12-03' }] })])).toEqual({
-      clean: 0,
-      total: 0,
-      pending: 1,
-    });
-  });
-
-  it('is 0 / 0 for a tenant with no day rows at all', () => {
-    expect(cleanDays([tenant({ days: [] })])).toEqual({ clean: 0, total: 0, pending: 0 });
-    expect(cleanDays([])).toEqual({ clean: 0, total: 0, pending: 0 });
-  });
-
+describe('cleanDaysLabel', () => {
   it('words the count, naming the days it left out', () => {
     expect(cleanDaysLabel({ clean: 3, total: 5, pending: 0 })).toBe('깨끗한 날 3 / 5');
     expect(cleanDaysLabel({ clean: 3, total: 4, pending: 1 })).toBe(
       '깨끗한 날 3 / 4 (진행 중 1일 제외)',
     );
+  });
+
+  it('is null — never 0 / 0 — when the document carried no count or a partial one', () => {
+    expect(cleanDaysLabel(null)).toBeNull();
+    expect(cleanDaysLabel(undefined)).toBeNull();
+    expect(cleanDaysLabel({})).toBeNull();
+    expect(cleanDaysLabel({ clean: 3, total: null, pending: 0 })).toBeNull();
+  });
+});
+
+describe('R2.4 cost, risk and execution readings', () => {
+  it('keeps an unset cost, a measured zero and an unknown risk figure distinct', () => {
+    expect(costAmountLabel(null, 'unset')).toBe('미설정');
+    expect(costAmountLabel(undefined, 'unset')).toBe('미설정');
+    expect(costAmountLabel(0, 'unset')).toBe('0원');
+    expect(riskMoneyLabel(null)).toBe('모름');
+    expect(riskMoneyLabel(0)).toBe('0원');
+    expect(riskCountLabel(null, '일')).toBe('모름');
+    expect(riskCountLabel(0, '일')).toBe('0일');
+  });
+
+  it('words each cause of an empty cost cell with its own word, never 미설정 for all', () => {
+    expect(costAmountLabel(null, 'not_applicable')).toBe('해당 없음');
+    expect(costAmountLabel(null, 'uncountable')).toBe('—');
+  });
+
+  it('prints a commission, a tax and an MDD unsigned — they are sizes, not PnL', () => {
+    // The failing input: a 3,500원 commission read «+3,500원» and a 12,000원
+    // MDD read «+12,000원», as if either could be a gain.
+    expect(costAmountLabel(3500, 'unset')).toBe('3,500원');
+    expect(riskMoneyLabel(12000)).toBe('12,000원');
+    // The worst day IS a PnL (`min` over the daily after-cost series), so its
+    // sign stays.
+    expect(riskPnlLabel(-12000)).toBe('-12,000원');
+    expect(riskPnlLabel(12000)).toBe('+12,000원');
+    expect(riskPnlLabel(null)).toBe('모름');
+  });
+
+  describe('costAbsence — why a cost cell is empty', () => {
+    const futures = {
+      contract: 'KOSPI200_MINI',
+      commission_rate: '0.00003',
+      sell_tax_rate: null,
+      slippage: null,
+      sell_tax_applicable: false,
+      sources: {},
+      unset: [],
+    };
+    const stock = {
+      contract: 'STOCK',
+      commission_rate: '0.0001',
+      sell_tax_rate: null,
+      slippage: '0.001',
+      sell_tax_applicable: true,
+      sources: {},
+      unset: ['sell_tax_rate'],
+    };
+
+    it('never says 미설정 for a futures tenant whose rates are all set', () => {
+      // The exact failing input: the futures contract above, whose days carry
+      // `{commission_krw: null, tax_krw: null, pnl_after_costs_krw: null}`
+      // because `can_trade` is false — NOT because a rate is missing.
+      const absences = costAbsences(['KOSPI200_MINI'], { contracts: [futures] });
+      expect(absences).toEqual({
+        commission: 'uncountable',
+        tax: 'not_applicable',
+        after_costs: 'uncountable',
+      });
+    });
+
+    it('says 미설정 only for the cells whose own rate is unset', () => {
+      const absences = costAbsences(['STOCK'], { contracts: [stock] });
+      expect(absences).toEqual({
+        commission: 'uncountable',
+        tax: 'unset',
+        after_costs: 'unset',
+      });
+    });
+
+    it('says 미설정 in all three cells when the tenant has no contract at all', () => {
+      // `day_report.py::COST_CONTRACT_UNRESOLVED` — the tenant's own line says
+      // every cost cell is 미설정.
+      expect(costAbsences([null], { contracts: [stock] })).toEqual({
+        commission: 'unset',
+        tax: 'unset',
+        after_costs: 'unset',
+      });
+    });
+
+    it('states no cause for a contract the header block does not carry', () => {
+      expect(costAbsence('tax', ['GONE'], { contracts: [stock] })).toBe('uncountable');
+      expect(costAbsence('tax', ['STOCK'], null)).toBe('uncountable');
+    });
+
+    it('states no cause for a transport line whose tenants disagree', () => {
+      // One tenant's rate is unset and the other's cell is simply uncountable:
+      // the sum is null either way, and «미설정» would blame the config for
+      // both.
+      expect(costAbsence('tax', ['STOCK', 'KOSPI200_MINI'], { contracts: [stock, futures] })).toBe(
+        'uncountable',
+      );
+      expect(costAbsence('tax', ['STOCK', 'STOCK'], { contracts: [stock] })).toBe('unset');
+      expect(costAbsence('tax', [], { contracts: [stock] })).toBe('uncountable');
+    });
+
+    it('ignores an unset slippage — no cost cell subtracts it', () => {
+      expect(
+        costAbsences(['LOOSE'], {
+          contracts: [{ ...stock, contract: 'LOOSE', sell_tax_rate: '0.0018', unset: ['slippage'] }],
+        }),
+      ).toEqual({ commission: 'uncountable', tax: 'uncountable', after_costs: 'uncountable' });
+    });
+  });
+
+  it('adds cost columns only for a document that carries the new keys', () => {
+    expect(hasCostFigures(tenant({ days: [{}], totals: null }))).toBe(false);
+    expect(hasCostFigures(tenant({ days: [{ tax_krw: null }] }))).toBe(true);
+    expect(hasCostFigures(tenant({ totals: { pnl_after_costs_krw: 0 } }))).toBe(true);
+  });
+
+  it('names the exclusions whenever after-cost PnL has them', () => {
+    expect(afterCostsExcludesNote({ after_costs_excludes: ['미해결 주문', '평가 손익'] })).toBe(
+      '비용 후 손익에 빠진 것: 미해결 주문 · 평가 손익',
+    );
+    expect(afterCostsExcludesNote({ after_costs_excludes: [] })).toBeNull();
+    expect(afterCostsExcludesNote(null)).toBeNull();
+  });
+
+  it('words all six stop verdicts and a null verdict', () => {
+    const cases = [
+      ['UNOBSERVED', '발화 없음'],
+      ['OBSERVED', '체결 확인'],
+      ['UNFILLED', '미체결'],
+      ['QUERY_FAILED', '조회 실패'],
+      ['NOT_SENT', '미전송'],
+      ['PARTIAL', '부분 체결'],
+      [null, '판정 없음'],
+    ] as const;
+    for (const [verdict, label] of cases) expect(stopVerdictLabel(verdict)).toBe(label);
+  });
+
+  it('shows an unknown stop verdict verbatim rather than swallowing it', () => {
+    expect(stopVerdictLabel('NEW_VERDICT')).toBe('NEW_VERDICT');
+  });
+
+  describe('stopVerdictReason — why the day has no stop verdict', () => {
+    /** A declared stop rule that IS in the tree, with the day's bars covered. */
+    const covered = {
+      verdict: null,
+      rule_ids_declared: true,
+      stop_rule_in_tree: true,
+      decision_bars_covered: true,
+    } as const;
+
+    it('reads the keys in the exporter’s own order', () => {
+      expect(stopVerdictReason({ verdict: null, rule_ids_declared: false }, 'ok')).toBe(
+        '손절 규칙 목록 미선언',
+      );
+      expect(
+        stopVerdictReason(
+          { verdict: null, rule_ids_declared: true, stop_rule_in_tree: true, decision_bars_covered: false },
+          'ok',
+        ),
+      ).toBe('결정 봉 · 규칙을 다 가리지 못함');
+      expect(stopVerdictReason({ ...covered, firings: [] }, 'ok')).toBe('합칠 수 없는 발화');
+      expect(stopVerdictReason({ verdict: 'OBSERVED', rule_ids_declared: false }, 'ok')).toBeNull();
+    });
+
+    it('splits a tree with no stop rule from a tree nobody could read', () => {
+      expect(
+        stopVerdictReason({ verdict: null, rule_ids_declared: true, stop_rule_in_tree: false }, 'ok'),
+      ).toBe('이 트리에 손절 규칙 없음');
+      expect(
+        stopVerdictReason({ verdict: null, rule_ids_declared: true, stop_rule_in_tree: null }, 'ok'),
+      ).toBe('트리의 손절 규칙 선언을 읽지 못함');
+    });
+
+    it('names the boot before the decision bars — a day with no session is not a firing', () => {
+      // The exact failing input: a `not_run` day whose keys all say «fine»
+      // (`ran = boot != BOOT_NOT_RUN` is the exporter's third null check, and
+      // `decision_bars_covered` is true because nothing ran). It printed
+      // «판정 없음 · 합칠 수 없는 발화».
+      expect(stopVerdictReason({ ...covered, firings: [] }, 'not_run')).toBe('세션이 돌지 않음');
+      expect(stopVerdictReason({ ...covered, firings: [] }, 'running')).toBe('세션 진행 중(잠정)');
+    });
+
+    it('lets a refused day’s own keys speak first — a boot can be refused after bars ran', () => {
+      // Failing input 1: the runner refused the boot mid-session, and the
+      // reason the verdict is null is that the day's bars are not covered.
+      expect(
+        stopVerdictReason(
+          { verdict: null, rule_ids_declared: true, stop_rule_in_tree: true, decision_bars_covered: false, firings: [] },
+          'refused',
+        ),
+      ).toBe('결정 봉 · 규칙을 다 가리지 못함');
+      // Failing input 2: the same day's firings span two leaf generations.
+      expect(
+        stopVerdictReason(
+          {
+            ...covered,
+            firings: [
+              { rule_id: 'R5-EXIT-STOP-LOSS', leaf_generation: 'r1', verdict: 'UNFILLED' },
+              { rule_id: 'R5-EXIT-STOP-LOSS', leaf_generation: 'live', verdict: 'OBSERVED' },
+            ],
+          },
+          'refused',
+        ),
+      ).toBe('여러 세대의 발화');
+      // Only a refused day that recorded no firing at all is the boot's doing.
+      expect(stopVerdictReason({ ...covered, firings: [] }, 'refused')).toBe(
+        '부팅 거부 — 봉이 돌지 않음',
+      );
+    });
+
+    it('splits the three shapes a day’s firings cannot be folded into one verdict', () => {
+      expect(
+        stopVerdictReason(
+          {
+            ...covered,
+            firings: [
+              { rule_id: 'R5-EXIT-STOP-LOSS', leaf_generation: 'r1', verdict: 'UNFILLED' },
+              { rule_id: 'R5-EXIT-STOP-LOSS', leaf_generation: 'live', verdict: 'OBSERVED' },
+            ],
+          },
+          'ok',
+        ),
+      ).toBe('여러 세대의 발화');
+      expect(
+        stopVerdictReason(
+          { ...covered, firings: [{ rule_id: 'R5-EXIT-STOP-LOSS', leaf_generation: 'live', verdict: null }] },
+          'ok',
+        ),
+      ).toBe('발화 판정 불가');
+      expect(
+        stopVerdictReason(
+          {
+            ...covered,
+            firings: [
+              { rule_id: 'R5-EXIT-STOP-LOSS', leaf_generation: 'live', verdict: 'PARTIAL' },
+              { rule_id: 'R5-EXIT-STOP-LOSS', leaf_generation: 'live', verdict: 'OBSERVED' },
+            ],
+          },
+          'ok',
+        ),
+      ).toBe('합칠 수 없는 발화');
+    });
+  });
+
+  it('collapses only an all-zero fill-state record and marks retries as estimated', () => {
+    const zero = {
+      full: 0,
+      partial: 0,
+      unfilled: 0,
+      unknown: 0,
+      never_sent: 0,
+      attempts_unreadable: 0,
+      same_side_retries_estimated: 0,
+    };
+    expect(allFillStatesZero(zero)).toBe(true);
+    expect(allFillStatesZero({ ...zero, full: null })).toBe(false);
+    expect(fillStateItems({ ...zero, same_side_retries_estimated: 2 }).at(-1)).toEqual({
+      key: 'same_side_retries_estimated',
+      label: '같은 방향 재시도(추정)',
+      value: 2,
+    });
+    expect(fillStateItems({}).map((item) => item.value)).toEqual(Array(7).fill(null));
+    // The CLI journal's word for the same count (`day_report.py`:
+    // «브로커 미접수»). «미전송» denied the send that one of the two shapes the
+    // exporter folds into this key actually made.
+    expect(fillStateItems(zero).find((item) => item.key === 'never_sent')?.label).toBe(
+      '브로커 미접수',
+    );
+  });
+
+  it('prints missing price observations as dashes and keeps adverse differences signed', () => {
+    expect(priceLabel(null)).toBe('—');
+    expect(priceLabel(100000)).toBe('100,000원');
+    expect(priceDifferenceLabel(100, '원')).toBe('+100원');
+    expect(priceDifferenceLabel(-2.5, 'bp')).toBe('-2.5bp');
+    expect(priceDifferenceLabel(null, 'bp')).toBe('—');
+    // The exporter's own values — `day_report.py::PRECISION_BAR` is `bar_1m`
+    // and `PRECISION_SECOND` is `second`. The invented `BAR`/`SECOND` pair
+    // translated nothing the document carries.
+    expect(precisionLabel('bar_1m')).toBe('봉(1분)');
+    expect(precisionLabel('second')).toBe('초');
+    expect(precisionLabel('BAR')).toBe('BAR');
+    expect(precisionLabel(null)).toBe('모름');
   });
 });
 

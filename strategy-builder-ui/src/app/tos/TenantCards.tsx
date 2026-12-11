@@ -40,6 +40,7 @@ import {
   type TosSymbolPnl,
   type TosSymbolRow,
 } from '@/lib/dashboard/tosSymbols';
+import { proofStatusPhrase, type TosStatusTenant } from '@/lib/dashboard/tosStatus';
 import { emptyTradesPhrase } from './HypotheticalTrades';
 import { AsOf, AttentionMark, Badge, ageLabel, type Tone } from './marks';
 import NoEntryNote from './NoEntryNote';
@@ -47,6 +48,7 @@ import Term from './Term';
 import config from '@/config/tos-control-plane.json';
 import {
   barsQueryOptions,
+  useStatusDocument,
   isLiveSession,
   type SessionsRead,
   type SymbolsRead,
@@ -276,12 +278,25 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
   if (state === null) return null;
   const bars = document?.bars ?? [];
   const foundIndex = bars.findIndex((bar) => bar === found.bar);
-  const missingAfter = foundIndex < 0 ? 0 : bars.length - foundIndex - 1;
-  const basisTime = found.bar.time_kst ?? '시각 알 수 없음';
+  const trailing = foundIndex < 0 ? [] : bars.slice(foundIndex + 1);
+  const missingAfter = trailing.length;
+  const basisLine = found.bar.time_kst ? `${found.bar.time_kst} 봉 기준` : '봉 시각 알 수 없음';
+  // The intraday export reads the journal and the evidence a moment apart, so
+  // the newest bar can arrive `journal_unjoined` and carry no position key. The
+  // warning is true of that document and false to an operator: it is the join
+  // lagging by one bar, and the next five-minute export clears it. Only ONE
+  // such bar, and only that evaluation — two valueless bars is a real gap.
+  const unjoinedTail = missingAfter === 1 && trailing[0].evaluation === 'journal_unjoined';
   const trailingWarning = missingAfter > 0 && (
-    <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">
-      이후 {missingAfter}봉은 포지션 값이 없습니다
-    </p>
+    unjoinedTail ? (
+      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+        마지막 봉은 아직 기록 결합 전
+      </p>
+    ) : (
+      <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">
+        이후 {missingAfter}봉은 포지션 값이 없습니다
+      </p>
+    )
   );
 
   if (state === 'flat') {
@@ -289,7 +304,7 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
       <div className="mt-3">
         <p className="text-sm">
           <span className="text-slate-500 dark:text-slate-400">지금 포지션 </span>
-          <span className="text-slate-500 dark:text-slate-400">{basisTime} 봉 기준 · </span>
+          <span className="text-slate-500 dark:text-slate-400">{basisLine} · </span>
           보유 없음
         </p>
         {trailingWarning}
@@ -302,7 +317,7 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
       <div className="mt-3">
         <AttentionMark>포지션 값을 읽지 못함</AttentionMark>
         <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-          {basisTime} 봉 기준 · {positionAbsentSentence(found.position.reason)} 이 동안 손절 ·
+          {basisLine} · {positionAbsentSentence(found.position.reason)} 이 동안 손절 ·
           목표 규칙은 발화하지 않습니다.
         </p>
         {trailingWarning}
@@ -323,7 +338,7 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
     <div className="mt-3">
       <p className="text-sm">
         <span className="text-slate-500 dark:text-slate-400">지금 포지션 </span>
-        <span className="text-slate-500 dark:text-slate-400">{basisTime} 봉 기준 · </span>
+        <span className="text-slate-500 dark:text-slate-400">{basisLine} · </span>
         <span className="font-medium">
           {position.side ?? '방향 알 수 없음'}{' '}
           {position.held_qty == null ? '수량 알 수 없음' : `${position.held_qty}${unit}`}
@@ -395,7 +410,74 @@ function PositionSection({ document }: { document: TosBarsDocument | null }) {
   );
 }
 
+function ExitStatus({ tenant }: { tenant?: TosStatusTenant }) {
+  const evaluation = tenant?.exit_evaluability;
+  const proof = tenant?.risk_stage_proof;
+  const reasons = Object.entries(evaluation?.impossible_by_reason ?? {});
+  return (
+    <>
+      {evaluation && (evaluation.impossible == null ? (
+        <p className="mt-1 text-xs">청산 평가 불가 봉 수 모름</p>
+      ) : evaluation.impossible > 0 && (
+        <p className="mt-1 text-xs">
+          <AttentionMark>포지션 값 없음 · 손절 · 목표 규칙 평가 불가</AttentionMark>{' '}
+          이 세션에서 {evaluation.impossible}봉 · {reasons.length ? reasons.map(([code, n]) =>
+            `${glossaryLabel(code)} ${n}봉`).join(' · ') : '사유 모름'}
+        </p>
+      ))}
+      {evaluation && evaluation.unrecorded != null && evaluation.unrecorded > 0 && (
+        <p className="mt-1 text-xs">청산 평가 가능 여부를 모르는 봉 {evaluation.unrecorded}개</p>
+      )}
+      {proof && (
+        <p className="mt-1 text-xs">
+          위험 단계 판정 없음 (STAGE_UNKNOWN) {countLabel(proof.bars, '봉')} · 보유 증명{' '}
+          {proof.by_proof_status == null ? '판정 모름' :
+            Object.entries(proof.by_proof_status).map(([code, n]) =>
+              `${proofStatusPhrase(code)} ${n}봉`).join(' · ') || '판정 없음'}
+          {' · 청산 이외의 정지 '}{countLabel(proof.without_close_effect, '봉')}
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * Reservations the broker-flat poll released on this session day (DR-0006).
+ *
+ * The count is the only thing that tells these apart from a fill-proven
+ * release: the ledger writes the same transition cause for both. So the line
+ * says it, rather than letting a reader take it for proof of a fill.
+ *
+ * A refusal is «so far», not an outcome — the evidence row is written before
+ * the ledger transition, so a refused attempt released nothing and the entry
+ * limit may still be held, while a later poll on the same day can retry and
+ * succeed. The count comes from `refused`, never from summing the reason map
+ * (two sentences differing only in a redacted path merge into one key).
+ */
+function FlatReleaseStatus({ tenant }: { tenant?: TosStatusTenant }) {
+  const block = tenant?.broker_flat_release;
+  if (!block) return null;
+  const reasons = Object.keys(block.refused_by_reason ?? {});
+  return (
+    <>
+      <p className="mt-1 text-xs">
+        <Term name="broker_flat_release">잔고 평탄으로 예약 해제</Term>{' '}
+        이 세션 날짜에 지금까지 {countLabel(block.released, '건')} · 체결 증명이 아니다
+      </p>
+      {block.refused != null && block.refused > 0 && (
+        <p className="mt-1 text-xs">
+          <AttentionMark>원장이 받지 않았다</AttentionMark>{' '}
+          <Term name="broker_flat_release_refused">잔고 평탄 해제를 원장이 거부</Term>{' '}
+          이 세션 날짜에 지금까지 {countLabel(block.refused, '건')} · 사유{' '}
+          {reasons.length ? reasons.join(' · ') : '모름'}
+        </p>
+      )}
+    </>
+  );
+}
+
 interface CardProps {
+  tenant?: TosStatusTenant;
   entry: TosSessionEntry;
   row: TosSymbolRow | null;
   document: TosBarsDocument | null;
@@ -414,7 +496,7 @@ interface CardProps {
  * after 15:15 the session ends on EOD bars whose entry window is shut, and the
  * card would answer a question nobody asked.
  */
-function TenantCard({ entry, row, document, loading, selected, onSelect }: CardProps) {
+function TenantCard({ tenant, entry, row, document, loading, selected, onSelect }: CardProps) {
   // The same predicate ④ uses, flag first — one answer to «can this tenant
   // trade at all», so a card and its row can never disagree. The session's
   // kind is the fallback only while the per-symbol document has no row for it
@@ -527,6 +609,8 @@ function TenantCard({ entry, row, document, loading, selected, onSelect }: CardP
           </p>
         )}
         <PositionSection document={document} />
+        <ExitStatus tenant={tenant} />
+        <FlatReleaseStatus tenant={tenant} />
 
         <NoEntryNote
           reason={noEntry}
@@ -592,6 +676,7 @@ function TenantCard({ entry, row, document, loading, selected, onSelect }: CardP
  * phase 2's job, not a reason to show a number this page cannot support.
  */
 export default function TenantCards({ sessions, symbols, selected, onSelect }: TenantCardsProps) {
+  const status = useStatusDocument();
   const groups = groupSessionsByDate(sessions.sessions);
   // The route orders newest day first and grouping preserves that order.
   const today = groups[0]?.sessions ?? [];
@@ -645,6 +730,9 @@ export default function TenantCards({ sessions, symbols, selected, onSelect }: T
             return (
               <TenantCard
                 key={entry.session}
+                tenant={entry.date != null && status.document?.date === entry.date
+                  ? status.document.tenants?.find((tenant) => tenant.name === entry.session)
+                  : undefined}
                 entry={entry}
                 row={rowFor(entry.session)}
                 document={document}

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TenantCards from './TenantCards';
 import type { SessionsRead, SymbolsRead } from './queries';
 import { tosBarsApi, type TosBarsDocument, type TosSessionEntry } from '@/lib/dashboard/tosBars';
+import { tosStatusApi, type TosStatusTenant } from '@/lib/dashboard/tosStatus';
 import type { TosSymbolsDocument } from '@/lib/dashboard/tosSymbols';
 import {
   futuresBarsDocument,
@@ -87,7 +88,14 @@ function card(label: string): HTMLElement {
   return screen.getByText(label).closest('li') as HTMLElement;
 }
 
+function statusBoard(tenants: TosStatusTenant[], date = '2026-11-25') {
+  vi.spyOn(tosStatusApi, 'getStatus').mockResolvedValue({
+    available: true, age_seconds: 10, reason: null, document: { schema_version: 1, date, tenants },
+  });
+}
+
 beforeEach(() => {
+  statusBoard([]);
   vi.mocked(tosBarsApi.getBars).mockImplementation(async (session: string) => {
     const document = session.startsWith('long') ? futuresBarsDocument() : stockBarsDocument();
     return { available: true, reason: null, age_seconds: 10, session, document };
@@ -432,6 +440,71 @@ describe('지금 포지션', () => {
     expect(warning).toHaveClass('text-amber-700');
   });
 
+  it('calls a single journal-unjoined tail bar «결합 전», not a warning', async () => {
+    // The intraday export writes the newest bar with `journal_unjoined` while
+    // the journal and the evidence are read a moment apart, and such a bar
+    // carries no position key. The amber «이후 1봉은 포지션 값이 없습니다» was
+    // true of that document and still read to an operator as something to act
+    // on — it disappears at the next five-minute export (#1232).
+    servePositionDocument((document) => {
+      document.bars = [
+        { ...document.bars![2], time_kst: '10:00' },
+        { ...document.bars![2], time_kst: '10:01', evaluation: 'journal_unjoined' },
+      ];
+      delete document.bars[1].position;
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(section).toHaveTextContent('10:00 봉 기준');
+    const note = within(section).getByText('마지막 봉은 아직 기록 결합 전');
+    expect(note).not.toHaveClass('text-amber-700');
+    expect(section).not.toHaveTextContent('포지션 값이 없습니다');
+  });
+
+  it('keeps the warning when an unjoined tail bar is not the only one missing a value', async () => {
+    // Two valueless bars is a gap, whatever the last one's evaluation says.
+    servePositionDocument((document) => {
+      document.bars = [
+        { ...document.bars![2], time_kst: '10:00' },
+        { ...document.bars![2], time_kst: '10:01' },
+        { ...document.bars![2], time_kst: '10:02', evaluation: 'journal_unjoined' },
+      ];
+      delete document.bars[1].position;
+      delete document.bars[2].position;
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(within(section).getByText('이후 2봉은 포지션 값이 없습니다')).toHaveClass('text-amber-700');
+    expect(section).not.toHaveTextContent('마지막 봉은 아직 기록 결합 전');
+  });
+
+  it('keeps the warning when the single trailing bar was evaluated normally', async () => {
+    servePositionDocument((document) => {
+      document.bars = [
+        { ...document.bars![2], time_kst: '10:00' },
+        { ...document.bars![2], time_kst: '10:01', evaluation: 'engine_view' },
+      ];
+      delete document.bars[1].position;
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(within(section).getByText('이후 1봉은 포지션 값이 없습니다')).toHaveClass('text-amber-700');
+  });
+
+  it('words a bar with no time as «봉 시각 알 수 없음», not «시각 알 수 없음 봉 기준»', async () => {
+    servePositionDocument((document) => {
+      document.bars![2].time_kst = null;
+    });
+    mount();
+    const stock = within(card('주식 005930'));
+    const section = (await stock.findByText('지금 포지션')).closest('div') as HTMLElement;
+    expect(section).toHaveTextContent('봉 시각 알 수 없음');
+    expect(section).not.toHaveTextContent('시각 알 수 없음 봉 기준');
+  });
+
   it('names the execution-price basis when the entry price is an execution', async () => {
     servePositionDocument((document) => {
       document.bars![2].position = { ...HELD_POSITION, entry_price_basis: 'EXECUTION' };
@@ -461,6 +534,9 @@ describe('지금 포지션', () => {
     mount();
     const stock = within(card('주식 005930'));
     expect(await stock.findByText('보유 없음')).toBeInTheDocument();
+    // Which bar the «보유 없음» is as of, on this state too: an operator
+    // reading «보유 없음» has to know it is the 09:38 bar's word and not now's.
+    expect(stock.getByText('지금 포지션').closest('div')).toHaveTextContent('09:38 봉 기준');
     expect(stock.queryByTitle(/손절 -100bp/)).not.toBeInTheDocument();
   });
 
@@ -475,6 +551,7 @@ describe('지금 포지션', () => {
       stock.getByText(/결과가 확정되지 않은 주문이 있어 보유 수량을 확정하지 못했습니다/),
     ).toBeInTheDocument();
     expect(stock.getByText(/이 동안 손절 · 목표 규칙은 발화하지 않습니다/)).toBeInTheDocument();
+    expect(stock.getByText(/09:38 봉 기준/)).toBeInTheDocument();
   });
 
   it('shows a reason code it has never seen as itself, not as «알 수 없음»', async () => {
@@ -530,4 +607,104 @@ describe('지금 포지션', () => {
     const stock = within(card('주식 005930'));
     expect(await stock.findByTitle('손절 -100bp ~ 목표 +150bp')).toBeInTheDocument();
   });
+});
+
+describe('청산 평가와 보유 증명', () => {
+  it('matches the session and reports cumulative barred counts and proof codes', async () => {
+    statusBoard([
+      { name: 'long-20261125', exit_evaluability: { possible: 10, impossible: 0 } },
+      {
+        name: 'stock-r1-20261125',
+        exit_evaluability: { possible: 10, impossible: 2, impossible_by_reason: { QUANTITY_UNSETTLED: 2 } },
+        risk_stage_proof: {
+          bars: 2, by_proof_status: { PROOF_UNAVAILABLE: 1, NEW_PROOF_REASON: 1 }, without_close_effect: 0,
+        },
+      },
+    ]);
+    mount();
+    const stock = card('주식 005930');
+    await within(stock).findByText(/손절 · 목표 규칙 평가 불가/);
+    expect(stock).toHaveTextContent('이 세션에서 2봉 · 수량 미확정 2봉');
+    expect(stock).toHaveTextContent('PROOF_UNAVAILABLE (보유 증명을 받지 못함) 1봉');
+    expect(stock).toHaveTextContent('NEW_PROOF_REASON 1봉');
+    expect(stock).toHaveTextContent('청산 이외의 정지 0봉');
+    expect(card('선물 LONG')).not.toHaveTextContent('규칙 평가 불가');
+  });
+
+  it.each([{}, { exit_evaluability: null, risk_stage_proof: null }])(
+    'leaves the card without a verdict for an older or null board row',
+    async (row) => {
+      statusBoard([{ name: 'stock-r1-20261125', ...row }]);
+      mount();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(card('주식 005930')).not.toHaveTextContent(/규칙 평가 불가|보유 증명/);
+    },
+  );
+
+  it('carries nothing from a board that describes a different day', async () => {
+    // The board is one day's cumulative counts. Dated 11-24 against an 11-25
+    // session, its numbers would describe a day the card is not showing.
+    statusBoard(
+      [
+        {
+          name: 'stock-r1-20261125',
+          exit_evaluability: { possible: 10, impossible: 2, impossible_by_reason: { QUANTITY_UNSETTLED: 2 } },
+          risk_stage_proof: {
+            bars: 2, by_proof_status: { PROOF_UNAVAILABLE: 1 }, without_close_effect: 0,
+          },
+        },
+      ],
+      '2026-11-24',
+    );
+    mount();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const stock = card('주식 005930');
+    expect(stock).not.toHaveTextContent(/규칙 평가 불가|보유 증명/);
+    expect(stock).not.toHaveTextContent('이 세션에서 2봉');
+  });
+});
+
+describe('잔고 평탄 예약 해제', () => {
+  it('counts the session day so far and says it is not a fill proof', async () => {
+    statusBoard([
+      {
+        name: 'stock-r1-20261125',
+        broker_flat_release: { released: 1, refused: 0, refused_by_reason: {} },
+      },
+    ]);
+    mount();
+    const stock = card('주식 005930');
+    await within(stock).findByText('잔고 평탄으로 예약 해제');
+    expect(stock).toHaveTextContent('이 세션 날짜에 지금까지 1건 · 체결 증명이 아니다');
+    expect(stock).not.toHaveTextContent('원장이 받지 않았다');
+    expect(card('선물 LONG')).not.toHaveTextContent('잔고 평탄');
+  });
+
+  it('reports refused attempts with the ledger reason behind them', async () => {
+    statusBoard([
+      {
+        name: 'stock-r1-20261125',
+        broker_flat_release: {
+          released: 0,
+          refused: 2,
+          refused_by_reason: { 'disk I/O error': 1, '사유 모름': 1 },
+        },
+      },
+    ]);
+    mount();
+    const stock = card('주식 005930');
+    await within(stock).findByText('원장이 받지 않았다');
+    expect(stock).toHaveTextContent('이 세션 날짜에 지금까지 2건');
+    expect(stock).toHaveTextContent('disk I/O error · 사유 모름');
+  });
+
+  it.each([{}, { broker_flat_release: null }])(
+    'leaves the card silent for a day with neither a release nor a refusal',
+    async (row) => {
+      statusBoard([{ name: 'stock-r1-20261125', ...row }]);
+      mount();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(card('주식 005930')).not.toHaveTextContent(/잔고 평탄/);
+    },
+  );
 });

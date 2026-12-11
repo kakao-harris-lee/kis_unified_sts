@@ -1,0 +1,28 @@
+# 계좌 위험 한도 — 운영자 승인값 2026-12-05
+# (docs/plans/2026-12-05-tos-account-risk-design.md §1 · §5).
+# SAFETY: 계좌 번호는 적지 않는다 — 별칭과 env 키 이름만. 공개 저장소다.
+schema: tos-account-risk/1
+effective_from: "2026-12-10"
+mark_max_age_s: 120          # 미실현을 믿는 마지막 봉의 최대 나이
+accounts:
+  stock-mock:
+    account_env_key: KIS_STOCK_ACCOUNT_NO
+    tenants: [cp3-setup-d-stock-005930, cp3-setup-d-stock-000660, cp3-setup-d-stock-005380]
+    pnl_basis: REALIZED            # 브로커 체결
+    base_capital_krw: 30000000
+    daily_loss_limit_pct: 10
+    max_drawdown_pct: 10
+    consecutive_loss_limit: 3
+    liquidation_deadline: "15:30"
+    max_holding_trading_days: 5
+  futures-synthetic:
+    account_env_key: KIS_FUTURES_ACCOUNT_NO
+    tenants: [cp3-setup-d-long, cp3-setup-d-short]
+    pnl_basis: HYPOTHETICAL        # 주문이 나가지 않는다 — 표시 전용
+    base_capital_krw: 20000000
+    daily_loss_limit_pct: 10
+    max_drawdown_pct: 10
+    consecutive_loss_limit: 3
+    liquidation_deadline: "15:30"
+    max_holding_trading_days: 2
+    flat_by_deadline_daily: true   # 지금은 매일 15:30 청산

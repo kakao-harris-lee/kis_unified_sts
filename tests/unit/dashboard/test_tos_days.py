@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +15,15 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from services.dashboard.routes import tos_days
+from tests.tools import test_cp3_day_report as exporter_cases
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_days.py"
 _REASONS_FIXTURE = _REPO_ROOT / "tests" / "fixtures" / "tos" / "days-reasons.json"
+
+#: The exporter stamps ``generated_at`` in KST (``status_board.KST``); restated
+#: here, because this suite must not import the host-side exporter for a zone.
+_KST = timezone(timedelta(hours=9))
 
 #: A quiet evening: the broker read agrees with TOS's own ledger (note ⑰).
 _FLAT_CHECK: dict[str, Any] = {
@@ -155,6 +163,7 @@ _VALID_DOCUMENT: dict[str, Any] = {
             "label": "SK하이닉스",
             "role": "strategy",
             "transport": "KIS_MOCK",
+            "source": "real",
             "error": None,
             "generations": [
                 _generation(
@@ -234,10 +243,9 @@ _VALID_DOCUMENT: dict[str, Any] = {
             "label": "삼성전자",
             "role": "strategy",
             "transport": "SYNTHETIC",
+            "source": "synthetic",
             "error": None,
-            "generations": [
-                _generation("live", "2026-12-03", "2026-12-09", fills=10)
-            ],
+            "generations": [_generation("live", "2026-12-03", "2026-12-09", fills=10)],
             "unresolved_outside_days": [],
             "unattributed_fills": [],
             "unmatched_sell_fills": [],
@@ -496,7 +504,138 @@ def test_a_valid_document_is_served_with_every_tenant(
         "unreadable_sessions": 0,
     }
     assert served["pnl_basis_note"] == "수수료·세금·슬리피지 전"
+    tenant = served["tenants"][0]
+    assert served["cost_assumptions"] is None
+    assert tenant["source"] == "real"
+    # An optional key this fixture omits reads as «모름», never as a fact.
+    assert tenant["cost_contract"] is None
+    assert tenant["generations"][0]["risk"] is None
+    day = tenant["days"][0]
+    for key in (
+        "commission_krw",
+        "tax_krw",
+        "pnl_after_costs_krw",
+        "unresolved_waited_ms_max_lower_bound",
+        "exit_evaluability",
+        "risk_stage_proof",
+        "price_paths",
+        "fill_states",
+        "stop_execution",
+        "broker_flat_releases",
+        "broker_flat_release_refusals",
+    ):
+        assert day[key] is None
+    # The age is the document's own `generated_at`, not the file's mtime
+    # (#1358) — this fixture was stamped on 12-09, so a file written just now
+    # is not «방금 내보냄».
     assert body["age_seconds"] is not None and body["age_seconds"] >= 0
+
+
+# Reuse the exporter's synthetic sessions, including real serialization of its
+# fractional costs, price paths and stop firings.
+report_world = exporter_cases.world
+
+
+def test_exported_document_survives_the_route(
+    client: TestClient,
+    document: Path,
+    report_world: exporter_cases.World,
+    tmp_path: Path,
+) -> None:
+    bars = [
+        replace(bar, waited_ms=0) if bar.send and bar.ack is None else bar
+        for bar in exporter_cases.STRATEGY_BARS
+    ]
+    bars.append(
+        replace(exporter_cases.RISK_STAGE_BARS[0], day="20261209", minute="1002")
+    )
+    exporter_cases.rewrite_strategy_leaf(report_world, bars)
+    exported = exporter_cases._document(
+        report_world,
+        execution_config=exporter_cases.write_execution_config(
+            tmp_path / "execution.yaml"
+        ),
+        stop_rules_config=exporter_cases.write_stop_rules(
+            tmp_path / "rules.yaml", exporter_cases.STOP_RULE
+        ),
+    )
+    _write(document, exported)
+    body = _get(client)
+    assert body["available"] is True
+    # JSON distinguishes the exporter's integer, fractional and string forms.
+    assert json.dumps(body["document"], sort_keys=True) == json.dumps(
+        exported, sort_keys=True
+    )
+
+
+def test_a_window_whose_identifiers_collide_with_the_redaction_rules_is_served(
+    client: TestClient,
+    document: Path,
+    report_world: exporter_cases.World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The exporter's output for the collision Codex found still reaches the page.
+
+    Input: an account value equal to the tenant's symbol — so the symbol is
+    masked inside the tenant name AND inside its cost-contract name — and a pin
+    path equal to the account placeholder's own word. The summary line's
+    contract list used to be masked a second time (``..._<<경로>>``), this tier
+    then refused the whole document, and the page said «아직 거래 일지가
+    없습니다» on a window that had exported fine. ``redacted`` stays false:
+    there is nothing left for this tier to strip, because the exporter masked
+    every one of those values exactly once.
+    """
+    exported = exporter_cases.redaction_case(
+        report_world,
+        tmp_path,
+        monkeypatch,
+        alias=exporter_cases.STRATEGY_SYMBOL,
+        session_ref="계좌",
+    )
+    _write(document, exported)
+    body = _get(client)
+    assert body["available"] is True
+    assert body["reason"] is None
+    assert body["redacted"] is False
+    served = body["document"]
+    masked = exporter_cases.symbol_named_contract(
+        exporter_cases.redact.ACCOUNT_PLACEHOLDER
+    )
+    (line,) = served["strategy_summary"]["transports"]
+    assert line["cost_contracts"] == [masked]
+    assert [
+        t["cost_contract"] for t in served["tenants"] if t["role"] == "strategy"
+    ] == [masked]
+
+
+def test_the_stop_verdicts_reach_the_body_verbatim(
+    client: TestClient, document: Path
+) -> None:
+    """``NOT_SENT`` · ``PARTIAL`` 도 그대로 실린다 — 이 계층은 판정을 다시 가리지 않는다."""
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    firing = {
+        "rule_id": "R5-EXIT-STOP-LOSS",
+        "leaf_generation": "live",
+        "decision_bar_id": "000660:1m:20261204T100000+0900",
+        "decision_bar_precision": "bar_1m",
+        "send_started_time": None,
+        "send_started_time_precision": "second",
+        "fill_observed_bar_id": None,
+        "fill_observed_bar_precision": "bar_1m",
+        "verdict": "NOT_SENT",
+    }
+    payload["tenants"][0]["days"][1]["stop_execution"] = {
+        "rule_ids_declared": True,
+        "stop_rule_in_tree": True,
+        "decision_bars_covered": True,
+        "verdict": "PARTIAL",
+        "firings": [firing, {**firing, "verdict": "PARTIAL"}],
+    }
+    _write(document, payload)
+    block = _get(client)["document"]["tenants"][0]["days"][1]["stop_execution"]
+    assert block["verdict"] == "PARTIAL"
+    assert [item["verdict"] for item in block["firings"]] == ["NOT_SENT", "PARTIAL"]
 
 
 def test_a_traded_day_keeps_its_counts_rules_and_fallback_flag(
@@ -634,7 +773,12 @@ def test_a_refused_boot_serves_the_exporters_own_zeros(
     day = _get(client)["document"]["tenants"][0]["days"][4]
     assert day["boot"] == "refused"
     assert day["boot_reason"] == "필드 digest 불일치 — 고정 리비전과 다름"
-    assert (day["entries"], day["exits"], day["round_trips"], day["wins"]) == (0, 0, 0, 0)
+    assert (day["entries"], day["exits"], day["round_trips"], day["wins"]) == (
+        0,
+        0,
+        0,
+        0,
+    )
     assert day["pnl_krw"] == 0
     assert day["holding_at_close"] == 0
     assert day["clean"] is False
@@ -734,7 +878,10 @@ def test_the_items_outside_the_day_rows_reach_the_body(
     # …and the archived-generation items the canary carries stay FALSE, which
     # is what keeps its clean days from being pinned at zero (2차 개정).
     canary = _get(client)["document"]["tenants"][2]
-    assert [item["taints"] for item in canary["unresolved_outside_days"]] == [False, False]
+    assert [item["taints"] for item in canary["unresolved_outside_days"]] == [
+        False,
+        False,
+    ]
     assert [item["generation_state"] for item in canary["unresolved_outside_days"]] == [
         "archived",
         "archived",
@@ -742,6 +889,107 @@ def test_the_items_outside_the_day_rows_reach_the_body(
     assert [generation["tag"] for generation in canary["generations"]] == ["r1", "live"]
     assert canary["generations"][0]["from"] == "2026-11-05"
     assert canary["generations"][0]["decisions_read"] is False
+
+
+def test_the_broker_flat_releases_reach_the_body(
+    client: TestClient, document: Path
+) -> None:
+    """잔고 평탄 해제는 버려지면 안 된다(DR-0006 §4-2 · §6-4).
+
+    원장의 전이 원인은 체결로 증명된 해제와 **같은 값**(``FINAL_QUANTITY_PROOF``)
+    이므로, 이 목록을 DTO 에서 지우면 화면에 그 해제를 가릴 것이 하나도 남지 않는다.
+    """
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["tenants"][0]["days"][0]["broker_flat_releases"] = [
+        {
+            "reservation_id": "resv-1",
+            "command_id": "broker-flat-release-resv-1",
+            "trading_date": "20261203",
+            "rcl_writer_epoch": 7,
+            "rcl_last_seq": 42,
+            "balance_reads_gap_ms": 600,
+        }
+    ]
+    # A day the exporter read and found nothing on is an empty list — the
+    # neighbouring lists' «none» value. Only a document from before this key
+    # serves ``None``, which is what the row above the fixture shows.
+    payload["tenants"][0]["days"][1]["broker_flat_releases"] = []
+    _write(document, payload)
+
+    days = _get(client)["document"]["tenants"][0]["days"]
+    (release,) = days[0]["broker_flat_releases"]
+    assert release == {
+        "reservation_id": "resv-1",
+        "command_id": "broker-flat-release-resv-1",
+        "trading_date": "20261203",
+        "rcl_writer_epoch": 7,
+        "rcl_last_seq": 42,
+        "balance_reads_gap_ms": 600,
+    }
+    assert days[1]["broker_flat_releases"] == []
+    assert days[2]["broker_flat_releases"] is None
+
+
+def test_a_refused_flat_release_reaches_the_body_as_its_own_list(
+    client: TestClient, document: Path
+) -> None:
+    """원장이 거부한 해제는 해제 목록이 아니다 — 한도를 문 예약이고 사유가 붙는다.
+
+    둘을 한 목록에 섞으면 `len()` 이 해제 건수가 아니게 되고, 화면이 다시 세야 한다.
+    """
+    payload = json.loads(json.dumps(_VALID_DOCUMENT))
+    payload["tenants"][0]["days"][0]["broker_flat_releases"] = []
+    payload["tenants"][0]["days"][0]["broker_flat_release_refusals"] = [
+        {
+            "reservation_id": "resv-<계좌>-005930-p1",
+            "command_id": "broker-flat-release-resv-<계좌>-005930-p1",
+            "trading_date": "20261203",
+            "detail": "RCL append failed: OSError: disk I/O error",
+        }
+    ]
+    _write(document, payload)
+
+    day = _get(client)["document"]["tenants"][0]["days"][0]
+    assert day["broker_flat_releases"] == []
+    (refusal,) = day["broker_flat_release_refusals"]
+    assert refusal == {
+        "reservation_id": "resv-<계좌>-005930-p1",
+        "command_id": "broker-flat-release-resv-<계좌>-005930-p1",
+        "trading_date": "20261203",
+        "detail": "RCL append failed: OSError: disk I/O error",
+    }
+
+
+def test_a_day_with_a_refused_flat_release_is_served_as_the_dirty_day_it_is(
+    client: TestClient, document: Path
+) -> None:
+    """거부가 있는 날은 내보내는 쪽이 ``clean: false`` 로 적는다(6차 개정 · 이슈 #1317).
+
+    이 리더는 판정을 **다시 계산하지 않는다** — 그 값을 그대로 싣고, 요약이 그런 날을
+    깨끗하다고 세면 문서를 통째로 거부한다. 거부 목록만 싣고 판정을 흘리면 화면이
+    그 날을 «무사고» 로 그린다.
+    """
+    refusals = [
+        {
+            "reservation_id": "resv-<계좌>-005930-p1",
+            "command_id": "broker-flat-release-resv-<계좌>-005930-p1",
+            "trading_date": "20261203",
+            "detail": "RCL append failed: OSError: disk I/O error",
+        }
+    ]
+    payload = _one_dirty_day_document({"clean": 0, "total": 1, "pending": 0})
+    payload["tenants"][0]["days"][0]["broker_flat_release_refusals"] = refusals
+    _write(document, payload)
+
+    day = _get(client)["document"]["tenants"][0]["days"][0]
+    assert day["clean"] is False
+    assert len(day["broker_flat_release_refusals"]) == 1
+
+    # 같은 날을 깨끗하다고 세는 요약은 받지 않는다.
+    payload = _one_dirty_day_document({"clean": 1, "total": 1, "pending": 0})
+    payload["tenants"][0]["days"][0]["broker_flat_release_refusals"] = refusals
+    _write(document, payload)
+    _refused(client)
 
 
 def test_a_tenant_whose_fills_could_not_be_read_says_so(
@@ -762,7 +1010,11 @@ def test_the_unreadable_session_count_reaches_the_body(
 ) -> None:
     """``pinned`` 혼자서는 «리비전을 읽지 못한 세션» 을 말하지 못한다(⑭)."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
-    payload["revision"] = {"sha": "0123abcd4567", "pinned": False, "unreadable_sessions": 2}
+    payload["revision"] = {
+        "sha": "0123abcd4567",
+        "pinned": False,
+        "unreadable_sessions": 2,
+    }
     _write(document, payload)
     assert _get(client)["document"]["revision"] == {
         "sha": "0123abcd4567",
@@ -775,16 +1027,755 @@ def test_the_tenant_totals_reach_the_body(client: TestClient, document: Path) ->
     """합계는 납품업체가 계산한 값을 그대로 옮긴다 — 이 계층은 다시 세지 않는다."""
     _write(document, _VALID_DOCUMENT)
     tenants = _get(client)["document"]["tenants"]
+    # This fixture is a document written before the window cells existed: the
+    # four of them read «모름», and the page shows «—» rather than counting.
     assert tenants[0]["totals"] == {
+        "entries": None,
+        "exits": None,
+        "holding_at_close": None,
+        "unresolved_count": None,
         "round_trips": 2,
         "wins": 1,
         "pnl_krw": -500,
         "days_clean": 3,
         "days_total": 5,
+        "commission_krw": None,
+        "tax_krw": None,
+        "pnl_after_costs_krw": None,
+        "days": None,
     }
     # A signal-only tenant has no round trip to sum — null, never zero.
     assert tenants[3]["totals"]["round_trips"] is None
     assert tenants[3]["totals"]["pnl_krw"] is None
+
+
+#: The window cells ``_VALID_DOCUMENT``'s first tenant's rows actually add up
+#: to: 12-03 and 12-04 entered and exited once each, 12-08 entered once and left
+#: one attempt unresolved, and the LAST day (12-09, a refused boot) closed on
+#: zero — not 12-08's one share.
+_WINDOW_CELLS: dict[str, Any] = {
+    "entries": 3,
+    "exits": 2,
+    "holding_at_close": 0,
+    "unresolved_count": 1,
+}
+
+
+def _window_cells(**cells: Any) -> dict[str, Any]:
+    """``_VALID_DOCUMENT`` with these window cells on its first tenant."""
+    first, *rest = _VALID_DOCUMENT["tenants"]
+    return {
+        **_VALID_DOCUMENT,
+        "tenants": [{**first, "totals": {**first["totals"], **cells}}, *rest],
+    }
+
+
+def _uncounted_tenant(**cells: Any) -> dict[str, Any]:
+    """The same, on the tenant whose 12-04 no session ran: its counts are unknown."""
+    *rest, last = _VALID_DOCUMENT["tenants"]
+    return {
+        **_VALID_DOCUMENT,
+        "tenants": [*rest, {**last, "totals": {**last["totals"], **cells}}],
+    }
+
+
+def test_the_window_cells_reach_the_body(client: TestClient, document: Path) -> None:
+    """#1358: 구간의 진입 · 청산 · 마감 보유 · 미해결 — 화면이 CLI 와 같은 칸을 읽는다."""
+    _write(document, _window_cells(**_WINDOW_CELLS))
+    totals = _get(client)["document"]["tenants"][0]["totals"]
+    assert {key: totals[key] for key in _WINDOW_CELLS} == _WINDOW_CELLS
+
+
+@pytest.mark.parametrize(
+    ("key", "wrong"),
+    [
+        ("entries", 4),
+        ("exits", 1),
+        ("unresolved_count", 0),
+        # 12-08 의 보유 1 주를 적은 문서 — 마감 보유는 **마지막** 날짜 행의 값이다.
+        ("holding_at_close", 1),
+    ],
+)
+def test_a_window_cell_that_is_not_the_rows_own_figure_is_refused(
+    client: TestClient, document: Path, key: str, wrong: int
+) -> None:
+    """합계 행의 네 수는 그 아래 표에서 다시 나와야 한다 — 다르면 문서를 거부한다."""
+    _write(document, _window_cells(**{**_WINDOW_CELLS, key: wrong}))
+    _refused(client)
+
+
+def test_a_window_total_over_a_day_nobody_counted_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """날 하나의 건수를 모르는데 수를 적으면 모르는 날이 0 으로 합쳐진 것이다."""
+    _write(document, _uncounted_tenant(entries=1))
+    _refused(client)
+
+
+def test_the_same_tenant_is_served_when_its_window_total_says_unknown(
+    client: TestClient, document: Path
+) -> None:
+    """그 tenant 의 구간 합은 «모름» 이어야 하고, «모름» 은 그대로 실린다."""
+    _write(document, _uncounted_tenant(entries=None))
+    body = _get(client)
+    assert body["available"] is True, body["reason"]
+    assert body["document"]["tenants"][-1]["totals"]["entries"] is None
+
+
+def test_a_document_before_the_summary_is_served_with_null_summary_fields(
+    client: TestClient, document: Path
+) -> None:
+    assert "strategy_summary" not in _VALID_DOCUMENT
+    _write(document, _VALID_DOCUMENT)
+    body = _get(client)
+    assert body["available"] is True
+    assert body["document"]["strategy_summary"] is None
+    assert all(t["totals"]["days"] is None for t in body["document"]["tenants"])
+
+
+def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
+    client: TestClient, document: Path
+) -> None:
+    summary = {
+        "days": {"clean": 3, "total": 5, "pending": 0},
+        "transports": [
+            {
+                "transport": "KIS_MOCK",
+                "source": "real",
+                "tenants": 1,
+                "round_trips": 2,
+                "wins": 1,
+                "pnl_krw": -500,
+                "commission_krw": None,
+                "tax_krw": None,
+                "pnl_after_costs_krw": None,
+                "cost_contracts": [None],
+                "days": {"clean": 3, "total": 5, "pending": 0},
+            },
+            # A tenant whose transport could not be read: «모름» is a key of its
+            # own, never folded into a named transport's line.
+            {
+                "transport": None,
+                "source": None,
+                "tenants": 1,
+                "round_trips": 5,
+                "wins": 3,
+                "pnl_krw": 4800,
+                "commission_krw": None,
+                "tax_krw": None,
+                "pnl_after_costs_krw": None,
+                "cost_contracts": [None],
+                "days": {"clean": 5, "total": 5, "pending": 0},
+            },
+        ],
+    }
+    first, second, *rest = _VALID_DOCUMENT["tenants"]
+    counted = {**first, "totals": {**first["totals"], "days": summary["days"]}}
+    unknown_transport = {**second, "transport": None, "source": None}
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "strategy_summary": summary,
+            "tenants": [counted, unknown_transport, *rest],
+        },
+    )
+    body = _get(client)["document"]
+    assert body["strategy_summary"] == summary
+    assert body["tenants"][0]["totals"]["days"] == summary["days"]
+
+
+def _whole_summary() -> dict[str, Any]:
+    """The summary the exporter writes for ``_VALID_DOCUMENT``'s two strategy
+    tenants — one line per transport, each counting only its own tenant's rows.
+
+    The KIS_MOCK tenant's 12-08 and 12-09 are dirty, the SYNTHETIC one's five
+    days are clean, and the window as a whole is «3 / 5». Every cost cell is
+    unknown because neither tenant's totals carry one, and every ``cost_contract``
+    is ``None`` because neither tenant names one.
+    """
+    return {
+        "days": {"clean": 3, "total": 5, "pending": 0},
+        "transports": [
+            {
+                "transport": "KIS_MOCK",
+                "source": "real",
+                "tenants": 1,
+                "round_trips": 2,
+                "wins": 1,
+                "pnl_krw": -500,
+                "commission_krw": None,
+                "tax_krw": None,
+                "pnl_after_costs_krw": None,
+                "cost_contracts": [None],
+                "days": {"clean": 3, "total": 5, "pending": 0},
+            },
+            {
+                "transport": "SYNTHETIC",
+                "source": "synthetic",
+                "tenants": 1,
+                "round_trips": 5,
+                "wins": 3,
+                "pnl_krw": 4800,
+                "commission_krw": None,
+                "tax_krw": None,
+                "pnl_after_costs_krw": None,
+                "cost_contracts": [None],
+                "days": {"clean": 5, "total": 5, "pending": 0},
+            },
+        ],
+    }
+
+
+def _with_summary(summary: object) -> dict[str, Any]:
+    return {**_VALID_DOCUMENT, "strategy_summary": summary}
+
+
+def _refused(client: TestClient) -> None:
+    body = _get(client)
+    assert body["available"] is False
+    assert body["reason"].startswith("schema mismatch")
+
+
+def test_a_partial_summary_with_a_stringly_count_is_refused_whole(
+    client: TestClient, document: Path
+) -> None:
+    _write(
+        document,
+        _with_summary({"days": {"clean": "5", "total": 5, "pending": 0}}),
+    )
+    _refused(client)
+
+
+def test_a_whole_summary_is_served(client: TestClient, document: Path) -> None:
+    _write(document, _with_summary(_whole_summary()))
+    body = _get(client)
+    assert body["available"] is True
+    assert body["document"]["strategy_summary"]["days"]["clean"] == 3
+
+
+@pytest.mark.parametrize("missing", ["days", "transports"])
+def test_a_summary_missing_days_or_transports_is_refused(
+    client: TestClient, document: Path, missing: str
+) -> None:
+    summary = _whole_summary()
+    del summary[missing]
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+@pytest.mark.parametrize("bad", [-1, 5.0, True, "5", None])
+@pytest.mark.parametrize("key", ["clean", "total", "pending"])
+def test_a_summary_day_count_that_is_not_a_non_negative_int_is_refused(
+    client: TestClient, document: Path, key: str, bad: object
+) -> None:
+    summary = _whole_summary()
+    summary["days"][key] = bad
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+@pytest.mark.parametrize("bad", [-1, 2.0, True, "2", None])
+@pytest.mark.parametrize("key", ["tenants", "round_trips", "wins"])
+def test_a_transport_count_that_is_not_a_non_negative_int_is_refused(
+    client: TestClient, document: Path, key: str, bad: object
+) -> None:
+    summary = _whole_summary()
+    summary["transports"][0][key] = bad
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+@pytest.mark.parametrize(
+    "key", ["pnl_krw", "commission_krw", "tax_krw", "pnl_after_costs_krw"]
+)
+def test_a_transport_amount_given_as_a_string_is_refused(
+    client: TestClient, document: Path, key: str
+) -> None:
+    summary = _whole_summary()
+    summary["transports"][0][key] = "12.5"
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+@pytest.mark.parametrize("missing", ["days", "cost_contracts", "tenants", "pnl_krw"])
+def test_a_transport_summary_missing_a_field_is_refused(
+    client: TestClient, document: Path, missing: str
+) -> None:
+    summary = _whole_summary()
+    del summary["transports"][0][missing]
+    _write(document, _with_summary(summary))
+    _refused(client)
+
+
+def test_a_tenant_day_count_that_is_not_whole_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    first, *rest = _VALID_DOCUMENT["tenants"]
+    broken = {
+        **first,
+        "totals": {**first["totals"], "days": {"clean": "1", "total": 1, "pending": 0}},
+    }
+    _write(document, {**_VALID_DOCUMENT, "tenants": [broken, *rest]})
+    _refused(client)
+
+
+def _one_dirty_day_document(summary_days: dict[str, int]) -> dict[str, Any]:
+    tenant = {
+        **_VALID_DOCUMENT["tenants"][0],
+        "days": [_clean_day("2026-12-03", clean=False)],
+        "totals": None,
+    }
+    summary = {
+        "days": dict(summary_days),
+        "transports": [
+            {
+                **_whole_summary()["transports"][0],
+                "tenants": 1,
+                # This tenant carries no totals at all, so the line's own sums
+                # are unknown and the day counts are the only claim left.
+                "pnl_krw": None,
+                "days": dict(summary_days),
+            }
+        ],
+    }
+    return {**_VALID_DOCUMENT, "tenants": [tenant], "strategy_summary": summary}
+
+
+def test_a_consistent_summary_that_calls_a_dirty_day_clean_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    _write(document, _one_dirty_day_document({"clean": 5, "total": 5, "pending": 0}))
+    _refused(client)
+
+
+def _contradiction_clean_above_total(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 6, "total": 5, "pending": 0}
+
+
+def _contradiction_transport_clean_above_total(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["transports"][0]["days"] = {
+        "clean": 6,
+        "total": 5,
+        "pending": 0,
+    }
+
+
+def _contradiction_more_days_than_exist(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 3, "total": 6, "pending": 0}
+
+
+def _contradiction_pending_beyond_the_days(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 3, "total": 5, "pending": 1}
+
+
+def _contradiction_dirty_days_all_clean(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 5, "total": 5, "pending": 0}
+
+
+def _contradiction_transport_tenants_differ(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["transports"][0]["tenants"] = 2
+
+
+def _contradiction_a_clean_day_left_out(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["days"] = {"clean": 2, "total": 4, "pending": 0}
+
+
+def _contradiction_transport_leaves_a_clean_day_out(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["transports"][0]["days"] = {
+        "clean": 2,
+        "total": 4,
+        "pending": 0,
+    }
+
+
+def _contradiction_a_transport_line_left_out(doc: dict[str, Any]) -> None:
+    del doc["strategy_summary"]["transports"][1]
+
+
+def _contradiction_transport_days_beyond_the_days(doc: dict[str, Any]) -> None:
+    doc["strategy_summary"]["transports"][0]["days"] = {
+        "clean": 0,
+        "total": 6,
+        "pending": 0,
+    }
+
+
+def _contradiction_tenant_counts_more_days_than_rows(doc: dict[str, Any]) -> None:
+    doc["tenants"][0]["totals"]["days"] = {"clean": 3, "total": 6, "pending": 0}
+
+
+def _contradiction_tenant_calls_dirty_days_clean(doc: dict[str, Any]) -> None:
+    doc["tenants"][0]["totals"]["days"] = {"clean": 5, "total": 5, "pending": 0}
+
+
+@pytest.mark.parametrize(
+    "contradict",
+    [
+        _contradiction_clean_above_total,
+        _contradiction_transport_clean_above_total,
+        _contradiction_more_days_than_exist,
+        _contradiction_pending_beyond_the_days,
+        _contradiction_dirty_days_all_clean,
+        _contradiction_transport_tenants_differ,
+        _contradiction_a_clean_day_left_out,
+        _contradiction_transport_leaves_a_clean_day_out,
+        _contradiction_a_transport_line_left_out,
+        _contradiction_transport_days_beyond_the_days,
+        _contradiction_tenant_counts_more_days_than_rows,
+        _contradiction_tenant_calls_dirty_days_clean,
+    ],
+)
+def test_a_summary_that_contradicts_the_tenant_rows_is_refused_whole(
+    client: TestClient, document: Path, contradict: Any
+) -> None:
+    doc = json.loads(json.dumps(_with_summary(_whole_summary())))
+    doc["tenants"][0]["totals"]["days"] = {"clean": 3, "total": 5, "pending": 0}
+    contradict(doc)
+    _write(document, doc)
+    _refused(client)
+
+
+#: One trading day, judged clean — the counts the exporter writes for a window
+#: whose every row is that one day.
+_ONE_DAY: dict[str, int] = {"clean": 1, "total": 1, "pending": 0}
+
+
+def _transport_line(
+    transport: str | None, source: str | None, **overrides: Any
+) -> dict[str, Any]:
+    """One transport's summary line, every amount unknown until a test says so."""
+    return {
+        "transport": transport,
+        "source": source,
+        "tenants": 1,
+        "round_trips": 0,
+        "wins": 0,
+        "pnl_krw": None,
+        "commission_krw": None,
+        "tax_krw": None,
+        "pnl_after_costs_krw": None,
+        "cost_contracts": [None],
+        "days": dict(_ONE_DAY),
+        **overrides,
+    }
+
+
+def _one_day_tenant(name: str, transport: str, pnl_krw: int) -> dict[str, Any]:
+    """A strategy tenant whose whole window is one clean day (invented figures).
+
+    ``source`` follows the transport, as the exporter's own ``source_of`` does:
+    the summary line's source is its members' source, never a name of its own.
+    """
+    mock = _VALID_DOCUMENT["tenants"][0]
+    return {
+        **mock,
+        "tenant": name,
+        "transport": transport,
+        "source": {"KIS_MOCK": "real", "SYNTHETIC": "synthetic"}.get(transport),
+        "days": [_clean_day("2026-12-09", pnl_krw=pnl_krw)],
+        "totals": {
+            **mock["totals"],
+            "round_trips": 0,
+            "wins": 0,
+            "pnl_krw": pnl_krw,
+            "days": dict(_ONE_DAY),
+        },
+    }
+
+
+def _running_day_document(counts: dict[str, int]) -> dict[str, Any]:
+    """One strategy tenant, one day, still running — so the day is PENDING.
+
+    Its PnL is unknown rather than zero, as the exporter's own total is while
+    one of the window's days has no figure yet.
+    """
+    tenant = {
+        **_VALID_DOCUMENT["tenants"][0],
+        "days": [_clean_day("2026-12-09", clean=None, end_check=None, pnl_krw=None)],
+        "totals": {
+            **_VALID_DOCUMENT["tenants"][0]["totals"],
+            "round_trips": 0,
+            "wins": 0,
+            "pnl_krw": None,
+            "days": dict(counts),
+        },
+    }
+    return {
+        **_VALID_DOCUMENT,
+        "tenants": [tenant],
+        "strategy_summary": {
+            "days": dict(counts),
+            "transports": [_transport_line("KIS_MOCK", "real", days=dict(counts))],
+        },
+    }
+
+
+def test_a_day_still_running_counted_as_a_clean_day_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """진행 중인 하루를 «깨끗한 날 1 / 1» 로 받으면 운영자가 구간을 하루 앞질러 읽는다."""
+    _write(document, _running_day_document({"clean": 1, "total": 1, "pending": 0}))
+    _refused(client)
+
+
+def test_the_exporters_own_counts_for_a_day_still_running_are_served(
+    client: TestClient, document: Path
+) -> None:
+    _write(document, _running_day_document({"clean": 0, "total": 0, "pending": 1}))
+    assert _get(client)["available"] is True
+
+
+def _two_transports_one_day() -> list[dict[str, Any]]:
+    return [
+        _one_day_tenant("cp3-mock-tenant", "KIS_MOCK", 100),
+        _one_day_tenant("cp3-synthetic-tenant", "SYNTHETIC", -90),
+    ]
+
+
+def test_a_second_transports_tenant_folded_into_one_line_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """합성 전송의 손익이 KIS 모의 줄의 수가 되면 거부한다 — 출처가 다른 수는 한 합계가 아니다."""
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": _two_transports_one_day(),
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", tenants=2, pnl_krw=10)
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_the_same_day_summarized_once_per_transport_is_served(
+    client: TestClient, document: Path
+) -> None:
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": _two_transports_one_day(),
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=100),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=-90),
+                ],
+            },
+        },
+    )
+    assert _get(client)["available"] is True
+
+
+def test_a_transport_summarized_twice_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """한 전송이 두 줄이면 거부한다 — tenant 수의 총합은 맞아도 그 전송이 두 번 읽힌다."""
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [
+                _one_day_tenant("cp3-mock-a", "KIS_MOCK", 100),
+                _one_day_tenant("cp3-mock-b", "KIS_MOCK", -90),
+            ],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=100),
+                    _transport_line("KIS_MOCK", "real", pnl_krw=-90),
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_a_transport_total_is_unknown_when_one_of_its_tenants_is(
+    client: TestClient, document: Path
+) -> None:
+    """구성원 하나가 «모름» 인데 줄이 숫자면 모르는 돈이 0 으로 합쳐진 것이다."""
+    mock, synthetic = _two_transports_one_day()
+    unknown = {**mock, "totals": {**mock["totals"], "pnl_krw": None}}
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [unknown, synthetic],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=100),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=-90),
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_two_transports_with_their_amounts_swapped_are_refused(
+    client: TestClient, document: Path
+) -> None:
+    """전송 줄 · 인원을 그대로 두고 금액만 맞바꾼 요약 — 합성의 손실이 KIS 모의의 수가 된다."""
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": _two_transports_one_day(),
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=-90),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=100),
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_a_transport_line_naming_a_cost_contract_its_tenants_do_not_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """비용 계약 목록이 구성원의 것과 다르면 그 줄의 비용 후 손익은 다른 율로 깎인 수다."""
+    mock, synthetic = _two_transports_one_day()
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [{**mock, "cost_contract": "kr-stock"}, synthetic],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line(
+                        "KIS_MOCK", "real", pnl_krw=100, cost_contracts=["kr-futures"]
+                    ),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=-90),
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_a_transport_line_counting_round_trips_its_tenants_did_not_is_refused(
+    client: TestClient, document: Path
+) -> None:
+    """왕복·승도 구성원의 합이다 — 줄에서 부풀리면 승률이 다른 표본의 것이 된다."""
+    mock, synthetic = _two_transports_one_day()
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [mock, synthetic],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line("KIS_MOCK", "real", pnl_krw=100, round_trips=9),
+                    _transport_line("SYNTHETIC", "synthetic", pnl_krw=-90),
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def test_amounts_summed_over_an_unknown_source_are_refused(
+    client: TestClient, document: Path
+) -> None:
+    """출처를 확인할 수 없는 두 손익이 수 하나로 실리면 거부한다 — 생산자는 ``null`` 로 낸다."""
+    mock, synthetic = _two_transports_one_day()
+    _write(
+        document,
+        {
+            **_VALID_DOCUMENT,
+            "tenants": [
+                {**mock, "transport": None, "source": None},
+                {**synthetic, "transport": None, "source": None},
+            ],
+            "strategy_summary": {
+                "days": dict(_ONE_DAY),
+                "transports": [
+                    _transport_line(
+                        None, None, tenants=2, pnl_krw=10, cost_contracts=[None, None]
+                    )
+                ],
+            },
+        },
+    )
+    _refused(client)
+
+
+def _produced(*tenants: dict[str, Any]) -> dict[str, Any]:
+    blocks = [
+        {
+            **tenant,
+            "totals": {
+                **tenant["totals"],
+                "days": exporter_cases.dr.count_days(tenant["days"]),
+            },
+        }
+        for tenant in tenants
+    ]
+    return {
+        **_VALID_DOCUMENT,
+        "tenants": blocks,
+        "strategy_summary": exporter_cases.dr.strategy_summary(blocks),
+    }
+
+
+_PRODUCED_SHAPES: dict[str, Any] = {
+    "a_day_in_progress": lambda t: [t("a", [True, True, True, True, None])],
+    "dirty_and_pending_on_one_day": lambda t: [
+        t("a", [True, True, True, True, False]),
+        t("b", [True, True, True, True, None], transport="SYNTHETIC"),
+    ],
+    "no_strategy_tenant": lambda t: [t("c", [True] * 5, role="canary")],
+    "canary_beside_a_strategy": lambda t: [
+        t("a", [True, False, True, True, True]),
+        t("c", [True] * 5, role="canary"),
+    ],
+    "two_transports": lambda t: [
+        t("a", [True, False, None, True, True]),
+        t("b", [True, True, True, True, None], transport="SYNTHETIC"),
+        t("d", [False] * 5, transport="SYNTHETIC"),
+    ],
+    # The exporter's own «출처 모름» shapes: alone its one tenant's amounts are
+    # that tenant's, in pairs they are not summed at all.
+    "one_tenant_of_an_unknown_source": lambda t: [
+        t("u", [True] * 5, transport=None, pnl_krw=100)
+    ],
+    "two_tenants_of_an_unknown_source": lambda t: [
+        t("u", [True] * 5, transport=None, pnl_krw=100),
+        t("v", [True] * 5, transport=None, pnl_krw=-90),
+    ],
+    "a_tenant_whose_amount_is_unknown": lambda t: [
+        t("a", [True] * 5, pnl_krw=None),
+        t("b", [True] * 5, pnl_krw=250),
+    ],
+    # Fractional costs: the line is the exporter's exact Decimal sum, and this
+    # tier must read it back as such rather than as its own float arithmetic.
+    "fractional_costs_on_one_transport": lambda t: [
+        t("a", [True] * 5, commission_krw=100.005),
+        t("b", [True] * 5, commission_krw=100.02),
+    ],
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_PRODUCED_SHAPES))
+def test_documents_the_exporter_produces_are_never_refused(
+    client: TestClient, document: Path, shape: str
+) -> None:
+    _write(document, _produced(*_PRODUCED_SHAPES[shape](exporter_cases._totals_tenant)))
+    body = _get(client)
+    assert body["available"] is True, body["reason"]
 
 
 def test_no_host_path_reaches_the_body(client: TestClient, document: Path) -> None:
@@ -792,6 +1783,63 @@ def test_no_host_path_reaches_the_body(client: TestClient, document: Path) -> No
     _write(document, _VALID_DOCUMENT)
     assert "/home/deploy" not in json.dumps(_get(client))
     assert str(document) not in json.dumps(_get(client))
+
+
+def _stamped(generated_at: object) -> dict[str, Any]:
+    return {**_VALID_DOCUMENT, "generated_at": generated_at}
+
+
+def test_the_age_follows_the_documents_stamp_and_not_the_files_time(
+    client: TestClient, document: Path
+) -> None:
+    """#1358: 오래된 export 를 복사하면 파일 시각은 새로워지지만 문서는 그대로다.
+
+    두 방향을 함께 본다 — 방금 쓴 파일의 옛 문서는 «6일 전» 이고, 옛 파일의 방금
+    문서는 «방금» 이다. 파일 수정 시각을 보던 동안 앞의 것이 «0초 전 내보냄» 이었다.
+    """
+    old = datetime.now(_KST) - timedelta(days=6)
+    _write(document, _stamped(old.isoformat(timespec="seconds")))
+    assert _get(client)["age_seconds"] == pytest.approx(6 * 86400, abs=600)
+
+    _write(document, _stamped(datetime.now(_KST).isoformat(timespec="seconds")))
+    backdated = (datetime.now(_KST) - timedelta(days=6)).timestamp()
+    os.utime(document, (backdated, backdated))
+    assert _get(client)["age_seconds"] == pytest.approx(0, abs=600)
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [None, "", "어제 저녁", "2026-12-09T16:05:00"],
+    ids=["absent", "empty", "not-a-timestamp", "no-timezone"],
+)
+def test_a_document_whose_generation_time_is_unknown_reports_no_age(
+    client: TestClient, document: Path, stamp: object
+) -> None:
+    """시각을 모르면 경과도 «모름» 이다 — 시간대 없는 값은 어느 순간도 가리키지 않는다."""
+    _write(document, _stamped(stamp))
+    body = _get(client)
+    assert body["available"] is True, body["reason"]
+    assert body["age_seconds"] is None
+
+
+def test_a_document_stamped_in_the_future_reports_no_age(
+    client: TestClient, document: Path
+) -> None:
+    """호스트 시계가 앞서 간 적이 있다 — 음수 경과를 «0초 전» 으로 내지 않는다."""
+    ahead = datetime.now(_KST) + timedelta(hours=3)
+    _write(document, _stamped(ahead.isoformat(timespec="seconds")))
+    body = _get(client)
+    assert body["available"] is True, body["reason"]
+    assert body["age_seconds"] is None
+
+
+def test_an_unreadable_document_reports_no_age_at_all(
+    client: TestClient, document: Path
+) -> None:
+    """읽지 못한 문서에는 내세울 생성 시각이 없다 — 파일 시각을 그 이름으로 내지 않는다."""
+    _write(document, "{not json")
+    body = _get(client)
+    assert (body["available"], body["age_seconds"]) == (False, None)
 
 
 def test_a_missing_document_is_absent(client: TestClient, document: Path) -> None:

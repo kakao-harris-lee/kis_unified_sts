@@ -1,8 +1,11 @@
 import type {
+  TosDaysCostAssumptions,
   TosDaysDay,
   TosDaysDocument,
   TosDaysEndCheck,
+  TosDaysStrategySummary,
   TosDaysTenant,
+  TosDaysTransportSummary,
 } from '@/lib/dashboard/tosDays';
 
 // The K1 trading journal, five trading days of it.
@@ -30,10 +33,10 @@ import type {
 //   its exits land under «규칙 미상» (contract note ④). A zero-filled map was
 //   never a shape the exporter can emit.
 //
-// The totals are computed for THESE days rather than copied, so a test that
-// asserts a sum is asserting something the fixture can be checked against by
-// hand. The date-based clean-day count of the two strategy tenants is 3 / 5:
-// 12-08 and 12-09 are dirty on 000660, and a dirty row settles the day.
+// The day counts and the strategy summary are what `day_report.count_days` and
+// `strategy_summary` return for THESE days — 3 / 5 over the two strategy
+// tenants, because 12-08 and 12-09 are dirty on 000660 and a dirty row settles
+// the day.
 
 const DATES = ['2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08', '2026-12-09'] as const;
 
@@ -231,7 +234,18 @@ function kisMockStrategy(): TosDaysTenant {
       }),
       refusedDay('2026-12-09', '필드 digest 불일치 — 고정 리비전과 다름'),
     ],
-    totals: { round_trips: 2, wins: 1, pnl_krw: -500, days_clean: 3, days_total: 5 },
+    totals: {
+      entries: 3,
+      exits: 2,
+      holding_at_close: 0,
+      unresolved_count: 1,
+      round_trips: 2,
+      wins: 1,
+      pnl_krw: -500,
+      days_clean: 3,
+      days_total: 5,
+      days: { clean: 3, total: 5, pending: 0 },
+    },
   };
 }
 
@@ -303,7 +317,18 @@ function syntheticStrategy(): TosDaysTenant {
         decisions: { proposals: 2, sends: 2, halt: null },
       }),
     ],
-    totals: { round_trips: 5, wins: 3, pnl_krw: 4800, days_clean: 5, days_total: 5 },
+    totals: {
+      entries: 5,
+      exits: 5,
+      holding_at_close: 0,
+      unresolved_count: 0,
+      round_trips: 5,
+      wins: 3,
+      pnl_krw: 4800,
+      days_clean: 5,
+      days_total: 5,
+      days: { clean: 5, total: 5, pending: 0 },
+    },
   };
 }
 
@@ -381,7 +406,18 @@ function canary(): TosDaysTenant {
       }),
       ...DATES.slice(1).map((date) => cleanDay(date)),
     ],
-    totals: { round_trips: 1, wins: 1, pnl_krw: 100, days_clean: 5, days_total: 5 },
+    totals: {
+      entries: 1,
+      exits: 1,
+      holding_at_close: 0,
+      unresolved_count: 0,
+      round_trips: 1,
+      wins: 1,
+      pnl_krw: 100,
+      days_clean: 5,
+      days_total: 5,
+      days: { clean: 5, total: 5, pending: 0 },
+    },
   };
 }
 
@@ -415,7 +451,18 @@ function signalOnlyLong(): TosDaysTenant {
       signalDay('2026-12-08', 0),
       signalDay('2026-12-09', 3),
     ],
-    totals: { round_trips: null, wins: null, pnl_krw: null, days_clean: 5, days_total: 5 },
+    totals: {
+      entries: 0,
+      exits: 0,
+      holding_at_close: null,
+      unresolved_count: 0,
+      round_trips: null,
+      wins: null,
+      pnl_krw: null,
+      days_clean: 5,
+      days_total: 5,
+      days: { clean: 5, total: 5, pending: 0 },
+    },
   };
 }
 
@@ -449,7 +496,77 @@ function signalOnlyShort(): TosDaysTenant {
       signalDay('2026-12-08', 0),
       signalDay('2026-12-09', 0),
     ],
-    totals: { round_trips: null, wins: null, pnl_krw: null, days_clean: 4, days_total: 5 },
+    totals: {
+      entries: null,
+      exits: null,
+      holding_at_close: null,
+      unresolved_count: 0,
+      round_trips: null,
+      wins: null,
+      pnl_krw: null,
+      days_clean: 4,
+      days_total: 5,
+      days: { clean: 4, total: 5, pending: 0 },
+    },
+  };
+}
+
+/**
+ * `day_report.strategy_summary` over the two strategy tenants above, as the
+ * Python producer wrote it — the cost cells are null because these tenants
+ * carry no cost figures. Never recomputed here: the page reads it as given.
+ */
+function defaultStrategySummary(): TosDaysStrategySummary {
+  return {
+    days: { clean: 3, total: 5, pending: 0 },
+    transports: [
+      {
+        transport: 'KIS_MOCK',
+        source: 'real',
+        tenants: 1,
+        round_trips: 2,
+        wins: 1,
+        pnl_krw: -500,
+        commission_krw: null,
+        tax_krw: null,
+        pnl_after_costs_krw: null,
+        cost_contracts: [null],
+        days: { clean: 3, total: 5, pending: 0 },
+      },
+      {
+        transport: 'SYNTHETIC',
+        source: 'synthetic',
+        tenants: 1,
+        round_trips: 5,
+        wins: 3,
+        pnl_krw: 4800,
+        commission_krw: null,
+        tax_krw: null,
+        pnl_after_costs_krw: null,
+        cost_contracts: [null],
+        days: { clean: 5, total: 5, pending: 0 },
+      },
+    ],
+  };
+}
+
+/** One transport line of a summary; a test that swaps tenants states its own values. */
+export function transportSummary(
+  overrides: Partial<TosDaysTransportSummary> = {},
+): TosDaysTransportSummary {
+  return {
+    transport: 'KIS_MOCK',
+    source: 'real',
+    tenants: 1,
+    round_trips: 0,
+    wins: 0,
+    pnl_krw: 0,
+    commission_krw: null,
+    tax_krw: null,
+    pnl_after_costs_krw: null,
+    cost_contracts: [null],
+    days: { clean: 0, total: 0, pending: 0 },
+    ...overrides,
   };
 }
 
@@ -472,6 +589,27 @@ export function daysDocument(overrides: Partial<TosDaysDocument> = {}): TosDaysD
       signalOnlyLong(),
       signalOnlyShort(),
     ],
+    strategy_summary: defaultStrategySummary(),
+    ...overrides,
+  };
+}
+
+export function costAssumptions(
+  overrides: Partial<TosDaysCostAssumptions> = {},
+): TosDaysCostAssumptions {
+  return {
+    contracts: [
+      {
+        contract: 'KOSPI200_MINI',
+        commission_rate: '0.001',
+        sell_tax_rate: null,
+        slippage: '0.002',
+        sell_tax_applicable: true,
+        sources: {},
+        unset: ['sell_tax_rate'],
+      },
+    ],
+    after_costs_excludes: ['미해결 주문', '보유 수량 평가 손익'],
     ...overrides,
   };
 }

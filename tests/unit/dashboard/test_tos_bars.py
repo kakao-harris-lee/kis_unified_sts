@@ -948,6 +948,7 @@ def test_each_rules_sentence_and_probe_marker_reach_the_body(
     assert [rule["probe"] for rule in explain["rules"]] == [False, True]
     assert explain["rules"][0]["rationale"].startswith("R1-ENTRY-LONG:")
     assert explain["rules"][0]["bindings"] == ["z_entry_max_x1000"]
+    assert explain["rules"][0]["position_fields"] is None
     assert explain["default"]["rule_id"] == "R0-DEFAULT-NO-ACTION"
 
 
@@ -981,8 +982,54 @@ def test_the_hypothetical_block_arrives_with_its_assumptions(
     assert block["hypothetical"] is True
     assert "FILL_ALWAYS_ASSUMED" in block["assumptions"]
     assert block["multiplier_krw_per_point"] == 50000
+    assert block["cost_assumptions"] is None
+    assert block["after_costs_excludes"] is None
+    assert block["hypothetical_pnl_after_costs_krw"] is None
+    assert block["trades"][0]["hypothetical_pnl_after_costs_krw"] is None
     assert block["trades"][0]["points"] == "2.94"
     assert block["totals"]["hypothetical_pnl_krw"] == "147000"
+
+
+def test_rules_preserve_their_position_field_lists(
+    client: TestClient, bars_dir: Path
+) -> None:
+    fields = [["side", "unrealized_bp"], []]
+    rules = [{"position_fields": names} for names in fields]
+    _write(bars_dir, SESSION, _explained(explain={"rules": rules}))
+    served = _get(client)["document"]["explain"]["rules"]
+    assert [rule["position_fields"] for rule in served] == fields
+
+
+@pytest.mark.parametrize(
+    ("commission", "slippage", "excludes", "net"),
+    [("0.01", "0", [], "-1.25"), (None, None, ["SLIPPAGE_UNSET"], None)],
+)
+def test_hypothetical_costs_reach_the_body(
+    client: TestClient,
+    bars_dir: Path,
+    commission: str | None,
+    slippage: str | None,
+    excludes: list[str],
+    net: str | None,
+) -> None:
+    costs = {
+        "commission_rate": commission,
+        "sell_tax_rate": None,
+        "slippage": slippage,
+        "sources": {"commission_rate": "config/execution.yaml::sample.commission_rate"},
+    }
+    pnl = {
+        "cost_assumptions": costs,
+        "after_costs_excludes": excludes,
+        "hypothetical_pnl_after_costs_krw": net,
+        "trades": [{"hypothetical_pnl_after_costs_krw": net}],
+    }
+    _write(bars_dir, SESSION, _explained(hypothetical_pnl=pnl))
+    block = _get(client)["document"]["hypothetical_pnl"]
+    assert block["cost_assumptions"] == costs
+    assert block["after_costs_excludes"] == excludes
+    assert block["hypothetical_pnl_after_costs_krw"] == net
+    assert block["trades"][0]["hypothetical_pnl_after_costs_krw"] == net
 
 
 def test_no_hypothetical_key_is_named_like_a_realized_one(

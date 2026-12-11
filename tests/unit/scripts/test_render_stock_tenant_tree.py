@@ -21,11 +21,18 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import render_paper_config as rpc  # noqa: E402
+import render_stock_tenant_trees as rst  # noqa: E402
 
 _STOCK = _REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-stock-005930"
 _LONG = _REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-long"
 _FAKE_ACCOUNT = "8888888888"
 _SYMBOL = "005930"
+
+_LIST = _REPO_ROOT / rst.DEFAULT_LIST
+#: The two declarations the layer-name tests rewrite — one role's layers, and the one symbol
+#: line that declares its own (``roles.experiment-a`` and the ``000660`` line).
+_ROLE_LAYERS = 'layers: ["derived", "experiment-a"]'
+_SYMBOL_LAYERS = 'layers: ["tenant-000660"]'
 
 _LOAD_STRATEGY = """
 import json, sys
@@ -263,3 +270,81 @@ def test_the_rendered_stock_strategy_loads_through_the_production_loader(
     )
     assert completed.returncode == 0, completed.stderr
     assert json.loads(completed.stdout) == ["setup_d_long.strategy.yaml"]
+
+
+# ---------------------------------------------------------------------------
+# The stock tree GENERATOR's layer declarations (#1201)
+# ---------------------------------------------------------------------------
+
+
+def _list_with(tmp_path: Path, old: str, new: str) -> Path:
+    """The shipped tenant list with one declaration swapped, written where nothing reads it.
+
+    Only the list moves: ``base.tree`` and ``layers_root`` stay ``_REPO_ROOT``-relative, so
+    these tests read the committed trees and layers and write nothing into the checkout.
+    """
+    text = _LIST.read_text(encoding="utf-8")
+    assert old in text, f"the list's line shape moved — update this test: {old!r}"
+    listing = tmp_path / "TENANTS.yaml"
+    listing.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return listing
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",  # joins to layers_root ITSELF
+        ".",  # the same directory, spelled as a path
+        "Derived",  # the committed directories are lower-case
+        "-derived",  # a leading dash is not the shape of a layer directory
+        "derived/nested",  # a layer is ONE directory under layers_root
+    ],
+    ids=["empty", "dot", "upper", "leading-dash", "nested"],
+)
+@pytest.mark.parametrize("line", [_ROLE_LAYERS, _SYMBOL_LAYERS], ids=["role", "symbol"])
+def test_a_layer_name_that_names_no_layer_directory_is_refused(
+    tmp_path: Path, line: str, name: str
+) -> None:
+    """#1201 item 1: ``""`` and ``"."`` resolved to ``layers_root`` itself and PASSED the
+    containment check, so the "layer" was every file under every layer at once. Both the role
+    layers and a symbol line's own layers go through the same loader, so both are pinned.
+    """
+    listing = _list_with(tmp_path, line, f'layers: ["{name}"]')
+    with pytest.raises(rst.RenderError, match="layer name refused"):
+        rst.load_tenants(listing)
+
+
+def test_every_committed_layer_name_is_accepted() -> None:
+    """The other half: the regex must not reject a name this repo ships today."""
+    spec = rst.load_tenants(_LIST)
+    declared = {name for role in spec.roles.values() for name in role.layers} | {
+        name for tenant in spec.tenants for name in tenant.layers
+    }
+    assert declared == {
+        path.name
+        for path in (_REPO_ROOT / "config" / "tos_stock_tenants" / "layers").iterdir()
+        if path.is_dir()
+    }
+    assert declared == {"derived", "experiment-a", "experiment-b", "tenant-000660"}
+
+
+def test_a_symbol_line_that_repeats_a_layer_its_role_applies_is_refused(
+    tmp_path: Path,
+) -> None:
+    """#1201 item 2: ``render_tenant`` applies ``(*role.layers, *tenant.layers)`` in order, so
+    a repeat re-applies that layer's patches to a tree already patched — the render died later
+    on an anchor-count error naming the PATCH, not the repeated layer.
+    """
+    listing = _list_with(tmp_path, _SYMBOL_LAYERS, 'layers: ["derived"]')
+    with pytest.raises(rst.RenderError, match="중복 레이어") as refusal:
+        rst.load_tenants(listing)
+    assert "'derived'" in str(refusal.value)
+    assert "experiment-a" in str(refusal.value)
+
+
+def test_a_role_that_declares_one_layer_twice_is_refused(tmp_path: Path) -> None:
+    """The same wrong outcome from the other declaration — the check is on the APPLIED
+    sequence, so it holds wherever the repeat is written."""
+    listing = _list_with(tmp_path, _ROLE_LAYERS, 'layers: ["derived", "derived"]')
+    with pytest.raises(rst.RenderError, match="중복 레이어"):
+        rst.load_tenants(listing)

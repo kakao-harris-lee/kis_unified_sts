@@ -134,6 +134,59 @@ describe('the glossary', () => {
     }
   });
 
+  it('explains the cost, risk and execution terms the day journal adds', () => {
+    for (const key of [
+      'MDD',
+      'worst_day',
+      'max_loss_streak',
+      'days_counted',
+      'never_sent',
+      'broker_flat_release',
+      'broker_flat_release_refused',
+      'partial_fill',
+      'same_side_retries',
+      'stop_execution',
+      'price_difference',
+      'lower_bound',
+    ]) {
+      expect(glossaryTerm(key), key).not.toBeNull();
+    }
+    expect(glossaryTerm('same_side_retries')?.label).toContain('추정');
+    // The CLI journal's word for the same count. «미전송» denied the send that
+    // one of the two shapes under this key actually made.
+    expect(glossaryTerm('never_sent')?.label).toBe('브로커 미접수');
+    expect(glossaryTerm('broker_flat_release')?.meaning).toContain('체결로 증명된 해제가 아니');
+    // The two are separate facts: the release did NOT happen. What the term
+    // must NOT claim is that the reservation is still held — the exporter never
+    // reads the ledger afterwards, so the one thing it can state is the day's
+    // verdict (issue #1317).
+    expect(glossaryTerm('broker_flat_release_refused')?.meaning).toContain('거부로 끝난');
+    expect(glossaryTerm('broker_flat_release_refused')?.meaning).toContain(
+      '깨끗한 날로 세지 않습니다',
+    );
+    expect(glossaryTerm('broker_flat_release_refused')?.meaning).not.toContain('한도를 물고');
+    expect(glossaryTerm('lower_bound')?.meaning).toContain('최소값');
+    // «대상 일수» counts the window's dates, countable or not, and one
+    // uncountable day empties all three statistics — «계산에 포함한 날» read as
+    // «이 수만큼 쌓인 통계» beside an empty MDD.
+    expect(glossaryTerm('days_counted')?.meaning).toContain('셀 수 없는 날도');
+  });
+
+  it('explains the proof and cost codes the kernel writes raw', () => {
+    // `riskstate/service.py` ("PROOF_UNAVAILABLE"),
+    // `riskstate/close_bound.py::CLOSE_BOUND_UNPROVEN` and
+    // `hypothetical_pnl.py::EXCLUDE_SLIPPAGE_UNSET` — codes other /tos blocks
+    // print through this one glossary.
+    expect(glossaryTerm('PROOF_UNAVAILABLE')?.label).toBe('보유 증명을 받지 못함');
+    expect(glossaryTerm('ENTRY_BOUND_UNPROVEN')?.label).toBe(
+      '진입 기록으로 남은 수량을 증명하지 못함',
+    );
+    expect(glossaryTerm('SLIPPAGE_UNSET')?.label).toBe('슬리피지 미설정');
+    for (const key of ['PROOF_UNAVAILABLE', 'ENTRY_BOUND_UNPROVEN', 'SLIPPAGE_UNSET']) {
+      expect(glossaryTerm(key)?.meaning, key).toMatch(/다\.$|니다\.$/);
+    }
+  });
+
   it('shows a term this page has never seen as itself, rather than hiding it', () => {
     // A tenant may publish a field no release of this page knows about.
     expect(glossaryTerm('a_brand_new_field')).toBeNull();

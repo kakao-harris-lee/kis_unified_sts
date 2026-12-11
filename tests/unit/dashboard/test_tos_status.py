@@ -168,6 +168,8 @@ def test_a_valid_board_is_served_whole(client: TestClient, document: Path) -> No
         "long-20261125",
         "stock-r1-20261125",
     ]
+    assert served["tenants"][0]["exit_evaluability"] is None
+    assert served["tenants"][0]["risk_stage_proof"] is None
     assert served["blocked"] == 0
     assert served["checks"] == 2
     assert served["levels"] == {"blocked": "막힘", "check": "확인"}
@@ -175,6 +177,144 @@ def test_a_valid_board_is_served_whole(client: TestClient, document: Path) -> No
     assert served["clean_streak"][0]["target_days"] == 5
     assert served["paper"]["boot_ok"] is True
     assert served["paper"]["report"]["verdict"] == "ok"
+
+
+def test_tenant_exit_evaluability_and_risk_stage_proof_reach_the_body(
+    client: TestClient, document: Path
+) -> None:
+    exit_eval = {
+        "bars": 6,
+        "possible": 2,
+        "impossible": 3,
+        "impossible_by_reason": {"BOUND_REFUSED": 3},
+        "unrecorded": 1,
+    }
+    risk_proof = {
+        "bars": 3,
+        "by_proof_status": {"PROOF_UNAVAILABLE": 2},
+        "without_close_effect": 1,
+    }
+    tenant = {"exit_evaluability": exit_eval, "risk_stage_proof": risk_proof}
+    _write(document, {"schema_version": 1, "tenants": [tenant]})
+    row = _get(client)["document"]["tenants"][0]
+    assert row["exit_evaluability"] == exit_eval
+    assert row["risk_stage_proof"] == risk_proof
+
+
+def test_tenant_broker_flat_release_counts_reach_the_body(
+    client: TestClient, document: Path
+) -> None:
+    """해제 수와 거부 사유는 이 블록에만 있다 — 원장 행은 체결로 증명된 해제와 같다."""
+    block = {
+        "released": 1,
+        "refused": 2,
+        "refused_by_reason": {"disk I/O error": 1, "reservation is actually held": 1},
+    }
+    _write(document, {"schema_version": 1, "tenants": [{"broker_flat_release": block}]})
+    row = _get(client)["document"]["tenants"][0]
+    assert row["broker_flat_release"] == block
+
+
+def test_a_document_written_before_the_flat_release_key_is_still_served(
+    client: TestClient, document: Path
+) -> None:
+    """키를 더하기만 했다 — 옛 문서는 종전처럼 실리고 그 칸은 ``null`` 이다(0 이 아니다)."""
+    _write(document, _VALID_DOCUMENT)
+    body = _get(client)
+    assert body["available"] is True
+    assert body["document"]["tenants"][0]["broker_flat_release"] is None
+
+
+#: The account-risk block as `tools/tos_cp3/status_board.py` builds it — one
+#: verdict document per configured account, after the export's redaction.
+#: `tests/tools/test_cp3_account_risk_surfaces.py` builds the same shape from a
+#: synthetic world and feeds it through THIS model, so the two sides cannot
+#: drift without one of them going red.
+_ACCOUNT_RISK: dict[str, Any] = {
+    "error": None,
+    "accounts": [
+        {
+            "schema": "tos-account-risk-verdict/1",
+            "account_alias": "stock-mock",
+            "state": "NEW_RISK_DENIED",
+            "evaluated_day": "2026-11-25",
+            "evaluated_at": "14:00",
+            "day_closed": False,
+            "pnl_basis": "REALIZED",
+            "exit_allowed": True,
+            "limit_reasons": [
+                {
+                    "code": "DAILY_LOSS_LIMIT_REACHED",
+                    "measured": "2000",
+                    "limit": "1000",
+                    "detail": "",
+                }
+            ],
+            "incompleteness_reasons": [],
+            "numbers": {
+                "daily_loss_path_max_krw": "2000",
+                "drawdown_path_max_krw": "2000",
+                "peak_krw": "0",
+                "consecutive_losses": 1,
+                "oldest_open_lot_holding_days": None,
+                "mdd_release_count": 0,
+                "peak_reseed_drift_krw": None,
+                "acknowledged_past_days": [],
+            },
+            "measurement_gaps": [
+                {"trading_date": "2026-11-24", "detail": "포지션을 든 채 봉이 없다"}
+            ],
+            "records": {
+                "count": 2,
+                "faults": [{"line": 3, "detail": "빈 줄이다"}],
+            },
+        }
+    ],
+    "unconfigured_tenants": ["cp3-setup-d-long"],
+}
+
+
+def test_the_account_risk_block_reaches_the_body_key_for_key(
+    client: TestClient, document: Path
+) -> None:
+    """계좌 판정은 호스트의 것이다 — 수치도 사유도 여기서 다시 세거나 고치지 않는다."""
+    _write(document, {"schema_version": 1, "account_risk": _ACCOUNT_RISK})
+    block = _get(client)["document"]["account_risk"]
+    assert block == _ACCOUNT_RISK
+
+
+def test_a_document_written_before_the_account_risk_key_is_still_served(
+    client: TestClient, document: Path
+) -> None:
+    """옛 문서는 종전처럼 실리고 그 칸은 ``null`` 이다 — «계좌 위험 미설정» 이 아니다."""
+    _write(document, _VALID_DOCUMENT)
+    body = _get(client)
+    assert body["available"] is True
+    assert body["document"]["account_risk"] is None
+
+
+def test_an_unreadable_account_risk_config_is_an_error_with_no_accounts(
+    client: TestClient, document: Path
+) -> None:
+    """설정이 곧 계좌 목록이다 — 읽지 못한 날 화면은 이름 없는 ``error`` 만 받는다.
+
+    빈 ``accounts`` 를 «계좌가 없다» 로 그리면 한도 없는 허용과 구별되지 않으므로,
+    그 둘을 가르는 것은 이 ``error`` 하나뿐이다.
+    """
+    _write(
+        document,
+        {
+            "schema_version": 1,
+            "account_risk": {
+                "error": "<경로>: schema 가 틀렸다",
+                "accounts": [],
+                "unconfigured_tenants": [],
+            },
+        },
+    )
+    block = _get(client)["document"]["account_risk"]
+    assert block["accounts"] == []
+    assert block["error"] == "<경로>: schema 가 틀렸다"
 
 
 def test_the_issue_list_keeps_its_level_and_its_where(

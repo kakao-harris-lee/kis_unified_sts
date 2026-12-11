@@ -239,6 +239,136 @@ export const GLOSSARY: Record<string, GlossaryTerm> = {
     meaning:
       '손익 집계에 넣지 못한 주문 시도입니다. 브로커가 받지 않았거나(비체결 종료), 결과를 끝내 확인하지 못했습니다(미해결). 체결이 아니므로 손익에 들어가지 않습니다.',
   },
+  MDD: {
+    label: 'MDD',
+    meaning: '최대 낙폭입니다. 비용 후 일별 손익을 누적했을 때, 이전 고점에서 가장 깊게 낮아진 금액을 말합니다.',
+  },
+  worst_day: {
+    label: '최악 일손익',
+    meaning: '위험 통계의 대상 날 중 비용 후 손익이 가장 나빴던 하루의 금액입니다.',
+  },
+  max_loss_streak: {
+    label: '최장 연속 손실',
+    meaning: '비용 후 손익이 손실인 날이 가장 길게 이어진 날 수입니다.',
+  },
+  days_counted: {
+    label: '대상 일수',
+    // The exporter counts every rendered day of that generation, countable or
+    // not (`day_report.py::_generation_risk`), and `risk_stats.drawdown_stats`
+    // returns all three figures as null when one day's PnL is missing.
+    // «계산에 포함한 날» read as «이 수만큼 쌓인 통계» beside empty statistics.
+    meaning:
+      '구간 안 날짜 수입니다. 셀 수 없는 날도 들어 있고, 그런 날이 하나라도 있으면 MDD·최악 일손익·최장 연속 손실 세 통계가 모두 비어 나옵니다.',
+  },
+  // Two shapes under one count (`perf._resolved_as_never_sent`): a send the
+  // broker has no record of, and a reservation discarded before any send. The
+  // label was «미전송», which denies the send the first shape actually made and
+  // contradicted the CLI journal's word for the same number.
+  never_sent: {
+    label: '브로커 미접수',
+    meaning:
+      '브로커가 그 주문을 받은 기록이 없는 건입니다. 전송은 나갔는데 브로커에 그 주문이 없는 경우와 전송 자체가 없었던 경우를 함께 세며, 둘 다 미체결 전송과는 따로 셉니다.',
+  },
+  broker_flat_release: {
+    label: '잔고 평탄으로 예약 해제',
+    meaning:
+      '브로커 잔고가 TOS 의 체결 없이 비어 있는 것을 두 번 확인하고 예약 한도를 되돌린 건입니다. 체결로 증명된 해제가 아니라 모의 계좌 초기화·운영자 수동 청산 같은 비거래 변화로 보고 푼 것이며, 원장에는 체결로 증명된 해제와 같은 원인이 적히므로 이 건수로만 구분됩니다.',
+  },
+  broker_flat_release_refused: {
+    label: '잔고 평탄 해제를 원장이 거부',
+    meaning:
+      '같은 판단으로 해제를 시도했는데 원장이 그 전이를 받지 않아, 그 거래일의 마지막 시도가 거부로 끝난 건입니다. 증거는 원장에 쓰기 전에 적히므로 시도 기록만으로는 풀린 것과 구별되지 않아 따로 셉니다. 그 뒤 예약이 어떻게 됐는지는 이 집계가 말하지 않습니다 — 원장을 읽지 않으므로 체결 증명으로 풀렸을 수도 있습니다. 그런 날은 깨끗한 날로 세지 않습니다.',
+  },
+
+  // --- 계좌 위험 (설계 docs/plans/2026-12-05-tos-account-risk-design.md §4) ---------
+  //
+  // The four STATES are not here: the panel prints them through
+  // `accountRiskStateLabel`, already in the operator's words. What is here is
+  // what the document puts on screen RAW — the basis names and the five limit
+  // codes, each of which denies new entry and therefore has to say what it
+  // means and what it does NOT mean (nothing here forces a sale).
+  //
+  // The ~25 incompleteness codes are deliberately absent. Each one arrives with
+  // the host's own `detail` sentence beside it (which leaf, which trading date,
+  // which exception), and a second explanation written here would drift from the
+  // measurement that produced it. `glossaryLabel` falls back to the raw code.
+  account_risk: {
+    label: '계좌 위험',
+    meaning:
+      '계좌 하나의 한도 판정입니다. 그 계좌로 주문하는 tenant 전부의 손익과 보유를 합쳐 일 손실·낙폭·연속 손실·보유 기한을 봅니다. 1단계는 화면에만 보이고 세션에는 적용되지 않으며, 어느 상태에서도 청산을 막지 않습니다.',
+  },
+  REALIZED: {
+    label: '실현 기준 계좌',
+    meaning: '브로커 체결로 실현된 손익으로 한도를 재는 계좌입니다.',
+  },
+  HYPOTHETICAL: {
+    label: '가상 기준 계좌',
+    meaning:
+      '주문이 나가지 않는 tenant 의 「그대로 체결됐다면」 손익으로 한도를 재는 계좌입니다. 실현 손익과 더하지 않고, 물어볼 브로커 잔고가 없어 원장 밖 청산 기록도 대조 없이 받습니다.',
+  },
+  DAILY_LOSS_LIMIT_REACHED: {
+    label: '일 손실 한도 도달',
+    meaning:
+      '그날 닫힌 봉마다 센 손실(그날 실현 + 평가 변동)의 최대값이 한도에 닿았습니다. 장중에 회복돼도 그날은 풀리지 않고, 다음 거래일에 0 에서 다시 셉니다.',
+  },
+  MAX_DRAWDOWN_LIMIT_REACHED: {
+    label: '최대 낙폭 한도 도달',
+    meaning:
+      '시작일(또는 마지막 해제) 뒤 고점에서의 낙폭 최대값이 한도에 닿았습니다. 코드가 스스로 푸는 길은 없습니다 — 운영자의 MDD 해제 기록이 있을 때만 풀립니다.',
+  },
+  CONSECUTIVE_LOSS_LIMIT_REACHED: {
+    label: '연속 손실 한도 도달',
+    meaning:
+      '연이어 닫힌 손실 거래의 수가 한도에 닿았습니다. 같은 봉에서 닫힌 거래의 순서를 모를 때는 닿을 수 있는 가장 큰 수로 봅니다. 그날은 뒤에 이익 거래가 닫혀도 풀리지 않습니다.',
+  },
+  HOLDING_LIMIT_EXCEEDED: {
+    label: '보유 기한 초과',
+    meaning:
+      '미결 lot 의 보유 거래일(진입일을 1 로 셉니다)이 한도를 넘었습니다. 계좌 차원에서 강제로 팔지는 않습니다 — tenant 가 선언한 청산 규칙과 운영자가 닫습니다.',
+  },
+  LIQUIDATION_DEADLINE_EXCEEDED: {
+    label: '청산 마감 초과',
+    meaning:
+      '매일 마감까지 평탄해야 하는 계좌에 포지션이 남아 있습니다. tenant 의 청산이 먼저 도는 시각이므로, 여기 걸리는 것은 그 청산이 실패했거나 전 거래일 진입 lot 이 남았다는 뜻입니다.',
+  },
+
+  partial_fill: {
+    label: '부분 체결',
+    meaning: '주문 수량의 일부만 체결된 상태로, 전량 체결과 미체결 중 어느 한쪽으로 합치지 않습니다.',
+  },
+  same_side_retries: {
+    label: '같은 방향 재시도(추정)',
+    meaning: '같은 방향의 뒤따른 주문을 재시도로 추정해 센 건수입니다. 확정된 재시도 관계가 아니라 추정치입니다.',
+  },
+  stop_execution: {
+    label: '손절 집행',
+    meaning: '손절 규칙의 발화부터 전송과 체결 관측까지 증거가 무엇을 확인했는지 보여 주는 판정입니다.',
+  },
+  price_difference: {
+    label: '가격 차이',
+    meaning: '결정가에서 전송가로, 전송가에서 체결가로 바뀐 가격 차이입니다. 불리한 쪽이 양수입니다.',
+  },
+  lower_bound: {
+    label: '하한',
+    meaning: '기록으로 확실히 말할 수 있는 최소값입니다. 실제 최대 대기 시간은 이 값보다 길 수 있습니다.',
+  },
+  // The kernel's own codes for «증명을 받지 못했다», which the risk-stage proof
+  // block and the after-cost exclusions print raw.
+  PROOF_UNAVAILABLE: {
+    label: '보유 증명을 받지 못함',
+    meaning:
+      '그 봉의 위험 판정이 브로커 보유 증명을 받지 못했습니다. 증명이 없으면 청산 수량을 그 위에 세울 수 없어 그 단계에서 멎습니다.',
+  },
+  ENTRY_BOUND_UNPROVEN: {
+    label: '진입 기록으로 남은 수량을 증명하지 못함',
+    meaning:
+      '남아 있는 진입 기록만으로는 지금 들고 있는 수량을 증명할 수 없었습니다. 청산 수량의 상한을 정하지 못하므로 판정이 멎습니다.',
+  },
+  SLIPPAGE_UNSET: {
+    label: '슬리피지 미설정',
+    meaning:
+      '설정에 슬리피지가 없어 비용 후 손익에서 빼지 못했습니다. 그 수는 수수료(·세금)만 뺀 값입니다.',
+  },
   EXECUTION: {
     label: '체결가 기준',
     meaning: '브로커가 찍은 평균 체결가로 계산한 손익입니다.',

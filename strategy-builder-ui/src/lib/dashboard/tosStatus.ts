@@ -32,6 +32,43 @@ export interface TosStatusTenantIssue {
   text?: string | null;
 }
 
+export interface TosStatusExitEvaluability {
+  bars?: number | null;
+  possible?: number | null;
+  impossible?: number | null;
+  impossible_by_reason?: Record<string, number> | null;
+  unrecorded?: number | null;
+}
+
+export interface TosStatusRiskStageProof {
+  bars?: number | null;
+  by_proof_status?: Record<string, number> | null;
+  without_close_effect?: number | null;
+}
+
+/**
+ * Entry reservations the broker-flat poll released on the board's session day,
+ * and the attempts the ledger refused (DR-0006).
+ *
+ * The ledger writes the same transition cause for a fill-proven release, so the
+ * only thing that tells these apart is this count — the page must say so rather
+ * than let it read as proof of a fill.
+ *
+ * `refused` is "so far", not an outcome: the evidence row for a release is
+ * written BEFORE the ledger transition, so a refused attempt released nothing
+ * and a later poll on the same day can retry and succeed. What became of the
+ * reservation afterwards is not in this document — the board never opens the
+ * ledger.
+ *
+ * Read the count from `refused`, never by summing `refused_by_reason`: two
+ * refusal sentences that differ only in a redacted path merge into one key.
+ */
+export interface TosStatusBrokerFlatRelease {
+  released?: number | null;
+  refused?: number | null;
+  refused_by_reason?: Record<string, number> | null;
+}
+
 export interface TosStatusTenant {
   name?: string | null;
   label?: string | null;
@@ -52,6 +89,138 @@ export interface TosStatusTenant {
   producer_rc?: number | null;
   ticks?: number | null;
   issues?: TosStatusTenantIssue[] | null;
+  exit_evaluability?: TosStatusExitEvaluability | null;
+  risk_stage_proof?: TosStatusRiskStageProof | null;
+  /** `null` on a day with neither a release nor a refusal — not a zero. */
+  broker_flat_release?: TosStatusBrokerFlatRelease | null;
+}
+
+/**
+ * One reason an account verdict carries (design §4.2 · §4.3).
+ *
+ * `measured` and `limit` are a KRW amount as a decimal STRING, or a plain count
+ * as a number — exactly as the host wrote them, so no round trip through a
+ * float can move the last won. `detail` is the host's own sentence (a leaf, a
+ * trading date, an exception); the page prints it rather than writing a second
+ * explanation that would drift from it.
+ */
+export interface TosStatusAccountRiskReason {
+  code?: string | null;
+  measured?: string | number | null;
+  limit?: string | number | null;
+  detail?: string | null;
+}
+
+/**
+ * The display figures of one account verdict.
+ *
+ * Every amount is the maximum over the CLOSED-BAR PATH since the start day (or
+ * the last MDD release), never a reading of «now»: a drawdown that touched the
+ * limit at 10:00 and recovered by 10:05 keeps the account denied, which is why
+ * the figure is defined that way (design §4.2).
+ */
+export interface TosStatusAccountRiskNumbers {
+  daily_loss_path_max_krw?: string | null;
+  drawdown_path_max_krw?: string | null;
+  peak_krw?: string | null;
+  consecutive_losses?: number | null;
+  /** `null` is «열린 lot 이 없다», which is not a zero. */
+  oldest_open_lot_holding_days?: number | null;
+  mdd_release_count?: number | null;
+  /** Non-null means a late fill moved a past figure; the record still rules. */
+  peak_reseed_drift_krw?: string | null;
+  acknowledged_past_days?: string[] | null;
+}
+
+/** A stretch with a position but no bars — shown, but it does not deny. */
+export interface TosStatusAccountRiskGap {
+  trading_date?: string | null;
+  detail?: string | null;
+}
+
+/** One operator-record line that could not be read. `line` 0 is the file. */
+export interface TosStatusAccountRiskFault {
+  line?: number | null;
+  detail?: string | null;
+}
+
+/**
+ * The operator records the verdict read, and the lines it could not.
+ *
+ * The records file's own path is NOT here: the route drops it, because the
+ * exporter has already replaced it with a placeholder and «<경로>» on screen
+ * tells the operator nothing.
+ */
+export interface TosStatusAccountRiskRecords {
+  count?: number | null;
+  faults?: TosStatusAccountRiskFault[] | null;
+}
+
+/**
+ * One account's verdict — the host's `tos-account-risk-verdict/1` document,
+ * key for key with `sts tos account-risk verdict --json` (brief §5).
+ *
+ * Stage 1 is DISPLAY ONLY: nothing here is applied to a session, and
+ * `exit_allowed` is true in every state — this design adds no refusal to
+ * closing a position (design §4.1).
+ *
+ * `evaluated_day`/`evaluated_at` are the verdict's own moment — «now» when the
+ * board was built, NOT the board's `date`. A board rendered for a past day
+ * still carries today's verdict, and these two fields are what say so.
+ */
+export interface TosStatusAccountRiskVerdict {
+  schema?: string | null;
+  account_alias?: string | null;
+  /** `OPEN_ALLOWED` · `NEW_RISK_DENIED` · `UNKNOWN` · `NOT_CONFIGURED`. */
+  state?: string | null;
+  evaluated_day?: string | null;
+  evaluated_at?: string | null;
+  day_closed?: boolean | null;
+  /** `REALIZED` (broker fills) or `HYPOTHETICAL`; the two are never added. */
+  pnl_basis?: string | null;
+  exit_allowed?: boolean | null;
+  limit_reasons?: TosStatusAccountRiskReason[] | null;
+  incompleteness_reasons?: TosStatusAccountRiskReason[] | null;
+  numbers?: TosStatusAccountRiskNumbers | null;
+  measurement_gaps?: TosStatusAccountRiskGap[] | null;
+  records?: TosStatusAccountRiskRecords | null;
+}
+
+/**
+ * The board's account-risk block: one verdict per configured account.
+ *
+ * `error` is set when the config itself could not be read, and then `accounts`
+ * is EMPTY while every account is unknown — the aliases live in that same file,
+ * so a reader that could not open it cannot name them. «계좌 없음» would read
+ * as «한도가 없다 = 허용» (design §4.1).
+ *
+ * `unconfigured_tenants` ran on the board's day and no configured account
+ * claims them — «계좌 위험 미설정». Deleting an account entry is a deliberate
+ * switch-off, and this is where it becomes visible rather than silent.
+ */
+export interface TosStatusAccountRisk {
+  error?: string | null;
+  accounts?: TosStatusAccountRiskVerdict[] | null;
+  unconfigured_tenants?: string[] | null;
+}
+
+/** The four states, in the operator's words (design §4.1). */
+export const ACCOUNT_RISK_STATE_LABELS: Record<string, string> = {
+  OPEN_ALLOWED: '신규 진입 허용',
+  NEW_RISK_DENIED: '신규 진입 거부',
+  UNKNOWN: '판정 불가',
+  NOT_CONFIGURED: '계좌 위험 미설정',
+};
+
+/**
+ * The state as a badge word, falling back to the raw code.
+ *
+ * A state this page has never seen keeps its code rather than being drawn as
+ * one of the four — guessing would be a claim about an account's risk.
+ */
+export function accountRiskStateLabel(state: string | null | undefined): string {
+  if (!state) return '알 수 없음';
+  return ACCOUNT_RISK_STATE_LABELS[state] ?? state;
 }
 
 export interface TosStatusStreak {
@@ -112,6 +281,12 @@ export interface TosStatusDocument {
   tenants?: TosStatusTenant[] | null;
   clean_streak?: TosStatusStreak[] | null;
   paper?: TosStatusPaper | null;
+  /**
+   * Absent (`null`/`undefined`) when the export did not measure account risk at
+   * all — an older document. That is NOT «계좌 위험 미설정», which is an account
+   * list that claims no tenant; `AccountRiskPanel` words the two apart.
+   */
+  account_risk?: TosStatusAccountRisk | null;
   issues?: TosStatusIssue[] | null;
   /** Counted by the exporter from the same list the page renders. */
   blocked?: number | null;
@@ -339,3 +514,26 @@ export const tosStatusApi = {
     return data;
   },
 };
+
+/** The board counts halted bars by proof status, not by consecutive failures. */
+export function proofStatusPhrase(code: string): string {
+  const labels: Record<string, string> = {
+    PROOF_ACCEPTED: '보유 증명 확인',
+    PROOF_UNAVAILABLE: '보유 증명을 받지 못함',
+    PROOF_INVALID: '보유 증명이 유효하지 않음',
+    PROOF_SCOPE_OR_SIDE_INVALID: '증명의 범위 또는 보유 방향 불일치',
+    PROVIDER_NOT_CONFIGURED: '보유 증명 조회 미설정',
+    PROVIDER_ERROR: '보유 증명 조회 오류',
+    DIRECTION_ERROR: '보유 방향 조회 오류',
+    ENTRY_BOUND_UNPROVEN: '진입 기록으로 남은 수량을 증명하지 못함',
+    DIRECTION_UNAVAILABLE: '보유 방향 확인 불가',
+    // The bound is `tightest_cap(held_quantity, bound.remaining)`
+    // (`tos_runtime/riskstate/service.py::_broker_close_effect`), so naming the
+    // broker holding alone sent an operator to check the wrong number.
+    QUANTITY_EXCEEDS_HELD: '청산 수량이 보유 · 남은 진입 중 작은 한도를 초과',
+    QUANTITY_EXCEEDS_ENTRY: '청산 수량이 남은 진입 수량을 초과',
+    QUANTITY_UNKNOWN: '청산 수량 확인 불가',
+    '증거에 없음': '해당 봉의 위험 단계 기록을 찾지 못함',
+  };
+  return Object.hasOwn(labels, code) ? `${code} (${labels[code]})` : code;
+}

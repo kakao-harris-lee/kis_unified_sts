@@ -30,8 +30,10 @@
 (:func:`_boot_ok`) — 운영자가 봐야 하는 것은 그 문장이 아니라 그 판정이다.
 
 *둘째, 고르기만으로는 부족하다.* 남긴 것 중 여럿이 **자유 텍스트**다 — 이슈 문장,
-``aborts``, 달력 오류. 러너의 ``die`` 는 ``$TENANT_CUSTODY_ROOT`` · ``$TENANT_LOG``
-같은 절대 경로를 문장에 그대로 끼워 넣고, 잎/달력 오류는 ``f"{type}: {exc}"`` 라
+``aborts``, 달력 오류, 그리고 계좌 위험의 기록 파일 경로(``records.path``)와 사유마다의
+``detail``(잎 경로 · 예외 메시지가 그대로 든다). 러너의 ``die`` 는
+``$TENANT_CUSTODY_ROOT`` · ``$TENANT_LOG`` 같은 절대 경로를 문장에 그대로 끼워 넣고,
+잎/달력 오류는 ``f"{type}: {exc}"`` 라
 예외 메시지의 경로를 통째로 들고 온다. 실제 사고(#1179 리뷰): 세션 로그 한 줄의
 ``ABORT: cannot create data leaf /home/deploy/...`` 가 문서에 세 번 실렸다. 그래서
 :func:`build_document` 는 **완성된 문서를 통째로 걸어 모든 문자열**을
@@ -152,6 +154,21 @@ def _tenant_row(session: Any) -> dict[str, Any]:
         "run_rc": session.get("run_rc"),
         "producer_rc": session.get("producer_rc"),
         "ticks": store.get("ticks") if isinstance(store, dict) else None,
+        # 상태판이 이미 낸 두 판정을 **고르기만** 한다 — 여기서 다시 세지 않는다.
+        # 포지션 이름공간을 끈 트리(와 위험 단계 정지가 없는 날)는 ``null`` 이고,
+        # 그것이 «0 건» 과 같은 칸이 되지 않게 숫자로 채우지 않는다.
+        "exit_evaluability": (
+            store.get("exit_evaluability") if isinstance(store, dict) else None
+        ),
+        "risk_stage_proof": (
+            store.get("risk_stage_proof") if isinstance(store, dict) else None
+        ),
+        # 그 세션 날짜의 잔고 평탄 해제 — 상태판이 이미 가른 수 그대로. 해제도 거부도
+        # 없는 날은 ``null`` 이고, 그것을 «0 건» 으로 채우지 않는다(그 질문이 그 날
+        # 성립하지 않았다는 뜻이다). 사유 문장은 자유 텍스트라 아래 지우기 과정을 탄다.
+        "broker_flat_release": (
+            store.get("broker_flat_release") if isinstance(store, dict) else None
+        ),
         "issues": list(session.get("issues") or []),
     }
 
@@ -234,6 +251,11 @@ def _select(board: dict[str, Any], issues: list[dict[str, Any]]) -> dict[str, An
         "tenants": [_tenant_row(s) for s in board.get("tenant_sessions") or []],
         "clean_streak": [_streak_row(t) for t in board.get("clean_streak") or []],
         "paper": _paper_block(board.get("paper") or {}),
+        # 계좌마다의 계좌 위험 판정 — 상태판이 이미 낸 문서 그대로(``verdict --json``
+        # 과 같은 키). 재지 않은 판(``build_board`` 에 경로를 주지 않은 호출)은
+        # ``null`` 이고, 그것을 «계좌 없음» 으로 채우지 않는다. 기록 파일 경로와 사유
+        # 문장은 자유 텍스트라 아래 지우기 과정을 탄다.
+        "account_risk": board.get("account_risk"),
         "issues": issues,
         # 상태판의 판정과 같은 수. 화면의 띠가 이 둘만 보고 색을 고를 수 있게 미리
         # 센다 — 페이지가 레벨 문자열을 다시 세다가 상태판과 어긋나지 않도록.
@@ -260,7 +282,17 @@ def export_status(
         )
     today = status_board.today_kst()
     day = _dt.date.fromisoformat(date) if date else today
-    board = status_board.build_board(cfg, day=day, today=today, proc_root=proc_root)
+    board = status_board.build_board(
+        cfg,
+        day=day,
+        today=today,
+        proc_root=proc_root,
+        # 계좌 위험의 네 자리는 기본값이다 — 봉 뿌리는 ``--out-dir`` 이 아니라
+        # ``$TOS_OPERATOR_PROJECTION_DIR`` 이다. ``--out-dir`` 은 **쓸 자리**를
+        # 고르는 손잡이이고, 그것을 읽는 자리로도 쓰면 다른 데로 써 보는 한 번
+        # (dry-run)이 「봉이 없다 → UNKNOWN」 으로 판정을 바꾼다.
+        account_risk=status_board.AccountRiskPaths(),
+    )
     document = build_document(board, state_dir=str(cfg.state_dir))
     path = document_path(destination_root)
     try:

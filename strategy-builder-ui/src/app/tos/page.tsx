@@ -13,6 +13,7 @@ import {
   type ProjectionState,
 } from '@/lib/dashboard/tos';
 import { LATEST_SESSION } from '@/lib/dashboard/tosBars';
+import AccountRiskPanel from './AccountRiskPanel';
 import BarsPanel from './BarsPanel';
 import DaysJournal from './DaysJournal';
 import EventLog from './EventLog';
@@ -47,10 +48,12 @@ const labels: Record<ProjectionState, string> = {
 /**
  * The /tos operator page.
  *
- * It answers six questions, top to bottom, and each section says which one it
- * answers in plain Korean: «지금 괜찮은가» → «tenant 별로 어디까지 왔나» →
+ * It answers seven questions, top to bottom, and each section says which one it
+ * answers in plain Korean: «지금 괜찮은가» → «계좌가 한도 안인가» →
+ * «tenant 별로 어디까지 왔나» →
  * «며칠 동안 무엇이 오갔나» → «왜 진입했나 / 안 했나» → «무엇을 사고팔았나» →
- * «무슨 일이 있었나». What used
+ * «무슨 일이 있었나». 계좌 위험은 tenant 카드 **위**다 — 판정이 tenant 가 아니라
+ * 계좌의 것이고, 주식 tenant 셋이 한 계좌로 주문한다. What used
  * to be the whole page — the paper cell's own projection cards — is last and
  * collapsed, because it describes the machinery rather than the trading, and
  * because it describes ONE resident paper cell rather than the tenant sessions
@@ -177,7 +180,12 @@ export default function TosPage() {
           closed — it exists only for a holding no session is closing, an
           unresolved order, or a read that could not say either way. Each item
           links to its SymbolsPanel row. */}
-      <UnclosedStrip read={symbols} />
+      <UnclosedStrip read={symbols} days={days} />
+
+      {/* Above the tenant cards because the verdict is about an ACCOUNT, not a
+          tenant: three stock tenants order through one account and their losses
+          are summed into one limit. Stage 1 is display-only. */}
+      <AccountRiskPanel status={status} />
 
       <TenantCards sessions={sessions} symbols={symbols} selected={active} onSelect={setSession} />
       <SessionPicker sessions={sessions} value={session} onChange={setSession} />
@@ -203,6 +211,7 @@ export default function TosPage() {
         projection={projection}
         summary={bars.document?.summary}
         bars={bars.document?.bars ?? []}
+        explanations={bars.document?.explain?.rules}
         sessionLabel={bars.document?.session ?? session}
       />
     </div>

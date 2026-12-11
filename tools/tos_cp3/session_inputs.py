@@ -1167,6 +1167,17 @@ def scope_live_decisions(
 
 def live_decision_records(data_dir: Path) -> list[dict[str, Any]]:
     """One record per live decision, in B1b's trace shape."""
+    records, _snapshots = live_decisions(data_dir)
+    return records
+
+
+def live_decisions(data_dir: Path) -> tuple[list[dict[str, Any]], tuple[Snapshot, ...]]:
+    """:func:`live_decision_records` and the snapshots it was derived from.
+
+    A caller that needs both gets one read of each store instead of two.
+
+    SAFETY: the three reads stay in this order — a live leaf grows while it is read, and the runtime writes a snapshot before the tick that names it, so snapshots read LAST are a superset of every tick's; read first, a tick admitted in between names a snapshot this set lacks and the whole leaf refuses as "no decisions at all"
+    """
     blocks = read_decision_blocks(data_dir)
     ticks = read_decision_ticks(data_dir)
     snapshots = read_snapshots(data_dir)
@@ -1204,7 +1215,7 @@ def live_decision_records(data_dir: Path) -> list[dict[str, Any]]:
                 "capsule_id": block.capsule_id,
             }
         )
-    return records
+    return records, snapshots
 
 
 def build_live_lineage(

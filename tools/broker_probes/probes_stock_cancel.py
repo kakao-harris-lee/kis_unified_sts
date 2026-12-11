@@ -101,6 +101,7 @@ _SHAPE_NONE = "NEITHER_OBSERVED"
 _SHAPE_UNDETERMINED = "UNDETERMINED"
 
 _SKIP_S_NOT_FLAT = "not_flat_after_b"
+_SKIP_S_FLAT_UNANSWERED = "flat_check_unanswered_after_b"
 
 _READ_OK = "OK"
 _READ_REFUSED = "REFUSED"
@@ -259,6 +260,29 @@ def load_tick_ladder(path: Path) -> TickLadder:
     return TickLadder(path=path, price_scale=scale, rows=tuple(rows))
 
 
+# Which ``--trial`` selectors run which trial. ONE table: the late-window time
+# budget and the per-trial skip reasons must not disagree about what a run will
+# attempt. A selector can only narrow — trials B and S also need their own
+# `enabled` key.
+_TRIAL_SELECTORS: dict[str, tuple[str, ...]] = {
+    "a": ("both", "a", "all"),
+    "b": ("both", "b", "all"),
+    "s": ("s", "all"),
+}
+
+# Paced calls this probe makes at its own call sites, OUTSIDE the observation
+# windows. These are facts about this module's code, not limits an operator
+# tunes: every one of them waits `limits.pace_s`, so their number is wall time
+# the late-window gate has to leave room for. Leaving the term out is what
+# admitted a trial-A run 66s before the close that was still cancelling and
+# selling back after it (#1269).
+_TOKEN_SLOT_CALLS = 2  # _token_within_slot: 헤더 1회 + 만료 임박 시 재발급 1회
+_TRIAL_CALLS = 4  # _trial: 시세 · 취소 전 조회 · 신규 POST · 취소 POST
+_SELL_TRIAL_CALLS = 4  # _sell_trial: 자금 매수 · 체결 조회 · 체결건 취소 · 사후 조회
+_WINDOW_TAIL_CALLS = 1  # 관측 창의 마지막 폴은 창이 닫힌 뒤에 끝난다
+_CLEANUP_TAIL_CALLS = 2  # _cleanup: _own_filled_qty · 마지막 주문 조회
+
+
 @dataclass(frozen=True)
 class Config:
     path: Path
@@ -271,40 +295,78 @@ class Config:
     trial_s: TrialLimits
     tick_ladder: TickLadder
 
-    @property
-    def enabled_trials(self) -> int:
-        return 1 + self.trial_b.enabled + self.trial_s.enabled
+    def selected_trials(self, selector: str) -> tuple[str, ...]:
+        """The trials ``--trial selector`` can run under this config, in run order."""
+        enabled = {
+            "a": self.trial_a.enabled,
+            "b": self.trial_b.enabled,
+            "s": self.trial_s.enabled,
+        }
+        return tuple(
+            name
+            for name, selectors in _TRIAL_SELECTORS.items()
+            if enabled[name] and selector in selectors
+        )
 
-    @property
-    def run_duration_s(self) -> float:
-        """An upper bound on the wall time ONE run still needs once it starts.
+    def observation_windows(self, selector: str) -> int:
+        """Observation windows a run of ``selector`` can sit through.
 
-        The observation window every enabled trial may be inside plus the
-        cleanup's own retries. Deliberately loose, and deliberately NOT the
-        session window: this is what the late-window gate subtracts from
+        One per selected trial, and trial S has a second: while it waits for its
+        funding buy to fill it polls the holding on the same cadence.
+        """
+        trials = self.selected_trials(selector)
+        return len(trials) + ("s" in trials)
+
+    def paced_calls(self, selector: str) -> int:
+        """Paced calls a run of ``selector`` can make outside those windows.
+
+        Counted at this module's call sites rather than estimated: the flat check
+        walks ``flat_check.balance_max_pages`` pages of two surfaces, each trial
+        sends a quote, a pre-cancel read, a submit and a cancel, and the cleanup
+        reads, cancels and sells back what filled.
+        """
+        trials = self.selected_trials(selector)
+        pages = self.flat_check.balance_max_pages
+        walk = 2 * pages  # assert_flat_start: 잔고 한 바퀴 + 주문체결 한 바퀴
+        own_orders = len(trials) + ("s" in trials)
+        calls = _TOKEN_SLOT_CALLS + walk
+        calls += len(trials) * (_TRIAL_CALLS + _WINDOW_TAIL_CALLS)
+        if "s" in trials:
+            # 시행 S 는 평탄을 한 번 더 확인하고, 자금 매수 뒤 보유를 폴한다 — 그
+            # 창이 닫힌 뒤 끝나는 폴은 조회 하나가 아니라 잔고 한 바퀴다.
+            calls += _SELL_TRIAL_CALLS + walk + pages
+        calls += self.limits.cleanup.cancel_attempts * (1 + own_orders)
+        return calls + _CLEANUP_TAIL_CALLS + walk + self.flatten_reserve
+
+    def run_duration_s(self, selector: str) -> float:
+        """An upper bound on the wall time a ``--trial selector`` run still needs.
+
+        Three terms, all from this config: the observation window every SELECTED
+        trial may sit through, the cleanup's own retries, and ``limits.pace_s``
+        for each paced call around them. Deliberately loose, and deliberately NOT
+        the session window: this is what the late-window gate subtracts from
         ``session.window.late_end`` to decide whether a run has room to finish
         before the close.
         """
         return (
-            self.enabled_trials + self.trial_s.enabled
-        ) * self.observation.cancel_window_s + (
-            self.limits.cleanup.cancel_attempts * self.limits.cleanup.retry_s
+            self.observation_windows(selector) * self.observation.cancel_window_s
+            + self.limits.cleanup.cancel_attempts * self.limits.cleanup.retry_s
+            + self.paced_calls(selector) * self.limits.pace_s
         )
 
-    @property
-    def max_run_duration_s(self) -> float:
+    def max_run_duration_s(self, selector: str) -> float:
         """An upper bound on one live run's wall time, from these limits alone.
 
         The session gate admits a live run only inside ``[start, end]``, so the
         window bounds everything up to the close; what can still be running
-        after it is :attr:`run_duration_s`. Deliberately loose — it is read to
+        after it is :meth:`run_duration_s`. Deliberately loose — it is read to
         refuse a token that could expire mid-run, never to end a run.
         """
         window = (
             datetime.combine(date.min, self.session.end)
             - datetime.combine(date.min, self.session.start)
         ).total_seconds()
-        return window + self.run_duration_s
+        return window + self.run_duration_s(selector)
 
     @property
     def flatten_reserve(self) -> int:
@@ -690,22 +752,29 @@ def assert_late_window(cfg: Config, trial: str, now: datetime) -> dict[str, Any]
         )
     end_at = datetime.combine(kst.date(), cfg.session.end, tzinfo=KST)
     room_s = (end_at - kst).total_seconds()
-    needed_s = cfg.run_duration_s
+    needed_s = cfg.run_duration_s(trial)
+    windows = cfg.observation_windows(trial)
+    calls = cfg.paced_calls(trial)
     if needed_s > room_s:
         raise ProbeError(
             f"{kst:%H:%M:%S} KST leaves {room_s:.0f}s before "
             f"session.window.late_end {cfg.session.end:%H:%M}, and this "
             f"configuration needs up to {needed_s:.0f}s after it starts "
-            "(observation.cancel_window_s per enabled trial plus the cleanup's "
-            "retries). A run that cannot finish inside the window would still be "
-            "cancelling and selling back after the close — refusing instead; "
-            "nothing was sent"
+            f"({windows} × observation.cancel_window_s for the trials --trial "
+            f"{trial} selects, the cleanup's retries, and limits.pace_s for each "
+            f"of {calls} paced calls). A run that cannot finish inside the window "
+            "would still be cancelling and selling back after the close — "
+            "refusing instead; nothing was sent"
         )
     return {
         "now_kst": kst.isoformat(),
         "late_end_kst": f"{cfg.session.end:%H:%M}",
         "room_s": round(room_s, 1),
         "run_duration_s": round(needed_s, 1),
+        "selected_trials": list(cfg.selected_trials(trial)),
+        "observation_windows": windows,
+        "paced_calls": calls,
+        "pace_s": cfg.limits.pace_s,
         "trial": trial,
         "verdict": "LATE_WINDOW_ADMITTED",
     }
@@ -1054,6 +1123,16 @@ def read_order_rows(
     }
 
 
+class FlatStartUnanswered(ProbeError):
+    """A flat-start read did not answer. Refuses the same, records differently.
+
+    «The account is not flat» and «the account could not be asked» are both
+    refusals, and both must stop a trial from placing an order on top of an
+    unknown state. They are not the same finding, and a run that wrote one
+    reason code for both could not tell them apart afterwards (#1269).
+    """
+
+
 def assert_flat_start(
     client: MockTradingClient, symbol: str, cfg: Config
 ) -> dict[str, Any]:
@@ -1062,7 +1141,7 @@ def assert_flat_start(
     orders = read_order_rows(client, symbol, cfg, walk=True)
     record: dict[str, Any] = {"holding": holding, "orders": orders}
     if holding.get("status") != _READ_OK:
-        raise ProbeError(
+        raise FlatStartUnanswered(
             f"cannot establish that {symbol} is unheld: balance read ended "
             f"{holding.get('status')}. A read that did not answer is not a flat "
             f"account. Record: {holding}"
@@ -1074,7 +1153,7 @@ def assert_flat_start(
             "already there"
         )
     if orders.get("status") != _READ_OK:
-        raise ProbeError(
+        raise FlatStartUnanswered(
             f"cannot establish that no {symbol} order is open: the execution "
             f"inquiry ended {orders.get('status')}. Record: "
             f"{ {k: v for k, v in orders.items() if k != 'rows'} }"
@@ -1819,18 +1898,56 @@ def _flatten(
     }
 
 
+def _band_tick(
+    broker_tick: Tick, target: Decimal, cfg: Config, *, at_price: float
+) -> Tick | None:
+    """The tick for ``target``: the coarser of the broker's and the ladder's rung.
+
+    ``None`` when the ladder establishes no rung for ``target``, which is a
+    refusal and never a guessed tick.
+    """
+    ladder_tick = cfg.tick_ladder.tick_for(target)
+    if ladder_tick is None:
+        return None
+    # SAFETY: 틱은 «도착 가격»의 칸에서 고르고 두 출처 중 거친 쪽을 쓴다 — 브로커가 보고하는 호가단위는 **현재가**의 것이어서, 오프셋이 더 거친 칸으로 넘어가면 그 단위로 만든 가격은 거부된다(현재가 195,100원 틱 100원, +5% → 204,855원 → 100원 격자로 올리면 204,900원이지만 200,000~500,000원 구간의 격자는 500원이다)
+    return Tick(
+        size=max(broker_tick.size, ladder_tick),
+        source=(
+            f"the coarser of the broker-reported 호가단위 {broker_tick.size} at "
+            f"stck_prpr={at_price} and the {ladder_tick} rung that "
+            f"{_repo_relative(cfg.tick_ladder.path)} gives the resulting price "
+            f"{target} — a multiple of the coarser tick is a multiple of the "
+            f"finer one, so the price is valid under both ({broker_tick.source})"
+        ),
+    )
+
+
 def _buy_price(
-    client: MockTradingClient, symbol: str, offset_pct: float, *, marketable: bool
-) -> tuple[TickPrice, float, Tick]:
-    """A tick-valid BUY limit ``offset_pct`` away from the touch, from a quote."""
-    last, tick = client.stock_quote(symbol)
+    client: MockTradingClient,
+    symbol: str,
+    offset_pct: float,
+    cfg: Config,
+    *,
+    marketable: bool,
+) -> tuple[TickPrice, float]:
+    """A BUY limit ``offset_pct`` from the touch, on the tick of the band it lands in."""
+    last, broker_tick = client.stock_quote(symbol)
     sign = 1.0 if marketable else -1.0
     raw = last * (1.0 + sign * offset_pct / 100.0)
     if raw <= 0:
         raise ProbeError(
             f"a BUY {offset_pct}% from {last} is not a positive price for {symbol}"
         )
-    return snap_to_tick(raw, tick, side="BUY", marketable=marketable), last, tick
+    target = Decimal(str(raw))
+    tick = _band_tick(broker_tick, target, cfg, at_price=last)
+    if tick is None:
+        raise ProbeError(
+            f"a BUY {offset_pct}% from {last} is {target}원, which falls outside "
+            f"the price_band_ticks table in "
+            f"{_repo_relative(cfg.tick_ladder.path)} — no tick is established for "
+            "it and nothing is sent"
+        )
+    return snap_to_tick(raw, tick, side="BUY", marketable=marketable), last
 
 
 def _sell_price(
@@ -1862,8 +1979,8 @@ def _sell_price(
     # Capped at 상한가 FIRST and snapped DOWN after: the snap can only lower the
     # price, so the result is <= stck_mxpr by construction.
     target = Decimal(str(min(last * (1 + offset_pct / 100), upper)))
-    ladder_tick = cfg.tick_ladder.tick_for(target)
-    if ladder_tick is None:
+    tick = _band_tick(broker_tick, target, cfg, at_price=last)
+    if tick is None:
         return (
             None,
             last,
@@ -1872,17 +1989,6 @@ def _sell_price(
             f"{_repo_relative(cfg.tick_ladder.path)}, so no tick is established "
             "for it and no sell is sent",
         )
-    # SAFETY: 틱은 «도착 가격»의 칸에서 고르고 두 출처 중 거친 쪽을 쓴다 — 현재가의 호가단위로만 스냅하면 더 거친 칸에서 거부된다(현재가 170,100원 틱 100원, +25% → 212,700원이지만 200,000~500,000원 구간은 500원 격자라 주문이 거부되고 시행이 아무것도 측정하지 못한다)
-    tick = Tick(
-        size=max(broker_tick.size, ladder_tick),
-        source=(
-            f"the coarser of the broker-reported 호가단위 {broker_tick.size} at "
-            f"stck_prpr={last} and the {ladder_tick} rung that "
-            f"{_repo_relative(cfg.tick_ladder.path)} gives the resulting price "
-            f"{target} — a multiple of the coarser tick is a multiple of the "
-            f"finer one, so the price is valid under both ({broker_tick.source})"
-        ),
-    )
     try:
         price = snap_to_tick(float(target), tick, side="SELL", marketable=True)
     except ProbeError as exc:
@@ -1931,8 +2037,8 @@ def _trial(
             return _STOP_NO_SELL_PRICE, record | {"stopped_at": "sell_price"}
         price = sell_price
     else:
-        price, last, _tick = _buy_price(
-            client, symbol, trial.price_offset_pct, marketable=marketable
+        price, last = _buy_price(
+            client, symbol, trial.price_offset_pct, cfg, marketable=marketable
         )
     record |= {
         "trial": name,
@@ -2213,7 +2319,7 @@ def _why_skip_b(cfg: Config, selector: str, stop: str) -> str | None:
     """Why trial B must not run, or ``None`` when it may. One reader, three reasons."""
     if not cfg.trial_b.enabled:
         return "trials.b.enabled is false in the P-SC config"
-    if selector not in ("both", "b", "all"):
+    if "b" not in cfg.selected_trials(selector):
         return f"--trial {selector}"
     if stop != _STOP_NONE:
         return (
@@ -2250,7 +2356,9 @@ def _dry_run(run: ProbeRun, args: argparse.Namespace, cfg: Config) -> None:
     _print_lines(_STOP_DRY_RUN, _SHAPE_UNDETERMINED, "unknown")
 
 
-def _token_within_slot(client: MockTradingClient, cfg: Config) -> dict[str, Any]:
+def _token_within_slot(
+    client: MockTradingClient, cfg: Config, selector: str
+) -> dict[str, Any]:
     """Hold a shared slot, and leave the run holding a token that outlives it.
 
     ``MockTradingClient._request`` builds its headers BEFORE taking a slot, so a
@@ -2260,7 +2368,8 @@ def _token_within_slot(client: MockTradingClient, cfg: Config) -> dict[str, Any]
     the run is refused rather than carried into one.
     """
     buffer_s = float(client.auth.config.token_expiry_buffer_seconds)
-    needed_s = cfg.max_run_duration_s + buffer_s
+    max_run_s = cfg.max_run_duration_s(selector)
+    needed_s = max_run_s + buffer_s
     # SAFETY: 발급 POST 는 이 클라이언트의 pacer 를 타지 않는다 (shared/kis/auth.py 가 직접 requests.post 한다) — 슬롯을 쥔 채 헤더를 당겨야 그 POST 도 공유 창 안에서 일어난다
     client.pacer.wait()
     client.auth.get_auth_headers()
@@ -2276,7 +2385,7 @@ def _token_within_slot(client: MockTradingClient, cfg: Config) -> dict[str, Any]
     if remaining_s < needed_s:
         raise ProbeError(
             f"the 모의 token has {remaining_s:.0f}s of life left and this run may "
-            f"take up to {cfg.max_run_duration_s:.0f}s plus the auth manager's "
+            f"take up to {max_run_s:.0f}s plus the auth manager's "
             f"{buffer_s:.0f}s refresh buffer. A token that expires mid-run is "
             "refreshed through shared/kis/auth.py's own socket, outside this app "
             "key's shared window — refusing instead; nothing was sent"
@@ -2284,14 +2393,18 @@ def _token_within_slot(client: MockTradingClient, cfg: Config) -> dict[str, Any]
     return {
         "remaining_life_s": round(remaining_s, 1),
         "required_life_s": round(needed_s, 1),
-        "max_run_duration_s": round(cfg.max_run_duration_s, 1),
+        "max_run_duration_s": round(max_run_s, 1),
         "expiry_buffer_s": buffer_s,
         "reissued_in_slot": reissued,
     }
 
 
 def _attach_shared_pace(
-    client: MockTradingClient, run: ProbeRun, cfg: Config, transport_yaml: str | None
+    client: MockTradingClient,
+    run: ProbeRun,
+    cfg: Config,
+    transport_yaml: str | None,
+    selector: str,
 ) -> None:
     """Put the mock app key's cross-process window in front of every call this run makes.
 
@@ -2301,7 +2414,7 @@ def _attach_shared_pace(
     """
     try:
         pace_file = attach_shared_pace(client, transport_yaml)
-        credential_life = _token_within_slot(client, cfg)
+        credential_life = _token_within_slot(client, cfg, selector)
     except SharedPaceUnavailable as exc:
         client.close()
         raise ProbeError(
@@ -2386,7 +2499,9 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
         _dry_run(run, args, cfg)
         return run
 
-    _attach_shared_pace(client, run, cfg, getattr(args, "transport_yaml", None))
+    _attach_shared_pace(
+        client, run, cfg, getattr(args, "transport_yaml", None), args.trial
+    )
     run.measure(
         "account", {"fingerprint": account_fingerprint(client.creds.account_no)}
     )
@@ -2401,9 +2516,10 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
         SharedPaceUnavailable,
         *transport_transient_types(),
     )
+    selected = cfg.selected_trials(args.trial)
     try:
         run.measure("flat_start", assert_flat_start(client, args.symbol, cfg))
-        if args.trial in ("both", "a", "all"):
+        if "a" in selected:
             stop, record_a = _trial(
                 client,
                 run,
@@ -2440,7 +2556,7 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
         else:
             run.skip("trial B", skip_b)
 
-        if args.trial not in ("s", "all") or not cfg.trial_s.enabled:
+        if "s" not in selected:
             run.skip(
                 "trial S",
                 f"--trial {args.trial} does not select it (S is opt-in: --trial s "
@@ -2449,22 +2565,27 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
         elif stop != _STOP_NONE:
             run.skip("trial S", f"previous trial stopped with {stop}")
         else:
-            not_flat: str | None = None
+            refusal: str | None = None
+            reason = _SKIP_S_NOT_FLAT
             if placed:
                 try:
                     record_s["flat_start"] = assert_flat_start(client, args.symbol, cfg)
                 except SafetyViolation:
                     # SAFETY: 인터록 위반은 건너뛰기로 바꾸지 않는다 — SafetyViolation 은 ProbeError 의 하위라 아래 절이 삼킨다
                     raise
+                except FlatStartUnanswered as exc:
+                    # SAFETY: 답하지 않은 조회는 «평탄하지 않다»가 아니다 — 두 사유를 한 코드로 적으면 B 가 체결·미결 행을 남긴 것과 조회가 끊긴 것을 증거에서 구분할 수 없다
+                    refusal = str(exc)
+                    reason = _SKIP_S_FLAT_UNANSWERED
                 except ProbeError as exc:
                     # SAFETY: 시행 B 가 체결·미결 행을 남겼으면 시행 S 는 **건너뛴다**(주문 0건) — 여기서 거부를 그대로 올리면 probe_error 로 끝나 「운행이 깨졌다」로 읽히고, 건너뛴 이유도 정리 상태도 남지 않는다
-                    not_flat = str(exc)
-            if not_flat is not None:
+                    refusal = str(exc)
+            if refusal is not None:
                 run.measure(
                     "trial_s_skipped",
                     {
-                        "reason": _SKIP_S_NOT_FLAT,
-                        "flat_start_refusal": not_flat,
+                        "reason": reason,
+                        "flat_start_refusal": refusal,
                         "consequence": (
                             "no trial S order was placed; the cleanup below runs "
                             "exactly as it would have and says what state the "
@@ -2472,7 +2593,7 @@ def probe_psc(args: argparse.Namespace) -> ProbeRun:
                         ),
                     },
                 )
-                run.skip("trial S", f"{_SKIP_S_NOT_FLAT}: {not_flat}")
+                run.skip("trial S", f"{reason}: {refusal}")
             else:
                 run.measure("trial_s", record_s)
                 stop = _sell_trial(

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,31 @@ def test_the_walk_reaches_every_string_including_keys_and_nested_lists() -> None
     assert out["nothing"] is None
 
 
+def test_an_extra_path_that_is_a_substring_of_a_key_renames_nothing() -> None:
+    """키는 스키마가 정한 이름이다 — 부분 일치로 바꾸면 그 필드가 문서에서 사라진다.
+
+    ``extra_paths`` 는 통째 치환이라, 호출자가 건넨 상대 경로가 키의 부분 문자열이면
+    키가 자리 표시로 바뀐다(#1306: ``CP3_DAILY_SESSION_REF=tax_krw``). 값은 그대로
+    지운다 — 중첩 아래까지.
+    """
+    out = r.redact_document(
+        {"tax_krw": "under tax_krw", "nested": {"tax_krw": ["under tax_krw"]}},
+        extra_paths=["tax_krw"],
+    )
+    assert list(out) == ["tax_krw", "nested"]
+    assert out["tax_krw"] == f"under {r.PATH_PLACEHOLDER}"
+    assert list(out["nested"]) == ["tax_krw"]
+    assert out["nested"]["tax_krw"] == [f"under {r.PATH_PLACEHOLDER}"]
+
+
+def test_the_pattern_and_configured_account_rules_still_reach_keys() -> None:
+    """키에서 빠지는 것은 호출자가 건넨 ``extra_paths`` 뿐이고 나머지는 그대로다."""
+    out = r.redact_document(
+        {"계좌 50205915": 1, "5020591501": 2}, account_values={"5020591501"}
+    )
+    assert set(out) == {f"계좌 {r.ACCOUNT_PLACEHOLDER}", r.ACCOUNT_PLACEHOLDER}
+
+
 def test_a_broker_order_number_survives_but_the_same_digits_in_prose_do_not() -> None:
     """``broker_execution_id`` 는 주문번호다 — 가리면 브로커에서 찾을 길이 없다.
 
@@ -124,3 +150,80 @@ def test_a_real_account_value_is_removed_even_from_an_identifier_key() -> None:
         {"broker_execution_id": "5020591501"}, account_values={"5020591501"}
     )
     assert out["broker_execution_id"] == "<계좌>"
+
+
+def test_a_policy_can_leave_the_schema_names_alone_and_still_redact_values() -> None:
+    """키를 **이름으로 대조하는** 문서는 키가 하나 바뀌면 통째로 거부된다.
+
+    설정된 계좌 값이 그 이름 중 하나와 같으면(``…ACCOUNT…=tax_krw``) 그 필드가
+    사라진다. 그래서 그런 문서를 닫는 자리는 키를 그대로 두고 — 값은 그대로 다 지운다.
+    """
+    out = r.redact_document(
+        {
+            "tax_krw": "/home/deploy/x",
+            "계좌 50205915": {"5020591501": "acct 5020591501"},
+        },
+        account_values={"5020591501"},
+        policy=r.DocumentPolicy(mask_keys=False),
+    )
+    assert list(out) == ["tax_krw", "계좌 50205915"]
+    assert out["tax_krw"] == r.PATH_PLACEHOLDER
+    assert list(out["계좌 50205915"]) == ["5020591501"]
+    assert out["계좌 50205915"]["5020591501"] == f"acct {r.ACCOUNT_PLACEHOLDER}"
+
+
+def test_a_declared_vocabulary_is_exempt_only_when_the_value_has_its_shape() -> None:
+    """닫힌 어휘는 비밀이 무엇이든 그 자리에 있는 낱말이다 — 가리면 뜻만 잃는다.
+
+    면제는 **값의 모양**까지 본다(:data:`SHA_KEYS` 와 같은 규칙). 같은 키에 든 다른
+    값은 전과 같이 지운다 — 키 이름만으로 면제하면 그 자리에 든 경로가 그대로 나간다.
+    """
+    policy = r.DocumentPolicy(vocabulary={"role": re.compile("strategy|canary")})
+    out = r.redact_document(
+        {"role": "strategy", "label": "strategy", "note": ["strategy"]},
+        extra_paths=["strategy"],
+        policy=policy,
+    )
+    assert out["role"] == "strategy"
+    assert out["label"] == r.PATH_PLACEHOLDER
+    assert out["note"] == [r.PATH_PLACEHOLDER]
+    other = r.redact_document(
+        {"role": "/home/deploy/x", "nested": {"role": "strategy-and-more"}},
+        extra_paths=["more"],
+        policy=policy,
+    )
+    assert other["role"] == r.PATH_PLACEHOLDER
+    assert other["nested"]["role"] == f"strategy-and-{r.PATH_PLACEHOLDER}"
+
+
+def test_a_count_map_has_its_data_keys_redacted_and_merged() -> None:
+    """키가 **자료**인 셈 매핑은 키도 지운다 — 같아진 칸은 더해서 합친다.
+
+    ``exits_by_rule`` 의 규칙 id 는 선언에서, ``impossible_by_reason`` 의 사유 코드는
+    런타임 기록에서 온다. 그 키를 그대로 내보내면 그 안의 계좌가 공개 표면으로 나가고,
+    지운 뒤 같아진 두 칸 중 하나를 버리면 그 날의 건수가 줄어든다.
+    """
+    out = r.redact_document(
+        {
+            "exits_by_rule": {"R-50205915-A": 2, "R-50205915-B": 3, "R-OTHER": 1},
+            "contract": {"50205915": 1},
+        },
+        account_values={"50205915"},
+        policy=r.DocumentPolicy(
+            count_maps=frozenset({"exits_by_rule"}), mask_keys=False
+        ),
+    )
+    assert out["exits_by_rule"] == {
+        f"R-{r.ACCOUNT_PLACEHOLDER}-A": 2,
+        f"R-{r.ACCOUNT_PLACEHOLDER}-B": 3,
+        "R-OTHER": 1,
+    }
+    merged = r.redact_document(
+        {"exits_by_rule": {"R-50205915-A": 2, "R-50205916-A": 3}},
+        account_values={"50205915", "50205916"},
+        policy=r.DocumentPolicy(
+            count_maps=frozenset({"exits_by_rule"}), mask_keys=False
+        ),
+    )
+    assert merged["exits_by_rule"] == {f"R-{r.ACCOUNT_PLACEHOLDER}-A": 5}
+    assert out["contract"] == {"50205915": 1}

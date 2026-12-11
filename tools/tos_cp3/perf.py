@@ -25,6 +25,7 @@ import json
 import sys
 import unicodedata
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -34,13 +35,17 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools.tos_cp3 import (  # noqa: E402
+    flat_release,
+    status_board,
+)
 from tools.tos_cp3 import session_inputs as si  # noqa: E402
-from tools.tos_cp3 import status_board  # noqa: E402
 from tools.tos_cp3.inspect_session import (  # noqa: E402
     TENANT_DATA_PARENT_SUFFIX,
 )
 
 __all__ = [
+    "ClosedLot",
     "Fill",
     "LeafReport",
     "PRICE_BASIS",
@@ -52,6 +57,7 @@ __all__ = [
     "build_report",
     "discover_leaves",
     "main",
+    "match_symbols",
     "read_leaf",
     "render_text",
     "run",
@@ -59,6 +65,12 @@ __all__ = [
 
 SEND_SEALED_KIND = "SEND_SEALED"
 FILL_OBSERVED_KIND = "FILL_OBSERVED"
+#: KIS_MOCK 전송 어댑터만 적는 행 — SYNTHETIC 잎에는 아예 없다
+#: (``tos/runtime/src/tos_runtime/transport/kis_mock/adapter.py`` ``_finish``).
+TRANSPORT_SEND_KIND = "TRANSPORT_SEND"
+#: 체결 관측이 늦은 attempt 한 건당 한 줄
+#: (``tos/runtime/src/tos_runtime/posttrade/fill_observer.py`` ``_check_overdue``).
+FILL_OBSERVER_OVERDUE_KIND = "FILL_OBSERVER_OVERDUE"
 ACK_UNTRACKABLE_KIND = "FILL_OBSERVER_ACK_UNTRACKABLE"
 ENGINE_RESERVATION_ABSENT_KIND = "FILL_OBSERVER_ENGINE_RESERVATION_ABSENT"
 CANCEL_UNSUPPORTED_KIND = "FILL_OBSERVER_CANCEL_UNSUPPORTED"
@@ -68,6 +80,13 @@ UNCERTAIN_SEND_RECONCILED_KIND = "UNCERTAIN_SEND_RECONCILED"
 RESERVATION_DISCARDED_UNSENT_KIND = "RESERVATION_DISCARDED_UNSENT"
 UNCERTAIN_SEND_LATE_CANDIDATE_KIND = "UNCERTAIN_SEND_LATE_CANDIDATE"
 RESULT_UNMATCHED_KIND = "RESULT_UNMATCHED"
+
+#: 이 모듈이 읽는 잔고 평탄 해제의 두 종류. 종류 이름과 그 가르기는
+#: :mod:`tools.tos_cp3.flat_release` 에 있다 — 상태판도 **같은 수**를 말해야 하는데
+#: ``perf`` 가 설정 로더 때문에 ``status_board`` 를 import 하므로 상태판이 여기서
+#: 가져올 수 없다. 읽는 자리에서 이름을 그대로 쓰기 위해서만 다시 적는다.
+BROKER_FLAT_RELEASE_KIND = flat_release.BROKER_FLAT_RELEASE_KIND
+BROKER_FLAT_RELEASE_HELD_KIND = flat_release.BROKER_FLAT_RELEASE_HELD_KIND
 
 RECONCILED_BOUND = "bound"
 RECONCILED_NEVER_ACCEPTED = "never_accepted"
@@ -187,6 +206,13 @@ class LeafReport:
     fills: list[Fill] = field(default_factory=list)
     attempts: list[dict[str, Any]] = field(default_factory=list)
     unattributed_fills: list[dict[str, Any]] = field(default_factory=list)
+    #: 잔고 평탄으로 **풀린** 예약, 거래일·예약 하나당 한 줄
+    #: (:func:`flat_release.outcomes`). attempt 가 아니라 예약의 사실이므로 집계에도
+    #: ``--json`` 출력에도 들어가지 않는다 — 일지(``day_report``)가 날짜 행에 싣는다.
+    broker_flat_releases: list[dict[str, Any]] = field(default_factory=list)
+    #: 그 거래일의 마지막 시도가 **원장의 거부로 끝난** 예약. 해제가 아니므로 따로
+    #: 센다. 그 뒤 예약이 어떻게 됐는지는 이 모듈이 말하지 않는다 — 원장을 읽지 않는다.
+    broker_flat_release_refusals: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
 
 
@@ -210,6 +236,25 @@ class _DayRow:
         return BASIS_MIXED if len(self.bases) > 1 else next(iter(self.bases))
 
 
+@dataclass(frozen=True)
+class ClosedLot:
+    """FIFO 로 닫힌 lot 조각 하나 — 그 조각의 매수·매도 체결과 금액·비용 전 손익.
+
+    :attr:`SymbolReport.days` 는 이 조각들을 **날짜로 접은** 수다. 접기 전의 조각이
+    따로 필요한 쪽이 있다 — 계좌 판정의 «거래 하나 = 청산 주문 하나» 는 한 매도가 닫은
+    조각들을 다시 모아야 하고(설계 ``2026-12-05-tos-account-risk-design.md`` §4.3),
+    왕복 비용은 조각마다의 매수·매도 **금액**에 걸린다. 가격을 모르는 조각은 손익과
+    금액이 모두 ``None`` 이다(그 날은 :attr:`_DayRow.pnl_known` 이 거짓이다).
+    """
+
+    buy: Fill
+    sell: Fill
+    quantity: Decimal
+    pnl: Decimal | None
+    buy_amount: Decimal | None
+    sell_amount: Decimal | None
+
+
 @dataclass
 class SymbolReport:
     """한 종목(= 한 tenant)의 날짜별 집계와, 집계에 넣지 못한 것들."""
@@ -220,6 +265,12 @@ class SymbolReport:
     unmatched_sell_fills: list[dict[str, Any]] = field(default_factory=list)
     unresolved_attempts: list[dict[str, Any]] = field(default_factory=list)
     unattributed_fills: list[dict[str, Any]] = field(default_factory=list)
+    #: 닫힌 lot 조각 전부, 닫힌 순서대로. :attr:`open_lots` 의 문서 모양과 달리
+    #: 체결 자체를 들고 있어 그 주문의 봉·잎까지 되짚을 수 있다.
+    closed_lots: list[ClosedLot] = field(default_factory=list)
+    #: 아직 열려 있는 lot 조각 — ``(매수 체결, 남은 수량)``. :attr:`open_lots` 와
+    #: 같은 조각들이고, 문서가 아니라 체결로 들고 있는 쪽이다.
+    open_lot_fills: list[tuple[Fill, Decimal]] = field(default_factory=list)
 
 
 def _num(value: Decimal) -> str:
@@ -234,6 +285,16 @@ def _decimal(value: Any) -> Decimal | None:
         return Decimal(str(value))
     except (InvalidOperation, ValueError):
         return None
+
+
+def _whole(value: Any) -> int | None:
+    """런타임이 정수로 적는 밀리초 — 정수가 아닌 것은 지어내지 않고 ``None``."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _finite(value: Decimal | None) -> Decimal | None:
+    """``NaN`` · ``sNaN`` · ``Infinity`` 는 금액이 아니다 — ``_num`` 에 닿기 전에 떨군다."""
+    return value if value is not None and value.is_finite() else None
 
 
 def _positive(value: Decimal | None) -> Decimal | None:
@@ -312,6 +373,8 @@ def read_leaf(path: Path, *, leaf_order: int = 0) -> LeafReport:
             (
                 SEND_SEALED_KIND,
                 FILL_OBSERVED_KIND,
+                TRANSPORT_SEND_KIND,
+                FILL_OBSERVER_OVERDUE_KIND,
                 ACK_UNTRACKABLE_KIND,
                 ENGINE_RESERVATION_ABSENT_KIND,
                 CANCEL_UNSUPPORTED_KIND,
@@ -321,6 +384,8 @@ def read_leaf(path: Path, *, leaf_order: int = 0) -> LeafReport:
                 RESERVATION_DISCARDED_UNSENT_KIND,
                 UNCERTAIN_SEND_LATE_CANDIDATE_KIND,
                 RESULT_UNMATCHED_KIND,
+                BROKER_FLAT_RELEASE_KIND,
+                BROKER_FLAT_RELEASE_HELD_KIND,
             ),
         )
     except Exception as exc:  # noqa: BLE001 — sqlite3.Error 등. 사유를 보여 준다
@@ -353,6 +418,9 @@ def _fold_leaf(
     untrackable: dict[str, str] = {}
     fills: dict[str, Fill] = {}
     partial: dict[str, Decimal] = {}
+    partial_rows: dict[str, list[dict[str, str | None]]] = {}
+    send_stamp: dict[str, tuple[str | None, int | None]] = {}
+    overdue_waited: dict[str, int] = {}
     absent: dict[str, dict[str, Any]] = {}
     cancel_held: dict[str, str] = {}
     broker_id: dict[str, str] = {}
@@ -364,6 +432,7 @@ def _fold_leaf(
     consumed_filled: dict[str, Decimal | None] = {}
     applied: dict[str, set[tuple[Any, ...]]] = {}
     unmatched_rows: list[tuple[int, dict[str, Any]]] = []
+    flat_rows: list[tuple[str, dict[str, Any]]] = []
 
     for seq, kind, record in rows:
         if kind == SEND_SEALED_KIND:
@@ -388,6 +457,18 @@ def _fold_leaf(
                 instrument=_dig(seal, "instrument_key", "instrument"),
                 account=_dig(seal, "instrument_key", "account"),
             )
+        elif kind == TRANSPORT_SEND_KIND:
+            attempt = record.get("attempt_id")
+            if isinstance(attempt, str):
+                send_stamp[attempt] = _send_stamp(record)
+        elif kind == FILL_OBSERVER_OVERDUE_KIND:
+            attempt = record.get("attempt_id")
+            waited = _whole(record.get("waited_ms"))
+            if isinstance(attempt, str) and waited is not None:
+                previous = overdue_waited.get(attempt)
+                overdue_waited[attempt] = (
+                    waited if previous is None else max(previous, waited)
+                )
         elif kind == EGRESS_RESULT_CONSUMED_KIND:
             attempt = record.get("attempt_id")
             result_kind = record.get("egress_result_kind")
@@ -403,6 +484,9 @@ def _fold_leaf(
             _remember(acked_date, record, "trading_date")
         elif kind == RESULT_UNMATCHED_KIND:
             unmatched_rows.append((seq, record))
+        elif kind in (BROKER_FLAT_RELEASE_KIND, BROKER_FLAT_RELEASE_HELD_KIND):
+            # SAFETY: 해제 행은 원장 전이 앞에 적히므로 거부·재시도 행과 함께 봐야 한다 — 이 행만 세면 풀리지 않은 예약을 해제로, 재시도를 해제 두 건으로 센다
+            flat_rows.append((kind, record))
         elif kind == UNCERTAIN_SEND_LATE_CANDIDATE_KIND:
             attempt = record.get("attempt_id")
             if isinstance(attempt, str):
@@ -446,6 +530,9 @@ def _fold_leaf(
                 quantity = _decimal(record.get("filled_quantity"))
                 if isinstance(attempt, str) and quantity is not None and quantity > 0:
                     partial[attempt] = quantity
+                    partial_rows.setdefault(attempt, []).append(
+                        _partial_fill_document(quantity, record)
+                    )
                 continue
             if record.get("kind") != FULL_FILL:
                 continue
@@ -486,6 +573,9 @@ def _fold_leaf(
             )
 
     report.fills = sorted(fills.values(), key=lambda f: f.seq)
+    report.broker_flat_releases, report.broker_flat_release_refusals = (
+        flat_release.outcomes(flat_rows)
+    )
     report.symbol = _sole(order.instrument for order in orders.values())
     report.account = _sole(order.account for order in orders.values())
     reopened |= _reopened_by_unmatched(
@@ -495,50 +585,81 @@ def _fold_leaf(
         applied=applied,
     )
     for attempt, order in sorted(orders.items(), key=lambda kv: kv[1].seq):
-        never_sent = _resolved_as_never_sent(
-            reconciled.get(attempt), discarded_unsent.get(attempt)
-        )
-        status = STATUS_FILLED
-        if attempt not in fills:
-            terminal = last_result_kind.get(attempt)
-            status = (
-                STATUS_NO_FILL
-                if never_sent or terminal in NON_FILL_TERMINAL_KINDS
-                else STATUS_UNRESOLVED
-            )
         partial_quantity = partial.get(attempt)
-        report.attempts.append(
-            {
-                "attempt_id": attempt,
-                "status": status,
-                "side": order.side,
-                "quantity": None if order.quantity is None else _num(order.quantity),
-                "order_price_krw": (
-                    None if order.order_price is None else _num(order.order_price)
-                ),
-                "broker_execution_id": (
-                    fills[attempt].broker_execution_id
-                    if attempt in fills
-                    else broker_id.get(attempt)
-                ),
-                "trading_date": (
-                    fills[attempt].trading_date
-                    if attempt in fills
-                    else acked_date.get(attempt)
-                ),
-                "last_egress_result_kind": last_result_kind.get(attempt),
-                "ack_untrackable_reason": untrackable.get(attempt),
-                "partial_filled_quantity": (
-                    None if partial_quantity is None else _num(partial_quantity)
-                ),
-                "engine_reservation_absent": absent.get(attempt),
-                "cancel_unsupported_reason": cancel_held.get(attempt),
-                "uncertain_send_outcome": reconciled.get(attempt),
-                "discarded_unsent_reason": discarded_unsent.get(attempt),
-                "reopened": attempt in reopened,
-                "leaf": str(report.path),
-            }
-        )
+        started_time, latency_ms = send_stamp.get(attempt, (None, None))
+        document: dict[str, Any] = {
+            "attempt_id": attempt,
+            "status": STATUS_FILLED,
+            "side": order.side,
+            "quantity": None if order.quantity is None else _num(order.quantity),
+            "order_price_krw": (
+                None if order.order_price is None else _num(order.order_price)
+            ),
+            "broker_execution_id": (
+                fills[attempt].broker_execution_id
+                if attempt in fills
+                else broker_id.get(attempt)
+            ),
+            "trading_date": (
+                fills[attempt].trading_date
+                if attempt in fills
+                else acked_date.get(attempt)
+            ),
+            "last_egress_result_kind": last_result_kind.get(attempt),
+            "ack_untrackable_reason": untrackable.get(attempt),
+            "partial_filled_quantity": (
+                None if partial_quantity is None else _num(partial_quantity)
+            ),
+            "engine_reservation_absent": absent.get(attempt),
+            "cancel_unsupported_reason": cancel_held.get(attempt),
+            "uncertain_send_outcome": reconciled.get(attempt),
+            "discarded_unsent_reason": discarded_unsent.get(attempt),
+            "reopened": attempt in reopened,
+            "leaf": str(report.path),
+            "send_started_time": started_time,
+            "send_latency_ms": latency_ms,
+            "partial_fills": partial_rows.get(attempt, []),
+            # SAFETY: 프로세스-로컬 시계로 센 하한이다 — 재시작하면 0 에서 다시 세므로, 실제 미해결 시간으로 읽으면 더 오래 열려 있던 주문을 짧게 본다
+            "unresolved_waited_ms": overdue_waited.get(attempt),
+        }
+        if attempt not in fills:
+            document["status"] = _unfilled_status(document)
+        report.attempts.append(document)
+
+
+def _send_stamp(record: dict[str, Any]) -> tuple[str | None, int | None]:
+    """한 ``TRANSPORT_SEND`` 행의 (전송 시각, 지연).
+
+    두 값은 **같은 행에서 한 쌍으로** 나온다 — 한 attempt 에 행이 둘 이상이면 시각을
+    앞 행에서, 지연을 뒤 행에서 가져오는 섞인 쌍이 생긴다.
+    """
+    # SAFETY: 페이서가 거절한 행(sent=False)은 아무것도 보내지 않았는데 latency_ms 가 0 에 가깝다 — 실으면 나가지 않은 전송이 «0ms 에 끝난 전송» 으로 읽힌다
+    if record.get("sent") is False:
+        return None, None
+    started = record.get("send_started_time")
+    return (
+        started if isinstance(started, str) and started else None,
+        _whole(record.get("latency_ms")),
+    )
+
+
+def _partial_fill_document(
+    quantity: Decimal, record: dict[str, Any]
+) -> dict[str, str | None]:
+    """관측된 부분 체결 한 행 — 수량만 남기지 않고 가격·금액까지.
+
+    가격은 :data:`FILL_OBSERVED_KIND` 의 ``avg_execution_price``(브로커 평균
+    체결가, 원 단위 정수 — ``price_scale`` 로 나누지 않는다), 금액은
+    ``executed_amount``(``tot_ccld_amt``)다.
+    """
+    # SAFETY: 세 값은 그 행까지의 브로커 누계(tot_ccld_qty · avg_prvs · tot_ccld_amt)다 — 줄끼리 더하면 같은 체결을 두 번 센다
+    price = _positive(_decimal(record.get("avg_execution_price")))
+    amount = _finite(_decimal(record.get("executed_amount")))
+    return {
+        "quantity": _num(quantity),
+        "avg_price": None if price is None else _num(price),
+        "amount": None if amount is None else _num(amount),
+    }
 
 
 def _resolved_as_never_sent(outcome: str | None, discard_reason: str | None) -> bool:
@@ -552,6 +673,36 @@ def _never_sent(attempt: dict[str, Any]) -> bool:
     return _resolved_as_never_sent(
         attempt["uncertain_send_outcome"], attempt["discarded_unsent_reason"]
     )
+
+
+def _never_sent_retraction(attempt: dict[str, Any]) -> str | None:
+    """런타임이 «브로커가 받지 않았다» 판정을 **거둔** 근거 한 줄 — 없으면 ``None``.
+
+    런타임 포지션 리더(``tos_runtime.riskstate.position``)는 그 판정을 쓰기 전에 네
+    경우를 빼고 그 수량을 그대로 미결로 센다: 관측된 부분 체결 · 브로커 체결과 엔진
+    미보유 · 늦은 후보 행이나 다시 연 결과 행(``reopened``) · 판정이 근거로 삼은
+    불확실 결과가 아니게 된 **뒤늦은 접수**. 읽는 도구도 같은 것을 봐야 한다.
+    """
+    if attempt["partial_filled_quantity"] is not None:
+        return "부분 체결 관측"
+    if attempt["engine_reservation_absent"] is not None:
+        return "브로커 체결 관측 · 엔진 미보유"
+    if attempt["reopened"]:
+        return "늦은 후보 행 · 다시 연 결과 행"
+    kind = attempt["last_egress_result_kind"]
+    if kind is not None and kind not in UNCERTAIN_RESULT_KINDS:
+        return f"뒤늦은 접수({kind})"
+    return None
+
+
+def _unfilled_status(attempt: dict[str, Any]) -> str:
+    """체결이 관측되지 않은 attempt 의 상태."""
+    # SAFETY: 런타임이 거둔 «미접수» 판정을 NO_FILL 로 적으면 브로커에 살아 있을 수 있는 수량이 CLI 와 화면에서 «비체결 종료» 로, 곧 끝난 주문으로 읽힌다
+    if _never_sent(attempt) and _never_sent_retraction(attempt) is None:
+        return STATUS_NO_FILL
+    if attempt["last_egress_result_kind"] in NON_FILL_TERMINAL_KINDS:
+        return STATUS_NO_FILL
+    return STATUS_UNRESOLVED
 
 
 def _applied_signature(record: dict[str, Any]) -> tuple[Any, ...] | None:
@@ -627,8 +778,12 @@ def _sole(values: Any) -> str | None:
     return distinct.pop() if len(distinct) == 1 else None
 
 
-def build_report(leaves: list[LeafReport]) -> dict[str, Any]:
-    """잎 보고서들을 종목별 집계로."""
+def match_symbols(leaves: Sequence[LeafReport]) -> dict[str, SymbolReport]:
+    """잎 보고서들을 종목별로 짝지은 결과 — :func:`build_report` 가 접기 **전**의 그것.
+
+    FIFO 는 종목마다 **잎을 넘어** 맞춘다(한 잎에서 산 lot 을 다른 잎의 매도가 닫는다).
+    그래서 잎의 순서(``leaf_order``)가 결과를 정하고, 그것은 호출자가 정한다.
+    """
     by_symbol: dict[str, SymbolReport] = {}
     fills_by_symbol: dict[str, list[Fill]] = {}
     for leaf in leaves:
@@ -646,6 +801,12 @@ def build_report(leaves: list[LeafReport]) -> dict[str, Any]:
             by_symbol[symbol],
             sorted(fills, key=lambda f: (f.trading_date, f.leaf_order, f.seq)),
         )
+    return by_symbol
+
+
+def build_report(leaves: list[LeafReport]) -> dict[str, Any]:
+    """잎 보고서들을 종목별 집계로."""
+    by_symbol = match_symbols(leaves)
     return {
         "price_basis": {
             "basis": PRICE_BASIS,
@@ -707,6 +868,14 @@ def _fifo(report: SymbolReport, fills: list[Fill]) -> None:
                 lot[0] -= take
                 remaining -= take
                 row.closed_round_trips += 1
+                closed = ClosedLot(
+                    buy=lot[2],
+                    sell=fill,
+                    quantity=take,
+                    pnl=None,
+                    buy_amount=None,
+                    sell_amount=None,
+                )
                 if fill.price is None or lot[1] is None:
                     row.pnl_known = False
                 else:
@@ -715,12 +884,24 @@ def _fifo(report: SymbolReport, fills: list[Fill]) -> None:
                     row.bases |= {fill.basis, lot[2].basis}
                     if pnl > 0:
                         row.wins += 1
+                    closed = ClosedLot(
+                        buy=lot[2],
+                        sell=fill,
+                        quantity=take,
+                        pnl=pnl,
+                        buy_amount=lot[1] * take,
+                        sell_amount=fill.price * take,
+                    )
+                report.closed_lots.append(closed)
                 if lot[0] == 0:
                     lots.popleft()
             if remaining > 0:
                 report.unmatched_sell_fills.append(_fill_document(fill, remaining))
         row.open_quantity_end = sum((lot[0] for lot in lots), Decimal(0))
-    report.open_lots = [_fill_document(lot[2], lot[0]) for lot in lots if lot[0] > 0]
+    report.open_lot_fills = [(lot[2], lot[0]) for lot in lots if lot[0] > 0]
+    report.open_lots = [
+        _fill_document(fill, left) for fill, left in report.open_lot_fills
+    ]
 
 
 def _fill_document(fill: Fill, quantity: Decimal) -> dict[str, Any]:
@@ -937,6 +1118,9 @@ def _render_leftovers(document: dict[str, Any]) -> list[str]:
 
 def _attempt_cause(attempt: dict[str, Any]) -> str:
     """이 attempt 가 집계 밖에 있는 사유 — 런타임이 적은 것 중 가장 구체적인 것."""
+    retraction = _never_sent_retraction(attempt) if _never_sent(attempt) else None
+    if retraction is not None:
+        return f"미접수 판정 거둬짐({retraction})"
     if attempt["uncertain_send_outcome"] == RECONCILED_NEVER_ACCEPTED:
         return (
             f"미접수(마지막 결과 {attempt['last_egress_result_kind']} → 재조회로 확인)"
@@ -961,7 +1145,8 @@ def _attempt_observation(attempt: dict[str, Any]) -> str:
         observed = absent.get("kind") or "결과"
         tail = "" if quantity is None else f" {quantity}주"
         return f"브로커 체결 관측 · 엔진 미보유({observed}{tail})"
-    if _never_sent(attempt):
+    # SAFETY: 거둬진 판정까지 «전송되지 않음» 으로 적으면 브로커에 살아 있을 수 있는 주문이 나가지도 않은 주문으로 읽힌다
+    if _never_sent(attempt) and _never_sent_retraction(attempt) is None:
         return "전송되지 않음(체결 없음)"
     return "체결 관측 없음(채워졌는지 모른다)"
 

@@ -9,13 +9,16 @@ import json
 import re
 import shutil
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import test_cp3_day_report as journal
 import yaml
 from click.testing import CliRunner
 
+from tools.tos_cp3 import day_report as dr
 from tools.tos_cp3 import session_day as sd
 from tools.tos_cp3 import status_board as sb
 
@@ -1379,18 +1382,56 @@ STREAK_CLEAN_DAYS = (
 )
 
 
+#: 누적이 세는 트리 — 설정의 ``calendar_yaml`` 이 놓인 tenant 트리 그대로.
+STREAK_TREE_ID = "cp3-setup-d-long"
+#: 지어낸 월물 코드. 실제 계약 코드가 아니다(공개 저장소).
+STREAK_INSTRUMENT = "A00001"
+
+
+def _streak_leaf(
+    state: Path,
+    days: Sequence[dt.date],
+    *,
+    name: str = STREAK_INSTRUMENT,
+    bars: Sequence[journal.Bar] = (),
+) -> Path:
+    """그 트리의 잎 하나 — 날마다 결정 봉 한 개, 그리고 덧붙일 봉들.
+
+    일지는 날짜 행을 **세대**(잎)에서 읽는다. 부팅했는데 어느 세대에도 그 날의
+    기록이 없으면 그 날은 «셀 수 없는 날» 이고 깨끗한 날이 아니다 — 깨끗한 날을
+    만드는 세계에는 잎이 있어야 한다(호스트의 실제 세션도 그렇다).
+    """
+    return journal.write_leaf(
+        state / f"{STREAK_TREE_ID}-data" / name,
+        name,
+        [journal.Bar(f"{day:%Y%m%d}", "0900") for day in days] + list(bars),
+    )
+
+
 def _mk_session(
     state: Path,
     label: str,
     day: dt.date,
     *,
     run_rc: int | None = 0,
-    booted: bool = False,
+    booted: bool = True,
+    leaf: Path | None = None,
 ) -> Path:
-    """세션 디렉터리 하나 — 누적 판정이 읽는 것만 담는다(러너 로그의 END 줄)."""
+    """세션 디렉터리 하나 — 러너 로그 중 판정이 읽는 줄만.
+
+    ``leaf`` 는 그 날의 기록이 있는 잎이다. 러너는 늘 그 줄을 적고 일지는 그것으로
+    세대를 찾는다 — 잎을 말하지 않는 세션은 그 날을 셀 수 없게 만든다.
+    """
     path = state / "cp3-sessions" / f"{label}-{day:%Y%m%d}"
     path.mkdir(parents=True)
     lines = [f"{day} 08:38:01 checkout ok: … repo_commit=deadbeef"]
+    if leaf is not None:
+        lines.append(
+            f"{day} 08:44:00 instrument={STREAK_INSTRUMENT} · data leaf {leaf}"
+        )
+    lines.append(
+        f"{day} 08:44:30 === RENDER tree={STREAK_TREE_ID} direction=LONG out=/synthetic"
+    )
     if booted:
         lines.append(f"{day} 08:45:00 === BOOT runtime")
     if run_rc is not None:
@@ -1407,8 +1448,9 @@ def streak_state(tmp_path: Path) -> Path:
     """깨끗한 다섯 거래일(휴장·주말을 두 번 건너뛴다)만 있는 상태 루트."""
     state = tmp_path / "streak"
     (state / "cp3-sessions").mkdir(parents=True)
+    leaf = _streak_leaf(state, STREAK_CLEAN_DAYS)
     for day in STREAK_CLEAN_DAYS:
-        _mk_session(state, "long", day)
+        _mk_session(state, "long", day, leaf=leaf)
     return state
 
 
@@ -1500,8 +1542,9 @@ def test_the_clean_days_span_christmas(tmp_path: Path):
         dt.date(2026, 12, 24),
         dt.date(2026, 12, 23),
     )
+    leaf = _streak_leaf(state, december)
     for day in december:
-        _mk_session(state, "long", day)
+        _mk_session(state, "long", day, leaf=leaf)
     cfg = replace(sb.load_config(), state_dir=state)
     long = _streak(_board(cfg, dt.date(2026, 12, 30)), "long")
     assert (long["days"], long["start"], long["met"]) == (5, "2026-12-23", True)
@@ -1512,9 +1555,11 @@ def test_a_clean_day_a_lost_day_and_a_clean_day_count_two(tmp_path: Path):
     """**완화의 핵심.** 깨진 하루가 앞의 기록을 지우지 않는다."""
     state = tmp_path / "cumulative"
     (state / "cp3-sessions").mkdir(parents=True)
-    _mk_session(state, "long", dt.date(2026, 10, 12))
-    _mk_session(state, "long", dt.date(2026, 10, 8), run_rc=None, booted=True)
-    _mk_session(state, "long", dt.date(2026, 10, 7))
+    days = (dt.date(2026, 10, 12), dt.date(2026, 10, 8), dt.date(2026, 10, 7))
+    leaf = _streak_leaf(state, days)
+    _mk_session(state, "long", days[0], leaf=leaf)
+    _mk_session(state, "long", days[1], run_rc=None, leaf=leaf)
+    _mk_session(state, "long", days[2], leaf=leaf)
     cfg = replace(sb.load_config(), state_dir=state)
     long = _streak(_board(cfg, D1012), "long")
     assert (long["days"], long["met"], long["start"]) == (2, False, "2026-10-07")
@@ -1529,12 +1574,13 @@ def test_a_trading_day_without_a_session_is_skipped_not_a_reset(
     board = _board(streak_cfg, D1012)
     long = _streak(board, "long")
     assert (long["days"], long["met"], long["start"]) == (4, False, "2026-10-02")
+    # 사유는 일지의 말이다 — 상태판이 따로 쓰던 «세션 디렉터리 없음» 이 아니다(D1).
     assert (long["broke_on"], long["broke_reason"]) == (
         "2026-10-07",
-        "세션 디렉터리 없음",
+        "세션이 돌지 않았다",
     )
     assert (
-        "마지막 깨진 거래일 2026-10-07 — 세션 디렉터리 없음 (누적을 지우지 않는다)"
+        "마지막 깨진 거래일 2026-10-07 — 세션이 돌지 않았다 (누적을 지우지 않는다)"
         in sb.render_text(board)
     )
 
@@ -1550,18 +1596,31 @@ def test_the_most_recent_broken_day_is_the_one_reported(
 
 
 @pytest.mark.parametrize(
-    "run_rc, reason",
+    "run_rc, booted, reason",
     [
-        (1, "세션 상태 FAILED"),
-        (143, "런타임 종료 rc=143 (깨끗은 [0])"),
-        (None, "세션 상태 NOT-BOOTED"),
+        (1, True, "세션 상태 FAILED"),
+        (143, True, "런타임 종료 rc=143 (깨끗은 [0])"),
+        # 부팅 줄이 없는 세션은 그 전에 끝났다 — 일지는 rc 를 보기 전에 그것을 본다.
+        (None, False, "부팅 전에 끝났다 — 세션 상태 NOT-BOOTED"),
     ],
 )
 def test_a_session_that_did_not_end_with_a_clean_rc_is_not_counted(
-    streak_state: Path, streak_cfg: sb.BoardConfig, run_rc: int | None, reason: str
+    streak_state: Path,
+    streak_cfg: sb.BoardConfig,
+    run_rc: int | None,
+    booted: bool,
+    reason: str,
 ):
+    leaf = streak_state / f"{STREAK_TREE_ID}-data" / STREAK_INSTRUMENT
     shutil.rmtree(streak_state / "cp3-sessions" / "long-20261008")
-    _mk_session(streak_state, "long", dt.date(2026, 10, 8), run_rc=run_rc)
+    _mk_session(
+        streak_state,
+        "long",
+        dt.date(2026, 10, 8),
+        run_rc=run_rc,
+        booted=booted,
+        leaf=leaf,
+    )
     long = _streak(_board(streak_cfg, D1012), "long")
     assert (long["days"], long["broke_on"], long["broke_reason"]) == (
         4,
@@ -1574,7 +1633,7 @@ def test_reaching_the_target_stops_the_walk(
     streak_state: Path, streak_cfg: sb.BoardConfig
 ):
     """목표에 닿으면 더 걷지 않는다 — 그 앞의 깨진 날은 판정하지 않는다."""
-    _mk_session(streak_state, "long", dt.date(2026, 10, 1), run_rc=None, booted=True)
+    _mk_session(streak_state, "long", dt.date(2026, 10, 1), run_rc=None)
     long = _streak(_board(streak_cfg, D1012), "long")
     assert (long["days"], long["met"], long["broke_on"]) == (5, True, None)
     assert long["window_start"] == "2026-10-02"
@@ -1585,7 +1644,7 @@ def test_the_board_date_is_pending_until_it_settles(
 ):
     """진행 중인 오늘은 깨끗도 아니고 깨짐도 아니다 — 아니면 장중에는 늘 오늘이 깨진 날이 된다."""
     shutil.rmtree(streak_state / "cp3-sessions" / "long-20261012")
-    _mk_session(streak_state, "long", D1012, run_rc=None)
+    _mk_session(streak_state, "long", D1012, run_rc=None, booted=False)
     long = _streak(_board(streak_cfg, D1012, today=D1012), "long")
     assert (long["days"], long["start"]) == (4, "2026-10-02")
     assert long["pending"] == "세션 NOT-BOOTED"
@@ -1648,14 +1707,16 @@ def test_a_board_date_in_a_year_without_listed_holidays_still_counts(tmp_path: P
     """
     state = tmp_path / "newyear"
     (state / "cp3-sessions").mkdir(parents=True)
-    for day in (
+    newyear = (
         dt.date(2027, 1, 5),
         dt.date(2027, 1, 4),
         dt.date(2026, 12, 30),
         dt.date(2026, 12, 29),
         dt.date(2026, 12, 28),
-    ):
-        _mk_session(state, "long", day)
+    )
+    leaf = _streak_leaf(state, newyear)
+    for day in newyear:
+        _mk_session(state, "long", day, leaf=leaf)
     cfg = replace(sb.load_config(), state_dir=state)
     long = _streak(_board(cfg, dt.date(2027, 1, 5), today=dt.date(2027, 1, 11)), "long")
     assert long["error"] is None
@@ -1712,6 +1773,213 @@ def test_a_datetime_holiday_in_the_tenant_calendar_is_not_counted_as_a_trading_d
     assert any(
         "streak/long: 깨끗한 거래일을 셀 수 없다" in i for i in _issues(board, sb.WARN)
     )
+
+
+# --------------------------------------------------------------------------- #
+# 누적의 판정은 일지의 것이다 (운영자 결정 2026-12-06 D1)
+# --------------------------------------------------------------------------- #
+
+
+def _world(
+    state: Path, days: Sequence[dt.date], *, bars: Sequence[journal.Bar] = ()
+) -> sb.BoardConfig:
+    """깨끗한 다섯 날 모양의 세계 하나 — 잎에 덧붙일 봉은 ``bars`` 로 준다."""
+    (state / "cp3-sessions").mkdir(parents=True)
+    leaf = _streak_leaf(state, days, bars=bars)
+    for day in days:
+        _mk_session(state, "long", day, leaf=leaf)
+    return replace(sb.load_config(), state_dir=state)
+
+
+def test_an_unresolved_order_takes_its_day_out_even_when_the_rc_is_clean(
+    tmp_path: Path,
+):
+    """세션은 rc=0 으로 끝났는데 그 날 주문이 미해결이다 — 옛 규칙은 세고 일지는 뺀다."""
+    cfg = _world(
+        tmp_path / "unresolved",
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261012",
+                "1000",
+                journal.PROPOSAL_OUTCOME,
+                send=("u-1", "BUY", 100_000),
+            )
+        ],
+    )
+    session = next((cfg.state_dir / "cp3-sessions").glob("long-20261012"))
+    runner = sb.parse_runner_log((session / "session.log").read_text(encoding="utf-8"))
+    # 옛 규칙이 보던 것 — 이 날은 깨끗하게 끝났다. 그런데도 세지 않는다.
+    assert (runner.run_rc, sb._session_status(runner, False, False)) == (0, "ENDED")
+    long = _streak(_board(cfg, D1012), "long")
+    assert (long["days"], long["met"], long["start"]) == (4, False, "2026-10-02")
+    assert long["broke_on"] == "2026-10-12"
+    assert long["broke_reason"] == "미해결 주문 1건"
+
+
+def test_a_refused_flat_release_takes_its_day_out(tmp_path: Path):
+    """원장이 거부로 끝낸 해제가 있는 날은 일지가 빼고, 판의 누적도 그 날을 세지 않는다."""
+    cfg = _world(
+        tmp_path / "refused",
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261012", "1100", flat_release="p1", flat_release_refused=True
+            )
+        ],
+    )
+    long = _streak(_board(cfg, D1012), "long")
+    assert (long["days"], long["broke_on"]) == (4, "2026-10-12")
+    assert long["broke_reason"].startswith("원장이 거부한 잔고 평탄 해제 1건 — ")
+    assert dr.FLAT_RELEASE_REFUSED_NOTE in long["broke_reason"]
+
+
+def test_a_refused_flat_release_raises_a_check_and_leaves_the_exit_code_alone(
+    tmp_path: Path,
+):
+    """거부로 끝난 해제는 판에 «확인» 한 줄을 세운다(D2) — 막힘이 아니다.
+
+    그 세션의 실행은 믿을 수 있으므로 종료 코드는 0 그대로다. 운영자가 그 예약을
+    찾아 읽을 이유는 이 줄이 만든다.
+    """
+    state = tmp_path / "refused"
+    cfg = _world(
+        state,
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261012", "1100", flat_release="p1", flat_release_refused=True
+            )
+        ],
+    )
+    board = _board(cfg, D1012)
+    (line,) = [i for i in _issues(board, sb.WARN) if sb.FLAT_RELEASE_REFUSED_ISSUE in i]
+    assert line == (
+        f"long-20261012: {sb.FLAT_RELEASE_REFUSED_ISSUE} 1건"
+        "(«disk I/O error» 1건) — 그 예약은 이 날 풀리지 않았고"
+        " 일지는 이 날을 깨끗한 날로 세지 않는다"
+    )
+    assert not _issues(board, sb.BLOCK)
+    text, code = sb.run(
+        config_path=sb.DEFAULT_CONFIG_PATH,
+        state_dir=str(state),
+        date=D1012.isoformat(),
+        proc_root=Path("/nonexistent"),
+    )
+    assert code == 0
+    assert sb.FLAT_RELEASE_REFUSED_ISSUE in text
+
+
+def test_a_release_refused_then_retried_the_same_day_raises_no_check(tmp_path: Path):
+    """거부 뒤 같은 날 다시 시도해 풀렸으면 거부로 끝난 시도가 아니다 — 줄도 없고 날도 깨끗하다."""
+    cfg = _world(
+        tmp_path / "retried",
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261012", "1100", flat_release="p1", flat_release_refused=True
+            ),
+            journal.Bar("20261012", "1101", flat_release="p1"),
+        ],
+    )
+    board = _board(cfg, D1012)
+    assert _streak(board, "long")["days"] == 5
+    assert not [i for i in _issues(board) if sb.FLAT_RELEASE_REFUSED_ISSUE in i]
+
+
+def test_days_before_a_re_opened_leaf_are_judged_from_their_own_generation(
+    tmp_path: Path,
+):
+    """잎을 새로 열면 그 전 날들의 기록은 보관 세대에 있다.
+
+    보관을 읽지 않으면 그 날들은 «어느 세대에도 기록이 없다» 가 되어 깨끗한 날에서
+    빠진다 — 일지가 세대를 읽으므로 다섯 날이 그대로 선다.
+    """
+    state = tmp_path / "regenesis"
+    (state / "cp3-sessions").mkdir(parents=True)
+    newer, older = STREAK_CLEAN_DAYS[:3], STREAK_CLEAN_DAYS[3:]
+    archived = journal.write_leaf(
+        state / f"{STREAK_TREE_ID}-data" / "archive" / f"{STREAK_INSTRUMENT}.gen1",
+        STREAK_INSTRUMENT,
+        [journal.Bar(f"{day:%Y%m%d}", "0900") for day in older],
+    )
+    live = _streak_leaf(state, newer)
+    for day, leaf in [(d, archived) for d in older] + [(d, live) for d in newer]:
+        _mk_session(state, "long", day, leaf=leaf)
+    cfg = replace(sb.load_config(), state_dir=state)
+    long = _streak(_board(cfg, D1012), "long")
+    assert (long["days"], long["met"], long["start"]) == (5, True, "2026-10-02")
+    assert (long["broke_on"], long["error"]) == (None, None)
+
+
+def test_a_tree_whose_journal_cannot_be_read_is_an_error_not_a_count(
+    streak_state: Path, tmp_path: Path
+):
+    """일지를 읽지 못하면 수 대신 오류다 — 옛 규칙으로 되돌아가 더 큰 수를 말하지 않는다."""
+    tree = tmp_path / "tree-without-a-manifest"
+    tree.mkdir()
+    (tree / "calendar.yaml").write_text(
+        (sb.REPO_ROOT / "config/tos_runtime/cp3-setup-d-long/calendar.yaml").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    config = tmp_path / "board.yaml"
+    config.write_text(
+        sb.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8").replace(
+            "config/tos_runtime/cp3-setup-d-long/calendar.yaml",
+            str(tree / "calendar.yaml"),
+        ),
+        encoding="utf-8",
+    )
+    cfg = replace(sb.load_config(config), state_dir=streak_state)
+    board = _board(cfg, D1012)
+    long = _streak(board, "long")
+    assert (long["days"], long["met"], long["broke_on"]) == (0, False, None)
+    assert long["error"].startswith("일지를 읽지 못했다 — ExportRefusal")
+    assert any(
+        "streak/long: 깨끗한 거래일을 셀 수 없다" in i for i in _issues(board, sb.WARN)
+    )
+
+
+def test_the_board_count_is_the_journals_own_clean_rows(tmp_path: Path):
+    """같은 트리·같은 창을 두 길로 센다 — 상태판과 ``sts tos day`` 가 한 수를 말한다."""
+    state = tmp_path / "consistency"
+    cfg = _world(
+        state,
+        STREAK_CLEAN_DAYS,
+        bars=[
+            journal.Bar(
+                "20261008",
+                "1000",
+                journal.PROPOSAL_OUTCOME,
+                send=("u-1", "BUY", 100_000),
+            )
+        ],
+    )
+    _mk_session(
+        state,
+        "long",
+        dt.date(2026, 10, 1),
+        run_rc=1,
+        leaf=state / f"{STREAK_TREE_ID}-data" / STREAK_INSTRUMENT,
+    )
+    long = _streak(_board(cfg, D1012), "long")
+    document, _ = dr.build_document(
+        cfg=cfg,
+        start=dt.date.fromisoformat(long["window_start"]),
+        end=D1012,
+        today=dt.date(2026, 12, 31),
+        config_dir=sb.REPO_ROOT / "config" / "tos_runtime",
+        bars_dir=None,
+        env={},
+        proc_root=Path("/nonexistent"),
+    )
+    (tenant,) = [t for t in document["tenants"] if t["tenant"] == STREAK_TREE_ID]
+    clean_rows = [day["date"] for day in tenant["days"] if day["clean"] is True]
+    # 라이브 세대의 미해결은 그 날과 뒤의 날을 뺀다 — 10-08 과 10-12 가 빠진다.
+    assert clean_rows == ["2026-10-02", "2026-10-06", "2026-10-07"]
+    assert (long["days"], long["start"]) == (len(clean_rows), min(clean_rows))
 
 
 def _append_position_absent(
@@ -1783,3 +2051,961 @@ def test_a_present_row_clears_the_cell(state: Path, cfg: sb.BoardConfig):
     board = _board(cfg, D1023)
     assert _session(board, "long-20261023")["store"]["position_context"] is None
     assert not [i for i in _issues(board) if sb.POSITION_CONTEXT_ABSENT_KIND in i]
+
+
+RISKSTATE_SRC = (
+    Path(__file__).resolve().parents[2]
+    / "tos/runtime/src/tos_runtime/riskstate/service.py"
+)
+CLOSE_EFFECT_SRC = (
+    Path(__file__).resolve().parents[2]
+    / "tos/runtime/src/tos_runtime/riskstate/close_effect.py"
+)
+VOCABULARY_SRC = (
+    Path(__file__).resolve().parents[2] / "tos/src/tos/engine/vocabulary.py"
+)
+
+#: D1015 세션(long-20261015)의 결정 행 seq — 봉마다 하나다(픽스처가 들고 있는 값).
+#: 사유 행은 그 봉의 결정 행보다 **앞**, 보유 증명 행은 **뒤**에 놓인다.
+D1015_BAR_SEQS = (19, 46, 936, 1685, 49474)
+
+#: 같은 날 두 번째 부팅을 넣는 자리 — 첫 봉(19) 뒤, 둘째 봉(46) 앞.
+SECOND_BOOT_SEQ = 30
+
+
+def _append_boot(state: Path, leaf: str, seq: int) -> None:
+    """같은 잎에서 같은 날 두 번째로 뜬 프로세스의 부팅 행(장중 재시작)."""
+    _insert(state / LEAVES[leaf] / "evidence.sqlite3", [(seq, sb.BOOT_KIND, {})])
+
+
+def test_risk_state_kinds_and_keys_mirror_the_runtime_constants():
+    """이 모듈은 런타임을 import 하지 못한다(방화벽) — 글자가 어긋나면 값이 빈다."""
+    service = RISKSTATE_SRC.read_text(encoding="utf-8")
+    assert f'_OBSERVED_KIND = "{sb.RISK_STATE_OBSERVED_KIND}"' in service
+    assert f'"{sb.CLOSE_EFFECT_KEY}"' in service
+    close_effect = CLOSE_EFFECT_SRC.read_text(encoding="utf-8")
+    assert f'"{sb.PROOF_STATUS_KEY}": status' in close_effect
+    vocabulary = VOCABULARY_SRC.read_text(encoding="utf-8")
+    assert f'{sb.AGGREGATE_RISK_STEP} = "{sb.AGGREGATE_RISK_STEP}"' in vocabulary
+
+
+def test_the_scheduler_starts_each_process_at_present():
+    """부팅 경계의 PRESENT 초기화는 런타임 사실이다 — 바뀌면 이 집계가 거짓이 된다."""
+    source = SCHEDULER_SRC.read_text(encoding="utf-8")
+    assert (
+        "self._last_position_reason: tuple[PositionContextReason, str | None] = ("
+        in source
+    )
+    assert f"        PositionContextReason.{sb.POSITION_PRESENT_REASON},\n" in source
+    # …그리고 행은 **바뀔 때만** 쓰인다(그래서 재시작 뒤 PRESENT 면 행이 없다).
+    assert (
+        "if (reason, refusal) == self._last_position_reason:\n            return"
+        in source
+    )
+
+
+def test_a_day_with_no_reason_row_at_all_reports_null_not_zero(cfg: sb.BoardConfig):
+    """사유 행 0 줄은 «이름공간 끔» 과 «내내 PRESENT» 둘 다 — 가를 수 없으니 내지 않는다."""
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["exit_evaluability"] is None
+    assert st["risk_stage_proof"] is None
+    assert sb.EXIT_EVAL_LABEL not in sb.render_text(board)
+
+
+def test_a_bar_without_a_position_value_reads_as_not_evaluable(
+    state: Path, cfg: sb.BoardConfig
+):
+    """포지션 값 부재 봉은 사유 코드와 «평가 불가» 가 함께 나온다 — «관망» 이 아니다."""
+    _append_position_absent(state, "long-A05611", 10, "PRICE_FIELD_UNUSABLE")
+    _append_position_absent(state, "long-A05611", 30, sb.POSITION_PRESENT_REASON)
+    _append_position_absent(
+        state, "long-A05611", 900, "BOUND_REFUSED", refusal="WITNESS_UNAVAILABLE"
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["ticks"] == len(D1015_BAR_SEQS)
+    assert st["exit_evaluability"] == {
+        "bars": 5,
+        "possible": 1,
+        "impossible": 4,
+        "impossible_by_reason": {"BOUND_REFUSED": 3, "PRICE_FIELD_UNUSABLE": 1},
+        "unrecorded": 0,
+    }
+    assert (
+        f"    {sb.EXIT_EVAL_LABEL}(5봉): 가능 1 · 포지션 값 없음 4"
+        "(BOUND_REFUSED 3 · PRICE_FIELD_UNUSABLE 1) → 손절 · 목표 평가 불가"
+    ) in sb.render_text(board)
+
+
+def test_bars_before_a_boots_first_reason_row_are_present_not_unknown(
+    state: Path, cfg: sb.BoardConfig
+):
+    """부팅은 PRESENT 에서 시작한다 — 첫 사유 행 앞의 봉은 «모름» 이 아니라 평가된 봉이다."""
+    _append_position_absent(
+        state, "long-A05611", 900, "BOUND_REFUSED", refusal="WITNESS_UNAVAILABLE"
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["exit_evaluability"] == {
+        "bars": 5,
+        "possible": 2,
+        "impossible": 3,
+        "impossible_by_reason": {"BOUND_REFUSED": 3},
+        "unrecorded": 0,
+    }
+    assert (
+        f"    {sb.EXIT_EVAL_LABEL}(5봉): 가능 2 · 포지션 값 없음 3(BOUND_REFUSED 3)"
+        " → 손절 · 목표 평가 불가"
+    ) in sb.render_text(board)
+
+
+def test_a_second_boot_on_the_same_day_does_not_carry_the_earlier_absence(
+    state: Path, cfg: sb.BoardConfig
+):
+    """재현 1 — 재시작 뒤 포지션이 보이는 봉에는 행이 없다. 앞 부팅의 사유를 이어 쓰면 거짓이다."""
+    _append_position_absent(state, "long-A05611", 5, "STORE_READ_FAILED")
+    _append_boot(state, "long-A05611", SECOND_BOOT_SEQ)
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    # 그 날의 틱은 두 부팅에 걸친다 — 세션 구간은 둘째 부팅에서 끊기지만 날 구간은 아니다.
+    assert st["seq_range"] == [0, SECOND_BOOT_SEQ]
+    assert st["position_context"] is None
+    assert st["exit_evaluability"] == {
+        "bars": 5,
+        "possible": 4,
+        "impossible": 1,
+        "impossible_by_reason": {"STORE_READ_FAILED": 1},
+        "unrecorded": 0,
+    }
+
+
+def test_a_second_boots_absence_is_not_lost_behind_an_earlier_present(
+    state: Path, cfg: sb.BoardConfig
+):
+    """재현 2(위험한 쪽) — 둘째 부팅의 부재 행이 잘리면 평가 불가 봉이 «가능» 으로 나온다."""
+    _append_position_absent(state, "long-A05611", 5, "STORE_READ_FAILED")
+    _append_position_absent(state, "long-A05611", 15, sb.POSITION_PRESENT_REASON)
+    _append_boot(state, "long-A05611", SECOND_BOOT_SEQ)
+    _append_position_absent(
+        state, "long-A05611", 40, "BOUND_REFUSED", refusal="WITNESS_UNAVAILABLE"
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["exit_evaluability"] == {
+        "bars": 5,
+        "possible": 1,
+        "impossible": 4,
+        "impossible_by_reason": {"BOUND_REFUSED": 4},
+        "unrecorded": 0,
+    }
+    assert st["position_context"] == {
+        "seq": 40,
+        "reason": "BOUND_REFUSED",
+        "bound_refusal": "WITNESS_UNAVAILABLE",
+        "as_of_ms": 1_793_000_000_000,
+    }
+    assert any(
+        "POSITION_CONTEXT_ABSENT BOUND_REFUSED (WITNESS_UNAVAILABLE) seq 40" in issue
+        for issue in _issues(board, sb.WARN)
+    )
+
+
+def _risk_observed(proof_status: str | None) -> tuple[str, dict]:
+    """런타임 ``RiskStateService._record_observation`` 의 행 모양 그대로."""
+    payload: dict = {"attempt_id": "att-1", "absent_fields": []}
+    if proof_status is not None:
+        payload[sb.CLOSE_EFFECT_KEY] = {
+            "direction": "LONG",
+            sb.PROOF_STATUS_KEY: proof_status,
+            "held_quantity": None,
+            "entry_bound_refusal": None,
+        }
+    return sb.RISK_STATE_OBSERVED_KIND, payload
+
+
+def _aggregate_risk_halt() -> tuple[str, dict]:
+    """``engine.sequencer._halt`` 가 위험 단계에서 쓰는 행 모양 그대로."""
+    return "FLOW_HALTED", {
+        "kind": "FLOW_HALTED",
+        "step": sb.AGGREGATE_RISK_STEP,
+        "halt_reason": sb.STAGE_UNKNOWN_HALT_REASON,
+        "detail": "aggregate risk decision: UNKNOWN",
+    }
+
+
+def _boundary_leaf(bars, boots, extra_rows):
+    records = []
+    snapshots = []
+    for minute, (seq, day) in enumerate(bars):
+        raw_id = f"TEST:1m:{day}T10{minute:02d}00+0900"
+        snap = sb.si.Snapshot(str(seq), "TEST", seq * 1000, raw_id)
+        snapshots.append(snap)
+        records.append(
+            {
+                "snapshot_id": snap.snapshot_id,
+                "raw_event_id": raw_id,
+                "evidence_seq": seq,
+                "outcome_kind": "FLAT",
+                "flow_halt_reason": (
+                    sb.STAGE_UNKNOWN_HALT_REASON if seq == 110 else None
+                ),
+                "flow_halt_step": sb.AGGREGATE_RISK_STEP if seq == 110 else None,
+            }
+        )
+    return sb.LeafFacts(
+        records=records,
+        snapshots=tuple(snapshots),
+        boot_seqs=boots,
+        extra_rows=extra_rows,
+    )
+
+
+@pytest.mark.parametrize(
+    ("next_bar", "boots"),
+    [((800, "20260106"), [100]), ((1000, "20260105"), [100, 200])],
+)
+def test_proof_window_closes_at_next_day_or_intervening_boot(next_bar, boots):
+    leaf = _boundary_leaf(
+        [(110, "20260105"), next_bar],
+        boots,
+        [
+            (115, *_risk_observed("PROOF_UNAVAILABLE")),
+            (900, *_risk_observed("PROOF_ACCEPTED")),
+        ],
+    )
+    st = sb.store_facts(leaf, "20260105", frozenset())
+    assert st["risk_stage_proof"]["by_proof_status"] == {"PROOF_UNAVAILABLE": 1}
+
+
+def test_proof_window_stays_open_without_evidence_of_a_boundary():
+    leaf = _boundary_leaf(
+        [(110, "20260105")],
+        [100],
+        [
+            (115, *_risk_observed("PROOF_UNAVAILABLE")),
+            (900, *_risk_observed("PROOF_ACCEPTED")),
+        ],
+    )
+    st = sb.store_facts(leaf, "20260105", frozenset())
+    assert st["risk_stage_proof"]["by_proof_status"] == {"PROOF_ACCEPTED": 1}
+
+
+@pytest.mark.parametrize("earlier_bars", [[], [(140, "20260105")]])
+def test_queued_bar_uses_position_reason_at_enqueue_before_restart(earlier_bars):
+    leaf = _boundary_leaf(
+        earlier_bars + [(300, "20260105"), (400, "20260105")],
+        [100, 200],
+        [
+            (120, sb.POSITION_CONTEXT_ABSENT_KIND, {"reason": "BOUND_REFUSED"}),
+            (
+                130,
+                sb.QUEUED_UNTIL_RECOVERY_KIND,
+                {"instrument": "TEST", "as_of_ms": 300_000},
+            ),
+        ],
+    )
+    st = sb.store_facts(leaf, "20260105", frozenset())
+    assert st["exit_evaluability"] == {
+        "bars": 2 + len(earlier_bars),
+        "possible": 1,
+        "impossible": 1 + len(earlier_bars),
+        "impossible_by_reason": {"BOUND_REFUSED": 1 + len(earlier_bars)},
+        "unrecorded": 0,
+    }
+    assert st["position_context"] is None
+
+
+def test_the_risk_stage_halt_carries_that_bars_held_proof_status(
+    state: Path, cfg: sb.BoardConfig
+):
+    """STAGE_UNKNOWN 옆에 보유 증명 상태를 싣는다 — 그것만으론 왜 멎었는지 모른다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [(499, _risk_observed("PROOF_UNAVAILABLE")), (500, _aggregate_risk_halt())],
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["flow_halts"] == {"STAGE_DENIED": 1, "STAGE_UNKNOWN": 3}
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {"PROOF_UNAVAILABLE": 1},
+        "without_close_effect": 0,
+    }
+    assert (
+        f"    위험 단계 {sb.STAGE_UNKNOWN_HALT_REASON} 1봉"
+        " · 보유 증명 PROOF_UNAVAILABLE 1"
+    ) in sb.render_text(board)
+
+
+def test_a_risk_stage_halt_on_an_entry_bar_is_not_a_missing_close_proof(
+    state: Path, cfg: sb.BoardConfig
+):
+    """``close_effect`` 는 CLOSE 일 때만 붙는다 — 진입 봉의 정지를 청산 결손으로 세지 않는다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [(498, _risk_observed(None)), (500, _aggregate_risk_halt())],
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {},
+        "without_close_effect": 1,
+    }
+    assert (
+        f"    위험 단계 {sb.STAGE_UNKNOWN_HALT_REASON} 1봉"
+        f" · 청산 아님({sb.CLOSE_EFFECT_KEY} 없음) 1"
+    ) in sb.render_text(board)
+    assert sb.NOT_IN_EVIDENCE not in sb.render_text(board)
+
+
+def test_a_risk_stage_halt_with_no_risk_row_at_all_says_not_in_evidence(
+    state: Path, cfg: sb.BoardConfig
+):
+    """창 안에 ``RISK_STATE_OBSERVED`` 행 자체가 없을 때만 «증거에 없음» 이다."""
+    _append_rows(state, "long-A05611", [(500, _aggregate_risk_halt())])
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {sb.NOT_IN_EVIDENCE: 1},
+        "without_close_effect": 0,
+    }
+    assert (
+        f"    위험 단계 {sb.STAGE_UNKNOWN_HALT_REASON} 1봉"
+        f" · 보유 증명 {sb.NOT_IN_EVIDENCE} 1"
+    ) in sb.render_text(board)
+
+
+def test_a_proof_row_of_the_next_bar_is_not_attributed_to_this_one(
+    state: Path, cfg: sb.BoardConfig
+):
+    """증명 행은 다음 봉의 결정 행 앞까지만 그 봉의 것이다 — 넘으면 남의 봉 값이다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [(500, _aggregate_risk_halt()), (1000, _risk_observed("PROOF_ACCEPTED"))],
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {sb.NOT_IN_EVIDENCE: 1},
+        "without_close_effect": 0,
+    }
+
+
+def test_every_halted_bar_lands_in_exactly_one_bucket(state: Path, cfg: sb.BoardConfig):
+    """범주의 합이 봉 수다 — 어긋나면 어떤 봉이 조용히 사라졌거나 두 번 세어졌다.
+
+    두 봉만 쓴다: 픽스처의 나머지 세 블록은 이미 앞선 ``FLOW_HALTED`` 를 들고 있고
+    ``session_inputs._flow_halt`` 는 블록의 **첫** 정지 행을 그 봉의 것으로 읽는다.
+    """
+    _append_rows(
+        state,
+        "long-A05611",
+        [
+            (25, _aggregate_risk_halt()),
+            (30, _risk_observed("PROOF_ACCEPTED")),
+            (498, _risk_observed(None)),
+            (500, _aggregate_risk_halt()),
+        ],
+    )
+    board = _board(cfg, D1015)
+    block = _session(board, "long-20261015")["store"]["risk_stage_proof"]
+    assert block["bars"] == 2
+    assert (
+        sum(block["by_proof_status"].values()) + block["without_close_effect"]
+        == block["bars"]
+    )
+    assert block["by_proof_status"] == {"PROOF_ACCEPTED": 1}
+    assert block["without_close_effect"] == 1
+    assert (
+        f"    위험 단계 {sb.STAGE_UNKNOWN_HALT_REASON} 2봉 · 보유 증명 PROOF_ACCEPTED 1"
+        f" · 청산 아님({sb.CLOSE_EFFECT_KEY} 없음) 1"
+    ) in sb.render_text(board)
+
+
+def test_a_second_boots_risk_row_is_not_cut_off(state: Path, cfg: sb.BoardConfig):
+    """같은 뿌리 — 둘째 부팅 뒤 정지의 증명 행이 잘리면 «증거에 없음» 이 거짓으로 나온다."""
+    _append_boot(state, "long-A05611", SECOND_BOOT_SEQ)
+    _append_rows(
+        state,
+        "long-A05611",
+        [(499, _risk_observed("PROOF_UNAVAILABLE")), (500, _aggregate_risk_halt())],
+    )
+    board = _board(cfg, D1015)
+    st = _session(board, "long-20261015")["store"]
+    assert st["seq_range"] == [0, SECOND_BOOT_SEQ]
+    assert st["risk_stage_proof"] == {
+        "bars": 1,
+        "by_proof_status": {"PROOF_UNAVAILABLE": 1},
+        "without_close_effect": 0,
+    }
+
+
+def test_the_two_blocks_are_byte_identical_on_a_second_build(
+    state: Path, cfg: sb.BoardConfig
+):
+    """같은 잎을 두 번 읽은 JSON 이 바이트 동일하다(정렬 · 시각 의존 없음)."""
+    _append_position_absent(state, "long-A05611", 10, "PRICE_FIELD_UNUSABLE")
+    _append_rows(
+        state,
+        "long-A05611",
+        [(499, _risk_observed("PROOF_UNAVAILABLE")), (500, _aggregate_risk_halt())],
+    )
+    blocks = [
+        json.dumps(
+            {
+                key: _session(_board(cfg, D1015), "long-20261015")["store"][key]
+                for key in ("exit_evaluability", "risk_stage_proof")
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        for _ in range(2)
+    ]
+    assert blocks[0] == blocks[1]
+
+
+# --------------------------------------------------------------------------- #
+# 잔고 평탄 예약 해제 — 그 세션 날짜의 «지금까지» (결정 기록 DR-0006 §4-2)
+# --------------------------------------------------------------------------- #
+
+#: 합성 계좌 번호. 런타임의 예약 id 는 ``resv-{계좌}-{종목}-{permit}`` 라 **식별자 안에**
+#: 계좌가 들어 있다 — 이 번호가 상태판 출력에 남으면 공개 화면에 계좌가 실린다.
+FLAT_ACCOUNT = "50123456"
+FLAT_RESERVATION = f"resv-{FLAT_ACCOUNT}-A05611-p1"
+FLAT_MASKED_RESERVATION = f"resv-{sb.flat_release.ACCOUNT_IN_ID_PLACEHOLDER}-A05611-p1"
+
+
+def _flat_release_row(
+    *, trading_date: str = "20261015", reservation: str = FLAT_RESERVATION
+) -> tuple[str, dict]:
+    """런타임 ``posttrade/broker_flat_release.py::_release`` 가 적는 해제 **시도** 행 그대로."""
+    return (
+        sb.flat_release.BROKER_FLAT_RELEASE_KIND,
+        {
+            "reservation_id": reservation,
+            "account": FLAT_ACCOUNT,
+            "instrument": "A05611",
+            "reason": sb.flat_release.BROKER_FLAT_RELEASE_KIND,
+            "command_id": f"broker-flat-release-{reservation}",
+            "trading_date": trading_date,
+            "rcl_writer_epoch": 7,
+            "rcl_last_seq": 42,
+            "first_balance_read_started_ms": 1_000,
+            "confirmation_balance_read_started_ms": 1_600,
+        },
+    )
+
+
+def _flat_refused_row(
+    *, detail: str, reservation: str = FLAT_RESERVATION
+) -> tuple[str, dict]:
+    """원장이 그 시도를 받지 않은 판정 행. ``trading_date`` 칸이 **없다** — 앞 해제 행이 날을 말한다."""
+    return (
+        sb.flat_release.BROKER_FLAT_RELEASE_HELD_KIND,
+        {
+            "account": FLAT_ACCOUNT,
+            "instrument": "A05611",
+            "verdict": sb.flat_release.RCL_REFUSED_VERDICT,
+            "reservation_id": reservation,
+            "command_id": f"broker-flat-release-{reservation}",
+            "detail": detail,
+        },
+    )
+
+
+def _flat(cfg: sb.BoardConfig) -> tuple[dict | None, str]:
+    """D1015 long 세션의 해제 블록과 그 상태판 본문."""
+    board = _board(cfg, D1015)
+    return _session(board, "long-20261015")["store"]["broker_flat_release"], (
+        sb.render_text(board)
+    )
+
+
+FLAT_RELEASE_SRC = (
+    Path(__file__).resolve().parents[2]
+    / "tos/runtime/src/tos_runtime/posttrade/broker_flat_release.py"
+)
+
+
+def test_the_flat_release_kinds_mirror_the_runtime_constants():
+    source = FLAT_RELEASE_SRC.read_text(encoding="utf-8")
+    assert (
+        f'BROKER_FLAT_RELEASE_KIND = "{sb.flat_release.BROKER_FLAT_RELEASE_KIND}"'
+        in source
+    )
+    assert (
+        f'BROKER_FLAT_RELEASE_HELD_KIND = "{sb.flat_release.BROKER_FLAT_RELEASE_HELD_KIND}"'
+        in source
+    )
+    assert f'RCL_REFUSED = "{sb.flat_release.RCL_REFUSED_VERDICT}"' in source
+
+
+def test_a_day_without_a_flat_release_row_says_nothing(cfg: sb.BoardConfig):
+    """해제도 거부도 없는 날은 줄을 늘리지 않는다 — «0 건» 은 묻지도 않은 질문의 답이다."""
+    block, text = _flat(cfg)
+    assert block is None
+    assert sb.FLAT_RELEASE_LABEL not in text
+
+
+def test_a_released_reservation_is_counted_for_the_session_day(
+    state: Path, cfg: sb.BoardConfig
+):
+    """해제 한 건과, 그것이 체결 증명이 아니라는 말이 한 줄에 함께 난다."""
+    _append_rows(state, "long-A05611", [(600, _flat_release_row())])
+    block, text = _flat(cfg)
+    assert block == {"released": 1, "refused": 0, "refused_by_reason": {}}
+    assert (
+        f"    {sb.FLAT_RELEASE_LABEL}: 해제 1건"
+        f" — {sb.flat_release.FLAT_RELEASE_NOTE}"
+    ) in text
+    assert "FINAL_QUANTITY_PROOF" in text
+
+
+def test_a_refusal_retried_and_released_the_same_day_is_one_release(
+    state: Path, cfg: sb.BoardConfig
+):
+    """거부 뒤 같은 날 다시 시도해 풀렸으면 해제 한 건이다 — 거부 줄은 남지 않는다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [
+            (600, _flat_release_row()),
+            (601, _flat_refused_row(detail="disk I/O error")),
+            (602, _flat_release_row()),
+        ],
+    )
+    block, text = _flat(cfg)
+    assert block == {"released": 1, "refused": 0, "refused_by_reason": {}}
+    assert "원장 거부로 아직 안 풀림" not in text
+
+
+def test_a_refused_attempt_shows_its_count_and_reason_without_the_account(
+    state: Path, cfg: sb.BoardConfig
+):
+    """거부 사유는 예약 식별자를 그대로 인용한다 — 그 안의 계좌가 화면에 남으면 안 된다."""
+    detail = f"reservation '{FLAT_RESERVATION}' is actually held at seq 42"
+    _append_rows(
+        state,
+        "long-A05611",
+        [(600, _flat_release_row()), (601, _flat_refused_row(detail=detail))],
+    )
+    board = _board(cfg, D1015)
+    block = _session(board, "long-20261015")["store"]["broker_flat_release"]
+    masked = f"reservation '{FLAT_MASKED_RESERVATION}' is actually held at seq 42"
+    assert block == {
+        "released": 0,
+        "refused": 1,
+        "refused_by_reason": {masked: 1},
+    }
+    text = sb.render_text(board)
+    assert (
+        f"    {sb.FLAT_RELEASE_LABEL}: 해제 0건"
+        f" · 원장 거부로 아직 안 풀림 1건(«{masked}» 1건)"
+        f" — {sb.flat_release.FLAT_RELEASE_NOTE}"
+    ) in text
+    assert FLAT_ACCOUNT not in text
+    assert FLAT_ACCOUNT not in json.dumps(board, ensure_ascii=False, default=str)
+
+
+def test_the_refused_release_check_quotes_the_masked_reason(
+    state: Path, cfg: sb.BoardConfig
+):
+    """«확인» 줄도 같은 사유를 인용한다 — 그 문장 안의 계좌가 줄에 남으면 안 된다(D2)."""
+    detail = f"reservation '{FLAT_RESERVATION}' is actually held at seq 42"
+    _append_rows(
+        state,
+        "long-A05611",
+        [(600, _flat_release_row()), (601, _flat_refused_row(detail=detail))],
+    )
+    board = _board(cfg, D1015)
+    masked = f"reservation '{FLAT_MASKED_RESERVATION}' is actually held at seq 42"
+    (line,) = [i for i in _issues(board, sb.WARN) if sb.FLAT_RELEASE_REFUSED_ISSUE in i]
+    assert f"long-20261015: {sb.FLAT_RELEASE_REFUSED_ISSUE} 1건(«{masked}» 1건)" in line
+    assert FLAT_ACCOUNT not in line
+
+
+def test_a_refusal_without_a_detail_is_counted_as_an_unknown_reason(
+    state: Path, cfg: sb.BoardConfig
+):
+    """사유 칸이 없는 거부도 세어야 한다 — 사유가 없다고 거부가 없던 것이 아니다."""
+    _append_rows(
+        state,
+        "long-A05611",
+        [
+            (600, _flat_release_row()),
+            (
+                601,
+                (
+                    sb.flat_release.BROKER_FLAT_RELEASE_HELD_KIND,
+                    {
+                        "account": FLAT_ACCOUNT,
+                        "instrument": "A05611",
+                        "verdict": sb.flat_release.RCL_REFUSED_VERDICT,
+                        "command_id": f"broker-flat-release-{FLAT_RESERVATION}",
+                    },
+                ),
+            ),
+        ],
+    )
+    block, text = _flat(cfg)
+    assert block == {
+        "released": 0,
+        "refused": 1,
+        "refused_by_reason": {sb.FLAT_RELEASE_NO_DETAIL: 1},
+    }
+    assert f"원장 거부로 아직 안 풀림 1건(«{sb.FLAT_RELEASE_NO_DETAIL}» 1건)" in text
+
+
+def test_a_release_of_an_earlier_trading_day_is_not_counted_today(
+    state: Path, cfg: sb.BoardConfig
+):
+    """잎은 세션을 누적한다 — 어제 풀린 예약을 오늘 줄에 세우면 운영자가 오늘을 잘못 읽는다."""
+    earlier = f"resv-{FLAT_ACCOUNT}-A05611-p0"
+    _append_rows(
+        state,
+        "long-A05611",
+        [(600, _flat_release_row(trading_date="20261014", reservation=earlier))],
+    )
+    block, text = _flat(cfg)
+    assert block is None
+    assert sb.FLAT_RELEASE_LABEL not in text
+    _append_rows(state, "long-A05611", [(601, _flat_release_row())])
+    assert _flat(cfg)[0] == {"released": 1, "refused": 0, "refused_by_reason": {}}
+
+
+def test_a_refusal_of_an_earlier_trading_day_is_not_counted_today(
+    state: Path, cfg: sb.BoardConfig
+):
+    """거부 행에는 거래일 칸이 없다 — 날은 같은 명령의 앞 해제 행이 말한다."""
+    earlier = f"resv-{FLAT_ACCOUNT}-A05611-p0"
+    _append_rows(
+        state,
+        "long-A05611",
+        [
+            (600, _flat_release_row(trading_date="20261014", reservation=earlier)),
+            (601, _flat_refused_row(detail="disk I/O error", reservation=earlier)),
+        ],
+    )
+    block, text = _flat(cfg)
+    assert block is None
+    assert sb.FLAT_RELEASE_LABEL not in text
+
+
+# --------------------------------------------------------------------------- #
+# 생산자 봉 도착 지연 · 버린 봉 · 부팅 전 시계 점검 (#1341)
+# --------------------------------------------------------------------------- #
+
+SESSIONS = "cp3-sessions"
+
+
+def _config_with(tmp_path: Path, **changes: object) -> Path:
+    """커밋된 설정에서 최상위 키 몇 개만 바꾼 사본."""
+    raw = yaml.safe_load(sb.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    raw.update(changes)
+    path = tmp_path / "board.yaml"
+    path.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
+    return path
+
+
+def _shift_journal(session: Path, extra_ms: int, *, keep: int | None = None) -> None:
+    """그 세션 journal 의 ``as_of_ms`` 를 밀어 «봉이 그만큼 늦게 도착한 날» 로 만든다."""
+    rows = [
+        json.loads(line)
+        for line in (session / "journal.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    rows = rows if keep is None else rows[:keep]
+    for row in rows:
+        row["as_of_ms"] += extra_ms
+    (session / "journal.jsonl").write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+
+
+def _set_counters(session: Path, **counters: int) -> None:
+    """그 세션 생산자 요약의 카운터를 바꾼다(요약이 없으면 만든다)."""
+    path = session / "producer" / "producer-summary.json"
+    doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    doc.setdefault("counters", {}).update(counters)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+
+def _clock_file(session: Path, **changes: object) -> None:
+    """래퍼가 적는 시계 점검 파일(계약 ``tos-cp3-clock-check/1``)의 합성 사본."""
+    doc: dict[str, object] = {
+        "schema": sb.CLOCK_CHECK_SCHEMA,
+        "tenant": "FUTURES:A05611",
+        "trading_date": "2026-10-23",
+        "checked_at": "2026-10-23T08:40:05+09:00",
+        "outcome": sb.CLOCK_OK,
+        "offset_ms": 12,
+        "warn_abs_offset_ms": 1000,
+        "servers_asked": 3,
+        "servers_answered": 3,
+        "reason": None,
+    }
+    doc.update(changes)
+    (session / sb.CLOCK_CHECK_FILE).write_text(
+        json.dumps(doc, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def test_committed_producer_thresholds_sit_between_the_measured_days():
+    """#1341 실측 — 정상 날 p50 2.3~2.8 s · 버린 봉 1~4, 사고 날 7.1~10.3 s · 54 와 174."""
+    cfg = sb.load_config()
+    assert cfg.producer == sb.ProducerConfig(
+        delay_p50_warn_ms=5000,
+        delay_min_samples=5,
+        late_completed_warn_count=10,
+    )
+    assert 50 in cfg.latency_percentiles
+
+
+def test_a_config_without_the_producer_block_is_refused(tmp_path: Path):
+    raw = yaml.safe_load(sb.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    del raw["producer"]
+    path = tmp_path / "board.yaml"
+    path.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"키가 없다 \['producer'\]"):
+        sb.load_config(path)
+
+
+@pytest.mark.parametrize(
+    ("block", "match"),
+    [
+        ({"delay_p50_warn_ms": 5000}, "producer 에 키가 없다"),
+        (
+            {
+                "delay_p50_warn_ms": 0,
+                "delay_min_samples": 5,
+                "late_completed_warn_count": 10,
+            },
+            "producer 의 값은 1 이상이어야 한다",
+        ),
+        (
+            {
+                "delay_p50_warn_ms": 5000,
+                "delay_min_samples": 0,
+                "late_completed_warn_count": 0,
+            },
+            "producer 의 값은 1 이상이어야 한다",
+        ),
+        ([], "producer 가 매핑이 아니다"),
+    ],
+)
+def test_a_bad_producer_block_is_refused(tmp_path: Path, block: object, match: str):
+    with pytest.raises(ValueError, match=match):
+        sb.load_config(_config_with(tmp_path, producer=block))
+
+
+def test_a_display_list_without_p50_still_judges_the_delay(tmp_path: Path, state: Path):
+    """보여 줄 백분위를 고치는 것으로 판정이 꺼지지 않는다 — 판은 자기 중앙값을 본다."""
+    config = _config_with(tmp_path, latency_percentiles=[90])
+    cfg = replace(sb.load_config(config), state_dir=state)
+    assert cfg.latency_percentiles == (90,)
+    proc = _fake_proc(tmp_path, state)
+    _shift_journal(state / SESSIONS / "long-20261023", 7_100)
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    lat = _session(board, "long-20261023")["producer"]["latency_ms"]
+    assert "p50" not in lat and lat["median"] == 9277
+    (line,) = [i for i in _issues(board, sb.WARN) if sb.PRODUCER_DELAY_ISSUE in i]
+    assert f"{sb.PRODUCER_DELAY_ISSUE} 9277ms > 5000ms" in line
+
+
+def test_a_producer_delay_over_the_bound_warns_while_the_session_runs(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+):
+    """#1341 의 모양 — 지연은 journal 로 재므로 세션이 돌고 있는 그 날에 보인다."""
+    proc = _fake_proc(tmp_path, state)
+    before = _issues(_board(cfg, D1023, today=D1023, proc=proc), sb.BLOCK)
+    _shift_journal(state / SESSIONS / "long-20261023", 7_100)
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    assert _session(board, "long-20261023")["status"] == "RUNNING"
+    (line,) = [i for i in _issues(board, sb.WARN) if sb.PRODUCER_DELAY_ISSUE in i]
+    assert line == (
+        f"long-20261023: {sb.PRODUCER_DELAY_ISSUE} 9277ms > 5000ms (journal 20봉)"
+        " — 지연이 생산자의 기다림 한도를 넘긴 봉은 프레임에만 들어가고"
+        " 발행되지 않는다"
+    )
+    # 확인이지 막힘이 아니다 — 판정 줄의 종류도 종료 코드도 그대로다.
+    assert _issues(board, sb.BLOCK) == before
+
+
+def test_a_producer_delay_within_the_bound_is_quiet(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+):
+    """정상 날의 실측(중앙값 2,177ms)에는 줄이 없다."""
+    proc = _fake_proc(tmp_path, state)
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    lat = _session(board, "long-20261023")["producer"]["latency_ms"]
+    assert lat["median"] == lat["p50"] == 2177
+    assert not [i for i in _issues(board) if sb.PRODUCER_DELAY_ISSUE in i]
+
+
+def test_fewer_journal_bars_than_the_minimum_are_not_judged(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+):
+    """부팅 직후 첫 봉 몇 개의 지연으로 올리지 않는다 — 표본 하한."""
+    proc = _fake_proc(tmp_path, state)
+    session = state / SESSIONS / "long-20261023"
+    _shift_journal(session, 7_100, keep=cfg.producer.delay_min_samples - 1)
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    lat = _session(board, "long-20261023")["producer"]["latency_ms"]
+    assert lat["n"] == 4 and lat["median"] > cfg.producer.delay_p50_warn_ms
+    assert not [i for i in _issues(board) if sb.PRODUCER_DELAY_ISSUE in i]
+
+
+@pytest.mark.parametrize(("late", "warned"), [(174, True), (10, True), (9, False)])
+def test_late_completed_warns_from_the_bound_up(
+    state: Path, cfg: sb.BoardConfig, late: int, warned: bool
+):
+    """버린 봉은 한도에 **닿으면** 올라온다(사고 날 54 · 174, 정상 날 1~4)."""
+    _set_counters(
+        state / SESSIONS / "long-20261022", late_completed=late, published=203
+    )
+    board = _board(cfg, D1022)
+    lines = [i for i in _issues(board, sb.WARN) if sb.PRODUCER_LATE_ISSUE in i]
+    assert bool(lines) is warned
+    if warned:
+        assert lines == [
+            f"long-20261022: {sb.PRODUCER_LATE_ISSUE} {late}개 ≥ 10개 (발행 203개)"
+            " — 그 분에는 tenant 가 틱을 받지 못했다"
+        ]
+
+
+def test_the_committed_days_late_completed_is_below_the_bound(cfg: sb.BoardConfig):
+    """녹화된 날은 정상 날의 수(1개)다 — 문턱이 평소를 때리지 않는다."""
+    board = _board(cfg, D1022)
+    assert (
+        _session(board, "long-20261022")["producer"]["counters"]["late_completed"] == 1
+    )
+    assert not [i for i in _issues(board) if sb.PRODUCER_LATE_ISSUE in i]
+
+
+def test_without_a_producer_summary_the_dropped_bars_are_not_judged(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+):
+    """요약은 세션이 끝난 뒤에 생긴다 — 그 전에는 «0개» 가 아니라 판정하지 않는다."""
+    proc = _fake_proc(tmp_path, state)
+    session = state / SESSIONS / "long-20261023"
+    assert not (session / "producer" / "producer-summary.json").exists()
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    assert _session(board, "long-20261023")["producer"]["counters"] is None
+    assert not [i for i in _issues(board) if sb.PRODUCER_LATE_ISSUE in i]
+
+
+@pytest.mark.parametrize(("offset", "signed"), [(9102, "+9102ms"), (-9102, "-9102ms")])
+def test_a_skewed_clock_check_warns_with_the_signed_offset(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig, offset: int, signed: str
+):
+    """#1341 의 원인 — 래퍼의 판정(skewed)과 그 파일의 한도를 그대로 옮긴다.
+
+    부호를 그린다: 뒤처진 시계(음수)도 같은 한도를 넘은 사실이고, 부호가 없으면 어느
+    쪽으로 어긋났는지 운영자가 그 파일을 열어야 알 수 있다.
+    """
+    proc = _fake_proc(tmp_path, state)
+    before = _issues(_board(cfg, D1023, today=D1023, proc=proc), sb.BLOCK)
+    _clock_file(
+        state / SESSIONS / "long-20261023", outcome=sb.CLOCK_SKEWED, offset_ms=offset
+    )
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    (line,) = [i for i in _issues(board, sb.WARN) if sb.CLOCK_SKEWED_ISSUE in i]
+    assert line == (
+        f"long-20261023: {sb.CLOCK_SKEWED_ISSUE} — 로컬−서버 {signed} (한도 ±1000ms)"
+        " — 시계가 앞선 만큼 봉 도착 지연이 커지고, 기다림 한도를 넘긴 봉은"
+        " 발행되지 않는다"
+    )
+    assert _issues(board, sb.BLOCK) == before
+    assert (
+        f"{sb.CLOCK_LABEL}: skewed · 로컬−서버 {signed} (한도 ±1000ms) · 서버 3/3"
+        in sb.render_text(board)
+    )
+
+
+def test_an_ok_clock_check_is_a_line_and_not_an_issue(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+):
+    proc = _fake_proc(tmp_path, state)
+    _clock_file(state / SESSIONS / "long-20261023")
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    assert not [i for i in _issues(board) if sb.CLOCK_LABEL in i]
+    assert f"{sb.CLOCK_LABEL}: ok · 로컬−서버 +12ms (한도 ±1000ms) · 서버 3/3" in (
+        sb.render_text(board)
+    )
+
+
+def test_an_unmeasured_clock_check_says_so_without_an_issue(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+):
+    """못 쟀다는 것은 시계가 틀렸다는 뜻이 아니다 — 빈 오프셋을 0 으로 그리지도 않는다."""
+    proc = _fake_proc(tmp_path, state)
+    _clock_file(
+        state / SESSIONS / "long-20261023",
+        outcome=sb.CLOCK_UNMEASURED,
+        offset_ms=None,
+        servers_answered=0,
+        reason="no SNTP answer",
+    )
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    assert not [i for i in _issues(board) if sb.CLOCK_LABEL in i]
+    assert (
+        f"{sb.CLOCK_LABEL}: unmeasured · 로컬−서버 {sb.CLOCK_OFFSET_NOT_MEASURED}"
+        " (한도 ±1000ms) · 서버 0/3 · no SNTP answer" in sb.render_text(board)
+    )
+
+
+def test_a_session_without_a_clock_check_file_shows_nothing(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+):
+    """옛 세션과 상주 paper 세션엔 이 파일이 없다 — 없는 사실을 만들지 않는다."""
+    proc = _fake_proc(tmp_path, state)
+    assert not (state / SESSIONS / "long-20261023" / sb.CLOCK_CHECK_FILE).exists()
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    assert _session(board, "long-20261023")["producer"]["clock_check"] is None
+    assert not [i for i in _issues(board) if sb.CLOCK_LABEL in i]
+    assert sb.CLOCK_LABEL not in sb.render_text(board)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{",
+        '{"schema": "tos-cp3-clock-check/2", "outcome": "skewed", "offset_ms": 9102}',
+        '{"schema": "tos-cp3-clock-check/1", "outcome": "SKEWED"}',
+        '{"schema": "tos-cp3-clock-check/1"}',
+        '["tos-cp3-clock-check/1"]',
+    ],
+)
+def test_a_clock_check_of_another_shape_shows_nothing(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig, payload: str
+):
+    """모르는 모양을 읽어 «어긋났다» 고 말하지 않는다 — 읽지 못한 것은 보이지 않는다."""
+    proc = _fake_proc(tmp_path, state)
+    session = state / SESSIONS / "long-20261023"
+    (session / sb.CLOCK_CHECK_FILE).write_text(payload, encoding="utf-8")
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    assert _session(board, "long-20261023")["producer"]["clock_check"] is None
+    assert not [i for i in _issues(board) if sb.CLOCK_LABEL in i]
+    assert sb.CLOCK_LABEL not in sb.render_text(board)
+
+
+def test_a_clock_check_that_is_not_utf8_shows_nothing(
+    tmp_path: Path, state: Path, cfg: sb.BoardConfig
+):
+    """UTF-8 이 아닌 바이트는 «없는 파일» 이다 — 그 파일 하나에 판 전체가 멈추지 않는다."""
+    proc = _fake_proc(tmp_path, state)
+    session = state / SESSIONS / "long-20261023"
+    (session / sb.CLOCK_CHECK_FILE).write_bytes(b'{"schema": "\xff\xfe"}')
+    board = _board(cfg, D1023, today=D1023, proc=proc)
+    assert _session(board, "long-20261023")["producer"]["clock_check"] is None
+    assert not [i for i in _issues(board) if sb.CLOCK_LABEL in i]
+    assert sb.CLOCK_LABEL not in sb.render_text(board)

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import signal
 import subprocess
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import suppress
 from datetime import datetime
@@ -460,3 +462,149 @@ def test_a_pin_the_wrapper_refuses_stops_the_restart_before_the_worktree(
     assert stage.leaf.is_dir()
     assert stage.archived() == []
     assert stage.approval.is_file()
+
+
+# ------------------- 재시작 세션의 종료 점검 대기자 (#1214) --
+# This script starts its session in the BACKGROUND and returns, so the wrapper's
+# tail — the §7.2-f-2 end-of-session check — never ran for an r2… session: nobody
+# asked whether that symbol was flat that evening and `sts tos day` left the day
+# at `end_check: null`. It now leaves a waiter behind that runs the wrapper's own
+# block, so the verdict has ONE author.
+
+
+def _wait_for(path: Path, *, seconds: float = 60.0) -> Path:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if path.exists():
+            return path
+        time.sleep(0.2)
+    raise AssertionError(f"{path} never appeared")
+
+
+def test_1214_the_restart_marks_the_session_it_will_have_checked(
+    stage: _Stage,
+) -> None:
+    """`.end_check_expected` — «a wrapper will check this session» (§7.2-f-2). Without
+    it a restart cut down by a reboot would stay unreported, as it was before."""
+    result = stage.run(STUB_RUNNER_SLEEP_S="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    session = stage.sessions()[0]
+    assert (session / ".end_check_expected").is_file()
+    assert "종료 점검 대기자 pid" in result.stdout
+
+
+def test_1214_the_waiter_runs_the_wrappers_own_check_when_the_session_ends(
+    stage: _Stage,
+) -> None:
+    """The record is the wrapper's: same schema, same fail-closed 모름 when the
+    session worktree carries no check tool (this stage's fake git makes none)."""
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        CP3_DAILY_END_CHECK_WAIT_CEILING_S="30",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    session = stage.sessions()[0]
+    log = _wait_for(session / "session-end-check.log")
+    record = json.loads(
+        _wait_for(session / "session_end_check.json").read_text(encoding="utf-8")
+    )
+    assert record["schema"] == "tos-cp3-session-end-check/1"
+    assert record["tenant"] == "STOCK" and record["symbol"] == _SYMBOL
+    assert record["trading_date"] == datetime.now(ZoneInfo("Asia/Seoul")).strftime(
+        "%Y-%m-%d"
+    )
+    # 모름, not «평탄»: no tool in that tree is exactly the case that must alert.
+    assert record["outcome"] == "unknown" and record["reason"] == "tool_absent"
+    body = log.read_text(encoding="utf-8")
+    assert "END-CHECK 대기" in body
+    assert "END-CHECK 러너가 끝났다" in body
+    assert "세션 종료 점검 — 돌리지 못했다 (모름)" in body
+
+
+def test_1214_the_waiter_is_told_this_sessions_run_number_and_date(
+    stage: _Stage,
+) -> None:
+    """A second restart is r2: the waiter must check ITS session, not r1's."""
+    first = stage.state / "cp3-sessions" / f"stock-r1-{stage.date}"
+    first.mkdir(parents=True)
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        CP3_DAILY_END_CHECK_WAIT_CEILING_S="30",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    second = stage.state / "cp3-sessions" / f"stock-r2-{stage.date}"
+    assert second.is_dir()
+    _wait_for(second / "session_end_check.json")
+    assert not (first / "session_end_check.json").exists()
+
+
+def test_1214_the_waiter_waits_for_the_runner_pid_to_exec_first(
+    stage: _Stage,
+) -> None:
+    """`$!` is the forked child before `nohup` execs into the runner. A waiter whose
+    first look landed in that window would read «already finished», run the flat
+    check mid-session and write the record that suppresses the evening one."""
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        CP3_DAILY_END_CHECK_WAIT_CEILING_S="30",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    started = next(i for i, ln in enumerate(lines) if "시작: stock r1" in ln)
+    waiter = next(i for i, ln in enumerate(lines) if "종료 점검 대기자 pid" in ln)
+    assert started < waiter
+    # The confirmation is what the waiter line follows, so the check it runs is
+    # the end-of-session one and not a mid-session read.
+    session = stage.sessions()[0]
+    body = _wait_for(session / "session-end-check.log").read_text(encoding="utf-8")
+    assert "END-CHECK 대기" in body
+    _wait_for(session / "session_end_check.json")
+
+
+def test_1214_no_waiter_when_the_runner_pid_is_never_confirmed(
+    stage: _Stage,
+) -> None:
+    """Bound 0 = no confirmation, so nothing is confirmed and no waiter is left.
+
+    Fail-closed on purpose: a waiter that cannot tell the exec window from «the
+    session ended» would write the record that hides the evening's verdict. The
+    session still carries `.end_check_expected`, so the next regular run reports
+    it as interrupted (§7.2-f-2)."""
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_EXEC_WAIT_S="0",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "종료 점검 대기자를 띄우지 않았다" in result.stdout
+    assert "다음 정규 실행이 「끊겼다」로 알린다" in result.stdout
+    assert "종료 점검 대기자 pid" not in result.stdout
+    session = stage.sessions()[0]
+    assert (session / ".end_check_expected").is_file()
+    assert not (session / "session-end-check.log").exists()
+    assert not (session / "session_end_check.json").exists()
+
+
+@pytest.mark.parametrize("knob", ["08", "018", "abc"])
+def test_1214_a_leading_zero_exec_wait_cannot_abort_the_restart(
+    stage: _Stage, knob: str
+) -> None:
+    """`$((08 * 5))` is «value too great for base», which aborts this script — with
+    the runner already up and no waiter left behind (#1352 review round 2)."""
+    result = stage.run(
+        STUB_RUNNER_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_EXEC_WAIT_S=knob,
+        CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
+        CP3_DAILY_END_CHECK_WAIT_CEILING_S="30",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "value too great for base" not in result.stdout + result.stderr
+    assert "종료 점검 대기자 pid" in result.stdout
+    _wait_for(stage.sessions()[0] / "session_end_check.json")

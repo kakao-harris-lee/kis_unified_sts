@@ -154,6 +154,18 @@ def test_the_issue_list_is_the_boards_own_with_its_levels(
     assert document["blocked"] + document["checks"] == len(document["issues"])
 
 
+def test_the_refused_flat_release_check_reaches_the_issue_list_and_the_count() -> None:
+    """거부로 끝난 해제의 «확인»(D2)은 다른 확인과 같은 길로 나간다 — 띠의 수에도 든다."""
+    text = (
+        f"{sb.FLAT_RELEASE_REFUSED_ISSUE} 1건(«disk I/O error» 1건)"
+        " — 그 예약은 이 날 풀리지 않았고 일지는 이 날을 깨끗한 날로 세지 않는다"
+    )
+    issue = {"level": sb.WARN, "where": "long-20261015", "text": text}
+    document = ex.build_document({"issues": [issue]}, account_values=[])
+    assert document["issues"] == [issue]
+    assert (document["checks"], document["blocked"]) == (1, 0)
+
+
 def test_the_clean_day_count_keeps_its_target_and_loses_its_calendar_path(
     board: dict[str, Any],
 ) -> None:
@@ -451,3 +463,94 @@ def test_an_unwritable_destination_is_a_refusal_with_rc_2(
     finally:
         blocked.chmod(0o700)
     assert rc == 2
+
+
+def test_the_tenant_row_carries_the_two_exit_blocks_the_board_judged(
+    board: dict[str, Any],
+) -> None:
+    """상태판의 판정 그대로 옮긴다 — 여기서 다시 세지 않는다(키는 더하기만)."""
+    document = ex.build_document(board)
+    for row in document["tenants"]:
+        recorded = next(s for s in board["tenant_sessions"] if s["name"] == row["name"])
+        store = recorded["store"] or {}
+        assert row["exit_evaluability"] == store.get("exit_evaluability")
+        assert row["risk_stage_proof"] == store.get("risk_stage_proof")
+
+
+def test_a_tree_without_the_position_namespace_exports_null_not_zero() -> None:
+    """«0 건» 은 거짓이다 — 포지션 이름공간을 끈 트리에서는 질문이 성립하지 않는다."""
+    row = ex._tenant_row({"name": "stock-r1-20261125", "store": None})
+    assert row["exit_evaluability"] is None
+    assert row["risk_stage_proof"] is None
+    assert row["broker_flat_release"] is None
+
+
+def test_the_tenant_row_carries_the_flat_release_block_the_board_judged(
+    board: dict[str, Any],
+) -> None:
+    """상태판이 이미 가른 수 그대로 옮긴다 — 화면이 다시 세면 CLI 와 어긋난다."""
+    document = ex.build_document(board)
+    for row in document["tenants"]:
+        recorded = next(s for s in board["tenant_sessions"] if s["name"] == row["name"])
+        store = recorded["store"] or {}
+        assert row["broker_flat_release"] == store.get("broker_flat_release")
+
+
+def test_the_flat_release_block_survives_the_redaction_pass() -> None:
+    """거부 사유는 사람이 읽는 문장이다 — 통째로 지워지면 운영자가 사유를 못 본다."""
+    document = ex.build_document(
+        {
+            "tenant_sessions": [
+                {
+                    "name": "stock-r1-20261125",
+                    "store": {
+                        "ticks": 5,
+                        "broker_flat_release": {
+                            "released": 1,
+                            "refused": 2,
+                            "refused_by_reason": {"disk I/O error": 2},
+                        },
+                    },
+                }
+            ]
+        },
+        account_values=[],
+    )
+    assert document["tenants"][0]["broker_flat_release"] == {
+        "released": 1,
+        "refused": 2,
+        "refused_by_reason": {"disk I/O error": 2},
+    }
+
+
+def test_the_two_exit_blocks_survive_the_redaction_pass() -> None:
+    """사유 코드와 보유 증명 상태는 경로도 계좌도 아니다 — 지워지면 칸이 빈다."""
+    document = ex.build_document(
+        {
+            "tenant_sessions": [
+                {
+                    "name": "stock-r1-20261125",
+                    "store": {
+                        "ticks": 5,
+                        "exit_evaluability": {
+                            "bars": 5,
+                            "possible": 1,
+                            "impossible": 4,
+                            "impossible_by_reason": {"BOUND_REFUSED": 4},
+                            "unrecorded": 0,
+                        },
+                        "risk_stage_proof": {
+                            "bars": 2,
+                            "by_proof_status": {"PROOF_UNAVAILABLE": 1},
+                            "without_close_effect": 1,
+                        },
+                    },
+                }
+            ]
+        },
+        account_values=[],
+    )
+    row = document["tenants"][0]
+    assert row["exit_evaluability"]["impossible_by_reason"] == {"BOUND_REFUSED": 4}
+    assert row["risk_stage_proof"]["by_proof_status"] == {"PROOF_UNAVAILABLE": 1}
+    assert row["risk_stage_proof"]["without_close_effect"] == 1

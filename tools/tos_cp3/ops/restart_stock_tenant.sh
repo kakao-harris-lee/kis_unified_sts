@@ -27,6 +27,10 @@
 #      거부되고 그 세션은 송신 0 이다.
 #   7. 세션 시작 → `render ok` 를 기다려 그날 상시 승인을 쓴다. 승인은 렌더된 설정의 코드 digest 에
 #      묶이므로 머지 뒤의 옛 승인은 `code_digest_mismatch` 다 — 그래서 재시작마다 다시 쓴다.
+#   7b. 그 세션의 **종료 점검 대기자**를 배경에 남긴다 (#1214). 래퍼의 6c 블록을 그대로
+#      쓴다: `cp3_tenant_daily.sh <tenant> --session-end-check <run> <날짜>` 가 이 세션의
+#      러너가 끝나기를 기다린 뒤 돌린다. 이 스크립트의 rc 와는 무관하다. 띄우기 전에 러너
+#      pid 가 실제로 run_tenant_session.sh 로 exec 됐는지 확인한다(아래 ⚠).
 #
 # rc: 0 시작됨 · 1 실패(정지 안 됨 · fetch · 워크트리 · 달력) · 2 거부(지문·종목·평탄 아님) ·
 #     4 세션이 `render ok` 전에 끝났다(승인 없음 = 송신 0).
@@ -39,6 +43,9 @@
 #   CP3_DAILY_STOP_AFTER_CLOSE_MIN   종료 + 분 (기본 10 — 러너와 같은 값)
 #   CP3_DAILY_APPROVAL_WAIT_TRIES    `render ok` 대기 횟수 (기본 120)
 #   CP3_DAILY_APPROVAL_WAIT_SLEEP_S  그 간격 초 (기본 10)
+#   CP3_DAILY_END_CHECK_EXEC_WAIT_S  7b 의 대기자를 띄우기 전에 러너 pid 의 exec 을 확인하는
+#                                    상한 초 (기본 10 · 0.2s 간격). 0 은 확인하지 않는다는
+#                                    뜻이고, 확인되지 않으면 대기자를 띄우지 않는다
 #   CP3_DAILY_SESSION_REF            운영 구간 고정 파일 (기본 $HOME/.config/kis-probes/tos-session-ref) — 래퍼가 읽는다
 #   TOS_ENV_MOCK                     .env.mock 자리 (기본 $CP3_DAILY_MAIN/.env.mock)
 #
@@ -260,6 +267,11 @@ export TOS_REPO=$WT TOS_PYTHON=$PY TOS_STOCK_SYMBOL=$SYM TOS_STOCK_BOOT_DELAY_S=
   TOS_STOCK_ENV_MOCK=$ENV_MOCK TOS_STOCK_CUSTODY_ROOT=$CUSTODY_ROOT \
   TOS_STOCK_KIS_MOCK_TRANSPORT_CONFIG=$TRANSPORT_CONFIG TOS_STOCK_STOP_AT=$STOP_AT
 mkdir -m 700 "$SESSION"
+# «이 세션은 종료 점검을 돌릴 래퍼가 시작했다» — the marker the wrapper's interrupted
+# report reads before it says a word (§7.2-f-2). Written here, in the same breath as
+# the directory, because a waiter IS arranged for this session below (#1214): without
+# it a restart cut down by a reboot would stay unreported, as it was before.
+: >"$SESSION/.end_check_expected"
 mkdir -p "$CUSTODY_ROOT/approvals-archive"
 APPROVAL=$CUSTODY_ROOT/approvals/standing-session.yaml
 if [ -f "$APPROVAL" ]; then
@@ -278,6 +290,52 @@ nohup bash tools/tos_cp3/runners/run_tenant_session.sh >"$SESSION/runner.out" 2>
 RUNNER_PID=$!
 echo "$RUNNER_PID" >"$SESSION/runner.pid"
 log "시작: $LC r$N pid $RUNNER_PID · 세션 $SESSION"
+
+# ── 7b. 이 세션의 종료 점검 대기자 (#1214) ────────────────────────────────
+# 재시작은 세션을 **배경으로** 띄우고 돌아오므로 래퍼의 꼬리(§7.2-f-2 의 종료 점검)가
+# 이 세션에는 한 번도 돌지 않았다 — 그 저녁은 보유·미체결을 아무도 조회하지 않고
+# `sts tos day` 는 그 날을 `end_check: null` 로 두었다. 래퍼의 그 블록을 **그대로**
+# 쓴다(복사하지 않는다 — 판정이 둘로 갈라지면 어느 쪽도 정본이 아니다): 대기자는 이
+# 세션의 러너가 끝나기를 기다린 뒤 `--session-end-check` 로 그 블록을 돌린다.
+#
+# runner.pid 를 쓴 **직후**다. 아래의 `render ok` 대기나 승인 쓰기가 실패해도(rc 4 ·
+# rc 1) 이 스크립트는 세션을 그대로 두고 끝나므로, 그 저녁도 점검되어야 한다.
+# 계좌 지문은 이 호출의 환경($CP3_EXPECT_ACCOUNT_FP)을 그대로 물려받는다 — 무인 cron
+# 호출이 호스트 파일에서 읽는 그 값을, 손 재시작은 운영자에게서 이미 받았다.
+# ⚠ `$!` 는 아직 **exec 하기 전의** 포크된 자식이다 — 그 짧은 순간 /proc 의 cmdline 은
+# 여전히 이 스크립트의 것이다. 대기자는 「러너가 아직 돈다」를 바로 그 cmdline 으로 가리므로,
+# 첫 조회가 그 창에 들어간 대기자는 「이미 끝났다」로 읽고 **장중에** 평탄 점검을 돌려서 그
+# 저녁의 점검을 가로막는 기록을 써 버린다(#1352 리뷰 LOW). 그래서 exec 을 **여기서** 확인한
+# 뒤에 대기자를 띄운다 — 그 창은 부모만 관찰할 수 있고, 한 번 exec 되면 cmdline 은 그대로다.
+# SAFETY: 확인되지 않으면 대기자를 아예 띄우지 않는다 — 장중에 도는 점검은 그 저녁의 점검을 가로막는 기록을 남긴다. 대기자가 없는 세션은 지문(.end_check_expected)대로 다음 정규 실행이 「끊겼다」로 알린다
+EXEC_WAIT_S=${CP3_DAILY_END_CHECK_EXEC_WAIT_S:-10}
+case $EXEC_WAIT_S in '' | *[!0-9]*) EXEC_WAIT_S=10 ;; esac
+# SAFETY: `10#` — 선행 0 이 붙은 값(`08`)은 아래 산술에서 8진수로 읽혀 «value too great for base» 가 되고 그 오류는 이 스크립트를 중단시킨다: 러너는 이미 떴고 대기자는 뜨지 않은 자리에서 끝나, 그 세션의 저녁 점검이 사라진다 (#1352 리뷰 2라운드)
+# 0 은 여기서 뜻이 있다(확인하지 않는다 = 대기자를 띄우지 않는다), 그래서 되돌리지 않는다.
+EXEC_WAIT_S=$((10#$EXEC_WAIT_S))
+EXEC_POLL_S=0.2
+EXEC_TRIES=$((EXEC_WAIT_S * 5))
+EXEC_CONFIRMED=0
+i=0
+while [ "$i" -lt "$EXEC_TRIES" ]; do
+  CMD=$(tr '\0' ' ' <"/proc/$RUNNER_PID/cmdline" 2>/dev/null) || CMD=""
+  case "$CMD" in *run_tenant_session.sh*) EXEC_CONFIRMED=1; break ;; esac
+  # 벌써 사라졌으면 확인할 것이 없다 — 그것도 대기자를 띄우지 않는 이유다.
+  kill -0 "$RUNNER_PID" 2>/dev/null || break
+  sleep "$EXEC_POLL_S"
+  i=$((i + 1))
+done
+
+END_CHECK_TENANT=STOCK
+[ "$SYM" = "$STOCK_LEGACY_SYMBOL" ] || END_CHECK_TENANT=STOCK:$SYM
+END_CHECK_LOG=$SESSION/session-end-check.log
+if [ "$EXEC_CONFIRMED" = 1 ]; then
+  nohup bash "$RUNNER" "$END_CHECK_TENANT" --session-end-check "$N" "$TODAY" \
+    >>"$END_CHECK_LOG" 2>&1 &
+  log "종료 점검 대기자 pid $! — 세션이 끝나면 돌린다 ($END_CHECK_LOG)"
+else
+  log "종료 점검 대기자를 띄우지 않았다 — pid $RUNNER_PID 가 ${EXEC_WAIT_S}s 안에 run_tenant_session.sh 로 바뀌지 않았다. 장중 점검이 그 저녁의 점검을 가로막지 않게 한다 — 이 세션은 .end_check_expected 가 있으니 다음 정규 실행이 「끊겼다」로 알린다 (런북 §7.2-f-2)"
+fi
 
 # 그날 상시 승인은 **렌더된** 설정에 묶인다. 머지 뒤의 옛 승인은 `code_digest_mismatch` 이므로
 # 재시작마다 다시 쓴다 — `render ok` 뒤, 첫 진입 전. 대기는 유한하다(기본 20분): 장중 재시작의

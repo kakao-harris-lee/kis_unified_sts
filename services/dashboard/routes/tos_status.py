@@ -63,7 +63,7 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from services.dashboard.routes._redact import redact_payload
 
@@ -123,6 +123,52 @@ class StatusTenantIssue(BaseModel):
     text: str | None = None
 
 
+class StatusExitEvaluability(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    bars: int | None = None
+    possible: int | None = None
+    impossible: int | None = None
+    impossible_by_reason: dict[str, int] | None = None
+    unrecorded: int | None = None
+
+
+class StatusRiskStageProof(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    bars: int | None = None
+    by_proof_status: dict[str, int] | None = None
+    without_close_effect: int | None = None
+
+
+class StatusBrokerFlatRelease(BaseModel):
+    """Entry reservations the broker-flat poll released on the board's session day.
+
+    The kernel admits only ``FINAL_QUANTITY_PROOF`` into ``RELEASED``, so the
+    ledger row for one of these looks exactly like a fill-proven release; that
+    this one was a recognized NON-TRADE change lives in the evidence row the
+    board counted (decision record DR-0006 §4-2).
+
+    ``refused`` is the count of attempts that ended **so far** refused by the
+    ledger — the evidence row for a release is written BEFORE the transition, so
+    a refused attempt released nothing and the entry limit may still be held. It
+    is not an outcome: a later poll on the same day can retry and succeed, which
+    is why the CLI labels the whole line "지금까지". What became of the
+    reservation afterwards is not here — the board never opens the ledger.
+
+    ``refused_by_reason`` is the ledger's own refusal sentence counted per
+    distinct reason, and ``refused`` is the authoritative count: two reasons
+    that differ only in a path this tier redacts would merge into one key, so
+    the page must read the count from ``refused`` and never sum the map.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    released: int | None = None
+    refused: int | None = None
+    refused_by_reason: dict[str, int] | None = None
+
+
 class StatusTenant(BaseModel):
     """One CP-3 tenant session on the board's day."""
 
@@ -146,6 +192,153 @@ class StatusTenant(BaseModel):
     producer_rc: int | None = None
     ticks: int | None = None
     issues: list[StatusTenantIssue] | None = None
+    exit_evaluability: StatusExitEvaluability | None = None
+    risk_stage_proof: StatusRiskStageProof | None = None
+    #: ``None`` on a day with neither a release nor a refusal — not a zero.
+    broker_flat_release: StatusBrokerFlatRelease | None = None
+
+
+class StatusAccountRiskReason(BaseModel):
+    """One reason a verdict carries — the code, and what was measured against what.
+
+    ``measured`` and ``limit`` are a KRW amount as a decimal STRING (so a round
+    trip through a float cannot move the last won) or a plain count as an int,
+    exactly as ``account_risk_records.verdict_document`` writes them. ``detail``
+    is free text written on the host: a leaf path, an exception message, a
+    trading date. This tier redacts every string before validating it.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    code: str | None = None
+    measured: str | int | None = None
+    limit: str | int | None = None
+    detail: str | None = None
+
+
+class StatusAccountRiskNumbers(BaseModel):
+    """The display figures of one verdict (design §4.2).
+
+    Every amount is the maximum over the CLOSED-BAR PATH since the account's
+    start day or its last MDD release, not a reading of "now": a drawdown that
+    touched the limit at 10:00 and recovered by 10:05 keeps the account denied,
+    which is the whole reason the figure is defined that way.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    daily_loss_path_max_krw: str | None = None
+    drawdown_path_max_krw: str | None = None
+    peak_krw: str | None = None
+    consecutive_losses: int | None = None
+    #: Trading days the oldest open lot has been held, counting its entry day as
+    #: 1. ``None`` is "no open lot", which is not a zero.
+    oldest_open_lot_holding_days: int | None = None
+    mdd_release_count: int | None = None
+    #: How far a recomputed peak drifted from the one the release record wrote.
+    #: Non-null means a late fill moved a past figure; the record still rules.
+    peak_reseed_drift_krw: str | None = None
+    acknowledged_past_days: list[str] | None = None
+
+
+class StatusAccountRiskGap(BaseModel):
+    """A stretch with a position but no bars — shown, but it does not deny."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    trading_date: str | None = None
+    detail: str | None = None
+
+
+class StatusAccountRiskFault(BaseModel):
+    """One operator-record line that could not be read. ``line`` 0 is the file."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    line: int | None = None
+    detail: str | None = None
+
+
+class StatusAccountRiskRecords(BaseModel):
+    """The operator records this verdict read, and the lines it could not.
+
+    A fault is never skipped: each one puts the account in ``UNKNOWN`` through
+    ``OPERATOR_RECORD_UNREADABLE``, because a release or an acknowledgement the
+    verdict did not see would read as "inside the limit".
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    # The host writes the records file's path here, and neither this model nor
+    # `StatusAccountRiskFault` declares it: the redactor already replaces it
+    # with a placeholder, so it would reach the browser as «<경로>» and tell the
+    # operator nothing, and `test_no_host_path_digest_or_commit_is_declared_on_
+    # the_dtos` refuses a `path` field outright. The count and each fault's
+    # detail are what the page shows.
+    count: int | None = None
+    faults: list[StatusAccountRiskFault] | None = None
+
+
+class StatusAccountRiskVerdict(BaseModel):
+    """One account's verdict — the host's ``tos-account-risk-verdict/1`` document.
+
+    Mirrored key for key from ``sts tos account-risk verdict --json`` so the CLI,
+    the export, this route and the page cannot disagree about one account's
+    numbers (brief §5). This tier judges nothing.
+
+    ``state`` is one of ``OPEN_ALLOWED`` / ``NEW_RISK_DENIED`` / ``UNKNOWN`` /
+    ``NOT_CONFIGURED`` (design §4.1). Stage 1 is DISPLAY ONLY: nothing here is
+    applied to a session, and ``exit_allowed`` is true in every state — this
+    design adds no refusal to closing a position.
+
+    ``evaluated_day``/``evaluated_at`` are the verdict's own moment, which is
+    "now" when the board was built — NOT the board's ``date``. A board rendered
+    for a past day still carries today's verdict, and these two fields are what
+    say so.
+    """
+
+    # `populate_by_name` and the alias for the same reason `TosDaysDocument` has
+    # them: a field literally named `schema` shadows BaseModel's own
+    # (deprecated) attribute and pydantic warns on every import. The alias keeps
+    # the wire shape `tos-account-risk-verdict/1`.
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    #: The host's schema string for one verdict document.
+    schema_: str | None = Field(default=None, alias="schema")
+    account_alias: str | None = None
+    state: str | None = None
+    evaluated_day: str | None = None
+    evaluated_at: str | None = None
+    day_closed: bool | None = None
+    #: ``REALIZED`` (broker fills) or ``HYPOTHETICAL`` (a tenant that sends no
+    #: order). The two are never added together.
+    pnl_basis: str | None = None
+    exit_allowed: bool | None = None
+    limit_reasons: list[StatusAccountRiskReason] | None = None
+    incompleteness_reasons: list[StatusAccountRiskReason] | None = None
+    numbers: StatusAccountRiskNumbers | None = None
+    measurement_gaps: list[StatusAccountRiskGap] | None = None
+    records: StatusAccountRiskRecords | None = None
+
+
+class StatusAccountRisk(BaseModel):
+    """The board's account-risk block: one verdict per configured account.
+
+    ``error`` is set when the config itself could not be read, and then
+    ``accounts`` is EMPTY while every account is unknown — the aliases live in
+    that same file, so a reader that could not open it cannot name them. The
+    page must say "모든 계좌 판정 불가", never "계좌 없음" (design §4.1).
+
+    ``unconfigured_tenants`` are tenants that ran on the board's day and that no
+    configured account claims — «계좌 위험 미설정». Deleting an account entry is
+    a deliberate switch-off and this is where it becomes visible.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    error: str | None = None
+    accounts: list[StatusAccountRiskVerdict] | None = None
+    unconfigured_tenants: list[str] | None = None
 
 
 class StatusStreak(BaseModel):
@@ -238,6 +431,11 @@ class TosStatusDocument(BaseModel):
     tenants: list[StatusTenant] | None = None
     clean_streak: list[StatusStreak] | None = None
     paper: StatusPaper | None = None
+    #: ``None`` when the export did not measure account risk at all — an older
+    #: document, or a board built without the paths. That is NOT «계좌 위험
+    #: 미설정», which is a configured-file fact about one tenant, so the page
+    #: must word the two differently.
+    account_risk: StatusAccountRisk | None = None
     issues: list[StatusIssue] | None = None
     #: Counted by the exporter from the same list, so the strip and the list can
     #: never disagree about how many blocks there are.
