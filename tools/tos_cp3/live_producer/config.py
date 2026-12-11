@@ -241,7 +241,7 @@ def load_config(path: Path, *, repo_root: Path) -> LiveProducerConfig:
 def assert_env_pins(
     config: LiveProducerConfig, environ: MutableMapping[str, str]
 ) -> None:
-    """Refuse to start when the environment contradicts a pin, then apply it."""
+    """Apply every parser pin this config declares to *environ*."""
     for key, expected in config.parser_env:
         environ[key] = expected
 
