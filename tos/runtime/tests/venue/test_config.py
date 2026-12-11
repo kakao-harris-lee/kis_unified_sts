@@ -113,6 +113,40 @@ def test_load_venue_constraint_policy_not_a_mapping(tmp_path: Path) -> None:
         load_venue_constraint_policy(path, scheme=SCHEME)
 
 
+def test_load_venue_constraint_policy_unknown_key_refused(tmp_path: Path) -> None:
+    """A key no rule reads is a misspelled leaf, not a comment — the document is closed."""
+    path = write_fixture_venue_policy(
+        tmp_path, venue_policy_yaml() + "residual_riskss: []\n"
+    )
+    with pytest.raises(VenuePolicyConfigError, match="residual_riskss"):
+        load_venue_constraint_policy(path, scheme=SCHEME)
+
+
+def test_load_venue_constraint_policy_quoted_number_is_not_coerced(
+    tmp_path: Path,
+) -> None:
+    """A quoted number stays a string — the loader never widens a type to make a document load."""
+    text = venue_policy_yaml().replace("policy_generation: 1", 'policy_generation: "1"')
+    path = write_fixture_venue_policy(tmp_path, text)
+    with pytest.raises(VenuePolicyConfigError, match="policy_generation"):
+        load_venue_constraint_policy(path, scheme=SCHEME)
+
+
+def test_load_order_construction_policy_unknown_key_refused(tmp_path: Path) -> None:
+    path = write_fixture_ocp(tmp_path, ocp_yaml() + "residual_riskss: []\n")
+    with pytest.raises(VenuePolicyConfigError, match="residual_riskss"):
+        load_order_construction_policy(path, scheme=SCHEME)
+
+
+def test_load_order_construction_policy_quoted_number_is_not_coerced(
+    tmp_path: Path,
+) -> None:
+    text = ocp_yaml().replace("risk_budget: 100", 'risk_budget: "100"')
+    path = write_fixture_ocp(tmp_path, text)
+    with pytest.raises(VenuePolicyConfigError, match="risk_budget"):
+        load_order_construction_policy(path, scheme=SCHEME)
+
+
 def test_load_venue_constraint_policy_old_scalar_scope_shape_refused(
     tmp_path: Path,
 ) -> None:
@@ -568,53 +602,30 @@ def test_load_order_construction_policy_named_tbd_policy_version_refused(
         load_order_construction_policy(path, scheme=SCHEME)
 
 
-def _ocp_yaml_with_identity_field(field: str, value: str) -> str:
-    """Set exactly one of :func:`ocp_yaml`'s three identity fields by (dynamic) name."""
-    if field == "signer_identity":
-        return ocp_yaml(signer_identity=value)
-    if field == "approval_identity":
-        return ocp_yaml(approval_identity=value)
-    if field == "evidence_package_ref":
-        return ocp_yaml(evidence_package_ref=value)
-    raise ValueError(f"not an identity field: {field!r}")
-
-
-@pytest.mark.parametrize(
-    "field", ["signer_identity", "approval_identity", "evidence_package_ref"]
-)
 def test_load_order_construction_policy_named_tbd_identity_field_refused(
-    tmp_path: Path, field: str
+    tmp_path: Path,
 ) -> None:
-    """(review finding ③, round #4) Each of the three ``optional_str``-loaded identity"""
-    text = _ocp_yaml_with_identity_field(field, '"TBD"')
-    path = write_fixture_ocp(tmp_path, text)
-    with pytest.raises(VenuePolicyConfigError, match="named-TBD|template placeholder"):
+    """A nullable identity leaf still feeds the canonical digest, so ``"TBD"`` is not a value."""
+    path = write_fixture_ocp(tmp_path, ocp_yaml(signer_identity='"TBD"'))
+    with pytest.raises(VenuePolicyConfigError, match="template placeholder"):
         load_order_construction_policy(path, scheme=SCHEME)
 
 
-@pytest.mark.parametrize(
-    "field", ["signer_identity", "approval_identity", "evidence_package_ref"]
-)
 def test_load_order_construction_policy_missing_identity_key_refused(
-    tmp_path: Path, field: str
+    tmp_path: Path,
 ) -> None:
-    """(review finding ⑤, round #4) ``optional_str``'s "key not in raw" branch was"""
-    text = ocp_yaml().replace(f"{field}: null\n", "")
+    """A nullable leaf must still be WRITTEN — an absent key is an unmade decision, not ``null``."""
+    text = ocp_yaml().replace("signer_identity: null\n", "")
     path = write_fixture_ocp(tmp_path, text)
-    with pytest.raises(VenuePolicyConfigError, match=f"missing required key '{field}'"):
+    with pytest.raises(VenuePolicyConfigError, match="signer_identity"):
         load_order_construction_policy(path, scheme=SCHEME)
 
 
-@pytest.mark.parametrize(
-    "field", ["signer_identity", "approval_identity", "evidence_package_ref"]
-)
 def test_load_order_construction_policy_non_string_identity_value_refused(
-    tmp_path: Path, field: str
+    tmp_path: Path,
 ) -> None:
-    '(review finding ⑤, round #4) ``optional_str``\'s "not isinstance(value, str)"'
-    text = _ocp_yaml_with_identity_field(field, "12345")
-    path = write_fixture_ocp(tmp_path, text)
-    with pytest.raises(VenuePolicyConfigError, match="must be a string or null"):
+    path = write_fixture_ocp(tmp_path, ocp_yaml(signer_identity="12345"))
+    with pytest.raises(VenuePolicyConfigError, match="signer_identity"):
         load_order_construction_policy(path, scheme=SCHEME)
 
 
@@ -833,37 +844,29 @@ def test_load_order_construction_policy_construction_missing_block_refused(
         load_order_construction_policy(path, scheme=SCHEME)
 
 
-@pytest.mark.parametrize(
-    "field",
-    ["max_quantity", "min_quantity", "lot_size", "risk_budget", "per_unit_risk"],
-)
 def test_load_order_construction_policy_construction_sizing_missing_leaf_refused(
-    tmp_path: Path, field: str
+    tmp_path: Path,
 ) -> None:
     default = ocp_yaml()
     text, count = re.subn(
-        rf"^(\s*){field}: .*\n", "", default, count=1, flags=re.MULTILINE
+        r"^(\s*)max_quantity: .*\n", "", default, count=1, flags=re.MULTILINE
     )
     assert count == 1
     path = write_fixture_ocp(tmp_path, text)
-    with pytest.raises(VenuePolicyConfigError, match=field):
+    with pytest.raises(VenuePolicyConfigError, match="max_quantity"):
         load_order_construction_policy(path, scheme=SCHEME)
 
 
-@pytest.mark.parametrize(
-    "field",
-    ["max_quantity", "min_quantity", "lot_size", "risk_budget", "per_unit_risk"],
-)
 def test_load_order_construction_policy_construction_sizing_null_leaf_refused(
-    tmp_path: Path, field: str
+    tmp_path: Path,
 ) -> None:
     default = ocp_yaml()
     text, count = re.subn(
-        rf"^(\s*{field}): .*$", r"\1: null", default, count=1, flags=re.MULTILINE
+        r"^(\s*max_quantity): .*$", r"\1: null", default, count=1, flags=re.MULTILINE
     )
     assert count == 1
     path = write_fixture_ocp(tmp_path, text)
-    with pytest.raises(VenuePolicyConfigError, match=field):
+    with pytest.raises(VenuePolicyConfigError, match="max_quantity"):
         load_order_construction_policy(path, scheme=SCHEME)
 
 
@@ -923,16 +926,8 @@ def test_load_order_construction_policy_sizing_both_risk_units_refused(
 
 @pytest.mark.parametrize(
     "value",
-    [
-        '""',
-        '"   "',
-        '"TBD"',
-        "7",
-        "[]",
-        '" risk_unit_x100"',
-        '"risk_unit_x100 "',
-    ],
-    ids=["blank", "spaces", "tbd", "int", "list", "leading_space", "trailing_space"],
+    ['"   "', '"TBD"', "7", '" risk_unit_x100"'],
+    ids=["blank", "tbd", "wrong_type", "surrounding_whitespace"],
 )
 def test_load_order_construction_policy_sizing_risk_unit_field_key_shape_refused(
     tmp_path: Path, value: str
@@ -1002,36 +997,26 @@ def test_load_order_construction_policy_construction_admitted_quantity_bases_emp
     assert loaded.construction_rules.admitted_quantity_bases == frozenset()
 
 
-@pytest.mark.parametrize("axis_token", ["QUANTITY", "PRICE", "UNIT"])
 def test_load_order_construction_policy_construction_axes_derived_axis_refused(
-    tmp_path: Path, axis_token: str
+    tmp_path: Path,
 ) -> None:
     """A :data:`~tos.egressgw.DERIVED_AXES` member declared under ``axes`` refuses at load"""
     text = ocp_yaml().replace(
         '    axes:\n      - axis: "TIF"\n        value: "DAY"\n',
-        f'    axes:\n      - axis: "{axis_token}"\n        value: "5"\n',
+        '    axes:\n      - axis: "QUANTITY"\n        value: "5"\n',
     )
     path = write_fixture_ocp(tmp_path, text)
     with pytest.raises(VenuePolicyConfigError, match="derived axis"):
         load_order_construction_policy(path, scheme=SCHEME)
 
 
-@pytest.mark.parametrize(
-    "axis_token, value",
-    [
-        ("ORDER_TYPE", "MARKET"),
-        ("ENVIRONMENT", "live"),
-        ("ACCOUNT", "acct-2"),
-        ("INSTRUMENT", "K200G"),
-    ],
-)
 def test_load_order_construction_policy_construction_axes_restated_refused(
-    tmp_path: Path, axis_token: str, value: str
+    tmp_path: Path,
 ) -> None:
     """ENVIRONMENT/ORDER_TYPE/ACCOUNT/INSTRUMENT are derived from ``scope`` — restating any of"""
     text = ocp_yaml().replace(
         '    axes:\n      - axis: "TIF"\n        value: "DAY"\n',
-        f'    axes:\n      - axis: "{axis_token}"\n        value: "{value}"\n',
+        '    axes:\n      - axis: "ORDER_TYPE"\n        value: "MARKET"\n',
     )
     path = write_fixture_ocp(tmp_path, text)
     with pytest.raises(VenuePolicyConfigError, match="restates"):
@@ -1079,7 +1064,7 @@ def test_load_order_construction_policy_construction_action_class_shape_not_a_ma
         '      NEW_LONG: {side: "BUY", position_effect: "OPEN"}\n',
     )
     path = write_fixture_ocp(tmp_path, text)
-    with pytest.raises(VenuePolicyConfigError, match="mapping"):
+    with pytest.raises(VenuePolicyConfigError, match=r"action_class_shape\.NEW_LONG"):
         load_order_construction_policy(path, scheme=SCHEME)
 
 

@@ -5,10 +5,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import yaml
+from pydantic import AfterValidator, Field, ValidationError, field_validator
 from tos.canonical import CanonicalizationScheme
+
+from tos_runtime.venue._policy_primitives import (
+    FilledStr,
+    PolicyDocumentModel,
+    PositiveInt,
+    render_validation_error,
+)
 
 __all__ = [
     "CRITICAL_INPUT_POLICY_CONFIG_NAME",
@@ -20,22 +28,19 @@ __all__ = [
 
 CRITICAL_INPUT_POLICY_CONFIG_NAME = "critical_input_policy.yaml"
 
-_TOP_LEVEL_STR_KEYS: tuple[str, ...] = (
-    "policy_id",
-    "policy_version",
-    "issuer_principal_id",
-    "environment",
-    "decision_class",
-    "intended_use",
-)
-
-_FIELD_STR_KEYS: tuple[str, ...] = ("field_key", "unit", "scale", "multiplier", "sign")
-
-_TBD_STR = "TBD"
-
 
 class CriticalInputPolicyConfigError(RuntimeError):
     """A Critical Input Policy instance YAML is missing, malformed, or carries an unfilled"""
+
+
+def _refuse_blank(value: str) -> str:
+    # SAFETY: a whitespace-only leaf reads as filled in a diff but names no field, unit or principal — it would be sealed into the policy digest as a value nobody chose
+    if not value.strip():
+        raise ValueError("is still null (named-TBD) or not a non-empty string")
+    return value
+
+
+CipFilledStr = Annotated[FilledStr, AfterValidator(_refuse_blank)]
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,47 @@ class LoadedCriticalInputPolicy:
     canonical_digest: str
 
 
+class CriticalInputFieldRow(PolicyDocumentModel):
+    """One ``fields`` row — the admission rule for one DSL-visible field key."""
+
+    field_key: CipFilledStr
+    unit: CipFilledStr
+    scale: CipFilledStr
+    multiplier: CipFilledStr
+    sign: CipFilledStr
+    # SAFETY: a non-positive freshness ceiling would admit nothing or everything, never a bound
+    max_age_ms: PositiveInt
+
+
+class CriticalInputPolicyDocument(PolicyDocumentModel):
+    """The whole ``critical_input_policy.yaml`` INSTANCE document."""
+
+    policy_id: CipFilledStr
+    policy_version: CipFilledStr
+    policy_generation: int
+    issuer_principal_id: CipFilledStr
+    environment: CipFilledStr
+    decision_class: CipFilledStr
+    intended_use: CipFilledStr
+    # SAFETY: a policy that declares no admissible field admits nothing — almost certainly a misfill, not a deliberate deny-all (a disabled CIS should not be wired up at all)
+    fields: Annotated[list[CriticalInputFieldRow], Field(min_length=1)]
+
+    @field_validator("fields")
+    @classmethod
+    def _one_rule_per_field_key(
+        cls, rows: list[CriticalInputFieldRow]
+    ) -> list[CriticalInputFieldRow]:
+        # SAFETY: two rules for one field have no single admissible reading, so which unit/freshness bound applies would depend on iteration order
+        seen: set[str] = set()
+        for row in rows:
+            if row.field_key in seen:
+                raise ValueError(
+                    f"field_key {row.field_key!r} is a duplicate of an earlier entry"
+                )
+            seen.add(row.field_key)
+        return rows
+
+
 def _load_mapping(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise CriticalInputPolicyConfigError(
@@ -88,93 +134,6 @@ def _load_mapping(path: Path) -> dict[str, Any]:
             f"{path}: critical input policy config must be a top-level mapping"
         )
     return raw
-
-
-def _require_str(raw: Mapping[str, Any], key: str, path: Path, ctx: str) -> str:
-    if key not in raw:
-        raise CriticalInputPolicyConfigError(
-            f"{path}: {ctx} missing required key {key!r}"
-        )
-    value = raw[key]
-    if not isinstance(value, str) or not value.strip():
-        raise CriticalInputPolicyConfigError(
-            f"{path}: {ctx}.{key} is still null (named-TBD) or not a non-empty string"
-        )
-    if value == _TBD_STR:
-        raise CriticalInputPolicyConfigError(
-            f"{path}: {ctx}.{key} is still the template placeholder {_TBD_STR!r} — "
-            "operator-fill before activation"
-        )
-    return value
-
-
-def _require_int(raw: Mapping[str, Any], key: str, path: Path, ctx: str) -> int:
-    if key not in raw:
-        raise CriticalInputPolicyConfigError(
-            f"{path}: {ctx} missing required key {key!r}"
-        )
-    value = raw[key]
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise CriticalInputPolicyConfigError(
-            f"{path}: {ctx}.{key} is still null (named-TBD) or not an int"
-        )
-    return value
-
-
-def _parse_field_entry(
-    entry: Any, index: int, path: Path, *, seen_keys: set[str]
-) -> CriticalInputFieldPolicy:
-    ctx = f"policy.fields[{index}]"
-    if not isinstance(entry, dict):
-        raise CriticalInputPolicyConfigError(f"{path}: {ctx} must be a mapping")
-    values: dict[str, str] = {
-        key: _require_str(entry, key, path, ctx) for key in _FIELD_STR_KEYS
-    }
-    field_key = values["field_key"]
-    if field_key in seen_keys:
-        raise CriticalInputPolicyConfigError(
-            f"{path}: {ctx}.field_key {field_key!r} is a duplicate of an earlier entry — two "
-            "rules for one field have no single admissible reading"
-        )
-    seen_keys.add(field_key)
-    max_age_ms = _require_int(entry, "max_age_ms", path, ctx)
-    if max_age_ms <= 0:
-        raise CriticalInputPolicyConfigError(
-            f"{path}: {ctx}.max_age_ms must be a positive int (got {max_age_ms!r}) — a "
-            "non-positive freshness ceiling would admit nothing or everything, never a bound"
-        )
-    return CriticalInputFieldPolicy(
-        field_key=field_key,
-        unit=values["unit"],
-        scale=values["scale"],
-        multiplier=values["multiplier"],
-        sign=values["sign"],
-        max_age_ms=max_age_ms,
-    )
-
-
-def _parse_fields(
-    raw: Mapping[str, Any], path: Path
-) -> tuple[CriticalInputFieldPolicy, ...]:
-    if "fields" not in raw or raw["fields"] is None:
-        raise CriticalInputPolicyConfigError(
-            f"{path}: policy.fields must be an explicit list (a missing key or null is a "
-            "named-TBD gap)"
-        )
-    entries = raw["fields"]
-    if not isinstance(entries, list):
-        raise CriticalInputPolicyConfigError(f"{path}: policy.fields must be a list")
-    if not entries:
-        raise CriticalInputPolicyConfigError(
-            f"{path}: policy.fields is empty — a policy that declares no admissible field "
-            "admits nothing (module docstring); this is almost certainly a misfill, not a "
-            "deliberate deny-all (a disabled CIS should not be wired up at all)"
-        )
-    seen_keys: set[str] = set()
-    return tuple(
-        _parse_field_entry(entry, i, path, seen_keys=seen_keys)
-        for i, entry in enumerate(entries)
-    )
 
 
 def _covered_content(
@@ -216,39 +175,44 @@ def load_critical_input_policy(
 ) -> LoadedCriticalInputPolicy:
     """Load and fail-closed-validate a Critical Input Policy INSTANCE document from ``path``."""
     raw = _load_mapping(path)
-    (
-        policy_id,
-        policy_version,
-        issuer_principal_id,
-        environment,
-        decision_class,
-        intended_use,
-    ) = (_require_str(raw, key, path, "policy") for key in _TOP_LEVEL_STR_KEYS)
-    policy_generation = _require_int(raw, "policy_generation", path, "policy")
-    fields = _parse_fields(raw, path)
+    try:
+        document = CriticalInputPolicyDocument.model_validate(raw)
+    except ValidationError as exc:
+        raise CriticalInputPolicyConfigError(
+            render_validation_error(exc, path, "critical input policy")
+        ) from exc
 
-    canonical_digest = scheme.compute_digest(
-        _covered_content(
-            policy_id=policy_id,
-            policy_version=policy_version,
-            policy_generation=policy_generation,
-            issuer_principal_id=issuer_principal_id,
-            environment=environment,
-            decision_class=decision_class,
-            intended_use=intended_use,
-            fields=fields,
+    fields = tuple(
+        CriticalInputFieldPolicy(
+            field_key=row.field_key,
+            unit=row.unit,
+            scale=row.scale,
+            multiplier=row.multiplier,
+            sign=row.sign,
+            max_age_ms=row.max_age_ms,
         )
+        for row in document.fields
     )
-
     return LoadedCriticalInputPolicy(
-        policy_id=policy_id,
-        policy_version=policy_version,
-        policy_generation=policy_generation,
-        issuer_principal_id=issuer_principal_id,
-        environment=environment,
-        decision_class=decision_class,
-        intended_use=intended_use,
+        policy_id=document.policy_id,
+        policy_version=document.policy_version,
+        policy_generation=document.policy_generation,
+        issuer_principal_id=document.issuer_principal_id,
+        environment=document.environment,
+        decision_class=document.decision_class,
+        intended_use=document.intended_use,
         fields=fields,
         fields_by_key={f.field_key: f for f in fields},
-        canonical_digest=canonical_digest,
+        canonical_digest=scheme.compute_digest(
+            _covered_content(
+                policy_id=document.policy_id,
+                policy_version=document.policy_version,
+                policy_generation=document.policy_generation,
+                issuer_principal_id=document.issuer_principal_id,
+                environment=document.environment,
+                decision_class=document.decision_class,
+                intended_use=document.intended_use,
+                fields=fields,
+            )
+        ),
     )
