@@ -71,9 +71,6 @@ max_pages: 20
 # 넘지 않는다 — 005930 과 같은 값에서 시작하고, 첫 세션 로그로 다시 본다.
 min_bars_per_day: 330
 max_seed_calendar_days: 90
-# band 프로세스는 선물 전용이다(band_probe 가 market != futures 를 거부) — 이 값은
-# 로더 요구라 남지만 주식 세션에서는 쓰이지 않는다.
-band_max_response_bytes: 65536
 parser_env:
   KIS_MINUTE_BAR_MIN_VOLUME: '10'
 max_consecutive_produce_errors: 5

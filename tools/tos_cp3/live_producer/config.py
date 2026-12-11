@@ -41,7 +41,6 @@ _REQUIRED: tuple[tuple[str, type], ...] = (
     ("max_seed_calendar_days", int),
     ("max_consecutive_produce_errors", int),
     ("max_consecutive_fetch_error_minutes", int),
-    ("band_max_response_bytes", int),
 )
 
 _REQUIRED_NULLABLE_STR: tuple[str, ...] = ("front_month_product",)
@@ -76,10 +75,6 @@ MARKETS: dict[str, MarketProfile] = {
     ),
 }
 
-MIN_REQUEST_TIMEOUT_S = 1.0
-
-MIN_BAND_RESPONSE_BYTES = 1024
-
 
 @dataclass(frozen=True)
 class LiveProducerConfig:
@@ -111,7 +106,6 @@ class LiveProducerConfig:
     max_seed_calendar_days: int
     max_consecutive_produce_errors: int
     max_consecutive_fetch_error_minutes: int
-    band_max_response_bytes: int
     venue_policy_yaml: Path | None
     parser_env: tuple[tuple[str, str], ...]
 
@@ -134,7 +128,6 @@ class LiveProducerConfig:
             "retry_pause_s": self.retry_pause_s,
             "request_timeout_s": self.request_timeout_s,
             "max_pages": self.max_pages,
-            "max_response_bytes": self.band_max_response_bytes,
         }
         pins = dict(self.parser_env)
         if "KIS_FUTURES_HOUR_CLS_CODE" in pins:
