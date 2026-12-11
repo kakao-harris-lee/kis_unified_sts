@@ -53,6 +53,6 @@ night_close_capture:
   # this key has no reader today and nothing can drift away from it. Should a
   # freshness check on the night-close key come back, it must read THIS value
   # rather than carry its own bound (CLAUDE.md Non-Negotiable Rules). The night
-  # tr_key above is also the operator reference
-  # `tools/broker_probes/probes_real.py` points at in its --help.
+  # tr_key above used to be the operator reference the N-18 probe pointed at in
+  # its --help; that probe was retired on 2026-12-11.
   redis_ttl_seconds: 183600

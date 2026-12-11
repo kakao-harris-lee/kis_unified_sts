@@ -3,14 +3,15 @@
 # Shared helpers for the tracked runner TEMPLATES of this repository.
 # Sourced, never executed; it has no shebang and is not marked executable.
 #
-# Callers: `run_p_ca.sh` and `run_p8.sh` beside this file, and
+# Callers: `run_p_sc.sh` beside this file, and
 # `tools/tos_cp3/runners/run_tenant_session.sh` (which sources it by relative
 # path). The helpers are prefix-free by construction — see below — so a caller
 # outside this directory needs no edit here, which is the point: the
 # clean/detached/ancestor policy has ONE copy.
 #
-# Why it exists: `run_p_ca.sh` (#825) and `run_p8.sh` (this PR) need the same
-# guards — clean/detached/ancestor checkout, no instance defaults, a proven
+# Why it exists: the runner templates (`run_p_ca.sh` #825 and `run_p8.sh`,
+# both retired 2026-12-11; `run_p_sc.sh` today) all need the same guards —
+# clean/detached/ancestor checkout, no instance defaults, a proven
 # module path, a POLICY_VERSION handshake, a credential file that is copied in
 # but never committed. Two copies of those would be two copies of a POLICY, and
 # this harness has already paid for that once: the transient-error precedence
@@ -316,7 +317,7 @@ print(account_fingerprint(os.environ['$3']))") ||
 
 # --- artifacts -------------------------------------------------------------
 #
-# $1 the probe id prefix, e.g. P-CA or P-8. Prints the newest artifact path, or
+# $1 the probe id prefix, e.g. P-SC. Prints the newest artifact path, or
 # nothing.
 #
 # (shellcheck SC2012, info-level, is left standing: these names are generated
