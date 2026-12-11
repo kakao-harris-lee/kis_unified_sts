@@ -248,33 +248,6 @@ PROBES: dict[str, ProbeSpec] = {
         ),
         entrypoint="tools.broker_probes.probes_query:probe_p1",
     ),
-    "P-2": _S(
-        probe_id="P-2",
-        title="SUBMISSION_IDEMPOTENCY — duplicate-body dedup window",
-        source="draft §5:227",
-        kind="ORDER",
-        environment=ENV_MOCK,
-        dimension="SUBMISSION_IDEMPOTENCY",
-        bounds_keys=(),
-        instance_fields=(
-            "capabilities.submission_idempotency.status",
-            "capabilities.submission_idempotency.deduplication_window_ms",
-        ),
-        statistic=(
-            "2 ODNOs => no dedup (UNSUPPORTED, window undefined). 1 ODNO => "
-            "bisect the send gap; report the LARGEST gap that still deduped as a "
-            "lower bound and the smallest that did not as an upper bound."
-        ),
-        risk="HIGH",
-        duration="~5 min",
-        emits_orders=True,
-        requires_confirm=True,
-        prerequisites=(
-            "모의투자 session open",
-            "non-marketable limit price (--price-offset-pct) so nothing fills",
-        ),
-        entrypoint="tools.broker_probes.probes_order:probe_p2",
-    ),
     "P-5": _S(
         probe_id="P-5",
         title="OPEN_ORDER_QUERY — accept→visible convergence latency",
@@ -335,54 +308,6 @@ PROBES: dict[str, ProbeSpec] = {
             "read-only ones",
         ),
         entrypoint="tools.broker_probes.probes_order:probe_p5b",
-    ),
-    "P-8": _S(
-        probe_id="P-8",
-        title="REPLACE_OR_AMEND — RVSE_CNCL_DVSN_CD=01 semantics",
-        source="draft §5:231",
-        kind="ORDER",
-        environment=ENV_MOCK,
-        dimension="REPLACE_OR_AMEND",
-        bounds_keys=("B_protective_request_complete",),
-        instance_fields=(
-            "capabilities.replace_semantics.mode",
-            "capabilities.replace_semantics.status",
-        ),
-        statistic=(
-            "categorical (ReplaceSemantics 5-value) + hard maximum on the "
-            "old/new coexistence interval"
-        ),
-        risk="HIGH",
-        duration="~10 min",
-        emits_orders=True,
-        requires_confirm=True,
-        prerequisites=(
-            "모의투자 session open",
-            "P-5 first (needs a working inquire path to observe the ODNO pair)",
-        ),
-        entrypoint="tools.broker_probes.probes_order:probe_p8",
-    ),
-    "P-11": _S(
-        probe_id="P-11",
-        title="POSITIONS_BALANCES_MARGIN — fill→balance reflection lag",
-        source="draft §5:236",
-        kind="ORDER",
-        environment=ENV_MOCK,
-        dimension="POSITIONS_BALANCES_MARGIN",
-        bounds_keys=("B_broker_query_consistency", "B_startup_reconciliation"),
-        instance_fields=("capabilities.position_balance_margin.consistency_model",),
-        statistic="hard maximum of (balance reflects fill) - (fill observed)",
-        risk="HIGH",
-        duration="~15 min",
-        emits_orders=True,
-        requires_confirm=True,
-        prerequisites=(
-            "an intentional FILL is required — pass --allow-fill explicitly",
-            "STOCK asset only on mock: futures balance is unsupported on 모의 "
-            "(shared/kis/client.py:1030-1032 — module removed 2026-11-13, "
-            "read it in git history)",
-        ),
-        entrypoint="tools.broker_probes.probes_order:probe_p11",
     ),
     "P-13": _S(
         probe_id="P-13",
@@ -485,58 +410,6 @@ PROBES: dict[str, ProbeSpec] = {
             "read-only ones",
         ),
         entrypoint="tools.broker_probes.probes_query:probe_p16",
-    ),
-    "P-EXT": _S(
-        probe_id="P-EXT",
-        title="external_activity — manual HTS/MTS order detection latency",
-        source="draft §5:237",
-        kind="MANUAL",
-        environment=ENV_MOCK,
-        dimension="POSITIONS_BALANCES_MARGIN",
-        bounds_keys=("B_external_activity_detect", "B_external_activity_contain"),
-        instance_fields=(
-            "external_activity.detection_bound_ms",
-            "external_activity.containment_bound_ms",
-        ),
-        statistic=(
-            "hard maximum of (first poll that observes the manual order) - "
-            "(operator-recorded submit time). Bound is dominated by the poll "
-            "interval, so record the interval alongside the value."
-        ),
-        risk="MEDIUM",
-        duration="~15 min per trial, operator in the loop",
-        requires_confirm=True,
-        prerequisites=(
-            "operator manually submits an order on HTS/MTS for the SAME 모의 account",
-            "operator records the submit timestamp when the probe prompts",
-        ),
-        entrypoint="tools.broker_probes.probes_order:probe_pext",
-    ),
-    "P-FQP": _S(
-        probe_id="P-FQP",
-        title="final_quantity_proof — post-cancel late-event window",
-        source="draft §5:238",
-        kind="ORDER",
-        environment=ENV_MOCK,
-        dimension="CANCELLATION",
-        bounds_keys=("B_final_quantity_proof", "B_late_fill_observation"),
-        instance_fields=(
-            "final_quantity_proof.recipes[]",
-            "final_quantity_proof.late_event_window_ms",
-        ),
-        statistic=(
-            "B_final_quantity_proof = hard maximum time to reach "
-            "(final filled qty + zero remaining). B_late_fill_observation = hard "
-            "maximum of any post-terminal quantity change observed across trials; "
-            "if zero changes are observed the value is NOT 0 — it is 'not "
-            "established', because absence is not proof (VP-002:756)."
-        ),
-        risk="HIGH",
-        duration="~20 min",
-        emits_orders=True,
-        requires_confirm=True,
-        prerequisites=("모의투자 session open", "run after P-5"),
-        entrypoint="tools.broker_probes.probes_order:probe_pfqp",
     ),
     "N-15": _S(
         probe_id="N-15",
@@ -648,37 +521,6 @@ PROBES: dict[str, ProbeSpec] = {
             "JSON evidence artifact) — left untouched",
         ),
         entrypoint="tools.broker_probes.probes_real:probe_n18",
-    ),
-    "P-NMPR": _S(
-        probe_id="P-NMPR",
-        title="Required quote fields — blank vs explicit NMPR_TYPE_CD/KRX_NMPR_CNDT_CD (A/B)",
-        source="N-17 §2 소견 2 (spec collation, 2026-07-29)",
-        kind="ORDER",
-        environment=ENV_MOCK,
-        dimension="MARKET_INSTRUMENT_CONSTRAINTS",
-        bounds_keys=(),
-        instance_fields=(
-            "capabilities.command_construction_and_wire_semantics.required_and_default_field_semantics",
-            "capabilities.command_construction_and_wire_semantics.duplicate_unknown_and_omitted_field_behavior",
-        ),
-        statistic=(
-            "categorical per arm: accepted / rejected, plus whether the query "
-            "surface echoes NMPR_TYPE_CD / KRX_NMPR_CNDT_CD. Acceptance parity "
-            "alone does NOT establish that a blank equals 01/0 — only an echoed "
-            "value does. Absent an echo the answer stays UNKNOWN."
-        ),
-        risk="HIGH",
-        duration="~2 min",
-        emits_orders=True,
-        requires_confirm=True,
-        prerequisites=(
-            "모의투자 session open, futures day session (--asset futures)",
-            "non-marketable limit price (--price-offset-pct) so nothing fills",
-            "arms differ in exactly the two fields under test; the probe aborts "
-            "otherwise so a difference is always attributable",
-            "N-17 #13: mock has no night write path — do not extrapolate to REAL night",
-        ),
-        entrypoint="tools.broker_probes.probes_order:probe_nmpr_ab",
     ),
     "P-R5-PRE": _S(
         probe_id="P-R5-PRE",

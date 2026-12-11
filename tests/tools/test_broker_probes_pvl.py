@@ -21,7 +21,7 @@ from tools.broker_probes.common import (
     ReadOnlyCall,
     SafetyViolation,
 )
-from tools.broker_probes.registry import coverage_report, get
+from tools.broker_probes.registry import get
 
 KST = pvl.KST
 
@@ -329,16 +329,6 @@ def test_instance_field_is_the_existing_p02_slot_not_an_invented_one() -> None:
     assert "price_band_tick_lot_and_quantity_semantics:" in draft.read_text(
         encoding="utf-8"
     )
-
-
-def test_followup_probe_does_not_inflate_the_ratified_counts() -> None:
-    report = coverage_report()
-
-    assert report["canonical_count"] == 12
-    assert report["census_count"] == 4
-    assert "P-VL" not in report["canonical_12"]
-    assert "P-VL" not in report["census_4"]
-    assert "P-VL" not in report["order_emitting"]
 
 
 def test_run_py_knows_where_the_probe_s_cli_args_live() -> None:

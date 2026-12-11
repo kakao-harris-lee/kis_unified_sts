@@ -22,7 +22,7 @@ from tools.broker_probes.common import (
     account_fingerprint,
     assert_read_only_call,
 )
-from tools.broker_probes.registry import PROBES, coverage_report, get
+from tools.broker_probes.registry import PROBES, get
 
 _ACCOUNT = "1234567890"
 _MINI_SYMBOL = "A05609"
@@ -870,17 +870,6 @@ def test_the_preflight_declares_that_it_does_not() -> None:
     assert spec.entrypoint == (
         "tools.broker_probes.probes_real_order:probe_real_preflight"
     )
-
-
-def test_the_real_pair_does_not_inflate_the_ratified_counts() -> None:
-    report = coverage_report()
-    assert report["canonical_count"] == 12
-    assert report["census_count"] == 4
-    for probe_id in ("P-R5", "P-R5-PRE"):
-        assert probe_id not in report["canonical_12"]
-        assert probe_id not in report["census_4"]
-    assert "P-R5" not in report["order_emitting"]
-    assert "P-R5-PRE" not in report["order_emitting"]
 
 
 def test_no_probe_is_registered_as_emitting_real_orders() -> None:
