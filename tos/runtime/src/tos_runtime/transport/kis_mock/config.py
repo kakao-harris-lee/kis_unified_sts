@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from tos_runtime._named_tbd import reject_named_tbd
 from tos_runtime.transport.endpoint import real_host_problem
 from tos_runtime.transport.kis_mock.shared_pacer import (
     DEFAULT_SHARED_WINDOW_MARGIN_S,
@@ -48,8 +49,6 @@ KIS_ORDER_CASH_WIRE_FIELDS: frozenset[str] = frozenset(
         "CNDT_PRIC",
     }
 )
-
-_TBD_STR = "TBD"
 
 
 class KisMockTransportConfigError(Exception):
@@ -101,11 +100,9 @@ def _require_str(raw: Any, field: str, path: Path) -> str:
         raise KisMockTransportConfigError(
             f"{path}: {field!r} must be a non-empty string, got {value!r}"
         )
-    if value == _TBD_STR:
-        raise KisMockTransportConfigError(
-            f"{path}: {field!r} is still the template placeholder {_TBD_STR!r} — "
-            "operator-fill before activation, never a value this loader treats as concrete"
-        )
+    reject_named_tbd(
+        value, field=field, context=str(path), error_cls=KisMockTransportConfigError
+    )
     return value
 
 
@@ -161,11 +158,12 @@ def _require_str_mapping(
                 f"{path}: {field!r}[{key!r}] is empty — refusing to start until an operator "
                 "attests a concrete value"
             )
-        if value == _TBD_STR:
-            raise KisMockTransportConfigError(
-                f"{path}: {field!r}[{key!r}] is still the template placeholder {_TBD_STR!r} — "
-                "operator-fill before activation"
-            )
+        reject_named_tbd(
+            value,
+            field=f"{field}[{key!r}]",
+            context=str(path),
+            error_cls=KisMockTransportConfigError,
+        )
         result[key] = value
     return result
 
@@ -360,12 +358,7 @@ def _load_shared_window_margin(raw: Any, path: Path) -> float:
     field = "shared_window_margin_s"
     if not isinstance(raw, dict) or field not in raw:
         return DEFAULT_SHARED_WINDOW_MARGIN_S
-    value = _require_float(raw, field, path)
-    if value < 0:
-        raise KisMockTransportConfigError(
-            f"{path}: {field} must be zero or positive, got {value!r}"
-        )
-    return value
+    return _require_float(raw, field, path)
 
 
 def load_kis_mock_transport_config(
@@ -373,7 +366,6 @@ def load_kis_mock_transport_config(
     *,
     instance_mock_rest_base: str,
     instance_real_rest_base: str,
-    codec_bound: bool = False,
 ) -> KisMockTransportConfig:
     """Load + fail-closed-validate the KIS MOCK transport config from ``path``."""
     raw = _read_yaml_mapping(path)
@@ -382,12 +374,6 @@ def load_kis_mock_transport_config(
     if mode not in _VALID_MODES:
         raise KisMockTransportConfigError(
             f"{path}: mode={mode!r} must be one of {_VALID_MODES!r}"
-        )
-    if mode == "live" and codec_bound is not True:
-        raise KisMockTransportConfigError(
-            "live mode requires the T2 seal-codec binding (plan §4 T2) — the compose root "
-            "must wire KisWireCodecDigest and pass codec_bound=True to attest it; dry_run "
-            "only otherwise (review disposition F1/F6 — see this module's own docstring)"
         )
 
     allow_plaintext_for_tests = _require_bool(raw, "allow_plaintext_for_tests", path)

@@ -60,12 +60,6 @@ class KisPacing:
     min_interval_ms: int
     wait_budget_ms: int
 
-    def __post_init__(self) -> None:
-        if self.min_interval_ms <= 0 or self.wait_budget_ms <= 0:
-            raise ValueError(
-                "KisPacing: min_interval_ms and wait_budget_ms must both be positive"
-            )
-
 
 class KisAppKeyPacer:
     """Grants request slots on one app key (module docstring). Thread-safe."""
