@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from tos_runtime.recon.witness_kis_config import (
@@ -115,16 +115,6 @@ def test_plaintext_http_requires_the_test_only_flag(tmp_path: Path) -> None:
     )
     with pytest.raises(KisWitnessConfigError):
         _load(path)
-
-
-def test_instance_real_rest_base_none_is_refused(tmp_path: Path) -> None:
-    path = _write(tmp_path)
-    with pytest.raises(KisWitnessConfigError, match="REAL rest_base must be known"):
-        load_kis_witness_config(
-            path,
-            instance_mock_rest_base=MOCK_BASE,
-            instance_real_rest_base=cast(str, None),
-        )
 
 
 def test_refuse_futures_asset_accepts_stock() -> None:

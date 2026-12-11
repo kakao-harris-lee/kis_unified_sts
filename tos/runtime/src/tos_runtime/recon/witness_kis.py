@@ -33,7 +33,6 @@ __all__ = [
     "KisWitnessCredentialSession",
     "KisWitnessRequestCredentials",
     "KstDateSource",
-    "SystemKstDateSource",
     "TrustedKstDateSource",
     "confirmed_cancel_parents",
     "odno_key",
@@ -138,15 +137,6 @@ class KstDateSource(Protocol):
     def today(self) -> str:
         """Return today's KST calendar date as ``YYYYMMDD``."""
         ...
-
-
-class SystemKstDateSource:
-    """Reads the real wall clock UNGATED by trusted time — kept for standalone measurement only."""
-
-    _KST = ZoneInfo("Asia/Seoul")
-
-    def today(self) -> str:
-        return datetime.now(self._KST).strftime("%Y%m%d")
 
 
 class _UnixMsReading(Protocol):

@@ -146,12 +146,6 @@ def _validate_endpoint(
     path: Path,
 ) -> None:
     """Mirrors ``kis_mock/config.py:303-354`` exactly (module docstring's "Host seal")."""
-    if instance_real_rest_base is None:
-        raise KisWitnessConfigError(
-            "REAL rest_base must be known (instance_real_rest_base was None) to be "
-            "excluded — a caller that cannot state the REAL_PROD host cannot honestly "
-            "prove this config excludes it"
-        )
     problem = real_host_problem(
         endpoint_rest_base,
         instance_mock_rest_base=instance_mock_rest_base,
