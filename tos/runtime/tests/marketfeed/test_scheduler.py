@@ -518,7 +518,7 @@ def test_a_pass_that_outran_the_whole_interval_sleeps_zero_not_negative(
 
 
 def test_without_a_pass_budget_the_sleep_is_the_plain_interval(tmp_path: Path) -> None:
-    """No clock, no compensation — the pre-#949 loop, unchanged (and what a ``kis_quote``"""
+    """No clock, no compensation — the pre-#949 loop, unchanged."""
     scheduler = _build_scheduler(
         tmp_path, poll_interval_ms=750, after_pass=lambda: None
     )
