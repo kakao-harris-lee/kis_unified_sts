@@ -34,7 +34,7 @@ KIS_ORDER_CASH_WIRE_FIELDS: frozenset[str] = frozenset(
 
 
 class KisOrderWireCodecError(Exception):
-    """The combined ``field_map``/``static_body_fields`` do not encode exactly the nine KIS"""
+    """The sealed values cannot be encoded into a KIS ``order_cash`` body this codec will send"""
 
 
 def _decimal_to_kis_string(value: CanonicalDecimal) -> str:
