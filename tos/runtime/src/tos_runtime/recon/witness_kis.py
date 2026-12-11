@@ -69,6 +69,7 @@ def _decimal_or_none(value: Any) -> Decimal | None:
 
 def _finite_decimal_or_none(value: Any) -> Decimal | None:
     """:func:`_decimal_or_none`, but ``NaN``/``sNaN``/``Infinity`` is also ``None``."""
+    # SAFETY: `Decimal("NaN") > 0` 는 False 가 아니라 InvalidOperation 이다 — 비유한 가격이 비교에 닿거나 FILL_OBSERVED 행에 가격인 양 적히면 안 된다
     parsed = _decimal_or_none(value)
     return parsed if parsed is not None and parsed.is_finite() else None
 
@@ -204,16 +205,6 @@ class _WalkOutcome:
     def containers_wellformed(self) -> bool:
         """Whether every page carried a genuine ``output1`` list."""
         return all(rows is not None for rows in self.pages)
-
-
-def _refuse_instrument_conflict(row: KisOrderRow, *, queried: str) -> None:
-    """A row must name the instrument it was asked for (PR-3b review HIGH 2). The witness"""
-    if row.pdno is None or (queried and row.pdno != queried):
-        raise WitnessUnavailable(
-            f"KisStockBrokerWitness: order row {row.odno!r} names instrument {row.pdno!r}, "
-            f"queried {queried or '(any)'!r} — a row that does not name the queried instrument "
-            "cannot corroborate anything"
-        )
 
 
 def _order_rows_or_refuse(
@@ -552,6 +543,7 @@ class KisStockBrokerWitness:
             if not more:
                 return _WalkOutcome(tuple(pages), output2_first)
 
+            # SAFETY: 커서가 없거나 제자리면 1 페이지를 다시 청하게 되고, 그 재요청에 브로커가 tr_cont=F 로 답하면 걸음은 1 페이지만 두 번 담은 «완전한» 목록으로 끝난다 — 나머지 페이지의 주문이 빠진 채 orphan 점검이 완전하다고 믿는다
             if not next_fk and not next_nk:
                 raise WitnessUnavailable(
                     f"KisStockBrokerWitness: page {index} of {tr_id} answered "
@@ -677,9 +669,7 @@ class KisStockBrokerWitness:
                 deadline_expired=deadline_expired,
             )
             for row in _order_rows_or_refuse(outcome, queried=symbol):
-                parsed = KisOrderRow.from_wire(row)
-                _refuse_instrument_conflict(parsed, queried=symbol)
-                orders.append(parsed)
+                orders.append(KisOrderRow.from_wire(row))
         return tuple(orders)
 
     @staticmethod
