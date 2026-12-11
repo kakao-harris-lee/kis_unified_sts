@@ -126,7 +126,14 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
 - Inline unnecessary single-call wrappers. Keep a helper when it names a domain
   policy, isolates an external boundary, or provides a real test seam. Remove dead
   imports, variables, unreachable branches, and guards made redundant by types or
-  caller contracts; never remove validation at external-input or trading boundaries.
+  caller contracts. At the broker boundary keep `rt_cd`/HTTP-status checks, the
+  mock-only and real-futures interlocks, credential handling, fail-closed send
+  decisions, and guards with a recorded incident or a measured 모의 deviation; do
+  not add or keep response-shape validation for what the official KIS examples
+  already guarantee (operator directive 2026-12-10).
+- Tests: one per behaviour at a boundary and one per fail-closed outcome. No
+  configuration sweeps, wording or log-text asserts, source-text scans, or tests
+  of test doubles; delete a test with the code it covers.
 - Keep cleanup behavior-preserving and scoped. Do not rewrite protected witnesses,
   public contracts, or working domain logic merely to make it stylistically cleaner;
   run the owning package's existing tests and checks after editing.
@@ -170,8 +177,11 @@ exception needs a stated reason.
   a full-corpus review needs an operator decision.
   Keep the Codex plugin enabled and its automatic stop-time review disabled.
   Implementation completion, tests, or commits do not trigger Codex review.
-- **R2 — at most two rounds:** remaining findings become issues, then merge;
-  LOW fixes need no further review round.
+  A Codex verdict is not a standing gate: each run, including a re-review, needs
+  the operator's request for that run, and agents do not propose one.
+- **R2 — one round:** fix blocking findings, turn the rest into issues, merge.
+  A second round only confirms the fix of a blocking finding; never a third.
+  Do not brief a reviewer to hunt for what a later review might find.
 - **R3 — blocking:** only HIGH or worse naming a concrete input and wrong result
   blocks. Wording, citation line numbers, and phrasing never block.
 - **R4 — plans:** at most 300 lines; split larger scopes. Operator approval,
