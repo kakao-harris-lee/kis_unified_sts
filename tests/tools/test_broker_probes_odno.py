@@ -17,11 +17,7 @@ from tools.broker_probes.probes_order import (
     _ODNO_FORMAT_KEY,
     Placed,
     odno_key,
-    probe_nmpr_ab,
-    probe_p2,
     probe_p5,
-    probe_p8,
-    probe_pfqp,
     record_odno_wire_format,
 )
 
@@ -241,59 +237,6 @@ def test_p5_still_censors_an_order_the_query_never_returns(
     assert "never appeared" in run.errors[0]
 
 
-def test_p2_confirms_its_odnos_against_space_padded_rows(
-    monkeypatch: pytest.MonkeyPatch, futures_env: None
-) -> None:
-    """P-2's set intersection was empty for every run; it now identifies both sends."""
-    _install_futures_recorder(monkeypatch)
-
-    run = probe_p2(_args(probe_id="P-2"))
-
-    assert run.measurements["distinct_odno_count"] == 2
-    assert run.measurements["odno_confirmed_in_query"] == ["762", "763"]
-    assert run.measurements["verdict"].startswith("NO_DEDUP")
-
-
-def test_p8_sees_both_legs_live_across_the_two_encodings(
-    monkeypatch: pytest.MonkeyPatch, futures_env: None
-) -> None:
-    """A raw compare finds neither leg and reports zero coexistence."""
-    _install_futures_recorder(monkeypatch)
-
-    run = probe_p8(_args(probe_id="P-8", visibility_timeout_s=0.05))
-
-    assert run.measurements["replace_issues_new_odno"] is True
-    assert run.measurements["replace_rejected"] is False
-    assert run.measurements["coexistence_ms"] > 0.0
-
-
-def test_pfqp_finds_its_own_row_after_the_cancel(
-    monkeypatch: pytest.MonkeyPatch, futures_env: None
-) -> None:
-    """A permanently unmatched row reads as "no late events" — an honest-negative trap."""
-    _install_futures_recorder(monkeypatch)
-
-    run = probe_pfqp(_args(probe_id="P-FQP"))
-
-    assert run.measurements["B_final_quantity_proof_candidate"]["n"] == 1
-    readings = [o for o in run.observations if "reading_remaining" in o]
-    assert readings and readings[0]["reading_remaining"] == 0
-
-
-def test_nmpr_matches_both_arm_rows_and_reads_the_echo(
-    monkeypatch: pytest.MonkeyPatch, futures_env: None
-) -> None:
-    """Unmatched rows silently downgrade every echo verdict to UNKNOWN."""
-    _install_futures_recorder(monkeypatch)
-
-    run = probe_nmpr_ab(_args(probe_id="P-NMPR"))
-
-    assert run.measurements["arm_a_row"] is not None
-    assert run.measurements["arm_b_row"] is not None
-    assert run.measurements["query_echoes_quote_fields"] == ["nmpr_type_cd"]
-    assert run.measurements["verdict"].startswith("BOTH_ACCEPTED, ECHO_PRESENT")
-
-
 def test_a_run_records_both_wire_encodings_verbatim(
     monkeypatch: pytest.MonkeyPatch, futures_env: None
 ) -> None:
@@ -352,8 +295,8 @@ def test_cleanup_cancels_with_the_verbatim_zero_padded_odno(
     """Canonicalization is for comparison only."""
     calls = _install_futures_recorder(monkeypatch)
 
-    probe_p2(_args(probe_id="P-2"))
+    probe_p5(_args())
 
     sent = [c["body"]["ORGN_ODNO"] for c in _cancels(calls)]
-    assert sent == ["0000000762", "0000000763"]
+    assert sent == ["0000000762"]
     assert all(o != odno_key(o) for o in sent)

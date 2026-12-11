@@ -369,22 +369,6 @@ def test_p5_dry_run_quotes_the_effective_interval(
     assert "200.0ms" not in said
 
 
-def test_p2_records_the_gap_that_reached_the_wire(
-    monkeypatch: pytest.MonkeyPatch, futures_env: None
-) -> None:
-    """A dedup bracket built on a gap that never happened would be wrong."""
-    monkeypatch.setattr(
-        probes_order,
-        "MockTradingClient",
-        lambda *a, **k: pytest.fail("dry-run built a client"),
-    )
-
-    run = probes_order.probe_p2(_args(confirm=False, gap_ms=200.0))
-
-    gaps = [obs["gap_ms"] for obs in run.observations if "gap_ms" in obs]
-    assert gaps == [pytest.approx(1100.0)]
-
-
 def test_pace_s_is_registered_with_the_measured_default() -> None:
     parser = argparse.ArgumentParser()
     add_order_args(parser)
@@ -429,3 +413,23 @@ def test_setup_passes_pace_s_to_the_client(
     probes_order._setup(probes_order.get("P-5"), _args(confirm=True, pace_s=2.5))
 
     assert captured["pace_s"] == pytest.approx(2.5)
+
+
+def test_the_transport_excerpt_never_carries_the_request_query_string() -> None:
+    """Moved from the retired P-8 transient battery (that file carried the only
+    coverage of this guard; ``requests`` renders the failed URL in full and that
+    URL carries CANO)."""
+    import requests
+
+    exc = requests.exceptions.ConnectionError(
+        "HTTPSConnectionPool(host='openapivts.koreainvestment.com', port=29443): "
+        "Max retries exceeded with url: "
+        f"/uapi/domestic-futureoption/v1/trading/order?CANO={_ACCOUNT}&ACNT_PRDT_CD=01"
+    )
+
+    excerpt = common.transport_excerpt(exc)
+
+    assert _ACCOUNT not in excerpt
+    assert "CANO" not in excerpt
+    assert "ConnectionError" in excerpt
+    assert "<redacted>" in excerpt

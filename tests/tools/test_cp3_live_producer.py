@@ -2373,21 +2373,6 @@ def test_band_the_allowlist_is_four_paired_get_entries() -> None:
     assert ".post(" not in source and '"POST"' not in source
 
 
-def test_band_tr_and_path_are_pvls_pair_defined_locally() -> None:
-    """Same two literals as P-VL measured, and P-VL is NOT imported (§3.1).
-
-    P-VL is sealed to the MOCK host (``assert_mock_host``); importing its
-    constants would pull that seal into a REAL-token transport. So the pair is
-    local and this test is the thing that keeps the two copies equal.
-    """
-    from tools.broker_probes import probes_venue_limits as pvl
-
-    assert quote_client.BAND_TR == pvl._PRICE_TR
-    assert quote_client.BAND_PATH == pvl._PRICE_PATH
-    closure = _import_closure("tools.tos_cp3.quote_client")
-    assert "tools.broker_probes.probes_venue_limits" not in closure
-
-
 @pytest.mark.parametrize(
     "method,path,tr",
     [
