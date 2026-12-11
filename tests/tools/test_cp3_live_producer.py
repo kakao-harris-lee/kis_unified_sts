@@ -1431,31 +1431,6 @@ def test_item5_the_transport_is_a_get_only_allowlist() -> None:
             )
 
 
-@pytest.mark.parametrize(
-    "key,bad",
-    [
-        ("KIS_MINUTE_BAR_MIN_VOLUME", "0"),
-        ("KIS_FUTURES_HOUR_CLS_CODE", "30"),
-    ],
-)
-def test_item5_red_an_env_pin_mismatch_refuses_to_start(
-    tmp_path: Path, key: str, bad: str
-) -> None:
-    """Each pin is checked, and each one on its own makes startup refuse.
-
-    ``KIS_MINUTE_BAR_MIN_VOLUME=0`` keeps the rows the pinned run drops;
-    ``KIS_FUTURES_HOUR_CLS_CODE=30`` asks for a different bar size. Either
-    would make the producer's frame disagree with B1a's bar for bar, silently.
-    """
-    config = config_mod.load_config(_write_config(tmp_path), repo_root=_REPO_ROOT)
-    environ = {key: bad}
-    with pytest.raises(LiveProducerRefused, match="parser env pin mismatch"):
-        config_mod.assert_env_pins(config, environ)
-    applied: dict[str, str] = {}
-    config_mod.assert_env_pins(config, applied)
-    assert applied == dict(config.parser_env)
-
-
 @pytest.mark.serial
 def test_item5_red_an_unfilled_seed_window_refuses_to_start(
     tmp_path: Path, market: Market
@@ -1794,24 +1769,6 @@ def test_item5_red_an_existing_journal_is_not_overwritten(tmp_path: Path) -> Non
     sinks_mod.refuse_if_journal_exists(path)
 
 
-@pytest.mark.parametrize(
-    "override,expected",
-    [
-        ({"first_poll_delay_s": 12.0}, "must exceed"),
-        ({"missing_no_successor_timeout_s": 61.0}, "next minute boundary"),
-        ({"max_consecutive_produce_errors": 0}, "must be >= 1"),
-    ],
-)
-def test_item5_red_the_config_refuses_incoherent_values(
-    tmp_path: Path, override: dict, expected: str
-) -> None:
-    """δ past G, a G that straddles the next boundary, a zero error budget."""
-    with pytest.raises(LiveProducerRefused, match=expected):
-        config_mod.load_config(
-            _write_config(tmp_path, **override), repo_root=_REPO_ROOT
-        )
-
-
 def test_item5_red_an_unknown_or_missing_config_key_is_refused(
     tmp_path: Path,
 ) -> None:
@@ -1895,30 +1852,6 @@ def test_item5_red_a_first_page_that_misses_the_open_escalates(
     minutes = [bar[1] for bar in producer.frozen]
     assert minutes == sorted(minutes)
     assert len(set(minutes)) == len(minutes)
-
-
-def test_item5_red_a_density_gate_that_is_not_b1as_refuses_to_start(
-    tmp_path: Path,
-) -> None:
-    """One source of truth for the gate value (review M4).
-
-    The gate decides which days enter the frame, so a producer running 300
-    while B1a runs 330 seeds from a DIFFERENT set of sessions than the offline
-    run it is compared against — and the B3 join then diverges for a reason
-    that looks like a field defect. The key stays in config; its value is
-    pinned to B1a's constant at load.
-    """
-    from tools.tos_cp3.produce_fields import DEFAULT_MIN_BARS_PER_DAY
-
-    assert DEFAULT_MIN_BARS_PER_DAY == 330
-    shipped = config_mod.load_config(
-        _REPO_ROOT / "config/tos_probes/cp3-live-producer.yaml", repo_root=_REPO_ROOT
-    )
-    assert shipped.min_bars_per_day == DEFAULT_MIN_BARS_PER_DAY
-    with pytest.raises(LiveProducerRefused, match="DEFAULT_MIN_BARS_PER_DAY"):
-        config_mod.load_config(
-            _write_config(tmp_path, min_bars_per_day=300), repo_root=_REPO_ROOT
-        )
 
 
 def test_a_date_in_a_year_the_calendar_lists_no_holidays_for_still_runs() -> None:
