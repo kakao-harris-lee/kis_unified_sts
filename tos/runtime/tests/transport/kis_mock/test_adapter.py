@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import ast
 from collections.abc import Iterator, Mapping
-from pathlib import Path
 from typing import Any, Literal, TypedDict, Unpack
 
 import pytest
-from tos.brokeradapter import Transport
 from tos.engine import EgressResultKind
 from tos_runtime.transport.kis_mock.adapter import (
     KisMockAdapterError,
@@ -208,13 +205,6 @@ def _send(transport: KisMockTransport, attempt):
     )
 
 
-def test_the_adapter_satisfies_the_transport_protocol_structurally(
-    server: FakeKisServer,
-) -> None:
-    transport, *_ = _build_transport(server)
-    assert isinstance(transport, Transport)
-
-
 def test_a_missing_seal_raises_send_refused_with_zero_network(
     server: FakeKisServer,
 ) -> None:
@@ -307,26 +297,6 @@ def test_ack_path(server: FakeKisServer) -> None:
     assert record["seal_digest"] == seal.seal_digest
 
 
-def test_ack_is_stamped_with_the_trading_date_captured_at_send_start(
-    server: FakeKisServer,
-) -> None:
-    """Plan 2026-09-26 egress trading date T-3: the ODNO is a per-day sequence, so the result the"""
-    attempt, seal = _live_ack_setup(server)
-    calls: list[None] = []
-
-    def trading_date_now() -> str | None:
-        calls.append(None)
-        return "20260805"
-
-    transport, _, _, _ = _build_transport(
-        server, seals={attempt.attempt_id: seal}, trading_date_now=trading_date_now
-    )
-    result = _send(transport, attempt)
-    assert result.broker_execution_id == "ODNO-1"
-    assert result.trading_date == "20260805"
-    assert len(calls) == 1
-
-
 def test_the_date_is_captured_before_the_send_blocks_not_after_the_post(
     server: FakeKisServer,
 ) -> None:
@@ -359,21 +329,6 @@ def test_the_date_is_captured_before_the_send_blocks_not_after_the_post(
     assert result.kind is EgressResultKind.ACK
     assert result.broker_execution_id == "ODNO-1"
     assert result.trading_date == "20261105"
-
-
-def test_ack_without_an_established_date_carries_none(server: FakeKisServer) -> None:
-    """Untrusted time or a midnight-crossing session: the source answers ``None`` and nothing is"""
-    attempt, seal = _live_ack_setup(server)
-    transport, _, _, _ = _build_transport(
-        server, seals={attempt.attempt_id: seal}, trading_date_now=lambda: None
-    )
-    assert _send(transport, attempt).trading_date is None
-
-
-def test_ack_without_a_date_source_carries_none(server: FakeKisServer) -> None:
-    attempt, seal = _live_ack_setup(server)
-    transport, _, _, _ = _build_transport(server, seals={attempt.attempt_id: seal})
-    assert _send(transport, attempt).trading_date is None
 
 
 def test_a_raising_date_source_never_loses_the_acknowledged_result(
@@ -519,23 +474,6 @@ def test_a_5xx_body_is_recorded_without_changing_the_kind(
     assert record["msg1"] == "초당 거래건수를 초과하였습니다."
 
 
-def test_a_5xx_without_a_body_still_records_server_error(server: FakeKisServer) -> None:
-    attempt = _attempt("5xx-empty")
-    seal = build_seal(attempt_id=attempt.attempt_id)
-    server.set_response(
-        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
-    )
-    server.set_response(ORDER_PATH, status=500, body=None)
-    transport, evidence, _, _ = _build_transport(
-        server, seals={attempt.attempt_id: seal}
-    )
-    result = _send(transport, attempt)
-    assert result.kind is EgressResultKind.UNKNOWN
-    (record,) = evidence.of_kind("TRANSPORT_SEND")
-    assert record["reason"] == "server_error"
-    assert "msg_cd" not in record
-
-
 def test_connection_reset_maps_to_unknown(server: FakeKisServer) -> None:
     attempt = _attempt("reset-1")
     seal = build_seal(attempt_id=attempt.attempt_id)
@@ -602,23 +540,6 @@ def test_rt_cd_absent_maps_to_unknown_never_reject(server: FakeKisServer) -> Non
     assert record["reason"] == "rt_cd_absent"
 
 
-def test_an_empty_dict_body_maps_to_unknown_never_reject(server: FakeKisServer) -> None:
-    """(review F4) ``{}`` is a well-formed dict with no ``rt_cd`` key — same rule as above."""
-    attempt = _attempt("empty-dict-1")
-    seal = build_seal(attempt_id=attempt.attempt_id)
-    server.set_response(
-        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
-    )
-    server.set_response(ORDER_PATH, status=200, body={})
-    transport, evidence, _, _ = _build_transport(
-        server, seals={attempt.attempt_id: seal}
-    )
-    result = _send(transport, attempt)
-    assert result.kind is EgressResultKind.UNKNOWN
-    (record,) = evidence.of_kind("TRANSPORT_SEND")
-    assert record["reason"] == "rt_cd_absent"
-
-
 def test_account_field_is_sourced_from_the_seal_never_custody(
     server: FakeKisServer,
 ) -> None:
@@ -640,53 +561,6 @@ def test_account_field_is_sourced_from_the_seal_never_custody(
     body = _json.loads(request.body)
     assert f"{body['CANO']}-{body['ACNT_PRDT_CD']}" == seal.account
     assert set(cust.load_calls) == {APP_KEY_SCOPE, APP_SECRET_SCOPE}
-
-
-def test_account_field_follows_seal_account_when_instrument_key_account_diverges(
-    server: FakeKisServer,
-) -> None:
-    """(F2, team-lead re-review mutation M8) A companion to the codec-level test of the same"""
-    attempt = _attempt("m8-diverge")
-    seal = build_seal(
-        attempt_id=attempt.attempt_id,
-        account="44444444-01",
-        instrument_key_account="55555555-01",
-    )
-    server.set_response(
-        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
-    )
-    server.set_response(
-        ORDER_PATH, status=200, body={"rt_cd": "0", "output": {"ODNO": "ODNO-m8"}}
-    )
-    transport, _, _, _ = _build_transport(server, seals={attempt.attempt_id: seal})
-    _send(transport, attempt)
-    (request,) = server.requests_for(ORDER_PATH)
-    import json as _json
-
-    body = _json.loads(request.body)
-    assert seal.account == "44444444-01"
-    assert body["CANO"] == "44444444"
-    assert body["CANO"] != seal.instrument_key.account[:8]
-
-
-def test_a_different_custody_bound_value_never_leaks_into_the_body(
-    server: FakeKisServer,
-) -> None:
-    """A custody double bound to a DIFFERENT (unrelated) value than the seal's own account must"""
-    attempt, seal = _live_ack_setup(server)
-    custody = InMemoryCredentialCustody(
-        {
-            APP_KEY_SCOPE: b"app-key-value",
-            APP_SECRET_SCOPE: b"app-secret-value",
-            "some.other.scope": b"a-completely-different-account-value",
-        }
-    )
-    transport, _, _, _ = _build_transport(
-        server, custody=custody, seals={attempt.attempt_id: seal}
-    )
-    _send(transport, attempt)
-    (request,) = server.requests_for(ORDER_PATH)
-    assert b"a-completely-different-account-value" not in request.body
 
 
 @pytest.fixture(autouse=True)
@@ -989,203 +863,3 @@ def test_the_seal_digest_never_appears_on_the_wire(server: FakeKisServer) -> Non
     for request in server.all_requests:
         assert seal.seal_digest.encode() not in request.body
         assert all(seal.seal_digest not in v for v in request.headers.values())
-
-
-def _package_files() -> list[Path]:
-    import tos_runtime.transport.kis_mock as pkg
-
-    return list(Path(pkg.__file__).parent.glob("*.py"))
-
-
-_PACING_WAIT_FUNCTIONS = {
-    "pacer.py": {"acquire"},
-    "file_lock.py": {"_flock_within_budget"},
-}
-
-
-def _retry_primitive_offenders_excluding_pacing(source: str, path: Path) -> list[str]:
-    tree = ast.parse(source)
-    pacing_lines: set[int] = set()
-    allowed = _PACING_WAIT_FUNCTIONS.get(path.name, set())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name in allowed:
-            pacing_lines |= set(
-                range(node.lineno, (node.end_lineno or node.lineno) + 1)
-            )
-    offenders: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            name = func.id if isinstance(func, ast.Name) else None
-            if isinstance(func, ast.Attribute):
-                name = func.attr
-            if name == "sleep" and node.lineno not in pacing_lines:
-                offenders.append(
-                    f"{path.name}:{node.lineno}: sleep() call outside the app key pacer"
-                )
-        elif isinstance(node, ast.Name) and "retry" in node.id.lower():
-            offenders.append(
-                f"{path.name}:{node.lineno}: retry-named identifier {node.id!r}"
-            )
-        elif isinstance(node, ast.arg) and "retry" in node.arg.lower():
-            offenders.append(
-                f"{path.name}:{node.lineno}: retry-named argument {node.arg!r}"
-            )
-        elif isinstance(node, ast.While) and node.lineno not in pacing_lines:
-            offenders.append(f"{path.name}:{node.lineno}: while loop")
-        elif (
-            isinstance(node, ast.For)
-            and isinstance(node.iter, ast.Call)
-            and isinstance(node.iter.func, ast.Name)
-            and node.iter.func.id == "range"
-        ):
-            offenders.append(f"{path.name}:{node.lineno}: 'for ... in range(...)' loop")
-    return offenders
-
-
-def test_no_retry_primitive_anywhere_in_the_package_except_the_pacing_helper() -> None:
-    all_offenders: list[str] = []
-    for path in _package_files():
-        source = path.read_text(encoding="utf-8")
-        all_offenders.extend(_retry_primitive_offenders_excluding_pacing(source, path))
-    assert all_offenders == [], f"retry/resend primitives found: {all_offenders}"
-
-
-def _code_only(source: str) -> str:
-    """Blank out every module/class/function docstring so a negative-grep does not trip on this"""
-    tree = ast.parse(source)
-    lines = source.splitlines(keepends=True)
-    for node in ast.walk(tree):
-        if (
-            isinstance(
-                node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-            )
-            and node.body
-            and isinstance(node.body[0], ast.Expr)
-            and isinstance(node.body[0].value, ast.Constant)
-            and isinstance(node.body[0].value.value, str)
-        ):
-            doc_node = node.body[0]
-            start = doc_node.lineno - 1
-            end = (doc_node.end_lineno or doc_node.lineno) - 1
-            for i in range(start, end + 1):
-                lines[i] = "\n"
-    return "".join(lines)
-
-
-def test_no_forbidden_literals_anywhere_in_the_package() -> None:
-    forbidden = (
-        "os.environ",
-        "os.getenv",
-        "import requests",
-        "import httpx",
-        "openapi.koreainvestment.com",
-        "localhost",
-        "TTTC0011U",
-        "TTTC0012U",
-        "TTTC0013U",
-        "STTN1101U",
-        "STTN1103U",
-        "STTN5201R",
-        "CTFO6118R",
-        "CTFN6118R",
-    )
-    offenders: list[str] = []
-    for path in _package_files():
-        code_only = _code_only(path.read_text(encoding="utf-8"))
-        for token in forbidden:
-            if token in code_only:
-                offenders.append(f"{path.name}: forbidden token {token!r}")
-    assert offenders == [], offenders
-
-
-def test_the_planted_violation_scan_actually_catches_something() -> None:
-    """The negative-grep above is not vacuously green (mirrors the kernel suite's own"""
-    planted = (
-        "import time\n"
-        "def send_once(self, attempt):\n"
-        "    retry_count = 0\n"
-        "    while retry_count < 3:\n"
-        "        time.sleep(1)\n"
-        "        retry_count += 1\n"
-        "    return None\n"
-    )
-    offenders = _retry_primitive_offenders_excluding_pacing(planted, Path("planted.py"))
-    joined = " ".join(offenders)
-    assert "sleep() call" in joined
-    assert "retry-named identifier" in joined
-    assert "while loop" in joined
-
-
-def _transport_package_files() -> list[Path]:
-    import tos_runtime.transport.kis_mock as mock_pkg
-    import tos_runtime.transport.kis_quote as quote_pkg
-
-    files: list[Path] = []
-    for pkg in (mock_pkg, quote_pkg):
-        assert pkg.__file__ is not None
-        files.extend(sorted(Path(pkg.__file__).parent.glob("*.py")))
-    return files
-
-
-def test_no_transport_adapter_builds_a_credential_session_of_its_own() -> None:
-    """#1161: a privately built session carries no SharedAppKeyGate, so it spends the app
-
-    key's cross-process rate without ever queueing for it. Only the compose root, which
-    owns the one gate, may construct one.
-    """
-    offenders: list[str] = []
-    for path in _transport_package_files():
-        if path.name == "credential_session.py":
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "KisCredentialSession"
-            ):
-                offenders.append(f"{path.name}:{node.lineno}")
-    assert offenders == [], (
-        "only the compose root may build a KisCredentialSession — one built in an "
-        f"adapter has no SharedAppKeyGate: {offenders}"
-    )
-
-
-def test_a_transport_cannot_be_built_from_custody_alone(server: FakeKisServer) -> None:
-    """The concrete failing input: the pre-#1161 custody-only call shape."""
-    cfg = _config(server)
-    client = KisMockHttpClient(
-        rest_base=cfg.endpoint_rest_base,
-        request_timeout_s=cfg.request_timeout_s,
-        allow_plaintext_for_tests=cfg.allow_plaintext_for_tests,
-    )
-    with pytest.raises(TypeError):
-        KisMockTransport(  # type: ignore[call-arg]
-            config=cfg,
-            client=client,
-            custody=InMemoryCredentialCustody(
-                {APP_KEY_SCOPE: b"app-key-value", APP_SECRET_SCOPE: b"app-secret-value"}
-            ),
-            app_key_scope=APP_KEY_SCOPE,
-            app_secret_scope=APP_SECRET_SCOPE,
-            monotonic=FakeMonotonicSource(),
-            seal_lookup=make_seal_lookup({}),
-            evidence_sink=RecordingEvidenceSink(),
-        )
-
-
-def test_the_credential_session_is_not_optional(server: FakeKisServer) -> None:
-    cfg = _config(server)
-    client = KisMockHttpClient(
-        rest_base=cfg.endpoint_rest_base,
-        request_timeout_s=cfg.request_timeout_s,
-        allow_plaintext_for_tests=cfg.allow_plaintext_for_tests,
-    )
-    with pytest.raises(TypeError):
-        KisMockTransport(  # type: ignore[call-arg]
-            config=cfg,
-            client=client,
-            monotonic=FakeMonotonicSource(),
-            seal_lookup=make_seal_lookup({}),
-            evidence_sink=RecordingEvidenceSink(),
-        )

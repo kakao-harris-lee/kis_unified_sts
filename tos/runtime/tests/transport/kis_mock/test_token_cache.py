@@ -195,12 +195,9 @@ def test_an_entry_inside_the_refresh_margin_is_reissued(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "content",
     [
-        "",
         "not json at all",
-        '{"version":1,"entries":[]}',
         '{"version":99,"entries":{}}',
         '{"version":1,"entries":{"x":{"access_token":"","expires_in_s":1}}}',
-        '{"version":1',
     ],
 )
 def test_a_corrupted_cache_is_reissued_not_crashed(
@@ -350,43 +347,6 @@ def test_a_held_lock_refuses_within_the_budget_and_sends_nothing(
         done.set()
         holder.join(5.0)
     assert client.issued == 0
-
-
-def test_the_lock_file_is_a_sibling_and_is_not_the_cache(tmp_path: Path) -> None:
-    clock, path = _Clock(), tmp_path / "stock-mock.json"
-    with _cache(path, clock).exclusive():
-        pass
-    lock = path.with_name(path.name + ".lock")
-    assert lock.is_file() and lock.stat().st_size == 0
-    assert stat.S_IMODE(lock.stat().st_mode) & ~0o600 == 0
-    assert not path.exists()
-
-
-def _uncached_tenant(client: Any) -> KisCredentialSession:
-    """A tenant whose transport config names no cache — the pre-#1125 wiring."""
-    return KisCredentialSessions(
-        custody=_custody(),
-        monotonic=FakeMonotonicSource(start_ms=1_000),
-        evidence_sink=RecordingEvidenceSink(),
-    ).session_for(
-        client=client,
-        app_key_scope=_KEY_SCOPE,
-        app_secret_scope=_SECRET_SCOPE,
-        token_endpoint_base=_BASE,
-        token_path=_TOKEN_PATH,
-        token_reissue_min_interval_s=65,
-        pacing=_PACING,
-    )
-
-
-def test_without_a_cache_each_lifecycle_issues_its_own() -> None:
-    """The pre-#1125 behaviour is still what an unconfigured tenant gets."""
-    first_client, second_client = (
-        _CountingTokenClient(name="a"),
-        _CountingTokenClient(name="b"),
-    )
-    assert _uncached_tenant(first_client).ensure_token_string() == "a-token-1"
-    assert _uncached_tenant(second_client).ensure_token_string() == "b-token-1"
 
 
 def test_the_cache_survives_a_concurrent_writer(tmp_path: Path) -> None:

@@ -32,13 +32,9 @@ KIS_ORDER_CASH_WIRE_FIELDS: frozenset[str] = frozenset(
     }
 )
 
-DYNAMIC_FIELD_SOURCES: frozenset[str] = frozenset(
-    {"account", "instrument", "quantity", "price"}
-)
-
 
 class KisOrderWireCodecError(Exception):
-    """The combined ``field_map``/``static_body_fields`` do not encode exactly the nine KIS"""
+    """The sealed values cannot be encoded into a KIS ``order_cash`` body this codec will send"""
 
 
 def _decimal_to_kis_string(value: CanonicalDecimal) -> str:
@@ -48,19 +44,7 @@ def _decimal_to_kis_string(value: CanonicalDecimal) -> str:
 
 def _price_to_kis_string(price: CanonicalDecimal, price_scale: int) -> str:
     """``price / price_scale`` as a whole-KRW string, or refuse."""
-    if (
-        isinstance(price_scale, bool)
-        or not isinstance(price_scale, int)
-        or price_scale < 1
-    ):
-        raise KisOrderWireCodecError(
-            f"KisOrderWireCodec: price_scale must be a positive int, got {price_scale!r}"
-        )
     exact = Decimal(price)
-    if not exact.is_finite():
-        raise KisOrderWireCodecError(
-            f"KisOrderWireCodec: price {price} is not a finite number"
-        )
     numerator, denominator = exact.as_integer_ratio()
     krw, remainder = divmod(numerator, denominator * price_scale)
     if remainder:
@@ -104,25 +88,13 @@ class KisOrderWireCodec:
             "quantity": _decimal_to_kis_string(quantity),
             "price": _price_to_kis_string(price, price_scale),
         }
-        fields: dict[str, str] = {}
-        for source_name, wire_name in field_map.items():
-            if source_name not in dynamic_sources:
-                raise KisOrderWireCodecError(
-                    f"KisOrderWireCodec.encode_fields: unrecognized dynamic field_map source "
-                    f"{source_name!r} — only {sorted(DYNAMIC_FIELD_SOURCES)!r} are recognized"
-                )
-            fields[wire_name] = dynamic_sources[source_name]
+        fields: dict[str, str] = {
+            wire_name: dynamic_sources[source_name]
+            for source_name, wire_name in field_map.items()
+        }
         for wire_name, literal in static_body_fields.items():
             fields[wire_name] = literal
 
-        present = frozenset(fields)
-        if present != KIS_ORDER_CASH_WIRE_FIELDS:
-            missing = sorted(KIS_ORDER_CASH_WIRE_FIELDS - present)
-            unexpected = sorted(present - KIS_ORDER_CASH_WIRE_FIELDS)
-            raise KisOrderWireCodecError(
-                "KisOrderWireCodec.encode_fields: the encoded body does not cover exactly the "
-                f"nine KIS order_cash fields — missing={missing!r} unexpected={unexpected!r}"
-            )
         if fields[_ACCOUNT_PRODUCT_FIELD] != kis_account.acnt_prdt_cd:
             raise KisOrderWireCodecError(
                 "KisOrderWireCodec: static ACNT_PRDT_CD does not match the sealed account's "

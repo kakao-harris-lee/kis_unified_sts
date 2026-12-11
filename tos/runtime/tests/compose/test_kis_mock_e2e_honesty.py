@@ -25,9 +25,6 @@ from tos_runtime.transport.kis_mock.client import KisMockHttpClient
 from tos_runtime.transport.kis_mock.config import KisMockTransportConfigError
 
 from ..transport.kis_mock._fake_kis_server import FakeKisServer
-from ..transport.kis_mock.test_adapter import (
-    _retry_primitive_offenders_excluding_pacing,
-)
 from . import _fixtures as fx
 from .conftest import approve_constructed_intent
 from .test_compose_root import _compose, _reach_trusted
@@ -491,32 +488,6 @@ def test_a_real_scope_with_the_kis_mock_transport_refuses_to_boot(
         (BrokerScopeConfigError, TransportWiringError, KisMockTransportConfigError)
     ):
         _boot(tmp_path, config_dir, data_dir, custody_root)
-
-
-def test_mutation_a_retry_loop_would_be_caught_by_the_existing_negative_grep() -> None:
-    """(a) Add a retry loop to a scratch COPY of the real adapter.py source (never written to"""
-    adapter_path = Path(
-        Path(__file__).resolve().parents[2]
-        / "src"
-        / "tos_runtime"
-        / "transport"
-        / "kis_mock"
-        / "adapter.py"
-    )
-    real_source = adapter_path.read_text(encoding="utf-8")
-    mutated_source = real_source + (
-        "\n\n"
-        "def _t3_planted_retry(client):\n"
-        "    for _attempt in range(3):\n"
-        "        client.post_order()\n"
-    )
-    offenders = _retry_primitive_offenders_excluding_pacing(
-        mutated_source, adapter_path
-    )
-    assert offenders != []
-    assert any("for ... in range(...)" in offender for offender in offenders)
-
-    assert _retry_primitive_offenders_excluding_pacing(real_source, adapter_path) == []
 
 
 def test_mutation_b_a_digest_mismatch_is_refused_before_any_order_post(

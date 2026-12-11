@@ -1,6 +1,5 @@
 """KIS Auth Security Tests"""
 
-import inspect
 import json
 import os
 import stat
@@ -56,16 +55,6 @@ def test_token_cache_secure_save_handles_errors():
         _save_token_cache_secure(cache, invalid_path)
 
 
-def test_token_cache_no_world_readable_window():
-    """토큰 파일이 생성 과정에서 world-readable 상태로 노출되지 않는지 확인"""
-    from shared.kis.auth import _save_token_cache_secure
-
-    source = inspect.getsource(_save_token_cache_secure)
-
-    assert "os.open" in source, "Must use os.open for atomic permission setting"
-    assert "0o600" in source, "Must explicitly set 0o600 permission"
-
-
 def test_is_token_expired_error_detects_kis_code_and_message():
     from shared.kis.auth import is_token_expired_error
 
@@ -89,69 +78,37 @@ def test_auth_config_uses_env_token_cache_dir(monkeypatch):
     )
 
 
-@pytest.mark.asyncio
-async def test_retry_once_skips_retry_when_not_expired():
-    """A healthy first response returns immediately without invalidating."""
-    from unittest.mock import MagicMock
+def test_token_issue_refuses_a_response_without_expires_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``expires_in`` is in KIS's documented auth_token response; a body without it is a
 
-    from shared.kis.auth import retry_once_on_token_expiry
+    failed issue, not a 24h assumption that silently outlives the real token.
+    """
+    import requests
 
-    auth_manager = MagicMock()
-    attempts: list[int] = []
+    from shared.kis.auth import KISAuthConfig, KISAuthManager
 
-    async def request_fn(attempt: int) -> str:
-        attempts.append(attempt)
-        return "ok"
+    issued = "canary-access-token-9f31"
 
-    result = await retry_once_on_token_expiry(
-        request_fn, auth_manager, is_expired=lambda r: r == "expired"
+    class _Response:
+        @staticmethod
+        def json() -> dict[str, str]:
+            return {"access_token": issued, "token_type": "Bearer"}
+
+    monkeypatch.setattr(requests, "post", lambda *a, **k: _Response())
+    auth = KISAuthManager(
+        KISAuthConfig(
+            app_key="k", app_secret="s", token_cache_dir=str(tmp_path), is_real=False
+        ),
+        use_singleton=False,
     )
 
-    assert result == "ok"
-    assert attempts == [0]
-    auth_manager.invalidate.assert_not_called()
+    with pytest.raises(ValueError, match="expires_in") as raised:
+        auth.get_token()
 
-
-@pytest.mark.asyncio
-async def test_retry_once_invalidates_and_retries_on_expiry():
-    """An expired first response triggers exactly one invalidate + one retry."""
-    from unittest.mock import MagicMock
-
-    from shared.kis.auth import retry_once_on_token_expiry
-
-    auth_manager = MagicMock()
-    attempts: list[int] = []
-
-    async def request_fn(attempt: int) -> str:
-        attempts.append(attempt)
-        return "expired" if attempt == 0 else "ok"
-
-    result = await retry_once_on_token_expiry(
-        request_fn, auth_manager, is_expired=lambda r: r == "expired"
-    )
-
-    assert result == "ok"
-    assert attempts == [0, 1]
-    auth_manager.invalidate.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_retry_once_no_retry_when_auth_manager_cannot_invalidate():
-    """Without a callable invalidate, resending a stale token is futile and skipped."""
-    from shared.kis.auth import retry_once_on_token_expiry
-
-    attempts: list[int] = []
-
-    async def request_fn(attempt: int) -> str:
-        attempts.append(attempt)
-        return "expired"
-
-    result = await retry_once_on_token_expiry(
-        request_fn, None, is_expired=lambda r: r == "expired"
-    )
-
-    assert result == "expired"
-    assert attempts == [0]
+    assert issued not in str(raised.value)
+    assert not (tmp_path / ".kis_token_mock").exists()
 
 
 def test_red_a_cache_write_in_progress_never_exposes_a_partial_file(

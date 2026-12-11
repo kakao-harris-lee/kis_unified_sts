@@ -102,7 +102,6 @@ def load_transport_config(
         config_dir / KIS_MOCK_TRANSPORT_CONFIG_NAME,
         instance_mock_rest_base=mock_rest_base,
         instance_real_rest_base=real_rest_base,
-        codec_bound=True,
     )
 
 

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import ast
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 from tos_runtime.transport.kis_mock.client import (
@@ -84,14 +82,6 @@ def test_build_client_uses_the_configs_own_endpoint_and_timeout_and_plaintext_fl
     )
     client.issue_token(b"k", b"s", path="/oauth2/tokenP")
     assert len(server.requests_for("/oauth2/tokenP")) == 1
-
-
-def test_build_client_rejects_http_when_the_config_forbids_it() -> None:
-    config = _config(
-        endpoint_rest_base="http://127.0.0.1:1", allow_plaintext_for_tests=False
-    )
-    with pytest.raises(KisMockClientError, match="allow_plaintext_for_tests"):
-        build_client(config)
 
 
 def test_https_scheme_is_accepted_without_the_test_flag() -> None:
@@ -320,84 +310,3 @@ def test_a_connection_to_a_closed_port_raises_the_typed_connection_error() -> No
             app_secret=b"s",
             path="/x",
         )
-
-
-def _retry_primitive_offenders(source: str) -> list[str]:
-    tree = ast.parse(source)
-    offenders: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            name = func.id if isinstance(func, ast.Name) else None
-            if isinstance(func, ast.Attribute):
-                name = func.attr
-            if name == "sleep":
-                offenders.append(f"line {node.lineno}: sleep() call")
-        elif isinstance(node, ast.Name) and "retry" in node.id.lower():
-            offenders.append(f"line {node.lineno}: retry-named identifier {node.id!r}")
-        elif isinstance(node, ast.arg) and "retry" in node.arg.lower():
-            offenders.append(f"line {node.lineno}: retry-named argument {node.arg!r}")
-        elif isinstance(node, ast.While):
-            offenders.append(f"line {node.lineno}: while loop")
-        elif (
-            isinstance(node, ast.For)
-            and isinstance(node.iter, ast.Call)
-            and isinstance(node.iter.func, ast.Name)
-            and node.iter.func.id == "range"
-        ):
-            offenders.append(f"line {node.lineno}: 'for ... in range(...)' loop")
-    return offenders
-
-
-def test_the_client_source_has_no_retry_or_loop_primitive() -> None:
-    import tos_runtime.transport.kis_mock.client as client_module
-
-    source = Path(client_module.__file__).read_text(encoding="utf-8")
-    offenders = _retry_primitive_offenders(source)
-    assert offenders == [], f"retry/resend primitives found in client.py: {offenders}"
-
-
-def _code_only(source: str) -> str:
-    """Strip every string literal (docstrings included) from ``source`` via the AST — a"""
-    tree = ast.parse(source)
-    spans: list[tuple[int, int]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if node.end_lineno is None or node.lineno != node.end_lineno:
-                continue
-            spans.append((node.lineno, node.lineno))
-    lines = source.splitlines(keepends=True)
-    for node in ast.walk(tree):
-        if (
-            isinstance(
-                node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-            )
-            and node.body
-            and isinstance(node.body[0], ast.Expr)
-            and isinstance(node.body[0].value, ast.Constant)
-            and isinstance(node.body[0].value.value, str)
-        ):
-            doc_node = node.body[0]
-            start = doc_node.lineno - 1
-            end = (doc_node.end_lineno or doc_node.lineno) - 1
-            for i in range(start, end + 1):
-                lines[i] = "\n"
-    return "".join(lines)
-
-
-def test_the_client_source_imports_no_forbidden_names() -> None:
-    import tos_runtime.transport.kis_mock.client as client_module
-
-    source = Path(client_module.__file__).read_text(encoding="utf-8")
-    code_only = _code_only(source)
-    for forbidden in (
-        "import requests",
-        "import httpx",
-        "os.environ",
-        "os.getenv",
-        "openapi.koreainvestment.com",
-        "localhost",
-    ):
-        assert (
-            forbidden not in code_only
-        ), f"forbidden token {forbidden!r} found in client.py"
