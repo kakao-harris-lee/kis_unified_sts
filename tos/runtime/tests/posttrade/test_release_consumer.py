@@ -27,7 +27,6 @@ from tos_runtime.posttrade.finality import FinalityResult, SyntheticFinalityProd
 from tos_runtime.posttrade.release_consumer import (
     CAPACITY_RELEASE_HELD_KIND,
     CAPACITY_RELEASE_INTENT_KIND,
-    RELEASE_PROOF_OVERDUE_KIND,
     FinalityConsumerTimeReader,
     FinalityReleaseConsumer,
     ReleaseHoldReason,
@@ -53,7 +52,6 @@ from tos_runtime.recon.service import ReconciliationClass, ReconciliationService
 from tos_runtime.risk.ledger_stages import verdict_for_scope
 from tos_runtime.riskstate.close_bound import DurableEntryCloseBoundReader
 
-from .conftest import MONOTONIC_BASE_MS as _MONOTONIC_BASE_MS
 from .conftest import Rig
 
 SCHEME = get_scheme(EV_L1_PROVISIONAL_VERSION)
@@ -89,13 +87,12 @@ class _UntrustedTimeService:
         )
 
 
-def _finality_config(*, release_proof_wait_ms: int = 60_000) -> FinalityConfig:
+def _finality_config() -> FinalityConfig:
     return FinalityConfig(
         currency="KRW",
         value_date="2026-09-09",
         source_revision="relc-test-rev-1",
         proof_recipe_id="relc-test-recipe-1",
-        release_proof_wait_ms=release_proof_wait_ms,
     )
 
 
@@ -276,7 +273,6 @@ def _consumer(
     rig: Rig,
     *,
     witness: BrokerWitness | None = None,
-    release_proof_wait_ms: int = 60_000,
     time_service: FinalityConsumerTimeReader | None = None,
 ) -> FinalityReleaseConsumer:
     """This suite's consumer; ``witness`` defaults to the independent FULL_FILL double."""
@@ -300,7 +296,6 @@ def _consumer(
         monotonic_source=rig.monotonic_source,
         account=_ACCOUNT,
         instrument=_INSTRUMENT,
-        release_proof_wait_ms=release_proof_wait_ms,
     )
 
 
@@ -592,7 +587,6 @@ def _non_execution_consumer(
         monotonic_source=rig.monotonic_source,
         account=_ACCOUNT,
         instrument=_INSTRUMENT,
-        release_proof_wait_ms=60_000,
     )
 
 
@@ -701,154 +695,6 @@ def test_non_release_eligible_kinds_record_nothing_release_related(
     assert _reservation_state(rig.rcl_log) is CapacityState.POTENTIALLY_LIVE
     assert _held_rows(rig.evidence_store) == []
     assert _kind_seq(rig.evidence_store, CAPACITY_RELEASE_INTENT_KIND) == []
-
-
-def test_obligation_expiry_first_observation_only_records_wait_start(
-    rig: Rig,
-) -> None:
-    payload = _payload(EgressResultKind.ACK)
-    _open_reservation(rig.rcl_log, to_state=CapacityState.QUARANTINED_UNKNOWN)
-
-    consumer = _consumer(
-        rig,
-        release_proof_wait_ms=1_000,
-    )
-    consumer.consume(payload)
-
-    overdue = _count_kind(rig.evidence_store, RELEASE_PROOF_OVERDUE_KIND)
-    assert overdue == 0
-    assert len(consumer._wait_start_ms) == 1  # noqa: SLF001
-    ((_stored_key, stored_first_observed_ms),) = (
-        consumer._wait_start_ms.items()
-    )  # noqa: SLF001
-    assert stored_first_observed_ms == _MONOTONIC_BASE_MS
-    wait_start_rows = _count_kind(rig.evidence_store, "RELEASE_PROOF_WAIT_START")
-    assert wait_start_rows == 0
-
-
-def test_obligation_expiry_records_overdue_once_past_the_bound(
-    rig: Rig,
-) -> None:
-    payload = _payload(EgressResultKind.ACK)
-    _open_reservation(rig.rcl_log, to_state=CapacityState.QUARANTINED_UNKNOWN)
-
-    consumer = _consumer(
-        rig,
-        release_proof_wait_ms=1_000,
-    )
-    consumer.consume(payload)
-
-    rig.monotonic_source.advance(1_001)
-    consumer.consume(payload)
-
-    overdue = _count_kind(rig.evidence_store, RELEASE_PROOF_OVERDUE_KIND)
-    assert overdue == 1
-
-    consumer.consume(payload)
-    overdue_again = _count_kind(rig.evidence_store, RELEASE_PROOF_OVERDUE_KIND)
-    assert overdue_again == 1
-
-
-def test_obligation_expiry_never_fires_for_a_non_overdue_eligible_state(
-    rig: Rig,
-) -> None:
-    payload = _payload(EgressResultKind.ACK)
-    _open_reservation(rig.rcl_log, to_state=CapacityState.POTENTIALLY_LIVE)
-
-    consumer = _consumer(
-        rig,
-        release_proof_wait_ms=1_000,
-    )
-    consumer.consume(payload)
-    rig.monotonic_source.advance(5_000)
-    consumer.consume(payload)
-
-    for kind in (RELEASE_PROOF_OVERDUE_KIND, "RELEASE_PROOF_WAIT_START"):
-        count = _count_kind(rig.evidence_store, kind)
-        assert count == 0
-
-
-def test_obligation_expiry_evaluates_nothing_when_time_is_not_trusted(
-    rig: Rig,
-) -> None:
-    """Independent-review finding H2: with ``time_service.health_state`` not ``TRUSTED``,"""
-    payload = _payload(EgressResultKind.ACK)
-    _open_reservation(rig.rcl_log, to_state=CapacityState.QUARANTINED_UNKNOWN)
-
-    consumer = _consumer(
-        rig,
-        release_proof_wait_ms=1_000,
-        time_service=_UntrustedTimeService(),
-    )
-    consumer.consume(payload)
-    rig.monotonic_source.advance(5_000)
-    consumer.consume(payload)
-
-    assert consumer._wait_start_ms == {}  # noqa: SLF001
-    for kind in (RELEASE_PROOF_OVERDUE_KIND, "RELEASE_PROOF_WAIT_START"):
-        count = _count_kind(rig.evidence_store, kind)
-        assert count == 0
-
-
-def test_obligation_expiry_records_overdue_again_for_a_new_occupancy(
-    rig: Rig,
-) -> None:
-    """Independent-review finding M1: leaving the overdue-eligible state and re-entering it"""
-    payload = _payload(EgressResultKind.ACK)
-    identity = RuntimeIdentity(
-        cell_id="relc-test-cell", process_nonce="relc-test-nonce"
-    )
-    epoch = rig.rcl_log.acquire_epoch(identity)
-    rig.rcl_log.apply_reservation_transition(
-        CapacityReservationTransition(
-            reservation_id=_RESERVATION_ID,
-            writer_epoch=epoch,
-            from_state=CapacityState.COMMITTED_UNBOUND,
-            to_state=CapacityState.QUARANTINED_UNKNOWN,
-            scope=ReservationScope(account=_ACCOUNT, instrument=_INSTRUMENT),
-        ),
-        TransitionCause.STRONGLY_AUTHORIZED_COMMAND,
-        command_type=CommandType.BIND_ATTEMPT,
-        command_id="cmd-relc-occupancy-1",
-        command_digest="dig-relc-occupancy-1",
-        expected_seq=-1,
-    )
-
-    consumer = _consumer(
-        rig,
-        release_proof_wait_ms=1_000,
-    )
-    consumer.consume(payload)
-    rig.monotonic_source.advance(1_001)
-    consumer.consume(payload)
-
-    first_overdue = _count_kind(rig.evidence_store, RELEASE_PROOF_OVERDUE_KIND)
-    assert first_overdue == 1
-
-    _commit_transition(
-        rig.rcl_log,
-        epoch=epoch,
-        from_state=CapacityState.QUARANTINED_UNKNOWN,
-        to_state=CapacityState.POTENTIALLY_LIVE,
-        command_id="cmd-relc-exit-occupancy-1",
-    )
-    _commit_transition(
-        rig.rcl_log,
-        epoch=epoch,
-        from_state=CapacityState.POTENTIALLY_LIVE,
-        to_state=CapacityState.QUARANTINED_UNKNOWN,
-        command_id="cmd-relc-enter-occupancy-2",
-    )
-
-    consumer.consume(payload)
-    still_one = _count_kind(rig.evidence_store, RELEASE_PROOF_OVERDUE_KIND)
-    assert still_one == 1
-
-    rig.monotonic_source.advance(1_001)
-    consumer.consume(payload)
-
-    second_overdue = _count_kind(rig.evidence_store, RELEASE_PROOF_OVERDUE_KIND)
-    assert second_overdue == 2
 
 
 def test_gate4_holds_when_the_rcl_persisted_scope_diverges_from_the_proof(
@@ -1265,7 +1111,6 @@ def _cycle_consumer(
         monotonic_source=rig.monotonic_source,
         account=_ACCOUNT,
         instrument=_INSTRUMENT,
-        release_proof_wait_ms=60_000,
     )
 
 

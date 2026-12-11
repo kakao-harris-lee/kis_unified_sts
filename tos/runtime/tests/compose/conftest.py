@@ -285,7 +285,6 @@ def config_dir(tmp_path: Path) -> Path:
             "value_date": "2026-09-09",
             "source_revision": "compose-e2e-rev-1",
             "proof_recipe_id": "compose-e2e-recipe-1",
-            "release_proof_wait_ms": 3_600_000,
         },
     )
     _write_yaml(

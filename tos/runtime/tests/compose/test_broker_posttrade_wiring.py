@@ -208,7 +208,6 @@ def _finality_config() -> FinalityConfig:
         value_date="T+1",
         source_revision="rev",
         proof_recipe_id="recipe",
-        release_proof_wait_ms=1,
     )
 
 
