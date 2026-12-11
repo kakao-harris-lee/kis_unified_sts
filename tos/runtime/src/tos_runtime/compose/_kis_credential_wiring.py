@@ -16,7 +16,6 @@ from tos_runtime.transport.kis_mock.pacer import KisPacing
 from tos_runtime.transport.kis_mock.shared_pacer import SharedAppKeyGate
 from tos_runtime.transport.kis_mock.token import EvidenceRecorder, TokenIssuingClient
 from tos_runtime.transport.kis_mock.token_cache import SharedTokenCache
-from tos_runtime.transport.kis_quote.config import KisQuoteTransportConfig
 
 __all__ = [
     "KIS_MOCK_APP_KEY_SCOPE",
@@ -25,7 +24,6 @@ __all__ = [
     "KisCredentialSessionsCellMisuse",
     "build_kis_credential_sessions",
     "kis_mock_credential_session",
-    "kis_quote_pacing",
     "kis_transport_pacing",
     "kis_shared_app_key_gate",
     "kis_shared_token_cache",
@@ -76,14 +74,6 @@ def kis_transport_pacing(config: KisMockTransportConfig) -> KisPacing:
     """The ``kis_mock.*`` app key's pacing terms from ``kis_mock_transport.yaml`` (issue #970):"""
     return KisPacing(
         min_interval_ms=config.min_send_interval_ms,
-        wait_budget_ms=config.app_key_request_wait_budget_ms,
-    )
-
-
-def kis_quote_pacing(config: KisQuoteTransportConfig) -> KisPacing:
-    """The same terms from ``kis_quote.yaml`` (the quote intake and the band reader). The"""
-    return KisPacing(
-        min_interval_ms=config.app_key_min_request_interval_ms,
         wait_budget_ms=config.app_key_request_wait_budget_ms,
     )
 

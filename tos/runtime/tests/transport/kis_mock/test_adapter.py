@@ -1119,13 +1119,9 @@ def test_the_planted_violation_scan_actually_catches_something() -> None:
 
 def _transport_package_files() -> list[Path]:
     import tos_runtime.transport.kis_mock as mock_pkg
-    import tos_runtime.transport.kis_quote as quote_pkg
 
-    files: list[Path] = []
-    for pkg in (mock_pkg, quote_pkg):
-        assert pkg.__file__ is not None
-        files.extend(sorted(Path(pkg.__file__).parent.glob("*.py")))
-    return files
+    assert mock_pkg.__file__ is not None
+    return sorted(Path(mock_pkg.__file__).parent.glob("*.py"))
 
 
 def test_no_transport_adapter_builds_a_credential_session_of_its_own() -> None:
