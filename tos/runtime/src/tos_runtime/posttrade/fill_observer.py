@@ -129,7 +129,6 @@ class _Tracked:
     last_kind: EgressResultKind = EgressResultKind.ACK
     last_filled: Decimal | None = None
     last_remaining: Decimal | None = None
-    max_filled: Decimal = Decimal("0")
     terminal: bool = False
     released: bool = False
     stuck: bool = False
@@ -614,8 +613,6 @@ class KisMockFillObserver:
             attempt.last_kind = kind
             attempt.last_filled = filled
             attempt.last_remaining = _decimal(row.get("remaining_quantity"))
-            if filled is not None and filled > attempt.max_filled:
-                attempt.max_filled = filled
             if kind in _TERMINAL_KINDS:
                 attempt.terminal = True
         for attempt_id, quantity in self._sealed_quantities().items():
@@ -782,8 +779,6 @@ class KisMockFillObserver:
             return None, reason
         if kind is EgressResultKind.UNKNOWN:
             return self._unknown(attempt, reason)
-        if filled is not None and filled < attempt.max_filled:
-            return self._unknown(attempt, "fill_regressed")
         if (kind, filled, remaining) == (
             attempt.last_kind,
             attempt.last_filled,
