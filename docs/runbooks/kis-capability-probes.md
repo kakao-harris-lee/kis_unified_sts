@@ -1,5 +1,16 @@
 # 런북 — KIS Broker Capability 측정 프로브 (Phase-0 P0-2 / T2)
 
+## 퇴역한 프로브 (2026-12-11)
+
+P-1 · P-2 · P-5b · P-8 · P-11 · P-13 · P-14 · P-15 · P-16 · P-EXT · P-FQP ·
+P-NMPR · P-BAL · P-VL · P-CA · P-R5-PRE · N-15 · N-16 · N-17 · N-18 · N-19 는
+코드·러너·테스트와 함께 지웠다. 측정 결과는
+`docs/broker-profiles/evidence/` 에 그대로 남아 있고, 나머지는 KIS 공식 예제가
+명시한다(페이지 크기·연속조회 키·정정취소구분·호가조건 필수 필드 등). 아래 §3
+표와 각 절에 남아 있는 그 프로브들의 명령은 **더 이상 존재하지 않는다**;
+`python -m tools.broker_probes.run --coverage` 도 함께 사라졌다. 남은 것은
+P-5 · P-SC · 영구 거부되는 P-R5 뿐이다.
+
 > **2026-11-14 은퇴 안내**: 이 런북이 인용하는 끝난 기록 — T2 캠페인 증거
 > (`docs/broker-profiles/evidence/2026-07-29-p02-t2-campaign/`) · N-19 명세 대조
 > (`docs/plans/2026-09-10-tos-p02-n19-ca-spec-collation.md`) — 는 지웠다. 같은 날 P0-2

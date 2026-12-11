@@ -16,8 +16,8 @@ model: sonnet
 | 영역 | 파일 |
 |------|------|
 | 프로브 러너·레지스트리 | `tools/broker_probes/run.py`, `registry.py`, `common.py` |
-| 프로브 구현 | `probes_auth.py`, `probes_balance.py`, `probes_query.py`, `probes_order.py`, `probes_ca.py`, `probes_venue_limits.py`, `probes_stock_cancel.py`, `probes_real.py`, `probes_real_order.py` |
-| 셸 러너 | `tools/broker_probes/runners/` (`run_p8.sh`, `run_p_ca.sh`, `run_p_sc.sh`, `instances/`) |
+| 프로브 구현 | `probes_order.py` (P-5), `probes_stock_cancel.py` (P-SC), `probes_real_order.py` (P-R5 영구 거부) |
+| 셸 러너 | `tools/broker_probes/runners/` (`run_p_sc.sh`, `_common.sh`, `instances/`) |
 | 인증 | `shared/kis/auth.py` (토큰 발급·캐시·만료) |
 | TR id / 계약 명세 | `shared/execution/tr_ids.py`, `shared/execution/contract_spec.py`, `shared/instruments/contract_spec.py` |
 | 설정 | `config/kis/auth.yaml`, `config/kis/tr_ids.yaml`, `config/execution.yaml`, `config/futures_live.yaml`, `config/market_schedule.yaml`, `config/broker_probes/` |
@@ -27,7 +27,8 @@ model: sonnet
 
 - **실전 선물 계좌는 절대 입금하지 않는다.** 실주문 경로 — P-R5 stage 2
   (`probes_real_order.py`) 와 실선물 주문을 내는 모든 것 — 는 **정책상 영구
-  차단**이다. 미입금 preflight ABORT 는 «입금 대기» 가 아니라 **종결 판정**이다.
+  차단**이다. 2026-08-03 미입금 preflight ABORT 는 «입금 대기» 가 아니라
+  **종결 판정**이었고, 그 preflight 는 2026-12-11 퇴역했다.
   입금을 제안·스크립트화·전제하지 마라.
 - 모든 선물 주문 프로브는 `tools/broker_probes/common.py::assert_no_live_futures_config`
   를 호출한다 — `config/futures_live.yaml::enabled` 가 true 면 실행을 거부한다.

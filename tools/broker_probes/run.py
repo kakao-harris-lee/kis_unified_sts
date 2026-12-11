@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import json
 import sys
 from pathlib import Path
 
@@ -19,12 +18,7 @@ from tools.broker_probes.common import (  # noqa: E402
     add_common_args,
     resolve_out_dir,
 )
-from tools.broker_probes.registry import (  # noqa: E402
-    PROBES,
-    ProbeSpec,
-    coverage_report,
-    get,
-)
+from tools.broker_probes.registry import PROBES, ProbeSpec, get  # noqa: E402
 
 _ARG_ADDERS = {
     "tools.broker_probes.probes_order": "add_order_args",
@@ -91,14 +85,10 @@ def main(argv: list[str] | None = None) -> int:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("probe_id", nargs="?", default=None)
     pre.add_argument("--list", action="store_true")
-    pre.add_argument("--coverage", action="store_true")
     known, _rest = pre.parse_known_args(argv)
 
-    if known.list or (not known.probe_id and not known.coverage):
+    if known.list or not known.probe_id:
         _print_table()
-        return 0
-    if known.coverage:
-        print(json.dumps(coverage_report(), indent=2, ensure_ascii=False))
         return 0
 
     try:
@@ -118,7 +108,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("probe_id", help=argparse.SUPPRESS)
     parser.add_argument("--list", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--coverage", action="store_true", help=argparse.SUPPRESS)
     add_common_args(parser)
 
     module_name, func_name = spec.entrypoint.split(":")
