@@ -25,7 +25,6 @@ from tos.rcl import (
     LogView,
     ReservationScope,
 )
-from tos.time.domains import HealthState
 
 from tos_runtime.engine.inbox import SqliteEventInbox
 from tos_runtime.evidence.store import SqliteEvidenceStore
@@ -84,7 +83,6 @@ __all__ = [
     "entry_release_command_id",
     "release_command_id",
     "CAPACITY_RELEASE_INTENT_KIND",
-    "RELEASE_PROOF_OVERDUE_KIND",
     "FinalityConsumerPort",
     "FinalityConsumerTimeReader",
     "FinalityReleaseConsumer",
@@ -100,12 +98,6 @@ _POSTTRADE_FINALITY_PROOF_KIND = "POSTTRADE_FINALITY_PROOF"
 
 CAPACITY_RELEASE_INTENT_KIND = "CAPACITY_RELEASE_INTENT"
 CAPACITY_RELEASE_HELD_KIND = "CAPACITY_RELEASE_HELD"
-RELEASE_PROOF_OVERDUE_KIND = "RELEASE_PROOF_OVERDUE"
-
-_OVERDUE_ELIGIBLE_STATES: frozenset[CapacityState] = frozenset(
-    {CapacityState.RELEASE_PENDING_PROOF, CapacityState.QUARANTINED_UNKNOWN}
-)
-
 _NON_EXECUTION_KINDS: frozenset[EgressResultKind] = NON_EXECUTION_KINDS
 
 
@@ -175,10 +167,6 @@ class FinalityReleaseConsumer:
     monotonic_source: MonotonicSource
     account: str
     instrument: str
-    release_proof_wait_ms: int
-    _wait_start_ms: dict[tuple[str, int | None], int] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
     _history_cache: ReservationHistoryCache = field(
         default_factory=ReservationHistoryCache, init=False, repr=False, compare=False
     )
@@ -193,8 +181,6 @@ class FinalityReleaseConsumer:
             ):
                 return self._hold(payload, None, ReleaseHoldReason.NO_RESERVATION)
             return ReleaseOutcome(released=False, attempt_id=payload.attempt_id)
-        self._check_obligation_expiry(reservation_id=reservation_id)
-
         if payload.kind is EgressResultKind.FULL_FILL:
             return self._consume_full_fill(payload, reservation_id=reservation_id)
         if payload.kind in _NON_EXECUTION_KINDS:
@@ -798,47 +784,3 @@ class FinalityReleaseConsumer:
             if decoded.get("idempotency_key") == idempotency_key:
                 return EconomicObligationRecord.model_validate(decoded)
         return None
-
-    def _check_obligation_expiry(self, *, reservation_id: str) -> None:
-        if self.time_service.health_state is not HealthState.TRUSTED:
-            return
-        state = self.projection.reservation_state(reservation_id)
-        if state not in _OVERDUE_ELIGIBLE_STATES:
-            return
-        occupancy_seq = self.projection.reservation_last_seq(reservation_id)
-        marker_key = (reservation_id, occupancy_seq)
-        now_ms = self.monotonic_source.now_ms()
-        first_observed_ms = self._wait_start_ms.get(marker_key)
-        if first_observed_ms is None:
-            self._wait_start_ms[marker_key] = now_ms
-            return
-        if now_ms - first_observed_ms < self.release_proof_wait_ms:
-            return
-        if self._overdue_already_recorded(reservation_id, occupancy_seq=occupancy_seq):
-            return
-        self.evidence_store.append(
-            {
-                "reservation_id": reservation_id,
-                "occupancy_seq": occupancy_seq,
-                "state": state.value,
-                "waited_ms": now_ms - first_observed_ms,
-            },
-            kind=RELEASE_PROOF_OVERDUE_KIND,
-            record_class=RELEASE_PROOF_OVERDUE_KIND,
-        )
-
-    def _overdue_already_recorded(
-        self, reservation_id: str, *, occupancy_seq: int | None
-    ) -> bool:
-        rows = self.evidence_store.connection.execute(
-            "SELECT payload_json FROM entries WHERE kind = ?",
-            (RELEASE_PROOF_OVERDUE_KIND,),
-        ).fetchall()
-        for (payload_json,) in rows:
-            decoded = json.loads(payload_json)["payload"]
-            if (
-                decoded.get("reservation_id") == reservation_id
-                and decoded.get("occupancy_seq") == occupancy_seq
-            ):
-                return True
-        return False

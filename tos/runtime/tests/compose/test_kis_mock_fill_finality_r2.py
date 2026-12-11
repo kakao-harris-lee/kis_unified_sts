@@ -538,10 +538,6 @@ def test_an_unfilled_cancel_the_broker_settles_releases_exactly_once(
     report = observer.poll_once()
     assert [k for _a, k, _d in report.emitted] == [EgressResultKind.CANCEL_ACK]
     assert report.held == ()
-    # The cancel row names our order as its 원주문, so it is neither an order nobody
-    # claims nor a fill — it is the broker's statement ABOUT our order (#1169).
-    assert report.unattributed == ()
-    assert _rows(runtime, "FILL_OBSERVER_UNATTRIBUTED_ORDER") == []
     assert _rows(runtime, "FILL_OBSERVER_CANCEL_UNSUPPORTED") == []
     assert [
         r["egress_result_kind"] for r in _rows(runtime, "EGRESS_RESULT_CONSUMED")

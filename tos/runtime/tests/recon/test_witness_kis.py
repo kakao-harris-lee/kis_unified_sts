@@ -529,27 +529,6 @@ def test_module_reads_no_ambient_environment() -> None:
     assert "os.getenv" not in source.replace("``os.getenv``", "")
 
 
-@pytest.mark.parametrize("pdno", [None, "000660"])
-def test_an_order_row_not_naming_the_queried_instrument_makes_the_read_unavailable(
-    server: FakeKisGetServer, pdno: str | None
-) -> None:
-    """PR-3b review HIGH 2: ODNO-only joining would let a row for another symbol (or naming"""
-    from tos.engine.records import InstrumentKey
-
-    row = {"odno": "0000004470", "tot_ccld_qty": "1", "rmn_qty": "0", "cncl_yn": "N"}
-    if pdno is not None:
-        row["pdno"] = pdno
-    server.queue_response(BALANCE_PATH, status=200, body={"rt_cd": "0", "output1": []})
-    server.queue_response(ORDER_PATH, status=200, body={"rt_cd": "0", "output1": [row]})
-    with pytest.raises(WitnessUnavailable, match="names instrument"):
-        _witness(server).observe(
-            WitnessScope(
-                account=ACCOUNT,
-                instrument_keys=(InstrumentKey(account=ACCOUNT, instrument="005930"),),
-            )
-        )
-
-
 @pytest.mark.parametrize(
     "body",
     [

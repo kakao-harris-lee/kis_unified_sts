@@ -17,7 +17,6 @@ _VALID_RAW: dict[str, object] = {
     "value_date": "2026-09-09",
     "source_revision": "config-test-rev-1",
     "proof_recipe_id": "config-test-recipe-1",
-    "release_proof_wait_ms": 60_000,
 }
 
 
@@ -29,46 +28,13 @@ def _write(path: Path, raw: dict[str, object]) -> Path:
 
 def test_a_fully_valued_file_loads(tmp_path: Path) -> None:
     config = load_finality_config(_write(tmp_path, _VALID_RAW))
-    assert config.release_proof_wait_ms == 60_000
-
-
-def test_release_proof_wait_ms_null_is_named_tbd_refused(tmp_path: Path) -> None:
-    raw = dict(_VALID_RAW, release_proof_wait_ms=None)
-    with pytest.raises(FinalityConfigError, match="release_proof_wait_ms"):
-        load_finality_config(_write(tmp_path, raw))
+    assert config.proof_recipe_id == "config-test-recipe-1"
 
 
 def test_currency_named_tbd_placeholder_is_refused(tmp_path: Path) -> None:
     """W-A A-0: the literal placeholder string ``"TBD"`` in place of a real"""
     raw = dict(_VALID_RAW, currency="TBD")
     with pytest.raises(FinalityConfigError, match="template placeholder"):
-        load_finality_config(_write(tmp_path, raw))
-
-
-def test_release_proof_wait_ms_zero_is_refused(tmp_path: Path) -> None:
-    """Zero is not a smaller bound, it is a silently-disabled one — same discipline as every"""
-    raw = dict(_VALID_RAW, release_proof_wait_ms=0)
-    with pytest.raises(FinalityConfigError, match="release_proof_wait_ms"):
-        load_finality_config(_write(tmp_path, raw))
-
-
-def test_release_proof_wait_ms_negative_is_refused(tmp_path: Path) -> None:
-    raw = dict(_VALID_RAW, release_proof_wait_ms=-1)
-    with pytest.raises(FinalityConfigError, match="release_proof_wait_ms"):
-        load_finality_config(_write(tmp_path, raw))
-
-
-def test_release_proof_wait_ms_bool_is_refused(tmp_path: Path) -> None:
-    """``bool`` is an ``int`` subclass in Python -- ``True``/``False`` must not silently pass"""
-    raw = dict(_VALID_RAW, release_proof_wait_ms=True)
-    with pytest.raises(FinalityConfigError, match="release_proof_wait_ms"):
-        load_finality_config(_write(tmp_path, raw))
-
-
-def test_release_proof_wait_ms_missing_key_is_refused(tmp_path: Path) -> None:
-    raw = dict(_VALID_RAW)
-    del raw["release_proof_wait_ms"]
-    with pytest.raises(FinalityConfigError, match="release_proof_wait_ms"):
         load_finality_config(_write(tmp_path, raw))
 
 

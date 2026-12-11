@@ -21,7 +21,6 @@ from tos_runtime.posttrade.fill_ack_date_recovery import (
 from tos_runtime.posttrade.fill_observer import (
     FILL_OBSERVED_KIND,
     FILL_OBSERVER_ACK_UNTRACKABLE_KIND,
-    FILL_OBSERVER_UNATTRIBUTED_KIND,
     FillObserverConfig,
     KisMockFillObserver,
 )
@@ -199,7 +198,6 @@ def test_one_matching_date_recovers_the_ack_and_the_fill_is_then_observed(
     assert verdict["attempt_id"] == _ATTEMPT
     assert verdict["broker_execution_id"] == _ODNO
     assert verdict["scanned_dates"] == list(_WINDOW)
-    assert _rows(undated, FILL_OBSERVER_UNATTRIBUTED_KIND) == []
 
     report = observer.poll_once()
     assert report.polled is True

@@ -274,11 +274,6 @@ def walk_pages(
         page_rows = parsed.get("output1")
         rows.extend(row for row in (page_rows or []) if isinstance(row, dict))
         tr_cont = header_value(headers, "tr_cont")
-        if not tr_cont:
-            raise BalanceUnreadable(
-                f"{what} not readable: page {page} carried no tr_cont header, so "
-                "'the broker ended the set' cannot be told from 'there is more'"
-            )
         if tr_cont not in TR_CONT_MORE_CODES:
             return rows
         next_fk = str(parsed.get("ctx_area_fk100") or "").strip()

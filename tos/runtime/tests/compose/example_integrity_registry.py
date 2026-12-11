@@ -140,7 +140,6 @@ EXAMPLE_REQUIRED_PATHS: dict[str, list[KeyPath]] = {
         ("value_date",),
         ("source_revision",),
         ("proof_recipe_id",),
-        ("release_proof_wait_ms",),
     ],
     "kis_mock_transport": [
         ("mode",),

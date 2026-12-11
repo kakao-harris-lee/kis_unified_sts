@@ -465,19 +465,12 @@ def test_finality_refuses_while_those_keys_are_undetermined() -> None:
         load_finality_config(_DEPLOY_DIR / "finality.yaml")
 
 
-def test_the_finality_settlement_day_and_overdue_wait_are_the_shipped_pair() -> None:
-    """The two filled finality values the release path reads: the settlement day stamped
-
-    on every finality record (``posttrade/finality.py``) and how long an unproven
-    release waits before ``posttrade/release_consumer.py`` records it overdue.
-    """
+def test_the_finality_settlement_day_is_the_shipped_value() -> None:
+    """The settlement day stamped on every finality record (``posttrade/finality.py``)."""
     finality = _mapping("finality.yaml")
     # SAFETY: a different value_date stamps the wrong settlement day on records the
-    # reconciliation reads back, and raising release_proof_wait_ms delays the overdue
-    # evidence for a capacity release that never proved — the signal that a
-    # reservation is stuck.
+    # reconciliation reads back.
     assert finality["value_date"] == "T+1"
-    assert finality["release_proof_wait_ms"] == 60000
 
 
 def _critical_input_scheme() -> Any:

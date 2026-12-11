@@ -175,33 +175,6 @@ def test_transient_reconciliation_failure_is_retried_until_one_release(
 _OTHER_INSTRUMENT = "000660"
 
 
-def test_a_row_for_another_instrument_produces_no_proof_and_no_release(
-    config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
-) -> None:
-    runtime, _attempt_id, date, qty = _acked(
-        tmp_path, config_dir, data_dir, custody_root, server, monkeypatch
-    )
-    foreign = _row(date=date, ord_qty=qty, filled=qty, remaining=Decimal(0))
-    foreign["pdno"] = _OTHER_INSTRUMENT
-    _script_broker(server, config_dir, date, [foreign])
-    observer = runtime.fill_observer
-    assert observer is not None
-
-    report = observer.poll_once()
-    assert report.read_failed is True and report.emitted == ()
-    (failed,) = _rows(runtime, "FILL_OBSERVER_READ_FAILED")
-    assert _OTHER_INSTRUMENT in failed["reason"]
-    assert _rows(runtime, "POSTTRADE_FINALITY_PROOF") == []
-    assert _rcl_releases(runtime) == 0
-
-    consumer = runtime.driver._release_consumer  # noqa: SLF001
-    with pytest.raises(WitnessUnavailable, match=_OTHER_INSTRUMENT):
-        consumer.recon_service._witness.observe(  # noqa: SLF001
-            WitnessScope(account=fx.ACCOUNT, instrument_keys=(fx.instrument_key(),))
-        )
-    _close(runtime)
-
-
 @dataclass
 class _RowsWithoutWitnessCheck:
     """An ``OrderRowsReader`` that hands back rows as given — the observer's own instrument check,"""

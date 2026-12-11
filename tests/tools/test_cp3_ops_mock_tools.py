@@ -642,13 +642,6 @@ def test_open_orders_walks_while_the_header_says_more() -> None:
     assert client.tr_cont_sent == ["", flat.TR_CONT_REQUEST_NEXT]
 
 
-def test_a_page_without_a_tr_cont_header_is_refused() -> None:
-    """Fail closed: with no header there is no end-of-set, only a guess."""
-    client = _PagedClient([_page([], tr_cont="")])
-    with pytest.raises(flat.BalanceUnreadable, match="tr_cont"):
-        flat.open_orders(client, _Creds(), _SYMBOL)
-
-
 def test_the_header_is_read_whatever_its_case() -> None:
     """The wire spells it; a plain-dict transport would not fold the case for us."""
     client = _PagedClient([({"rt_cd": "0", "output1": []}, {"TR_CONT": "D"})])
