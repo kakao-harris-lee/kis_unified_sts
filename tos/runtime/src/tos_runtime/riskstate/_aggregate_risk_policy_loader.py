@@ -75,7 +75,7 @@ _ARE_LIST_SCOPE_KEYS: tuple[str, ...] = (
 
 
 def _require_singleton_scope(raw: Mapping[str, Any], key: str, path: Path) -> str:
-    """Like :func:`tos_runtime.venue._policy_primitives.require_singleton_list_str`, but for a"""
+    """Like :data:`tos_runtime.venue._policy_primitives.SingletonScopeList`, but for a"""
     entries = require_list(dict(raw), key, path, "policy")
     values = require_str_list(entries, path, f"policy.{key}")
     if len(values) != 1:

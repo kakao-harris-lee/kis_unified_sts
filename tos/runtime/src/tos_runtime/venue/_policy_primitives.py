@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal, TypeVar
 
 import yaml
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+)
 from tos.canonical import ArtifactStatus
 from tos.venue import ActionClass
 
@@ -22,13 +31,117 @@ class VenuePolicyConfigError(RuntimeError):
     """A venue / order-construction policy instance YAML is missing,"""
 
 
-ACCEPTED_SCHEMA_VERSION = "1.0-DRAFT"
+AcceptedSchemaVersion = Literal["1.0-DRAFT"]
+
+ACCEPTED_SCHEMA_VERSION: AcceptedSchemaVersion = "1.0-DRAFT"
+
+IssuedStatus = Literal["ISSUED"]
 
 TBD_DIGEST = "TBD"
 
 TBD_STR = "TBD"
 
 TEMPLATE_MAPPING_KEYS: tuple[str, ...] = ("authority", "evidence")
+
+
+class PolicyDocumentModel(BaseModel):
+    """Base for every governed-policy document section — the declared shape of one YAML block."""
+
+    # SAFETY: strict refuses the quoted number a YAML author writes by accident instead of coercing it, extra='forbid' refuses a key no rule reads (a misspelled leaf would otherwise be silently dropped and the policy boot as though the operator had never written it), and frozen stops a later stage editing a value already sealed into a canonical digest
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+def _render_location(loc: tuple[int | str, ...]) -> str:
+    rendered = ""
+    for part in loc:
+        if isinstance(part, int) or part == "[key]":
+            rendered += f"[{part}]" if isinstance(part, int) else str(part)
+        elif rendered:
+            rendered += f".{part}"
+        else:
+            rendered = str(part)
+    return rendered or "<document>"
+
+
+def render_validation_error(exc: ValidationError, path: Path, ctx: str) -> str:
+    """One ``<key path>: <reason>`` clause per offending leaf, for the loader's own ConfigError."""
+    details = "; ".join(
+        f"{_render_location(error['loc'])}: {error['msg']}" for error in exc.errors()
+    )
+    return f"{path}: {ctx} refused — {details}"
+
+
+_EnumT = TypeVar("_EnumT", bound=Enum)
+
+
+def enum_token(enum_cls: type[_EnumT]) -> BeforeValidator:
+    """Admit the YAML string naming one member of ``enum_cls`` — strict mode alone demands a member."""
+
+    def convert(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        try:
+            return enum_cls(value)
+        except ValueError:
+            raise ValueError(f"{value!r} is not a known {enum_cls.__name__}") from None
+
+    return BeforeValidator(convert)
+
+
+def _refuse_named_tbd(value: str) -> str:
+    # SAFETY: the literal "TBD" is the template's own unfilled marker — admitting it seals an operator decision nobody made into a canonical digest as though it were a real value
+    if value == TBD_STR:
+        raise ValueError(
+            f"is still the template placeholder {TBD_STR!r} — operator-fill before activation"
+        )
+    return value
+
+
+def _refuse_named_tbd_optional(value: str | None) -> str | None:
+    return None if value is None else _refuse_named_tbd(value)
+
+
+def _refuse_named_tbd_entry(values: list[str]) -> list[str]:
+    # SAFETY: same marker, one level down — a "TBD" entry inside a rule list is an unfilled leaf, not a value
+    if TBD_STR in values:
+        raise ValueError(
+            f"still carries the template placeholder {TBD_STR!r} — operator-fill before activation"
+        )
+    return values
+
+
+def _single_live_scope(values: list[str]) -> list[str]:
+    # SAFETY: v1 binds one policy to ONE deployment coordinate — 0 or 2+ entries would activate it over coordinates nobody approved, and an unfilled entry over a coordinate nobody named
+    if len(values) != 1:
+        raise ValueError(
+            "must be a list of EXACTLY one string for a single live scope (v1) — "
+            f"got {len(values)}"
+        )
+    if values[0] == TBD_STR or not values[0].strip():
+        raise ValueError(
+            f"is still {TBD_STR!r}/empty (named-TBD) — fill the deployment coordinate "
+            "before activation"
+        )
+    return values
+
+
+NonEmptyStr = Annotated[str, Field(min_length=1)]
+
+FilledStr = Annotated[str, Field(min_length=1), AfterValidator(_refuse_named_tbd)]
+
+OptionalFilledStr = Annotated[str | None, AfterValidator(_refuse_named_tbd_optional)]
+
+FilledStrList = Annotated[list[str], AfterValidator(_refuse_named_tbd_entry)]
+
+SingletonScopeList = Annotated[list[str], AfterValidator(_single_live_scope)]
+
+PositiveInt = Annotated[int, Field(gt=0)]
+
+ActionClassToken = Annotated[ActionClass, enum_token(ActionClass)]
+
+TemplateRuleList = list[Any]
+
+TemplateMapping = dict[str, Any]
 
 
 def load_mapping(path: Path, label: str) -> dict[str, Any]:
@@ -85,19 +198,8 @@ def require_int(raw: dict[str, Any], key: str, path: Path, ctx: str) -> int:
     return value
 
 
-def optional_int(raw: dict[str, Any], key: str, path: Path, ctx: str) -> int | None:
-    if key not in raw:
-        raise VenuePolicyConfigError(f"{path}: {ctx} missing required key {key!r}")
-    value = raw[key]
-    if value is None:
-        return None
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise VenuePolicyConfigError(f"{path}: {ctx} {key!r} must be an int or null")
-    return value
-
-
 def optional_str(raw: dict[str, Any], key: str, path: Path, ctx: str) -> str | None:
-    """Like :func:`optional_int`, for a nullable string key (kernel round #4 K-3 —"""
+    """A nullable string key that must still be PRESENT, named-TBD refused (kernel round #4 K-3)."""
     if key not in raw:
         raise VenuePolicyConfigError(f"{path}: {ctx} missing required key {key!r}")
     value = raw[key]
@@ -201,40 +303,3 @@ def require_template_shape(
         require_list(raw, key, path, "policy")
     for key in mapping_keys:
         require_mapping_key(raw, key, path)
-
-
-def parse_action_classes(
-    scope_raw: dict[str, Any], path: Path, ctx: str
-) -> frozenset[ActionClass]:
-    entries = require_list(scope_raw, "action_classes", path, ctx)
-    classes: set[ActionClass] = set()
-    for token in entries:
-        if not isinstance(token, str):
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx}.action_classes entries must be strings"
-            )
-        try:
-            classes.add(ActionClass(token))
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx}.action_classes {token!r} is not a known ActionClass"
-            ) from exc
-    return frozenset(classes)
-
-
-def require_singleton_list_str(
-    scope_raw: dict[str, Any], key: str, path: Path, ctx: str
-) -> str:
-    entries = require_list(scope_raw, key, path, ctx)
-    values = require_str_list(entries, path, f"{ctx}.{key}")
-    if len(values) != 1:
-        raise VenuePolicyConfigError(
-            f"{path}: {ctx}.{key} must be a list of EXACTLY one string for a "
-            f"single live scope (v1) — got {len(values)}"
-        )
-    if values[0] == TBD_STR or not values[0].strip():
-        raise VenuePolicyConfigError(
-            f"{path}: {ctx}.{key} is still {TBD_STR!r}/empty (named-TBD) — fill the "
-            "deployment coordinate before activation"
-        )
-    return values[0]
