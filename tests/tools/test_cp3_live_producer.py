@@ -1391,6 +1391,14 @@ def test_item5_the_transport_is_a_get_only_allowlist() -> None:
             )
 
 
+def test_item5_the_config_pins_reach_the_environment(tmp_path: Path) -> None:
+    """The surviving half of the old pin test: every declared pin is applied."""
+    config = config_mod.load_config(_write_config(tmp_path), repo_root=_REPO_ROOT)
+    applied: dict[str, str] = {}
+    config_mod.assert_env_pins(config, applied)
+    assert applied == dict(config.parser_env)
+
+
 @pytest.mark.serial
 def test_item5_red_an_unfilled_seed_window_refuses_to_start(
     tmp_path: Path, market: Market
