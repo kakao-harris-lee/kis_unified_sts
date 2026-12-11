@@ -89,10 +89,12 @@ def test_token_issue_refuses_a_response_without_expires_in(
 
     from shared.kis.auth import KISAuthConfig, KISAuthManager
 
+    issued = "canary-access-token-9f31"
+
     class _Response:
         @staticmethod
         def json() -> dict[str, str]:
-            return {"access_token": "t", "token_type": "Bearer"}
+            return {"access_token": issued, "token_type": "Bearer"}
 
     monkeypatch.setattr(requests, "post", lambda *a, **k: _Response())
     auth = KISAuthManager(
@@ -102,9 +104,10 @@ def test_token_issue_refuses_a_response_without_expires_in(
         use_singleton=False,
     )
 
-    with pytest.raises(ValueError, match="expires_in"):
+    with pytest.raises(ValueError, match="expires_in") as raised:
         auth.get_token()
 
+    assert issued not in str(raised.value)
     assert not (tmp_path / ".kis_token_mock").exists()
 
 

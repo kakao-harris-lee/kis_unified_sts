@@ -369,8 +369,11 @@ class KISAuthManager:
                 or isinstance(expires_in, bool)
                 or expires_in <= 0
             ):
+                # SAFETY: 이 본문에는 발급된 access_token 이 들어 있다 — 통째로
+                # 예외에 싣지 않는다(아래 logger.error 가 그대로 찍는다).
                 raise ValueError(
-                    f"Token issue failed: missing a usable expires_in: {data}"
+                    "Token issue failed: no usable expires_in in the token response "
+                    f"(msg_cd={data.get('msg_cd')!r})"
                 )
 
             self._token = data["access_token"]
