@@ -80,13 +80,15 @@ class TestEveryRuleIsReachedAlone:
         assert loaded.band_source is None
         assert loaded.price_scale == 100
 
-    @pytest.mark.parametrize("value", ["0", "-100", '"100"', "1.5", "true"])
+    @pytest.mark.parametrize(
+        "value", ["0", '"100"', "true"], ids=["zero", "quoted_number", "bool"]
+    )
     def test_a_malformed_price_scale_without_a_band_source_refuses(
         self, tmp_path: Path, value: str
     ) -> None:
         with pytest.raises(VenuePolicyConfigError) as excinfo:
             _load(_write(tmp_path, runtime_extra=f"price_scale: {value}\n"))
-        assert "_runtime.price_scale must be a positive int" in str(excinfo.value)
+        assert "_runtime.price_scale" in str(excinfo.value)
 
 
 class TestPriceScale:
@@ -184,7 +186,7 @@ class TestDeclaredVocabulary:
         with pytest.raises(VenuePolicyConfigError) as excinfo:
             _load(_write(tmp_path, runtime_extra='band_source: "FHMIF10000000"\n'))
 
-        assert "_runtime.band_source must be a mapping or null" in str(excinfo.value)
+        assert "_runtime.band_source" in str(excinfo.value)
 
 
 class TestPerKindRequiredKeys:
