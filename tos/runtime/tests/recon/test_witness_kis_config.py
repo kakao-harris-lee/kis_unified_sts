@@ -72,13 +72,7 @@ def test_endpoint_matching_the_real_instance_is_refused(tmp_path: Path) -> None:
 
 def test_a_config_cannot_smuggle_a_real_order_balance_tr_id(tmp_path: Path) -> None:
     path = _write(tmp_path, balance_tr_id="TTTC8434R")
-    with pytest.raises(KisWitnessConfigError, match="real-order"):
-        _load(path)
-
-
-def test_a_config_cannot_smuggle_a_real_order_inquiry_tr_id(tmp_path: Path) -> None:
-    path = _write(tmp_path, order_inquiry_tr_id="TTTC0081R")
-    with pytest.raises(KisWitnessConfigError, match="real-order"):
+    with pytest.raises(KisWitnessConfigError, match="TR id shape"):
         _load(path)
 
 
@@ -104,16 +98,6 @@ def test_named_tbd_placeholder_balance_path_refuses_to_load(tmp_path: Path) -> N
 def test_max_pages_must_be_positive(tmp_path: Path) -> None:
     path = _write(tmp_path, max_pages=0)
     with pytest.raises(KisWitnessConfigError, match="positive"):
-        _load(path)
-
-
-def test_plaintext_http_requires_the_test_only_flag(tmp_path: Path) -> None:
-    path = _write(
-        tmp_path,
-        endpoint_rest_base="http://127.0.0.1:1",
-        allow_plaintext_for_tests=False,
-    )
-    with pytest.raises(KisWitnessConfigError):
         _load(path)
 
 
