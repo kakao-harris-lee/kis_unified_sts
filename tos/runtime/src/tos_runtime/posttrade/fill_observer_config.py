@@ -41,6 +41,7 @@ class FillObserverConfig:
     ack_date_recovery_lookback_trading_days: int | None = None
     broker_flat_release: bool = False
     broker_flat_release_settle_ms: int | None = None
+    day_order_expiry: bool = False
     uncertain_send_reconcile: bool = False
     uncertain_send_settle_ms: int | None = None
     uncertain_send_ord_tmd_tolerance_s: int | None = None
@@ -80,6 +81,16 @@ def _positive_int(raw: dict[str, Any], key: str, path: Path) -> int:
     return value
 
 
+def _bool_flag(raw: dict[str, Any], key: str, path: Path) -> bool:
+    """An optional feature gate: absent is off, and only a real bool turns one on."""
+    value = raw.get(key, False)
+    if not isinstance(value, bool):
+        raise FillObserverConfigError(
+            f"{path}: {key!r} must be true or false, got {value!r}"
+        )
+    return value
+
+
 def load_fill_observer_config(path: Path) -> FillObserverConfig:
     """Load ``fill_observer.yaml``, fail-closed."""
     if not path.is_file():
@@ -97,11 +108,7 @@ def load_fill_observer_config(path: Path) -> FillObserverConfig:
         raise FillObserverConfigError(
             f"{path}: held position bounds must be supplied together"
         )
-    broker_flat_release = raw.get("broker_flat_release", False)
-    if not isinstance(broker_flat_release, bool):
-        raise FillObserverConfigError(
-            f"{path}: 'broker_flat_release' must be true or false, got {broker_flat_release!r}"
-        )
+    broker_flat_release = _bool_flag(raw, "broker_flat_release", path)
     if broker_flat_release and not all(key in raw for key in held_keys):
         raise FillObserverConfigError(
             f"{path}: broker_flat_release rides the held-position double read and needs "
@@ -112,6 +119,7 @@ def load_fill_observer_config(path: Path) -> FillObserverConfig:
             f"{path}: broker_flat_release needs broker_flat_release_settle_ms (the "
             "fill-to-balance reflection lag it waits out)"
         )
+    day_order_expiry = _bool_flag(raw, "day_order_expiry", path)
     _loop_witness_deadlines(raw, path)
     uncertain_send_reconcile, side_codes = _uncertain_send(raw, path)
     settle_ms, tolerance_s, foreign_min_age_s, skew_tolerance_s = (
@@ -160,6 +168,7 @@ def load_fill_observer_config(path: Path) -> FillObserverConfig:
         broker_flat_release_settle_ms=_optional_positive_int(
             raw, "broker_flat_release_settle_ms", path
         ),
+        day_order_expiry=day_order_expiry,
         loop_witness_request_timeout_s=(
             _positive_number(raw, "loop_witness_request_timeout_s", path)
             if "loop_witness_request_timeout_s" in raw
