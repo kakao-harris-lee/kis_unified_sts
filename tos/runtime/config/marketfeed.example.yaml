@@ -44,24 +44,18 @@ quantity_basis: null
 unit: null
 
 # --- observation intake --------------------------------------------------
-# `intake_kind` names EXACTLY ONE observation source and is REQUIRED — there is
-# no default and neither kind is ever substituted for the other
-# (tos_runtime.compose._marketfeed_wiring's module docstring). Two values are
-# recognized; anything else, or a still-null leaf, is a fail-closed refusal:
+# `intake_kind` names the observation source and is REQUIRED — there is no
+# default (tos_runtime.compose._marketfeed_wiring's module docstring). One value
+# is recognized; anything else, or a still-null leaf, is a fail-closed refusal:
 #
 #   journal    — the append-only JSON-Lines journal an upstream collector
 #                writes (tos_runtime.marketfeed.journal
 #                .JsonLinesObservationJournal). `journal_path` below is then
 #                REQUIRED.
-#   kis_quote  — the KIS 모의투자 quote HTTP poller (tos_runtime.transport
-#                .kis_quote). `kis_quote.yaml` must then exist alongside this
-#                file, and `journal_path` below must be ABSENT.
 
 intake_kind: null
 
-# Path to the observation journal — REQUIRED when `intake_kind: journal`, and
-# refused when `intake_kind: kis_quote` (the cross-check is what stops a
-# deployment from naming one source while configuring the other).
+# Path to the observation journal — REQUIRED when `intake_kind: journal`.
 
 journal_path: null
 
@@ -72,8 +66,8 @@ journal_path: null
 poll_interval_ms: null
 
 # The runtime's own worst-case duration of ONE scheduler pass, in ms — REQUIRED
-# when `intake_kind: journal`, and refused (must stay absent/null) for any other
-# intake kind. Together with `poll_interval_ms` it is the runtime's share of the
+# when `intake_kind: journal`. Together with `poll_interval_ms` it is the
+# runtime's share of the
 # conservative freshness budget, and compose refuses to boot when
 #
 #     poll_interval_ms + journal_pass_allowance_ms
@@ -93,24 +87,6 @@ poll_interval_ms: null
 # refusal, counter, or log separating "the allowance was wrong" from "the
 # collector was late". Observing the real pass duration at runtime is a possible
 # follow-up, not something this key provides.
-#
-# `kis_quote` is NOT budgeted this way — this share belongs to an upstream
-# journal collector and that intake has no such collector. Leave this key absent
-# there (and note `poll_interval_ms` doubles as that intake's HTTP request
-# spacing, where the 모의 quote rate limit applies).
-#
-# ⚠ Not budgeted is NOT the same as not stale. Since issue #810 that intake's
-# `as_of_ms` is the instant its HTTP request went out (stamped on the monotonic
-# clock, mapped onto the pass's own freshly evaluated reading by the scheduler),
-# so its `source_age` is that request's ROUND TRIP — measured per pass, not
-# derived from this spacing. A slow round trip still pushes it past the same
-# 800 ms conservative budget and reads STALE; what this key no longer does is
-# decide that outcome.
-#
-# ⚠ The 1000 ms spacing floor for `kis_quote` is the 모의 quote rate limit
-# (1.0 rps clean, probe P-13), NOT something this config enforces — nothing
-# refuses a deployment that writes a shorter spacing here; the broker throttles
-# instead.
 #
 # Paper pins `intake_kind: journal`.
 

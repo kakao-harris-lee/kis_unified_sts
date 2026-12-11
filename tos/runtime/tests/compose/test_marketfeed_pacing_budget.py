@@ -18,7 +18,6 @@ from . import _fixtures as fx
 from .test_compose_root import _compose
 from .test_marketfeed_intake_kind_wiring import (
     _valid_marketfeed_raw,
-    _write_kis_quote_transport_config,
     _write_marketfeed_config_raw,
 )
 from .test_marketfeed_wiring import _write_critical_input_policy, _write_journal
@@ -155,45 +154,6 @@ def test_journal_pass_allowance_is_required_and_positive_for_journal(
         _load_config_within_freshness_budget(path, time_config)
 
 
-def test_kis_quote_is_not_subject_to_the_pacing_guard(
-    tmp_path: Path, config_dir: Path
-) -> None:
-    """Plan §0-3 / §2.3's last row: ``kis_quote`` + ``poll_interval_ms: 1000`` is ADMITTED"""
-    _write_paper_shaped_time_yaml(config_dir)
-    time_config = load_time_config(config_dir / "time.yaml")
-    path = _write_journal_marketfeed(
-        config_dir,
-        tmp_path,
-        intake_kind="kis_quote",
-        journal_path=_MISSING,
-        journal_pass_allowance_ms=_MISSING,
-        poll_interval_ms=1000,
-    )
-
-    config = _load_config_within_freshness_budget(path, time_config)
-    assert config.intake_kind == "kis_quote"
-    assert config.poll_interval_ms == 1000
-    assert config.journal_pass_allowance_ms is None
-
-
-def test_journal_pass_allowance_present_with_kis_quote_refuses(
-    tmp_path: Path, config_dir: Path
-) -> None:
-    """The required-XOR-forbidden half, mirroring ``journal_path``'s own cross-check: a"""
-    _write_paper_shaped_time_yaml(config_dir)
-    time_config = load_time_config(config_dir / "time.yaml")
-    path = _write_journal_marketfeed(
-        config_dir,
-        tmp_path,
-        intake_kind="kis_quote",
-        journal_path=_MISSING,
-        journal_pass_allowance_ms=100,
-    )
-
-    with pytest.raises(MarketFeedConfigError, match="journal_pass_allowance_ms"):
-        _load_config_within_freshness_budget(path, time_config)
-
-
 def test_boot_refuses_a_journal_pacing_outside_the_budget(
     tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
 ) -> None:
@@ -230,25 +190,6 @@ def test_boot_admits_the_disposition_pacing_against_the_same_budget(
     finally:
         runtime.rcl_log.close()
         runtime.evidence_store.close()
-
-
-def test_kis_quote_boot_is_not_budgeted(
-    tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-) -> None:
-    """``kis_quote`` + 1000 reaches a REAL ``build_tick_scheduler`` call under the same"""
-    _write_critical_input_policy(config_dir)
-    _write_kis_quote_transport_config(config_dir)
-    _write_paper_shaped_time_yaml(config_dir)
-    raw = _valid_marketfeed_raw(journal_path=tmp_path / "unused.jsonl")
-    raw["intake_kind"] = "kis_quote"
-    raw["poll_interval_ms"] = 1000
-    del raw["journal_path"]
-    del raw["journal_pass_allowance_ms"]
-    _write_marketfeed_config_raw(config_dir, raw)
-
-    with pytest.raises(MarketFeedConfigError, match="instance") as excinfo:
-        _compose(tmp_path, config_dir, data_dir, custody_root)
-    assert "paces outside" not in str(excinfo.value)
 
 
 def test_fixture_instrument_is_the_one_the_journal_tests_share() -> None:

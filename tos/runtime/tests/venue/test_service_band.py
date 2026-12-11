@@ -33,7 +33,6 @@ from ._documents import (
     PVL_A05611_LOWER,
     PVL_A05611_UPPER,
     SCHEME,
-    band_source_runtime_extra,
     producer_journal_band_source_runtime_extra,
     venue_policy_yaml,
     write_fixture_venue_policy,
@@ -127,7 +126,9 @@ def _build(
 ):
     """A service whose policy declares (or does not declare) a band source."""
     runtime_extra = (
-        band_source_runtime_extra(instrument=_INSTRUMENT, read_on=read_on)
+        producer_journal_band_source_runtime_extra(
+            instrument=_INSTRUMENT, read_on=read_on
+        )
         if declare_band_source
         else ""
     )
@@ -142,13 +143,7 @@ def _build(
             runtime_extra=runtime_extra,
         ),
     )
-    loaded = load_venue_constraint_policy(
-        path,
-        scheme=SCHEME,
-        band_transport_instrument_reader=(
-            (lambda: _INSTRUMENT) if declare_band_source else None
-        ),
-    )
+    loaded = load_venue_constraint_policy(path, scheme=SCHEME)
     queue = list(bands or [])
     reads = _Reads()
 

@@ -23,12 +23,10 @@ from tos_runtime.marketfeed.policy import LoadedCriticalInputPolicy
 from tos_runtime.marketfeed.ports import (
     AbsentPositionContext,
     DurableSnapshotStore,
-    MonotonicAnchoredObservation,
     ObservationIntake,
     PositionContextReason,
     RawObservation,
     TickOutcome,
-    anchor_observation,
 )
 from tos_runtime.marketfeed.snapshot import IssuedSnapshot, SnapshotIssuer
 from tos_runtime.marketfeed.time_projection import RuntimeTimeProjection
@@ -240,30 +238,6 @@ class TickScheduler:
             time_projection=time_projection,
         )
 
-    def _anchor_polled(
-        self, polled: Sequence[RawObservation | MonotonicAnchoredObservation]
-    ) -> tuple[RawObservation, ...] | None:
-        """Finalize every :class:`~tos_runtime.marketfeed.ports.MonotonicAnchoredObservation`"""
-        finalized: list[RawObservation] = []
-        for observation in polled:
-            if isinstance(observation, RawObservation):
-                finalized.append(observation)
-                continue
-            as_of_ms = self._time_service.wall_clock_at_monotonic(
-                observation.requested_monotonic_ms
-            )
-            received_ms = self._time_service.wall_clock_at_monotonic(
-                observation.received_monotonic_ms
-            )
-            if as_of_ms is None or received_ms is None:
-                return None
-            finalized.append(
-                anchor_observation(
-                    observation, as_of_ms=as_of_ms, received_ms=received_ms
-                )
-            )
-        return tuple(finalized)
-
     def tick_once(self) -> TickResult:
         """Run exactly one scheduler pass — intake read FIRST, wall-clock reading SECOND (module"""
         latest_as_of_ms = self._store.latest_as_of(instrument=self._instrument)
@@ -276,12 +250,9 @@ class TickScheduler:
         session_context = self._session_owner.session_context(self._instrument_class)
         if session_context is None or not session_context.is_open:
             return TickResult(outcome=TickOutcome.SKIPPED_SESSION_CLOSED)
-        observations = self._anchor_polled(polled)
-        if observations is None:
-            return TickResult(outcome=TickOutcome.SKIPPED_TIME_UNANCHORED)
         decision = decide_tick(
             session_context=session_context,
-            observations=observations,
+            observations=tuple(polled),
             latest_as_of_ms=latest_as_of_ms,
             now_ms=now_ms,
             last_tick_wall_clock_ms=self._last_tick_wall_clock_ms,

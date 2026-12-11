@@ -22,21 +22,12 @@ from tos.venue import (
     VenueShapeConstraints,
 )
 
-from tos_runtime.brokercap import BrokerScopesConfig, InstanceDocument
+from tos_runtime.brokercap import InstanceDocument
 from tos_runtime.calendar.config import CalendarConfig
 from tos_runtime.compose._egress_coordinates import EgressCoordinatesConfig
 from tos_runtime.compose._envelope_wiring import (
     SideDerivationRefused,
     resolve_construction_direction,
-)
-from tos_runtime.compose._kis_credential_wiring import (
-    KisCredentialSessionsCell,
-    kis_mock_credential_session,
-    kis_quote_pacing,
-)
-from tos_runtime.compose._marketfeed_wiring import (
-    KIS_QUOTE_TRANSPORT_CONFIG_NAME,
-    resolve_kis_instance_rest_bases,
 )
 from tos_runtime.compose._transport_wiring import TransportKind
 from tos_runtime.compose._types import ConstructionConfig
@@ -44,26 +35,17 @@ from tos_runtime.evidence.store import SqliteEvidenceStore
 from tos_runtime.time.sources import MonotonicSource
 from tos_runtime.transport.kis_mock.codec import KIS_ORDER_CASH_WIRE_FIELDS
 from tos_runtime.transport.kis_mock.config import KisMockTransportConfig
-from tos_runtime.transport.kis_mock.credential_session import KisCredentialSessions
 from tos_runtime.transport.kis_mock.token import EvidenceRecorder
-from tos_runtime.transport.kis_quote.config import (
-    load_kis_quote_transport_config,
-    read_declared_instrument,
-)
 from tos_runtime.venue import (
     ORDER_CONSTRUCTION_POLICY_CONFIG_NAME,
     VENUE_POLICY_CONFIG_NAME,
-    BandObservation,
     BandReader,
     BandSourceConfig,
-    KisBandSourceReader,
-    KisQuoteGetBandSource,
     LoadedOrderConstructionPolicy,
     LoadedVenuePolicy,
     ProducerJournalBandReader,
     ProducerJournalBandSource,
     VenueConstraintService,
-    build_band_client,
     load_order_construction_policy,
     load_venue_constraint_policy,
     record_order_construction_policy_bound,
@@ -78,8 +60,6 @@ __all__ = [
     "VenueBandSourceUnwired",
     "VenuePolicyScopeMismatch",
     "VenueServiceStage",
-    "build_band_reader_factory",
-    "build_kis_band_reader_factory",
     "build_producer_journal_band_reader_factory",
     "build_venue_service",
 ]
@@ -238,11 +218,7 @@ def _load_and_activate_policies(
 ) -> tuple[LoadedVenuePolicy, LoadedOrderConstructionPolicy, str, str]:
     """Load both governed policy YAMLs and run every boot-time"""
     loaded_policy = load_venue_constraint_policy(
-        config_dir / VENUE_POLICY_CONFIG_NAME,
-        scheme=scheme,
-        band_transport_instrument_reader=lambda: read_declared_instrument(
-            config_dir / KIS_QUOTE_TRANSPORT_CONFIG_NAME
-        ),
+        config_dir / VENUE_POLICY_CONFIG_NAME, scheme=scheme
     )
     loaded_ocp = load_order_construction_policy(
         config_dir / ORDER_CONSTRUCTION_POLICY_CONFIG_NAME, scheme=scheme
@@ -261,73 +237,6 @@ def _load_and_activate_policies(
     )
     _cross_check_wire_codec(loaded_ocp, transport_kind=transport_kind)
     return loaded_policy, loaded_ocp, p.canonical_digest, o.canonical_digest
-
-
-def build_kis_band_reader_factory(
-    *,
-    config_dir: Path,
-    broker_scopes: BrokerScopesConfig,
-    monotonic: MonotonicSource,
-    evidence_sink: EvidenceRecorder,
-    credential_sessions_cell: KisCredentialSessionsCell,
-) -> BandReaderFactory:
-    """The production :data:`BandReaderFactory` — a KIS band reader on the ``kis_quote``"""
-
-    def _factory(
-        band_source: BandSourceConfig,
-        tick_size: int | None,
-        price_band_ticks: tuple[PriceBandTick, ...] | None,
-        trading_date_reader: Callable[[], str | None],
-    ) -> BandReader:
-        assert isinstance(band_source, KisQuoteGetBandSource)
-        mock_rest_base, real_rest_base = resolve_kis_instance_rest_bases(broker_scopes)
-        transport_config = load_kis_quote_transport_config(
-            config_dir / KIS_QUOTE_TRANSPORT_CONFIG_NAME,
-            instance_mock_rest_base=mock_rest_base,
-            instance_real_rest_base=real_rest_base,
-        )
-        client = build_band_client(transport_config, band_source)
-        built: dict[str, KisBandSourceReader | None] = {"reader": None}
-
-        def _build(sessions: KisCredentialSessions) -> None:
-            built["reader"] = KisBandSourceReader(
-                band_source=band_source,
-                transport_config=transport_config,
-                client=client,
-                credential_session=kis_mock_credential_session(
-                    sessions,
-                    client=client,
-                    token_endpoint_base=transport_config.endpoint_rest_base,
-                    token_path=transport_config.token_path,
-                    token_reissue_min_interval_s=(
-                        transport_config.token_reissue_min_interval_s
-                    ),
-                    pacing=kis_quote_pacing(transport_config),
-                ),
-                monotonic=monotonic,
-                evidence_sink=evidence_sink,
-                trading_date_reader=trading_date_reader,
-                tick_size=tick_size,
-                price_band_ticks=price_band_ticks,
-            )
-
-        credential_sessions_cell.on_ready(_build)
-
-        def _read() -> BandObservation | None:
-            reader = built["reader"]
-            if reader is None:
-                raise VenueBandSourceUnwired(
-                    "band source read attempted before this boot's KIS credential registry "
-                    "existed — the band reader must never build a private session "
-                    "(C-2 decision (C): one app key, one token lifecycle). Reaching input: "
-                    '`kind: kis_quote_get` with "boot" in `read_on` — that instant is '
-                    "__init__, before _finalize fills it. Use phase_change, or producer_journal"
-                )
-            return reader.read()
-
-        return _read
-
-    return _factory
 
 
 def build_producer_journal_band_reader_factory(
@@ -353,44 +262,6 @@ def build_producer_journal_band_reader_factory(
             price_band_ticks=price_band_ticks,
         )
         return reader.read
-
-    return _factory
-
-
-def build_band_reader_factory(
-    *,
-    config_dir: Path,
-    broker_scopes: BrokerScopesConfig,
-    monotonic: MonotonicSource,
-    evidence_sink: EvidenceRecorder,
-    credential_sessions_cell: KisCredentialSessionsCell,
-) -> BandReaderFactory:
-    """The one :data:`BandReaderFactory` the compose root passes in — it dispatches on the"""
-    kis_factory = build_kis_band_reader_factory(
-        config_dir=config_dir,
-        broker_scopes=broker_scopes,
-        monotonic=monotonic,
-        evidence_sink=evidence_sink,
-        credential_sessions_cell=credential_sessions_cell,
-    )
-    journal_factory = build_producer_journal_band_reader_factory(
-        monotonic=monotonic,
-        evidence_sink=evidence_sink,
-    )
-
-    def _factory(
-        band_source: BandSourceConfig,
-        tick_size: int | None,
-        price_band_ticks: tuple[PriceBandTick, ...] | None,
-        trading_date_reader: Callable[[], str | None],
-    ) -> BandReader:
-        if isinstance(band_source, ProducerJournalBandSource):
-            return journal_factory(
-                band_source, tick_size, price_band_ticks, trading_date_reader
-            )
-        return kis_factory(
-            band_source, tick_size, price_band_ticks, trading_date_reader
-        )
 
     return _factory
 

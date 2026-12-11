@@ -15,12 +15,10 @@ from tos.marketfeed import AdmittedValue, RawPayloadPreimage
 __all__ = [
     "AbsentPositionContext",
     "DurableSnapshotStore",
-    "MonotonicAnchoredObservation",
     "ObservationIntake",
     "PositionContextReason",
     "RawObservation",
     "TickOutcome",
-    "anchor_observation",
 ]
 
 
@@ -36,42 +34,13 @@ class RawObservation:
     received_ms: int | None = None
 
 
-@dataclass(frozen=True)
-class MonotonicAnchoredObservation:
-    """One observation an intake has fetched but CANNOT yet stamp with a wall-clock time —"""
-
-    instrument: str
-    fields: tuple[tuple[str, ScalarValue], ...]
-    source_id: str
-    content_digest: str
-    requested_monotonic_ms: int
-    received_monotonic_ms: int
-
-
-def anchor_observation(
-    pending: MonotonicAnchoredObservation, *, as_of_ms: int, received_ms: int
-) -> RawObservation:
-    """Finalize a :class:`MonotonicAnchoredObservation` into a :class:`RawObservation`."""
-    return RawObservation(
-        raw_event_id=(
-            f"{pending.source_id}:{pending.instrument}:{as_of_ms}:"
-            f"{pending.content_digest}"
-        ),
-        instrument=pending.instrument,
-        as_of_ms=as_of_ms,
-        fields=pending.fields,
-        source_id=pending.source_id,
-        received_ms=received_ms,
-    )
-
-
 @runtime_checkable
 class ObservationIntake(Protocol):
     """The injected supplier of raw observations (plan §2 decision 4)."""
 
     def poll(
         self, *, instrument: str, after_as_of_ms: int | None
-    ) -> Sequence[RawObservation | MonotonicAnchoredObservation]:
+    ) -> Sequence[RawObservation]:
         """Return observations for ``instrument`` strictly newer than ``after_as_of_ms``."""
         ...
 
@@ -114,7 +83,6 @@ class TickOutcome(StrEnum):
     SKIPPED_SESSION_CLOSED = "SKIPPED_SESSION_CLOSED"
     SKIPPED_INTERVAL = "SKIPPED_INTERVAL"
     SKIPPED_TIME_NOT_EVALUATED = "SKIPPED_TIME_NOT_EVALUATED"
-    SKIPPED_TIME_UNANCHORED = "SKIPPED_TIME_UNANCHORED"
     REFUSED_POLICY = "REFUSED_POLICY"
 
 

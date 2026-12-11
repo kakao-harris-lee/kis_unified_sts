@@ -66,14 +66,6 @@ def market_allowlist(market: str) -> tuple[ReadOnlyCall, ...]:
 BAND_FETCH_STAGE = "band_fetch"
 
 
-class BandResponseEncoded(RuntimeError):
-    """The band response arrived with a ``Content-Encoding`` other than identity."""
-
-
-class BandResponseTooLarge(RuntimeError):
-    """The band response grew past ``band_max_response_bytes`` while streaming."""
-
-
 def _band_payload_or_none(raw: bytes) -> dict | None:
     """Parse EXACTLY the bytes that were hashed, or ``None``."""
     try:
@@ -96,12 +88,8 @@ DEFAULT_HOUR_CLS_CODE = "60"
 
 def raw_stamp(row: dict, day: date) -> datetime | None:
     """Date is checked BEFORE completion/parsing; PW_DATA may include other days."""
-    day_text = str(
-        row.get("stck_bsop_date") or row.get("futs_bsop_date") or day.strftime("%Y%m%d")
-    )
-    hour = str(row.get("stck_cntg_hour") or row.get("futs_cntg_hour") or "")
-    if len(hour) == 4:
-        hour += "00"
+    day_text = str(row.get("stck_bsop_date") or day.strftime("%Y%m%d"))
+    hour = str(row.get("stck_cntg_hour") or "")
     try:
         stamp = datetime.strptime(day_text + hour, "%Y%m%d%H%M%S").replace(tzinfo=KST)
     except ValueError:
@@ -228,10 +216,6 @@ class Quotes:
         url = REAL_BASE_URL + band_path
         assert_read_only_call("GET", url, band_tr, market_allowlist(market))
         params = {"FID_COND_MRKT_DIV_CODE": division, "FID_INPUT_ISCD": symbol}
-        budget_s = float(self.cfg["request_timeout_s"])
-        phase = budget_s / 4.0
-        timeout = httpx.Timeout(connect=phase, read=phase, write=phase, pool=phase)
-        cap = int(self.cfg["max_response_bytes"])
         time.sleep(max(0, self.cfg["pace_s"] - (time.monotonic() - self.last)))
         record: dict[str, Any] = {
             "stage": BAND_FETCH_STAGE,
@@ -240,7 +224,6 @@ class Quotes:
             "tr_id": band_tr,
             "path": band_path,
             "params": params,
-            "max_response_bytes": cap,
         }
         try:
             token = self.auth.get_token()
@@ -250,31 +233,21 @@ class Quotes:
                 "appsecret": self.creds.app_secret,
                 "tr_id": band_tr,
                 "content-type": "application/json",
-                "accept-encoding": "identity",
             }
             self.last = time.monotonic()
             self.calls += 1
-            received = bytearray()
-            with self.http.stream(
-                "GET", url, headers=headers, params=params, timeout=timeout
-            ) as response:
-                record["http_status"] = response.status_code
-                encoding = (response.headers.get("content-encoding") or "").strip()
-                if encoding and encoding.lower() != "identity":
-                    record["content_encoding"] = encoding
-                    raise BandResponseEncoded(
-                        f"band response carries content-encoding {encoding!r}"
-                    )
-                for chunk in response.iter_raw():
-                    if len(received) + len(chunk) > cap:
-                        raise BandResponseTooLarge(
-                            f"band response exceeded {cap} bytes"
-                        )
-                    received.extend(chunk)
-            raw = bytes(received)
+            response = self.http.get(
+                url,
+                headers=headers,
+                params=params,
+                timeout=float(self.cfg["request_timeout_s"]),
+            )
+            record["http_status"] = response.status_code
+            raw = response.content
+            # SAFETY: the digest must cover the SAME bytes the band line is parsed from —
+            # a digest over anything else lets a mismatched band pass the runtime reader.
             digest = hashlib.sha256(raw).hexdigest()
             record["raw_payload_digest"] = digest
-            record["raw_payload_bytes"] = len(raw)
             payload = _band_payload_or_none(raw)
             if is_token_expired_error(payload or {}):
                 self.auth.invalidate()
@@ -285,12 +258,6 @@ class Quotes:
             record["msg_cd"] = payload.get("msg_cd")
             if str(payload.get("rt_cd")) != "0":
                 raise ValueError("band response carries rt_cd != 0")
-        except BandResponseTooLarge as exc:
-            record["error"] = "band_response_too_large"
-            raise RuntimeError(record["error"]) from exc
-        except BandResponseEncoded as exc:
-            record["error"] = "band_response_encoded"
-            raise RuntimeError(record["error"]) from exc
         except (
             httpx.HTTPError,
             requests.RequestException,

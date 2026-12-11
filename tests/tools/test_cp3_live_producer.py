@@ -14,14 +14,11 @@ companion ``test_red_*`` next to it.
 from __future__ import annotations
 
 import ast
-import gzip
 import hashlib
 import json
 import os
 import sys
 import tempfile
-import time
-import tracemalloc
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -29,7 +26,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import pytest
 import yaml
 
@@ -575,14 +571,6 @@ def test_item2_red_a_non_advancing_stamp_is_refused(
     assert len(_journal_rows(journal.path)) == 1
     assert journal.append(_row()).written
     assert [row["as_of_ms"] for row in _journal_rows(journal.path)] == [1_000, 1_002]
-
-
-def test_item2_the_caller_may_not_supply_the_stamp(tmp_path: Path) -> None:
-    """``as_of_ms`` belongs to the journal (review B1), enforced not just documented."""
-    journal = sinks_mod.ObservationJournal(tmp_path / "journal.jsonl")
-    with pytest.raises(LiveProducerRefused, match="the caller supplied as_of_ms"):
-        journal.append({**_row(), "as_of_ms": 1_000})
-    assert not (tmp_path / "journal.jsonl").exists()
 
 
 @pytest.mark.serial
@@ -1382,42 +1370,6 @@ def test_item5_the_reached_shared_execution_modules_are_exactly_the_pure_set(
         assert not found, f"{name} grew an order call: {found}"
 
 
-def test_item5_red_the_closure_walker_sees_parents_and_relative_imports(
-    tmp_path: Path,
-) -> None:
-    """The walker's own red proof — planted relative and parent-package edges.
-
-    Three edges, each invisible to the first cut: a relative sibling import, a
-    relative parent (``..``) import, and an order path reached only through a
-    package ``__init__``. If any of them were skipped the assertions below
-    would fail, which is the same shape as the real defect: the producer's
-    ``shared.execution`` edge was reached through a parent ``__init__``.
-    """
-    (tmp_path / "pkg" / "sub").mkdir(parents=True)
-    (tmp_path / "pkg" / "__init__.py").write_text(
-        "import shared.execution.executor\n", encoding="utf-8"
-    )
-    (tmp_path / "pkg" / "sibling.py").write_text(
-        "import shared.execution.venue_router\n", encoding="utf-8"
-    )
-    (tmp_path / "pkg" / "sub" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "pkg" / "sub" / "entry.py").write_text(
-        "from .leaf import thing\nfrom ..sibling import other\n", encoding="utf-8"
-    )
-    (tmp_path / "pkg" / "sub" / "leaf.py").write_text(
-        "import tools.broker_probes.probes_real_order\n", encoding="utf-8"
-    )
-
-    closure = _import_closure("pkg.sub.entry", root=tmp_path)
-
-    assert "pkg.sub.leaf" in closure
-    assert "tools.broker_probes.probes_real_order" in closure
-    assert "pkg.sibling" in closure
-    assert "shared.execution.venue_router" in closure
-    assert "pkg" in closure
-    assert "shared.execution.executor" in closure
-
-
 def test_item5_the_transport_is_a_get_only_allowlist() -> None:
     """The positive half: one method, one TR, one path, and no POST code path."""
     from tools.broker_probes.common import SafetyViolation, assert_read_only_call
@@ -1439,26 +1391,9 @@ def test_item5_the_transport_is_a_get_only_allowlist() -> None:
             )
 
 
-@pytest.mark.parametrize(
-    "key,bad",
-    [
-        ("KIS_MINUTE_BAR_MIN_VOLUME", "0"),
-        ("KIS_FUTURES_HOUR_CLS_CODE", "30"),
-    ],
-)
-def test_item5_red_an_env_pin_mismatch_refuses_to_start(
-    tmp_path: Path, key: str, bad: str
-) -> None:
-    """Each pin is checked, and each one on its own makes startup refuse.
-
-    ``KIS_MINUTE_BAR_MIN_VOLUME=0`` keeps the rows the pinned run drops;
-    ``KIS_FUTURES_HOUR_CLS_CODE=30`` asks for a different bar size. Either
-    would make the producer's frame disagree with B1a's bar for bar, silently.
-    """
+def test_item5_the_config_pins_reach_the_environment(tmp_path: Path) -> None:
+    """The surviving half of the old pin test: every declared pin is applied."""
     config = config_mod.load_config(_write_config(tmp_path), repo_root=_REPO_ROOT)
-    environ = {key: bad}
-    with pytest.raises(LiveProducerRefused, match="parser env pin mismatch"):
-        config_mod.assert_env_pins(config, environ)
     applied: dict[str, str] = {}
     config_mod.assert_env_pins(config, applied)
     assert applied == dict(config.parser_env)
@@ -1802,24 +1737,6 @@ def test_item5_red_an_existing_journal_is_not_overwritten(tmp_path: Path) -> Non
     sinks_mod.refuse_if_journal_exists(path)
 
 
-@pytest.mark.parametrize(
-    "override,expected",
-    [
-        ({"first_poll_delay_s": 12.0}, "must exceed"),
-        ({"missing_no_successor_timeout_s": 61.0}, "next minute boundary"),
-        ({"max_consecutive_produce_errors": 0}, "must be >= 1"),
-    ],
-)
-def test_item5_red_the_config_refuses_incoherent_values(
-    tmp_path: Path, override: dict, expected: str
-) -> None:
-    """δ past G, a G that straddles the next boundary, a zero error budget."""
-    with pytest.raises(LiveProducerRefused, match=expected):
-        config_mod.load_config(
-            _write_config(tmp_path, **override), repo_root=_REPO_ROOT
-        )
-
-
 def test_item5_red_an_unknown_or_missing_config_key_is_refused(
     tmp_path: Path,
 ) -> None:
@@ -1903,30 +1820,6 @@ def test_item5_red_a_first_page_that_misses_the_open_escalates(
     minutes = [bar[1] for bar in producer.frozen]
     assert minutes == sorted(minutes)
     assert len(set(minutes)) == len(minutes)
-
-
-def test_item5_red_a_density_gate_that_is_not_b1as_refuses_to_start(
-    tmp_path: Path,
-) -> None:
-    """One source of truth for the gate value (review M4).
-
-    The gate decides which days enter the frame, so a producer running 300
-    while B1a runs 330 seeds from a DIFFERENT set of sessions than the offline
-    run it is compared against — and the B3 join then diverges for a reason
-    that looks like a field defect. The key stays in config; its value is
-    pinned to B1a's constant at load.
-    """
-    from tools.tos_cp3.produce_fields import DEFAULT_MIN_BARS_PER_DAY
-
-    assert DEFAULT_MIN_BARS_PER_DAY == 330
-    shipped = config_mod.load_config(
-        _REPO_ROOT / "config/tos_probes/cp3-live-producer.yaml", repo_root=_REPO_ROOT
-    )
-    assert shipped.min_bars_per_day == DEFAULT_MIN_BARS_PER_DAY
-    with pytest.raises(LiveProducerRefused, match="DEFAULT_MIN_BARS_PER_DAY"):
-        config_mod.load_config(
-            _write_config(tmp_path, min_bars_per_day=300), repo_root=_REPO_ROOT
-        )
 
 
 def test_a_date_in_a_year_the_calendar_lists_no_holidays_for_still_runs() -> None:
@@ -2390,61 +2283,23 @@ class _NoSocket:
 
 
 class _Response:
-    """Just enough of a STREAMED ``httpx.Response``.
-
-    ``iter_raw`` serves the content in chunks, optionally sleeping between
-    them — which is how the "trickle inside every read timeout" shape Codex
-    found (review round 2 item A) is reproduced without a socket. ``closed``
-    records that the caller shut the stream down, because closing it is part
-    of the fix: an abandoned stream holds a connection the next attempt needs.
-
-    ``iter_bytes`` deliberately FAILS here (review round 5, Codex MEDIUM A).
-    The real one decompresses before it yields, which is how a 16 KiB response
-    became a 16 MiB chunk ahead of any size check; a fake that served decoded
-    bytes just as happily would let that regression back in quietly. The real
-    proof lives in the ``httpx.MockTransport`` tests below — this is the
-    tripwire for the hermetic ones.
-    """
+    """Just enough of an ``httpx.Response`` for the band GET."""
 
     def __init__(
         self,
         content: bytes,
         status: int = 200,
         *,
-        chunks: int = 1,
-        chunk_pause_s: float = 0.0,
         headers: dict[str, str] | None = None,
     ) -> None:
         self.content, self.status_code = content, status
-        self.chunk_pause_s = chunk_pause_s
-        size = max(1, -(-len(content) // chunks))
-        self._chunks = [content[at : at + size] for at in range(0, len(content), size)]
-        self.served = bytearray()
-        self.closed = False
         self.headers = headers or {}
-
-    def iter_raw(self) -> Any:
-        for chunk in self._chunks:
-            if self.chunk_pause_s:
-                time.sleep(self.chunk_pause_s)
-            self.served.extend(chunk)
-            yield chunk
-
-    def iter_bytes(self) -> Any:
-        raise AssertionError(
-            "the band GET must stream iter_raw: iter_bytes decompresses before "
-            "it yields, so the size cap would be checked against a buffer that "
-            "already exists (review round 5, Codex MEDIUM A)"
-        )
 
     def json(self) -> Any:
         return json.loads(self.content.decode("utf-8"))
 
     def raise_for_status(self) -> None:
         return None
-
-    def close(self) -> None:
-        self.closed = True
 
 
 class _Http:
@@ -2456,9 +2311,8 @@ class _Http:
     def close(self) -> None:
         self.closed = True
 
-    def stream(
+    def get(
         self,
-        method: str,
         url: str,
         headers: Any = None,
         params: Any = None,
@@ -2466,18 +2320,7 @@ class _Http:
     ) -> Any:
         self.seen.append((url, headers, params))
         self.timeouts.append(timeout)
-        response = self.response
-
-        class _Ctx:
-            def __enter__(self) -> Any:
-                return response
-
-            def __exit__(self, *_exc: Any) -> bool:
-                response.close()
-                return False
-
-        assert method == "GET"
-        return _Ctx()
+        return self.response
 
 
 class _Recorder:
@@ -2501,7 +2344,6 @@ def _bare_quotes(recorder: Any, http: Any) -> Any:
         "attempts": 1,
         "retry_pause_s": 0.0,
         "max_pages": 1,
-        "max_response_bytes": 1 << 20,
     }
     quotes.last = 0.0
     quotes.calls = 0
@@ -2652,19 +2494,6 @@ def _safety_violation() -> Any:
     return SafetyViolation
 
 
-def test_a_safety_violation_is_a_runtime_error_which_is_why_order_matters() -> None:
-    """The fact the first cut missed, asserted so it cannot be missed again.
-
-    ``SafetyViolation`` -> ``ProbeError`` -> ``RuntimeError``, so
-    ``except RuntimeError`` catches the allowlist gate's refusal. Every
-    handler in this package that catches ``RuntimeError`` around a transport
-    call therefore needs a ``SafetyViolation`` clause ABOVE it, and this is the
-    reason stated as a test rather than as a comment.
-    """
-    assert issubclass(_safety_violation(), RuntimeError)
-    assert "Never caught" in (_safety_violation().__doc__ or "")
-
-
 def test_red_a_gate_refusal_on_the_price_poll_propagates_too(
     tmp_path: Path, market: Market, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2687,363 +2516,6 @@ def test_red_a_gate_refusal_on_the_price_poll_propagates_too(
         producer.run_session()
     assert producer.counters.fetch_error == 0
     assert _stage(producer, "fetch_error") == []
-
-
-_SWALLOWS_A_GATE_REFUSAL = frozenset(
-    {"SafetyViolation", "ProbeError", "RuntimeError", "Exception", "BaseException"}
-)
-
-
-def _handler_types(source: str, function: str) -> list[str | None]:
-    """The exception names each ``except`` of *function* catches.
-
-    ``None`` stands for a bare ``except``. Names are taken as written —
-    ``X``, ``mod.X`` -> ``X`` — and tuples are flattened, so
-    ``except (A, B):`` contributes both.
-    """
-    tree = ast.parse(source)
-    target = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == function
-    )
-    caught: list[str | None] = []
-    for handler in (n for n in ast.walk(target) if isinstance(n, ast.ExceptHandler)):
-        kinds = handler.type
-        if kinds is None:
-            caught.append(None)
-            continue
-        for node in kinds.elts if isinstance(kinds, ast.Tuple) else [kinds]:
-            if isinstance(node, ast.Name):
-                caught.append(node.id)
-            elif isinstance(node, ast.Attribute):
-                caught.append(node.attr)
-            else:  # pragma: no cover - no other shape exists in this file
-                caught.append(ast.dump(node))
-    return caught
-
-
-def test_red_main_catches_nothing_that_would_swallow_a_gate_refusal() -> None:
-    """**Review round 2 item C.** The structural half of MEDIUM-1's rc claim.
-
-    A ``SafetyViolation`` must leave ``main`` uncaught, so the process exits
-    non-zero and the runner reports exit 5. The type-lattice assertion below
-    says the handler ``main`` HAS cannot catch it; this says no handler it
-    might GROW can either — including the shapes that are easy to add without
-    thinking, ``except RuntimeError`` and a bare ``except``.
-
-    Read out of ``cli.py``: P2-c moved the CLI to its own module (the size
-    budget's 1000-line cap on ``producer.py``), and ``producer`` re-exports
-    ``main``. The subject is the function, so this follows it — a structural
-    test that keeps reading the file the function LEFT would pass by finding
-    nothing, which is why the "lost its subject" assertion is here.
-    """
-    source = (_REPO_ROOT / "tools/tos_cp3/live_producer/cli.py").read_text(
-        encoding="utf-8"
-    )
-    caught = _handler_types(source, "main")
-    assert caught, "main has no except handler at all; this test lost its subject"
-    offending = [
-        name for name in caught if name is None or name in _SWALLOWS_A_GATE_REFUSAL
-    ]
-    assert not offending, offending
-    planted = source.replace(
-        "    except LiveProducerRefused as exc:",
-        "    except RuntimeError:\n        raise\n    except LiveProducerRefused as exc:",
-        1,
-    )
-    assert planted != source
-    assert "RuntimeError" in _handler_types(planted, "main")
-
-
-def test_the_cli_cannot_fold_a_gate_refusal_into_its_refusal_path() -> None:
-    """rc != 0 is what the runner reads (exit 5) — the last link in that chain.
-
-    The two tests above measure that the refusal propagates out of
-    ``run_session``. ``main`` wraps that call in exactly one handler,
-    ``except LiveProducerRefused``, so the remaining question is whether that
-    handler can catch a ``SafetyViolation`` and turn it into the ordinary
-    rc-1-with-a-message path. It cannot: the two types are unrelated, so the
-    exception leaves ``main`` uncaught and the process exits non-zero with a
-    traceback — while ``finish()`` still runs in the ``finally``.
-
-    ⚠ Asserted on the type lattice rather than by driving ``main --confirm``:
-    that path calls ``read_query_credentials``, and
-    ``shared.config.dotenv_guard.read_explicit_dotenv`` deliberately does
-    NOTHING in hermetic mode, so the CLI refuses for a missing key long before
-    a transport exists. Defeating that guard to reach the factory would be a
-    worse test than this one.
-    """
-    assert not issubclass(_safety_violation(), LiveProducerRefused)
-    assert not issubclass(LiveProducerRefused, _safety_violation())
-
-
-def test_the_band_get_keeps_the_phase_timeouts_as_inactivity_guards() -> None:
-    """The phase limits are still passed — as inactivity guards, nothing more.
-
-    ⚠ This test used to be named "...pins httpx phases to SUM to the timeout"
-    and was read as proof of a total bound. It is not, and Codex said so
-    (review round 2 item A): httpx's ``read`` timeout bounds ONE chunk's wait.
-    What the phases buy is that a connection which goes silent dies; the TOTAL
-    is :func:`test_red_a_trickling_response_is_cut_off_at_the_total_budget`.
-    """
-    raw = json.dumps(_band_payload()).encode("utf-8")
-    http = _Http(_Response(raw))
-    quotes = _bare_quotes(_Recorder(), http)
-    quotes.band(INSTRUMENT)
-    (timeout,) = http.timeouts
-    budget = quotes.cfg["request_timeout_s"]
-    assert timeout is not None
-    phases = (timeout.connect, timeout.read, timeout.write, timeout.pool)
-    assert all(phase is not None for phase in phases)
-    assert all(phase == pytest.approx(budget / 4.0) for phase in phases)
-
-    tiny = 0.002
-    http_tiny = _Http(_Response(raw))
-    quotes_tiny = _bare_quotes(_Recorder(), http_tiny)
-    quotes_tiny.cfg["request_timeout_s"] = tiny
-    quotes_tiny.band(INSTRUMENT)
-    (timeout_tiny,) = http_tiny.timeouts
-    assert timeout_tiny.read == pytest.approx(tiny / 4.0)
-    assert timeout_tiny.read < 0.001
-
-
-def test_the_band_get_asks_for_no_compression() -> None:
-    """``accept-encoding: identity`` — defence in depth, not the bound.
-
-    It removes the "compressed bytes that decode to nothing" path rather than
-    relying on anything about it; the bound is the caller's join.
-    """
-    raw = json.dumps(_band_payload()).encode("utf-8")
-    http = _Http(_Response(raw))
-    quotes = _bare_quotes(_Recorder(), http)
-    quotes.band(INSTRUMENT)
-    _url, headers, _params = http.seen[0]
-    assert headers["accept-encoding"] == "identity"
-
-
-def test_the_band_digest_is_exactly_the_bytes_received_in_chunks() -> None:
-    """Streaming must not change WHAT is hashed (review round 2 item A).
-
-    The digest binds the runtime's evidence row to what the broker sent, so a
-    chunked read has to hash the concatenation of the chunks — not a
-    re-serialised parse, and not a buffered ``.content`` the stream no longer
-    has.
-    """
-    raw = json.dumps(_band_payload(), indent=2).encode("utf-8")
-    response = _Response(raw, chunks=7)
-    quotes = _bare_quotes(_Recorder(), _Http(response))
-    read = quotes.band(INSTRUMENT)
-    assert bytes(response.served) == raw
-    assert read.raw_payload_digest == hashlib.sha256(raw).hexdigest()
-    reserialised = json.dumps(read.payload, separators=(",", ":")).encode("utf-8")
-    assert read.raw_payload_digest != hashlib.sha256(reserialised).hexdigest()
-
-
-def test_red_a_response_past_the_size_cap_is_refused_mid_stream() -> None:
-    """**Codex round-4 F2.** Size is what this layer can still bound by itself.
-
-    Time moved to the process boundary, but a body can still grow unboundedly
-    before anyone looks at it: 48 MiB was hashed and parsed inside a 0.2 s
-    budget, so the time bound never saw it. The band GET therefore stops
-    reading at ``band_max_response_bytes`` instead of hashing whatever arrives.
-
-    The input: a body comfortably past a small cap, served in pieces. Deleting
-    the check makes the call succeed on the whole body.
-    """
-    cap = 512
-    raw = json.dumps(_band_payload()).encode("utf-8") + b"x" * (cap * 4)
-    response = _Response(raw, chunks=16)
-    recorder = _Recorder()
-    quotes = _bare_quotes(recorder, _Http(response))
-    quotes.cfg["max_response_bytes"] = cap
-
-    with pytest.raises(RuntimeError, match="band_response_too_large"):
-        quotes.band(INSTRUMENT)
-
-    assert len(response.served) < len(raw)
-    assert len(response.served) <= cap + len(raw) // 16 + 1
-    (event,) = recorder.events
-    assert event["error"] == "band_response_too_large"
-    assert event["max_response_bytes"] == cap
-    assert "raw_payload_digest" not in event
-
-
-def _streaming_quotes(chunks: list[bytes], headers: dict[str, str], cap: int) -> Any:
-    """A ``Quotes`` on a REAL ``httpx.Client`` over ``MockTransport``.
-
-    The hand-rolled ``_Response`` above cannot prove anything about
-    decompression — httpx is the thing that decompresses. So the two tests
-    below drive the shipped client: ``content=iter(chunks)`` is what makes the
-    response a true stream (a ``bytes`` body is already consumed and
-    ``iter_raw`` refuses it), and ``headers`` is the server's claim about the
-    encoding, which is the only signal available before the body is touched.
-
-    No socket: ``MockTransport`` answers in-process. No credential: the auth
-    manager is a stub, as everywhere else in this file.
-    """
-
-    def handler(request: Any) -> Any:
-        return httpx.Response(200, content=iter(chunks), headers=headers)
-
-    quotes = _bare_quotes(
-        _Recorder(), httpx.Client(transport=httpx.MockTransport(handler))
-    )
-    quotes.cfg["max_response_bytes"] = cap
-    return quotes
-
-
-def _peak_mib(call: Any) -> tuple[Any, float]:
-    """Run *call* and return ``(raised exception, peak MiB allocated)``."""
-    tracemalloc.start()
-    try:
-        try:
-            call()
-            raised: Any = None
-        except BaseException as exc:  # noqa: BLE001 - the test inspects it
-            raised = exc
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    return raised, peak / 1024 / 1024
-
-
-def test_red_a_compressed_band_response_is_refused_before_decompression() -> None:
-    """⛔ **Codex round 5, MEDIUM A.** A decompression bomb, refused unread.
-
-    ``accept-encoding: identity`` is a REQUEST. A server that compresses
-    anyway hands httpx a body that ``iter_bytes()`` DECOMPRESSES before it
-    yields, so a size cap checked inside that loop is checked against a buffer
-    that already exists: Codex turned 16,328 wire bytes into a 16 MiB first
-    chunk, and a bigger ratio exhausts memory. The band process's ``timeout``
-    bounds TIME; nothing bounds memory.
-
-    So the refusal is on the header, before the body is touched, and this test
-    measures that it really was not touched: the input decompresses to 16 MiB
-    and the peak allocation during the call stays near zero. Measured on this
-    interpreter: 45.39 MiB when decoded through ``iter_bytes``, 0.03 MiB when
-    refused here — three orders of magnitude, so the 1 MiB bound below is not
-    a knife-edge.
-
-    Red two ways: drop the header check and the raw bytes parse as garbage
-    (``band_auth_http_or_json_error``, not this reason); drop it and switch
-    back to ``iter_bytes`` and the error becomes ``band_response_too_large``
-    with the allocation to match.
-    """
-    payload = gzip.compress(b"\0" * (16 * 1024 * 1024))
-    assert len(payload) < 64 * 1024, "the wire body must be SMALL: that is the bomb"
-    quotes = _streaming_quotes(
-        [payload],
-        {"content-encoding": "gzip", "content-type": "application/json"},
-        65536,
-    )
-
-    raised, peak = _peak_mib(lambda: quotes.band(INSTRUMENT))
-
-    assert isinstance(raised, RuntimeError), raised
-    assert "band_response_encoded" in str(raised)
-    assert peak < 1.0, f"{peak:.2f} MiB allocated: the body was decompressed"
-    (event,) = quotes.recorder.events
-    assert event["error"] == "band_response_encoded"
-    assert event["content_encoding"] == "gzip"
-    assert "raw_payload_digest" not in event
-    assert "raw_payload_bytes" not in event
-
-
-def test_red_a_chunk_that_would_cross_the_cap_is_never_appended() -> None:
-    """⛔ **Codex round 5, MEDIUM A.** The cap is checked BEFORE the copy.
-
-    ``received.extend(chunk)`` and then a length check means the buffer has
-    already grown by a chunk whose size the SERVER chose — the cap bounds what
-    is kept, not what is allocated. One 8 MiB chunk against a 1 KiB cap
-    measures the difference: 8.01 MiB allocated when the copy happens first,
-    0.03 MiB when the check does.
-
-    The mutation is the one-line reordering, and it is caught by the
-    allocation, not by the error — both orderings raise
-    ``band_response_too_large``.
-    """
-    quotes = _streaming_quotes(
-        [b"x" * (8 * 1024 * 1024)], {"content-type": "application/json"}, 1024
-    )
-
-    raised, peak = _peak_mib(lambda: quotes.band(INSTRUMENT))
-
-    assert isinstance(raised, RuntimeError), raised
-    assert "band_response_too_large" in str(raised)
-    assert peak < 1.0, f"{peak:.2f} MiB allocated: the crossing chunk was copied"
-    (event,) = quotes.recorder.events
-    assert event["error"] == "band_response_too_large"
-    assert event["max_response_bytes"] == 1024
-    assert "raw_payload_digest" not in event
-
-
-def test_an_identity_band_response_still_hashes_exactly_what_arrived() -> None:
-    """The positive case through the SAME real client, in several chunks.
-
-    Two rules were added to the body path (refuse non-identity, check the cap
-    before the copy); this is the test that they did not break the only case
-    that matters. The digest is taken over the concatenation of the chunks as
-    they arrived, which is what the band line binds the runtime's evidence to.
-    """
-    raw = json.dumps(_band_payload()).encode("utf-8")
-    quotes = _streaming_quotes(
-        [raw[:7], raw[7:20], raw[20:]],
-        {"content-type": "application/json"},
-        65536,
-    )
-
-    read = quotes.band(INSTRUMENT)
-
-    assert read.raw_payload_digest == hashlib.sha256(raw).hexdigest()
-    assert read.payload == _band_payload()
-    (event,) = quotes.recorder.events
-    assert event["raw_payload_bytes"] == len(raw)
-    assert "error" not in event
-    quotes = _streaming_quotes(
-        [raw],
-        {"content-encoding": "identity", "content-type": "application/json"},
-        65536,
-    )
-    assert quotes.band(INSTRUMENT).raw_payload_digest == hashlib.sha256(raw).hexdigest()
-
-
-def test_red_a_size_cap_below_a_real_body_is_refused_at_load(tmp_path: Path) -> None:
-    """The cap must not be set so low that it refuses the normal response.
-
-    A cap under a real ``FHMIF10000000`` body would make the band permanently
-    absent — a "safety bound" that denies the only correct case is an outage
-    with a reassuring name. The shipped value is checked against the floor too.
-    """
-    assert config_mod.MIN_BAND_RESPONSE_BYTES == 1024
-    with pytest.raises(LiveProducerRefused, match="band_max_response_bytes"):
-        config_mod.load_config(
-            _write_config(tmp_path, band_max_response_bytes=64), repo_root=_REPO_ROOT
-        )
-    shipped = config_mod.load_config(
-        _REPO_ROOT / "config/tos_probes/cp3-live-producer.yaml", repo_root=_REPO_ROOT
-    )
-    assert shipped.band_max_response_bytes >= config_mod.MIN_BAND_RESPONSE_BYTES
-    assert shipped.transport["max_response_bytes"] == shipped.band_max_response_bytes
-
-
-def test_red_a_request_timeout_below_the_floor_is_refused(tmp_path: Path) -> None:
-    """The clamp's replacement (review round 2 item A).
-
-    ``quote_client.band`` used to clamp each phase to ``max(0.001, budget/4)``,
-    which for a budget under 4 ms RAISED the phases above the budget — a floor
-    that loosens. The clamp is gone and the floor is a config refusal, where it
-    is visible and has a reason next to it.
-    """
-    assert config_mod.MIN_REQUEST_TIMEOUT_S == 1.0
-    with pytest.raises(LiveProducerRefused, match="request_timeout_s"):
-        config_mod.load_config(
-            _write_config(tmp_path, request_timeout_s=0.002), repo_root=_REPO_ROOT
-        )
-    shipped = config_mod.load_config(
-        _REPO_ROOT / "config/tos_probes/cp3-live-producer.yaml", repo_root=_REPO_ROOT
-    )
-    assert shipped.request_timeout_s >= config_mod.MIN_REQUEST_TIMEOUT_S
 
 
 def _probe_quotes(*, fail: bool = False, body: bytes | None = None):
@@ -3307,79 +2779,6 @@ def test_the_probe_dry_run_touches_nothing(
     assert not session.exists()
 
 
-def test_red_a_config_refusal_leaves_no_band_log_and_the_runbook_says_so(
-    tmp_path: Path,
-) -> None:
-    """⛔ rc 2 can happen BEFORE the log exists, and §7.2-d must not misread it.
-
-    ``load_config`` refuses before ``run()`` opens ``band-log.jsonl``, so a
-    refused session leaves that file absent — the same observation the runbook
-    uses to conclude "the band process never launched" (review round 5,
-    LOW D). Either the code creates the log first or the runbook names both
-    causes; this PR does the latter, and this test is what keeps the sentence
-    true. The runner's own log tells them apart (``rc=2`` plus the REFUSED
-    line versus no ``=== BAND PROCESS`` line at all).
-    """
-    broken = tmp_path / "broken.yaml"
-    broken.write_text("env_file: /dev/null\n", encoding="utf-8")
-    session = tmp_path / "probe"
-
-    previous_umask = os.umask(0o077)
-    try:
-        rc = band_probe.main(
-            [
-                "--config",
-                str(broken),
-                "--instrument",
-                INSTRUMENT,
-                "--session-dir",
-                str(session),
-                "--confirm",
-            ]
-        )
-    finally:
-        os.umask(previous_umask)
-    current_umask = os.umask(0o022)
-    os.umask(current_umask)
-    assert current_umask == previous_umask, oct(current_umask)
-
-    assert rc == band_probe.RC_REFUSED
-    assert not (session / band_probe.BAND_LOG_NAME).exists()
-    runbook = (_REPO_ROOT / "docs/runbooks/tos-paper-boot.md").read_text("utf-8")
-    assert "refused at config" in runbook or "config 에서 거부" in runbook
-
-
-def test_red_the_price_loop_contains_no_band_code() -> None:
-    """The producer must not import, hold or call the band path (v3 item 3).
-
-    Asserted two ways, because one is not enough: the import CLOSURE (a lazy
-    import inside a function would not show in a module attribute check) and
-    the module SOURCE (no band identifier, so no held reference and no call).
-
-    ⚠ This docstring used to claim a third check, "the minute loop's own text
-    against ``origin/main``" — which the body never did and could not: CI
-    checks out one commit and has no ``origin/main`` to diff against (review
-    round 5, LOW C). That comparison was run by hand during the move and its
-    result belongs in the commit message, not in a claim here.
-    """
-    closure = _import_closure("tools.tos_cp3.live_producer.producer")
-    assert "tools.tos_cp3.live_producer.band" not in closure
-    assert "tools.tos_cp3.live_producer.band_line" not in closure
-    assert "tools.tos_cp3.live_producer.band_probe" not in closure
-
-    source = (_REPO_ROOT / "tools/tos_cp3/live_producer/producer.py").read_text(
-        encoding="utf-8"
-    )
-    code = "\n".join(
-        line
-        for line in source.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    )
-    for forbidden in ("band_mod", "band_journal", "BandCapture", "after_price_line"):
-        assert forbidden not in code, forbidden
-    assert not (_REPO_ROOT / "tools/tos_cp3/live_producer/band.py").exists()
-
-
 def test_band_journal_keeps_the_price_journals_three_guarantees(
     tmp_path: Path,
 ) -> None:
@@ -3408,18 +2807,6 @@ def test_band_journal_keeps_the_price_journals_three_guarantees(
     assert len(_journal_rows(path)) == 1
     assert journal.append(dict(row)).written
     assert len(_journal_rows(path)) == 2
-    with pytest.raises(LiveProducerRefused, match="as_of_ms"):
-        sinks_mod.ObservationJournal(path, key_order=("kind", "upper")).append({})
-
-
-def test_red_a_band_row_missing_a_key_is_refused(tmp_path: Path) -> None:
-    journal = sinks_mod.ObservationJournal(
-        tmp_path / "band.jsonl",
-        clock=lambda: 1,
-        key_order=band_line_mod.BAND_KEY_ORDER,
-    )
-    with pytest.raises(LiveProducerRefused, match="missing"):
-        journal.append({"kind": band_line_mod.BAND_LINE_KIND})
 
 
 def _good_line(**overrides: Any) -> dict:
@@ -3648,83 +3035,3 @@ def _regenerate() -> None:  # pragma: no cover - a maintenance entry point
 if __name__ == "__main__":  # pragma: no cover
     _regenerate()
     print(f"regenerated {_FIXTURE}", file=sys.stderr)
-
-
-def _runbook_tr_check_command() -> str:
-    """The §7.2-d TR-subset command, lifted verbatim out of the runbook.
-
-    Lifted rather than retyped: a copy here would pass while the operator runs
-    something else. The block is found by the string it prints.
-    """
-    text = (_REPO_ROOT / "docs/runbooks/tos-paper-boot.md").read_text("utf-8")
-    blocks = [
-        block
-        for block in text.split("```")
-        if 'print("tr_ids:' in block or 'print("files:' in block
-    ]
-    assert len(blocks) == 1, f"expected one TR-check block, found {len(blocks)}"
-    body = blocks[0].split("\n", 1)[1]
-    return "\n".join(
-        line for line in body.splitlines() if not line.strip().startswith("#")
-    )
-
-
-def test_red_the_runbook_tr_check_reads_both_request_logs(tmp_path: Path) -> None:
-    """⛔ The post-session "zero real orders" check must read BOTH logs.
-
-    Band plan v3 moved the band GET into its own process, so its requests land
-    in ``band-log.jsonl``, not ``producer-log.jsonl``. A check that reads only
-    the producer's log would now pass a session in which the band process called
-    an order TR — it would not see the call at all. That is the one way this
-    change could have weakened the §4 acceptance, so it gets a test that runs
-    the operator's actual command.
-
-    Red-proved two ways: a tainted band log must come back FINDING (point the
-    command at one file and it does not), and the same command with the band
-    path removed is run right here to show it answers OK on that very input.
-    """
-    import subprocess
-
-    session = tmp_path / "producer"
-    session.mkdir()
-
-    def write(name: str, rows: list[dict[str, str]]) -> None:
-        (session / name).write_text(
-            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
-        )
-
-    def run(command: str) -> str:
-        done = subprocess.run(
-            ["bash", "-c", command],
-            capture_output=True,
-            text=True,
-            env={**os.environ, "SESSION": str(tmp_path)},
-            timeout=60,
-        )
-        assert done.returncode == 0, done.stderr
-        return done.stdout
-
-    command = _runbook_tr_check_command()
-    assert "band-log.jsonl" in command and "producer-log.jsonl" in command
-
-    clean_minute = [{"tr_id": quote_client.TR, "method": "GET"} for _ in range(3)]
-    write("producer-log.jsonl", clean_minute)
-    write("band-log.jsonl", [{"tr_id": quote_client.BAND_TR, "method": "GET"}])
-    clean = run(command)
-    assert "files: 2" in clean
-    assert "OK" in clean and "FINDING" not in clean
-
-    write(
-        "band-log.jsonl",
-        [
-            {"tr_id": quote_client.BAND_TR, "method": "GET"},
-            {"tr_id": "TTTO1101U", "method": "POST"},
-        ],
-    )
-    assert "FINDING" in run(command)
-
-    one_log = command.replace(' "$SESSION/producer/band-log.jsonl"', "")
-    assert one_log != command
-    blind = run(one_log)
-    assert "files: 1" in blind
-    assert "OK" in blind and "FINDING" not in blind

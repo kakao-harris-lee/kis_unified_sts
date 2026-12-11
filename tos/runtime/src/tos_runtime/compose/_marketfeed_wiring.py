@@ -2,26 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 from tos.canonical import CanonicalizationScheme
-from tos.workload import RuntimeIdentity
 
 from tos_runtime._named_tbd import reject_named_tbd
-from tos_runtime.brokercap.instance import REAL_ENVIRONMENT, load_instance_documents
-from tos_runtime.brokercap.scopes import BrokerScopesConfig
 from tos_runtime.calendar.owner import SessionFactsOwner
-from tos_runtime.compose._kis_credential_wiring import (
-    kis_mock_credential_session,
-    kis_quote_pacing,
-)
 from tos_runtime.compose._riskstate_wiring import build_position_context_reader
 from tos_runtime.compose._types import ConstructionConfig
-from tos_runtime.custody.ports import CredentialCustody
 from tos_runtime.engine.driver import EngineDriver
 from tos_runtime.engine.inbox import SqliteEventInbox
 from tos_runtime.evidence.store import SqliteEvidenceStore
@@ -30,7 +22,6 @@ from tos_runtime.marketfeed.policy import (
     CRITICAL_INPUT_POLICY_CONFIG_NAME,
     load_critical_input_policy,
 )
-from tos_runtime.marketfeed.ports import ObservationIntake
 from tos_runtime.marketfeed.scheduler import PassBudget, TickScheduler
 from tos_runtime.marketfeed.store import MARKETFEED_FILE_NAME, SqliteSnapshotStore
 from tos_runtime.marketfeed.time_pacer import TimeEvaluationPacer
@@ -44,15 +35,8 @@ from tos_runtime.riskstate.position_context import EvidencePositionContextReader
 from tos_runtime.time.config import TrustworthyTimeConfig
 from tos_runtime.time.service import TrustworthyTimeService
 from tos_runtime.time.sources import MonotonicSource
-from tos_runtime.transport.kis_mock.credential_session import KisCredentialSessions
-from tos_runtime.transport.kis_quote.adapter import (
-    KisQuoteObservationIntake,
-    build_quote_client,
-)
-from tos_runtime.transport.kis_quote.config import load_kis_quote_transport_config
 
 __all__ = [
-    "KIS_QUOTE_TRANSPORT_CONFIG_NAME",
     "MARKETFEED_CONFIG_NAME",
     "MarketFeedConfig",
     "MarketFeedConfigError",
@@ -60,16 +44,11 @@ __all__ = [
     "build_tick_scheduler",
     "load_marketfeed_config",
     "load_position_context_config",
-    "resolve_kis_instance_rest_bases",
 ]
 
 MARKETFEED_CONFIG_NAME = "marketfeed.yaml"
 
-KIS_QUOTE_TRANSPORT_CONFIG_NAME = "kis_quote.yaml"
-
-_VALID_INTAKE_KINDS = ("journal", "kis_quote")
-
-_REAL_ENVIRONMENT = REAL_ENVIRONMENT
+_VALID_INTAKE_KINDS = ("journal",)
 
 _STR_FIELDS: tuple[str, ...] = (
     "instrument_class",
@@ -387,104 +366,6 @@ def _time_pacer_pass(
     ).before_decide
 
 
-def resolve_kis_instance_rest_bases(
-    broker_scopes: BrokerScopesConfig,
-) -> tuple[str, str]:
-    """Resolve the (MOCK, REAL) INSTANCE ``rest_base`` host-seal facts for the ``kis_quote``"""
-    scope = broker_scopes.active_scope
-    if scope.instance is None or broker_scopes.instance_path is None:
-        raise MarketFeedConfigError(
-            "intake_kind: kis_quote requires the active broker scope's own INSTANCE binding "
-            f"({scope.name!r}.instance) and broker_scopes.instance_path — the host seal cannot "
-            "be proven without both; refusing to boot"
-        )
-    documents = load_instance_documents(
-        broker_scopes.instance_path, expected_sha256=broker_scopes.instance_sha256
-    )
-    mock_document = next(
-        (d for d in documents if d.environment == scope.instance.environment), None
-    )
-    real_document = next(
-        (d for d in documents if d.environment == _REAL_ENVIRONMENT), None
-    )
-    if mock_document is None or mock_document.rest_base is None:
-        raise MarketFeedConfigError(
-            f"intake_kind: kis_quote: no unique INSTANCE document for environment "
-            f"{scope.instance.environment!r} with a known rest_base at "
-            f"{broker_scopes.instance_path} — refusing to boot"
-        )
-    if real_document is None or real_document.rest_base is None:
-        raise MarketFeedConfigError(
-            f"intake_kind: kis_quote: no unique INSTANCE document for environment "
-            f"{_REAL_ENVIRONMENT!r} with a known rest_base at {broker_scopes.instance_path} — "
-            "the REAL host cannot be excluded without it; refusing to boot"
-        )
-    return mock_document.rest_base, real_document.rest_base
-
-
-def _evidence_recorder(
-    store: SqliteEvidenceStore, runtime_identity: RuntimeIdentity
-) -> Any:
-    """Adapt the KIS quote intake's injected ``EvidenceRecorder`` Protocol (``record(kind,"""
-
-    def _record(kind: str, fields: Mapping[str, Any]) -> None:
-        store.append(
-            dict(fields),
-            kind=kind,
-            record_class=kind,
-            runtime_identity=runtime_identity,
-        )
-
-    return _record
-
-
-def _build_intake(
-    config: MarketFeedConfig,
-    *,
-    config_dir: Path,
-    custody: CredentialCustody,
-    monotonic: MonotonicSource,
-    broker_scopes: BrokerScopesConfig,
-    evidence_store: SqliteEvidenceStore,
-    runtime_identity: RuntimeIdentity,
-    credential_sessions: KisCredentialSessions | None,
-) -> ObservationIntake:
-    """Build the ``ObservationIntake`` config.intake_kind selects (module docstring) — the ONE"""
-    if config.intake_kind == "journal":
-        assert config.journal_path is not None
-        return JsonLinesObservationJournal(config.journal_path)
-    assert config.intake_kind == "kis_quote"
-    instance_mock_rest_base, instance_real_rest_base = resolve_kis_instance_rest_bases(
-        broker_scopes
-    )
-    quote_config = load_kis_quote_transport_config(
-        config_dir / KIS_QUOTE_TRANSPORT_CONFIG_NAME,
-        instance_mock_rest_base=instance_mock_rest_base,
-        instance_real_rest_base=instance_real_rest_base,
-    )
-    if credential_sessions is None:
-        raise MarketFeedConfigError(
-            "intake_kind: kis_quote needs the boot's KIS credential registry "
-            "(ComposedRuntime.kis_credential_sessions) — refusing to build a private one, which "
-            "would give this app key a second token lifecycle (C-2 decision (C))"
-        )
-    client = build_quote_client(quote_config)
-    return KisQuoteObservationIntake(
-        config=quote_config,
-        client=client,
-        credential_session=kis_mock_credential_session(
-            credential_sessions,
-            client=client,
-            token_endpoint_base=quote_config.endpoint_rest_base,
-            token_path=quote_config.token_path,
-            token_reissue_min_interval_s=quote_config.token_reissue_min_interval_s,
-            pacing=kis_quote_pacing(quote_config),
-        ),
-        monotonic=monotonic,
-        evidence_sink=_evidence_recorder(evidence_store, runtime_identity),
-    )
-
-
 def _pass_budget(
     config: MarketFeedConfig, monotonic: MonotonicSource
 ) -> PassBudget | None:
@@ -572,11 +453,7 @@ def build_tick_scheduler(
     driver: EngineDriver | None,
     inbox: SqliteEventInbox,
     evidence_store: SqliteEvidenceStore,
-    custody: CredentialCustody,
     monotonic: MonotonicSource,
-    broker_scopes: BrokerScopesConfig,
-    runtime_identity: RuntimeIdentity,
-    credential_sessions: KisCredentialSessions | None,
     after_pass: Callable[[], None] | None = None,
     construction: ConstructionConfig | None = None,
     reservation_projection: ReservationProjectionReader | None = None,
@@ -590,16 +467,8 @@ def build_tick_scheduler(
     policy = load_critical_input_policy(
         config_dir / CRITICAL_INPUT_POLICY_CONFIG_NAME, scheme=scheme
     )
-    intake = _build_intake(
-        config,
-        config_dir=config_dir,
-        custody=custody,
-        monotonic=monotonic,
-        broker_scopes=broker_scopes,
-        evidence_store=evidence_store,
-        runtime_identity=runtime_identity,
-        credential_sessions=credential_sessions,
-    )
+    assert config.journal_path is not None
+    intake = JsonLinesObservationJournal(config.journal_path)
     time_projection = _build_time_projection(
         config, time_config, time_service, session_owner
     )
