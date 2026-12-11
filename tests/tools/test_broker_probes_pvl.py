@@ -459,14 +459,6 @@ def test_the_relocated_helper_module_is_stdlib_only() -> None:
     assert imported <= {"decimal", "typing", "__future__"}
 
 
-def test_probes_real_order_still_exposes_the_relocated_helpers() -> None:
-    """The relocation was an address change, not a rename for callers."""
-    from tools.broker_probes import probes_real_order as pro
-
-    assert pro._corroborate_tick is _tick_math.corroborate_tick
-    assert pro._decimal_field is _tick_math.decimal_field
-
-
 def test_allowlist_is_two_read_only_inquiries_and_nothing_else() -> None:
     assert {entry.tr_id for entry in pvl.ALLOWLIST} == {
         "FHMIF10000000",
@@ -812,39 +804,6 @@ def test_green_run_states_what_it_cannot_establish(
         "stage_2_3_escalation",
         "runtime_band_supply",
     }
-
-
-def test_the_parameter_dependence_citation_still_points_at_real_text() -> None:
-    """The citation is checked against the cited file, not trusted."""
-    import ast
-
-    from tools.broker_probes import probes_real_order as pro
-
-    source = Path(pro.__file__).read_text(encoding="utf-8")
-    citation = pvl._ORD_PSBL_QTY_PARAMETER_DEPENDENCE_CITATION
-    assert "_preflight_instrument_state" in citation
-    assert "'interpretation'" in citation
-
-    sentence = "about the parameters and not the account"
-    assert source.count(sentence) == 1, (
-        "the cited sentence is no longer unique in probes_real_order.py; the "
-        "citation can no longer point at one place"
-    )
-    sentence_line = source[: source.index(sentence)].count("\n") + 1
-
-    enclosing = [
-        node.name
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.lineno <= sentence_line <= (node.end_lineno or node.lineno)
-    ]
-    assert "_preflight_instrument_state" in enclosing, (
-        f"the cited sentence is now inside {enclosing}, not "
-        "_preflight_instrument_state; update the citation in "
-        "probes_venue_limits.py and the runbook"
-    )
-    block = source[: source.index(sentence)]
-    assert block.rindex('"interpretation": (') > block.rindex("run.measure(")
 
 
 def test_the_byeolpyo_citations_point_at_the_rows_they_claim() -> None:

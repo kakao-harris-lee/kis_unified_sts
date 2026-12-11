@@ -522,40 +522,6 @@ PROBES: dict[str, ProbeSpec] = {
         ),
         entrypoint="tools.broker_probes.probes_real:probe_n18",
     ),
-    "P-R5-PRE": _S(
-        probe_id="P-R5-PRE",
-        title="REAL preflight — GET-only account/market/instrument state (P-R5 stage 2 is permanently refused)",
-        source=(
-            "real-environment calibration of P-5 — wave-3b D-2 NOT-IN-SCOPE "
-            "(config/execution.yaml::futures_fill_check_timeout_seconds must be "
-            "calibrated against a REAL measurement, not fitted to the mock p50 "
-            "of 2632.9ms)"
-        ),
-        kind="REAL_READ_ONLY",
-        environment=ENV_REAL,
-        dimension="OPEN_ORDER_QUERY",
-        bounds_keys=(),
-        instance_fields=(),
-        statistic=(
-            "categorical verdict: READY_FOR_STAGE_2 (authorises nothing — stage 2 "
-            "is permanently refused), or exactly one named ABORT_* reason, which "
-            "is terminal. No numeric bound. An abort is a result and still writes "
-            "an artifact."
-        ),
-        risk="MEDIUM",
-        duration="5 GET calls (~10 s at --pace-s)",
-        requires_confirm=True,
-        prerequisites=(
-            "REAL futures credential exported in a dedicated shell (§2.2)",
-            "--expect-account-fingerprint — the probe will not infer which "
-            "account it is allowed to trade",
-            "READ-ONLY by construction: the only transport is a GET gated on "
-            "probes_real_order.PREFLIGHT_ALLOWLIST, which contains no order "
-            "path and no order TR",
-            "futures day session, and deliberately no override flag",
-        ),
-        entrypoint="tools.broker_probes.probes_real_order:probe_real_preflight",
-    ),
     "P-R5": _S(
         probe_id="P-R5",
         title="REFUSED — real-account accept→visible latency (permanently refused, never runs)",
@@ -594,7 +560,7 @@ PROBES: dict[str, ProbeSpec] = {
             "raises SafetyViolation before credentials, token or any HTTP, "
             "under every flag, config and environment.",
             "use mock P-5 and its mock-derived ceiling for order-latency and "
-            "page-size bounds; P-R5-PRE remains available as a GET-only read",
+            "page-size bounds",
         ),
         entrypoint="tools.broker_probes.probes_real_order:probe_real_order",
     ),
