@@ -21,8 +21,6 @@ class KisAccount:
 
 def split_kis_account(account: str) -> KisAccount:
     """``"88888888-01"`` / ``"8888888801"`` -> ``KisAccount("88888888", "01")``, or refuse."""
-    if not isinstance(account, str):
-        raise KisAccountError("KIS account must be a string")
     if account.count("-") > 1 or ("-" in account and account.index("-") != 8):
         raise KisAccountError(
             "KIS account must be 8-2 digits (one hyphen after the 8th)"
