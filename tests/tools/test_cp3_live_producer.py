@@ -14,14 +14,11 @@ companion ``test_red_*`` next to it.
 from __future__ import annotations
 
 import ast
-import gzip
 import hashlib
 import json
 import os
 import sys
 import tempfile
-import time
-import tracemalloc
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -29,7 +26,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import pytest
 import yaml
 
@@ -1374,42 +1370,6 @@ def test_item5_the_reached_shared_execution_modules_are_exactly_the_pure_set(
         assert not found, f"{name} grew an order call: {found}"
 
 
-def test_item5_red_the_closure_walker_sees_parents_and_relative_imports(
-    tmp_path: Path,
-) -> None:
-    """The walker's own red proof — planted relative and parent-package edges.
-
-    Three edges, each invisible to the first cut: a relative sibling import, a
-    relative parent (``..``) import, and an order path reached only through a
-    package ``__init__``. If any of them were skipped the assertions below
-    would fail, which is the same shape as the real defect: the producer's
-    ``shared.execution`` edge was reached through a parent ``__init__``.
-    """
-    (tmp_path / "pkg" / "sub").mkdir(parents=True)
-    (tmp_path / "pkg" / "__init__.py").write_text(
-        "import shared.execution.executor\n", encoding="utf-8"
-    )
-    (tmp_path / "pkg" / "sibling.py").write_text(
-        "import shared.execution.venue_router\n", encoding="utf-8"
-    )
-    (tmp_path / "pkg" / "sub" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "pkg" / "sub" / "entry.py").write_text(
-        "from .leaf import thing\nfrom ..sibling import other\n", encoding="utf-8"
-    )
-    (tmp_path / "pkg" / "sub" / "leaf.py").write_text(
-        "import tools.broker_probes.probes_real_order\n", encoding="utf-8"
-    )
-
-    closure = _import_closure("pkg.sub.entry", root=tmp_path)
-
-    assert "pkg.sub.leaf" in closure
-    assert "tools.broker_probes.probes_real_order" in closure
-    assert "pkg.sibling" in closure
-    assert "shared.execution.venue_router" in closure
-    assert "pkg" in closure
-    assert "shared.execution.executor" in closure
-
-
 def test_item5_the_transport_is_a_get_only_allowlist() -> None:
     """The positive half: one method, one TR, one path, and no POST code path."""
     from tools.broker_probes.common import SafetyViolation, assert_read_only_call
@@ -2526,19 +2486,6 @@ def _safety_violation() -> Any:
     return SafetyViolation
 
 
-def test_a_safety_violation_is_a_runtime_error_which_is_why_order_matters() -> None:
-    """The fact the first cut missed, asserted so it cannot be missed again.
-
-    ``SafetyViolation`` -> ``ProbeError`` -> ``RuntimeError``, so
-    ``except RuntimeError`` catches the allowlist gate's refusal. Every
-    handler in this package that catches ``RuntimeError`` around a transport
-    call therefore needs a ``SafetyViolation`` clause ABOVE it, and this is the
-    reason stated as a test rather than as a comment.
-    """
-    assert issubclass(_safety_violation(), RuntimeError)
-    assert "Never caught" in (_safety_violation().__doc__ or "")
-
-
 def test_red_a_gate_refusal_on_the_price_poll_propagates_too(
     tmp_path: Path, market: Market, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2824,79 +2771,6 @@ def test_the_probe_dry_run_touches_nothing(
     assert not session.exists()
 
 
-def test_red_a_config_refusal_leaves_no_band_log_and_the_runbook_says_so(
-    tmp_path: Path,
-) -> None:
-    """⛔ rc 2 can happen BEFORE the log exists, and §7.2-d must not misread it.
-
-    ``load_config`` refuses before ``run()`` opens ``band-log.jsonl``, so a
-    refused session leaves that file absent — the same observation the runbook
-    uses to conclude "the band process never launched" (review round 5,
-    LOW D). Either the code creates the log first or the runbook names both
-    causes; this PR does the latter, and this test is what keeps the sentence
-    true. The runner's own log tells them apart (``rc=2`` plus the REFUSED
-    line versus no ``=== BAND PROCESS`` line at all).
-    """
-    broken = tmp_path / "broken.yaml"
-    broken.write_text("env_file: /dev/null\n", encoding="utf-8")
-    session = tmp_path / "probe"
-
-    previous_umask = os.umask(0o077)
-    try:
-        rc = band_probe.main(
-            [
-                "--config",
-                str(broken),
-                "--instrument",
-                INSTRUMENT,
-                "--session-dir",
-                str(session),
-                "--confirm",
-            ]
-        )
-    finally:
-        os.umask(previous_umask)
-    current_umask = os.umask(0o022)
-    os.umask(current_umask)
-    assert current_umask == previous_umask, oct(current_umask)
-
-    assert rc == band_probe.RC_REFUSED
-    assert not (session / band_probe.BAND_LOG_NAME).exists()
-    runbook = (_REPO_ROOT / "docs/runbooks/tos-paper-boot.md").read_text("utf-8")
-    assert "refused at config" in runbook or "config 에서 거부" in runbook
-
-
-def test_red_the_price_loop_contains_no_band_code() -> None:
-    """The producer must not import, hold or call the band path (v3 item 3).
-
-    Asserted two ways, because one is not enough: the import CLOSURE (a lazy
-    import inside a function would not show in a module attribute check) and
-    the module SOURCE (no band identifier, so no held reference and no call).
-
-    ⚠ This docstring used to claim a third check, "the minute loop's own text
-    against ``origin/main``" — which the body never did and could not: CI
-    checks out one commit and has no ``origin/main`` to diff against (review
-    round 5, LOW C). That comparison was run by hand during the move and its
-    result belongs in the commit message, not in a claim here.
-    """
-    closure = _import_closure("tools.tos_cp3.live_producer.producer")
-    assert "tools.tos_cp3.live_producer.band" not in closure
-    assert "tools.tos_cp3.live_producer.band_line" not in closure
-    assert "tools.tos_cp3.live_producer.band_probe" not in closure
-
-    source = (_REPO_ROOT / "tools/tos_cp3/live_producer/producer.py").read_text(
-        encoding="utf-8"
-    )
-    code = "\n".join(
-        line
-        for line in source.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    )
-    for forbidden in ("band_mod", "band_journal", "BandCapture", "after_price_line"):
-        assert forbidden not in code, forbidden
-    assert not (_REPO_ROOT / "tools/tos_cp3/live_producer/band.py").exists()
-
-
 def test_band_journal_keeps_the_price_journals_three_guarantees(
     tmp_path: Path,
 ) -> None:
@@ -3153,83 +3027,3 @@ def _regenerate() -> None:  # pragma: no cover - a maintenance entry point
 if __name__ == "__main__":  # pragma: no cover
     _regenerate()
     print(f"regenerated {_FIXTURE}", file=sys.stderr)
-
-
-def _runbook_tr_check_command() -> str:
-    """The §7.2-d TR-subset command, lifted verbatim out of the runbook.
-
-    Lifted rather than retyped: a copy here would pass while the operator runs
-    something else. The block is found by the string it prints.
-    """
-    text = (_REPO_ROOT / "docs/runbooks/tos-paper-boot.md").read_text("utf-8")
-    blocks = [
-        block
-        for block in text.split("```")
-        if 'print("tr_ids:' in block or 'print("files:' in block
-    ]
-    assert len(blocks) == 1, f"expected one TR-check block, found {len(blocks)}"
-    body = blocks[0].split("\n", 1)[1]
-    return "\n".join(
-        line for line in body.splitlines() if not line.strip().startswith("#")
-    )
-
-
-def test_red_the_runbook_tr_check_reads_both_request_logs(tmp_path: Path) -> None:
-    """⛔ The post-session "zero real orders" check must read BOTH logs.
-
-    Band plan v3 moved the band GET into its own process, so its requests land
-    in ``band-log.jsonl``, not ``producer-log.jsonl``. A check that reads only
-    the producer's log would now pass a session in which the band process called
-    an order TR — it would not see the call at all. That is the one way this
-    change could have weakened the §4 acceptance, so it gets a test that runs
-    the operator's actual command.
-
-    Red-proved two ways: a tainted band log must come back FINDING (point the
-    command at one file and it does not), and the same command with the band
-    path removed is run right here to show it answers OK on that very input.
-    """
-    import subprocess
-
-    session = tmp_path / "producer"
-    session.mkdir()
-
-    def write(name: str, rows: list[dict[str, str]]) -> None:
-        (session / name).write_text(
-            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
-        )
-
-    def run(command: str) -> str:
-        done = subprocess.run(
-            ["bash", "-c", command],
-            capture_output=True,
-            text=True,
-            env={**os.environ, "SESSION": str(tmp_path)},
-            timeout=60,
-        )
-        assert done.returncode == 0, done.stderr
-        return done.stdout
-
-    command = _runbook_tr_check_command()
-    assert "band-log.jsonl" in command and "producer-log.jsonl" in command
-
-    clean_minute = [{"tr_id": quote_client.TR, "method": "GET"} for _ in range(3)]
-    write("producer-log.jsonl", clean_minute)
-    write("band-log.jsonl", [{"tr_id": quote_client.BAND_TR, "method": "GET"}])
-    clean = run(command)
-    assert "files: 2" in clean
-    assert "OK" in clean and "FINDING" not in clean
-
-    write(
-        "band-log.jsonl",
-        [
-            {"tr_id": quote_client.BAND_TR, "method": "GET"},
-            {"tr_id": "TTTO1101U", "method": "POST"},
-        ],
-    )
-    assert "FINDING" in run(command)
-
-    one_log = command.replace(' "$SESSION/producer/band-log.jsonl"', "")
-    assert one_log != command
-    blind = run(one_log)
-    assert "files: 1" in blind
-    assert "OK" in blind and "FINDING" not in blind

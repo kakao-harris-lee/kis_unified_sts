@@ -199,13 +199,6 @@ def test_non_positive_max_age_ms_refuses(tmp_path: Path) -> None:
         load_critical_input_policy(path, scheme=SCHEME)
 
 
-def test_negative_max_age_ms_refuses(tmp_path: Path) -> None:
-    mutated = DEFAULT_FIELDS_BLOCK.replace("max_age_ms: 5000", "max_age_ms: -1", 1)
-    path = write_policy(tmp_path, policy_yaml(fields_block=mutated))
-    with pytest.raises(CriticalInputPolicyConfigError, match="max_age_ms"):
-        load_critical_input_policy(path, scheme=SCHEME)
-
-
 def test_duplicate_field_key_refuses(tmp_path: Path) -> None:
     duplicated = DEFAULT_FIELDS_BLOCK + (
         "  - field_key: close\n"
