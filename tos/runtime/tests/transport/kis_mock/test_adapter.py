@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
+from decimal import Decimal
 from typing import Any, Literal, TypedDict, Unpack
 
 import pytest
 from tos.engine import EgressResultKind
 from tos_runtime.transport.kis_mock.adapter import (
+    CANCEL_ORGANISATION_FIELD,
+    CancelOutcome,
     KisMockAdapterError,
     KisMockTransport,
     SendRefused,
     TokenStale,
 )
 from tos_runtime.transport.kis_mock.client import KisMockHttpClient
+from tos_runtime.transport.kis_mock.codec import (
+    KisOrderWireCodecError,
+    encode_cancel_fields,
+)
 from tos_runtime.transport.kis_mock.config import KisMockTransportConfig
 from tos_runtime.transport.kis_mock.credential_session import KisCredentialSession
 from tos_runtime.transport.kis_mock.pacer import KisPacing
@@ -863,3 +872,136 @@ def test_the_seal_digest_never_appears_on_the_wire(server: FakeKisServer) -> Non
     for request in server.all_requests:
         assert seal.seal_digest.encode() not in request.body
         assert all(seal.seal_digest not in v for v in request.headers.values())
+
+
+CANCEL_PATH = "/uapi/domestic-stock/v1/trading/order-rvsecncl"
+CANCEL_TR_ID = "VTTC0013U"
+
+
+def _cancel_config(server: FakeKisServer) -> KisMockTransportConfig:
+    """The same config the order tests use, plus the pair that turns the cancel on."""
+    base = _config(server)
+    return replace(base, cancel_path=CANCEL_PATH, tr_id_cancel=CANCEL_TR_ID)
+
+
+def _cancel_body() -> bytes:
+    return encode_cancel_fields(
+        account=ACCOUNT,
+        original_order_number="ODNO-1",
+        organisation_number="00950",
+        quantity=Decimal("10"),
+        ord_dvsn=STATIC_BODY_FIELDS["ORD_DVSN"],
+        excg_id_dvsn_cd=STATIC_BODY_FIELDS["EXCG_ID_DVSN_CD"],
+    )
+
+
+def test_a_cancel_sends_the_official_order_rvsecncl_body_tr_and_headers(
+    server: FakeKisServer,
+) -> None:
+    server.set_response(
+        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
+    )
+    server.set_response(
+        CANCEL_PATH,
+        status=200,
+        body={
+            "rt_cd": "0",
+            "msg_cd": "40630000",
+            "output": {"KRX_FWDG_ORD_ORGNO": "00950", "ODNO": "ODNO-CXL"},
+        },
+    )
+    transport, _, _, _ = _build_transport(server, config=_cancel_config(server))
+    outcome = transport.cancel_once(_cancel_body())
+    assert outcome == CancelOutcome(
+        status="accepted", sent=True, cancel_order_number="ODNO-CXL"
+    )
+    (request,) = server.requests_for(CANCEL_PATH)
+    assert request.method == "POST"
+    assert request.headers["tr_id"] == CANCEL_TR_ID
+    assert request.headers["authorization"] == "Bearer tok-1"
+    assert json.loads(request.body) == {
+        "CANO": "11111111",
+        "ACNT_PRDT_CD": "01",
+        "KRX_FWDG_ORD_ORGNO": "00950",
+        "ORGN_ODNO": "ODNO-1",
+        "ORD_DVSN": "00",
+        "RVSE_CNCL_DVSN_CD": "02",
+        "ORD_QTY": "10",
+        "ORD_UNPR": "0",
+        "QTY_ALL_ORD_YN": "Y",
+        "EXCG_ID_DVSN_CD": "KRX",
+    }
+
+
+def test_an_ack_records_the_organisation_number_and_one_without_it_still_acks(
+    server: FakeKisServer,
+) -> None:
+    attempt, seal = _live_ack_setup(server)
+    server.set_response(
+        ORDER_PATH,
+        status=200,
+        body={
+            "rt_cd": "0",
+            "output": {"ODNO": "ODNO-1", "KRX_FWDG_ORD_ORGNO": "00950"},
+        },
+    )
+    transport, evidence, _, _ = _build_transport(
+        server, config=_cancel_config(server), seals={attempt.attempt_id: seal}
+    )
+    assert _send(transport, attempt).kind is EgressResultKind.ACK
+    (record,) = evidence.of_kind("TRANSPORT_SEND")
+    assert record[CANCEL_ORGANISATION_FIELD] == "00950"
+
+    other, other_seal = _live_ack_setup(server, side="SELL")
+    transport, evidence, _, _ = _build_transport(
+        server, config=_cancel_config(server), seals={other.attempt_id: other_seal}
+    )
+    assert _send(transport, other).kind is EgressResultKind.ACK
+    (record,) = evidence.of_kind("TRANSPORT_SEND")
+    assert CANCEL_ORGANISATION_FIELD not in record
+    with pytest.raises(KisOrderWireCodecError, match="KRX_FWDG_ORD_ORGNO"):
+        encode_cancel_fields(
+            account=ACCOUNT,
+            original_order_number="ODNO-1",
+            organisation_number="",
+            quantity=Decimal("10"),
+            ord_dvsn=STATIC_BODY_FIELDS["ORD_DVSN"],
+            excg_id_dvsn_cd=STATIC_BODY_FIELDS["EXCG_ID_DVSN_CD"],
+        )
+
+
+def test_a_cancel_leaves_only_when_the_config_declares_the_pair_and_mode_is_live(
+    server: FakeKisServer,
+) -> None:
+    transport, _, _, _ = _build_transport(server)
+    with pytest.raises(SendRefused, match="cancel is off"):
+        transport.cancel_once(_cancel_body())
+    dry_run = replace(_cancel_config(server), mode="dry_run")
+    transport, _, _, _ = _build_transport(server, config=dry_run)
+    with pytest.raises(SendRefused, match="not 'live'"):
+        transport.cancel_once(_cancel_body())
+    assert server.all_requests == []
+
+
+def test_a_cancel_rt_cd_not_zero_is_rejected_carrying_the_broker_code(
+    server: FakeKisServer,
+) -> None:
+    server.set_response(
+        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
+    )
+    server.set_response(
+        CANCEL_PATH,
+        status=200,
+        body={
+            "rt_cd": "1",
+            "msg_cd": "40330000",
+            "msg1": "정정/취소할 수량이 없습니다.",
+            "output": {"KRX_FWDG_ORD_ORGNO": "", "ODNO": ""},
+        },
+    )
+    transport, _, _, _ = _build_transport(server, config=_cancel_config(server))
+    outcome = transport.cancel_once(_cancel_body())
+    assert outcome.status == "rejected"
+    assert outcome.sent is True
+    assert outcome.msg_cd == "40330000"
+    assert outcome.cancel_order_number is None

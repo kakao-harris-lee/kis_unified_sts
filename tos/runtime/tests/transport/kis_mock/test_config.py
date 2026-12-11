@@ -470,3 +470,16 @@ def test_a_non_positive_shared_rate_refuses(tmp_path: Path) -> None:
     raw["shared_max_rps"] = rate
     with pytest.raises(KisMockTransportConfigError, match="must be positive"):
         _load(_write(tmp_path, raw))
+
+
+def test_a_real_cancel_tr_id_refuses(tmp_path: Path) -> None:
+    """The 실전 cancel TR is refused exactly as the 실전 order TRs are (design §2 불변식 3)."""
+    raw = _valid_raw()
+    raw["cancel_path"] = "/uapi/domestic-stock/v1/trading/order-rvsecncl"
+    raw["tr_id_cancel"] = "TTTC0013U"
+    with pytest.raises(KisMockTransportConfigError, match="real-order"):
+        _load(_write(tmp_path, raw))
+    raw["tr_id_cancel"] = "VTTC0013U"
+    config = _load(_write(tmp_path, raw))
+    assert config.tr_id_cancel == "VTTC0013U"
+    assert config.cancel_path == raw["cancel_path"]

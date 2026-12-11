@@ -78,6 +78,9 @@ class KisMockTransportConfig:
     shared_pacer_path: str | None = None
     shared_max_rps: float | None = None
     shared_window_margin_s: float = DEFAULT_SHARED_WINDOW_MARGIN_S
+    # SAFETY: 짝이 없으면 None 이고, None 이면 취소 전송 전체가 꺼진다 — 기본값이 «켜짐» 이면 설정을 손대지 않은 잎에서 게이트웨이 밖의 POST 가 조용히 시작된다 (설계 §2 불변식 6)
+    cancel_path: str | None = None
+    tr_id_cancel: str | None = None
 
 
 def _require_present(raw: Any, field: str, path: Path) -> Any:
@@ -353,6 +356,17 @@ def _load_shared_pacer(raw: Any, path: Path) -> tuple[str | None, float | None]:
     )
 
 
+def _load_cancel(raw: Any, path: Path) -> tuple[str | None, str | None]:
+    """The optional 취소 전송 pair (``order_rvsecncl`` path + 모의 TR id); absent = cancel off."""
+    fields = ("cancel_path", "tr_id_cancel")
+    if not _require_paired_keys(raw, fields, path):
+        return None, None
+    return (
+        _require_str(raw, fields[0], path),
+        _validate_tr_id(_require_str(raw, fields[1], path), fields[1], path),
+    )
+
+
 def _load_shared_window_margin(raw: Any, path: Path) -> float:
     """How much slack the shared gate leaves on top of the counted second (issue #1155)."""
     field = "shared_window_margin_s"
@@ -410,6 +424,7 @@ def load_kis_mock_transport_config(
     token_cache_path, token_cache_refresh_margin_s = _load_token_cache(raw, path)
     shared_pacer_path, shared_max_rps = _load_shared_pacer(raw, path)
     shared_window_margin_s = _load_shared_window_margin(raw, path)
+    cancel_path, tr_id_cancel = _load_cancel(raw, path)
 
     return KisMockTransportConfig(
         mode=mode,  # type: ignore[arg-type]  # narrowed by the membership check above
@@ -431,4 +446,6 @@ def load_kis_mock_transport_config(
         shared_pacer_path=shared_pacer_path,
         shared_max_rps=shared_max_rps,
         shared_window_margin_s=shared_window_margin_s,
+        cancel_path=cancel_path,
+        tr_id_cancel=tr_id_cancel,
     )

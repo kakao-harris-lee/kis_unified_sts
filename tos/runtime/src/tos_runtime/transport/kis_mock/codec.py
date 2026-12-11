@@ -16,6 +16,7 @@ __all__ = [
     "KIS_ORDER_CASH_WIRE_FIELDS",
     "KisOrderWireCodec",
     "KisOrderWireCodecError",
+    "encode_cancel_fields",
 ]
 
 KIS_ORDER_CASH_WIRE_FIELDS: frozenset[str] = frozenset(
@@ -128,3 +129,54 @@ class KisOrderWireCodec:
     def digest(body_bytes: bytes) -> str:
         """``sha256`` hex digest of already-encoded body bytes (recipe step 4 above)."""
         return hashlib.sha256(body_bytes).hexdigest()
+
+
+# SAFETY: 취소(02) 하나만 만든다 — 정정(01)을 만들 수 있게 열면 떠 있는 주문의 가격·수량을 약정 흐름 밖에서 바꾸는 전송이 생긴다
+_CANCEL_RVSE_CNCL_DVSN_CD = "02"
+_CANCEL_QTY_ALL_ORD_YN = "Y"
+_CANCEL_ORD_UNPR = "0"
+
+
+def encode_cancel_fields(
+    *,
+    account: str,
+    original_order_number: str,
+    organisation_number: str,
+    quantity: CanonicalDecimal,
+    ord_dvsn: str,
+    excg_id_dvsn_cd: str,
+) -> bytes:
+    """One KIS ``order_rvsecncl`` 전량취소 body: the official example's ten [필수] fields."""
+    try:
+        kis_account = split_kis_account(account)
+    except KisAccountError as exc:
+        raise KisOrderWireCodecError(f"encode_cancel_fields: {exc}") from exc
+    # SAFETY: 둘 중 하나라도 비면 본문을 만들지 않는다 — 빈 값은 KIS 가 거절할 뿐 아니라, «ACK 에 적히지 않은 주문» 을 취소 대상으로 삼은 배선 실수다 (설계 §2 불변식 1)
+    missing = [
+        name
+        for name, value in (
+            ("ORGN_ODNO", original_order_number),
+            ("KRX_FWDG_ORD_ORGNO", organisation_number),
+        )
+        if not value
+    ]
+    if missing:
+        raise KisOrderWireCodecError(
+            f"encode_cancel_fields: {missing!r} came from the ACK empty — that order cannot "
+            "be cancelled, and an empty [필수] field is not a body this codec will send"
+        )
+    fields = {
+        "CANO": kis_account.cano,
+        "ACNT_PRDT_CD": kis_account.acnt_prdt_cd,
+        "KRX_FWDG_ORD_ORGNO": organisation_number,
+        "ORGN_ODNO": original_order_number,
+        "ORD_DVSN": ord_dvsn,
+        "RVSE_CNCL_DVSN_CD": _CANCEL_RVSE_CNCL_DVSN_CD,
+        "ORD_QTY": _decimal_to_kis_string(quantity),
+        "ORD_UNPR": _CANCEL_ORD_UNPR,
+        "QTY_ALL_ORD_YN": _CANCEL_QTY_ALL_ORD_YN,
+        "EXCG_ID_DVSN_CD": excg_id_dvsn_cd,
+    }
+    return json.dumps(
+        fields, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("utf-8")
