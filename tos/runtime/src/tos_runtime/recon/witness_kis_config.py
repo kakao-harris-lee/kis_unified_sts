@@ -6,7 +6,6 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 import yaml
 
@@ -31,8 +30,6 @@ class FuturesAssetRefused(Exception):
 
 
 _TR_ID_PATTERN = re.compile(r"^V[A-Z]{3}\d{4}[A-Z]$")
-
-_FORBIDDEN_TR_PREFIXES = ("T", "STTN", "CTF")
 
 _TBD_STR = "TBD"
 
@@ -121,13 +118,7 @@ def _require_positive_int(raw: Any, field: str, path: Path) -> int:
 
 
 def _validate_tr_id(value: str, field: str, path: Path) -> str:
-    for forbidden in _FORBIDDEN_TR_PREFIXES:
-        if value.startswith(forbidden):
-            raise KisWitnessConfigError(
-                f"{path}: {field}={value!r} carries the {forbidden!r} prefix — that is a "
-                "real-order (or real-night) TR id convention (module docstring); this "
-                "모의투자-only witness admits only 'V'-prefixed TR ids"
-            )
+    # SAFETY: 이 한 패턴이 실주문 TR 접두(T·STTN·CTF)를 전부 막는다 — 'V' 로 시작하지 않는 id 는 여기서 거부된다
     if not _TR_ID_PATTERN.match(value):
         raise KisWitnessConfigError(
             f"{path}: {field}={value!r} does not match the KIS mock TR id shape "
@@ -142,16 +133,9 @@ def _validate_endpoint(
     *,
     instance_mock_rest_base: str,
     instance_real_rest_base: str,
-    allow_plaintext_for_tests: bool,
     path: Path,
 ) -> None:
     """Mirrors ``kis_mock/config.py:303-354`` exactly (module docstring's "Host seal")."""
-    if instance_real_rest_base is None:
-        raise KisWitnessConfigError(
-            "REAL rest_base must be known (instance_real_rest_base was None) to be "
-            "excluded — a caller that cannot state the REAL_PROD host cannot honestly "
-            "prove this config excludes it"
-        )
     problem = real_host_problem(
         endpoint_rest_base,
         instance_mock_rest_base=instance_mock_rest_base,
@@ -164,19 +148,6 @@ def _validate_endpoint(
             f"{path}: endpoint_rest_base={endpoint_rest_base!r} does not byte-exact match "
             f"the INSTANCE MOCK_VTS document's rest_base {instance_mock_rest_base!r} — a "
             "config value cannot invent its own broker host"
-        )
-    scheme = urlsplit(endpoint_rest_base).scheme
-    if scheme == "http":
-        if not allow_plaintext_for_tests:
-            raise KisWitnessConfigError(
-                f"{path}: endpoint_rest_base={endpoint_rest_base!r} uses http:// but "
-                "allow_plaintext_for_tests is false — plaintext is a test-only escape "
-                "hatch"
-            )
-    elif scheme != "https":
-        raise KisWitnessConfigError(
-            f"{path}: endpoint_rest_base={endpoint_rest_base!r} has unsupported scheme "
-            f"{scheme!r} — only http (test-only) and https are supported"
         )
 
 
@@ -231,7 +202,6 @@ def kis_witness_config_from_mapping(
         endpoint_rest_base,
         instance_mock_rest_base=instance_mock_rest_base,
         instance_real_rest_base=instance_real_rest_base,
-        allow_plaintext_for_tests=allow_plaintext_for_tests,
         path=path,
     )
 

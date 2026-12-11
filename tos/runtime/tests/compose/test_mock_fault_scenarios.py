@@ -507,7 +507,7 @@ def test_f_a_fresh_leaf_releases_over_orders_it_never_placed(
         config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch
     )
     try:
-        foreign = _seed_prior_same_day_orders(tenant, count=6)
+        _seed_prior_same_day_orders(tenant, count=6)
 
         opened = tenant.open_fills(seq=1)
         assert CapacityState.POSITION_CONSUMED in _reservation_states(tenant).values()
@@ -523,10 +523,6 @@ def test_f_a_fresh_leaf_releases_over_orders_it_never_placed(
 
         held = _rows(tenant.runtime, "CAPACITY_RELEASE_HELD")
         assert [row for row in held if row["reason"] == "NOT_CORROBORATED"] == [], held
-        unattributed = _rows(tenant.runtime, "FILL_OBSERVER_UNATTRIBUTED_ORDER")
-        assert {row["broker_execution_id"] for row in unattributed} == set(
-            foreign
-        ), "a foreign order must still be recorded as unattributed, not silently dropped"
     finally:
         _close(tenant.runtime)
 

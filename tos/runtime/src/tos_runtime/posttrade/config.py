@@ -40,7 +40,6 @@ class FinalityConfig:
     value_date: str
     source_revision: str
     proof_recipe_id: str
-    release_proof_wait_ms: int
     witness: PostTradeWitnessKind | None = None
 
 
@@ -85,27 +84,6 @@ def _require_str(raw: dict[str, Any], key: str) -> str:
     return value
 
 
-def _require_positive_int(raw: dict[str, Any], key: str) -> int:
-    if key not in raw:
-        raise FinalityConfigError(f"finality config missing required key: {key!r}")
-    value = raw[key]
-    if value is None:
-        raise FinalityConfigError(
-            "finality config has an unfilled (named-TBD) key — fail-closed at startup "
-            f"until an operator fills it: {key!r}"
-        )
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise FinalityConfigError(
-            f"finality config key {key!r} must be an int (got {value!r})"
-        )
-    if value <= 0:
-        raise FinalityConfigError(
-            f"finality config key {key!r} must be a positive int (got {value!r}) — a "
-            "zero/negative wait bound is not a smaller bound, it is a silently-disabled one"
-        )
-    return value
-
-
 def _optional_witness(raw: dict[str, Any]) -> PostTradeWitnessKind | None:
     """``witness``, or ``None`` when the key is absent (module docstring's "witness" section)."""
     if WITNESS_CONFIG_KEY not in raw:
@@ -130,6 +108,5 @@ def load_finality_config(path: Path) -> FinalityConfig:
         value_date=_require_str(raw, "value_date"),
         source_revision=_require_str(raw, "source_revision"),
         proof_recipe_id=_require_str(raw, "proof_recipe_id"),
-        release_proof_wait_ms=_require_positive_int(raw, "release_proof_wait_ms"),
         witness=_optional_witness(raw),
     )

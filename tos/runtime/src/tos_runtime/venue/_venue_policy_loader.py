@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -50,10 +48,8 @@ from tos_runtime.venue.band_journal import (
 from tos_runtime.venue.band_source import (
     BAND_SOURCE_BOUND_TRADING_DATE_KST,
     BAND_SOURCE_FAILURE_UNKNOWN,
-    BAND_SOURCE_KIND_KIS_QUOTE_GET,
     BAND_SOURCE_READ_ON_TOKENS,
     BandSourceConfig,
-    KisQuoteGetBandSource,
     band_source_digest,
 )
 
@@ -125,8 +121,6 @@ _VENUE_SCOPE_SINGLETON_FIELD_NAMES: tuple[str, ...] = (
 )
 
 _VENUE_SCOPE_LIST_KEYS: tuple[str, ...] = ("safety_cells", "contracts")
-
-_QUOTE_TR_ID_PATTERN = re.compile(r"^FH[A-Z]{3}\d{8}$")
 
 
 @dataclass(frozen=True)
@@ -233,35 +227,7 @@ def _require_positive_int_key(
     return value
 
 
-_BAND_SOURCE_KIND_KEYS: dict[str, frozenset[str]] = {
-    BAND_SOURCE_KIND_KIS_QUOTE_GET: frozenset(
-        {"tr_id", "upper_field", "lower_field", "basis_field", "timeout_ms"}
-    ),
-    BAND_SOURCE_KIND_PRODUCER_JOURNAL: frozenset(
-        {"band_journal_path", "approved_source_prefixes"}
-    ),
-}
-
-_BAND_SOURCE_KINDS: frozenset[str] = frozenset(_BAND_SOURCE_KIND_KEYS)
-
-
-def _refuse_keys_of_the_other_kind(
-    block: dict[str, Any], kind: str, path: Path, ctx: str
-) -> None:
-    """Refuse a leaf that belongs to a DIFFERENT ``band_source.kind``."""
-    foreign = sorted(
-        set(block)
-        & frozenset().union(
-            *(keys for other, keys in _BAND_SOURCE_KIND_KEYS.items() if other != kind)
-        )
-        - _BAND_SOURCE_KIND_KEYS[kind]
-    )
-    if foreign:
-        raise VenuePolicyConfigError(
-            f"{path}: {ctx}.kind is {kind!r} but the block declares {foreign!r}, which "
-            f"belong(s) to another kind and is read by nothing on this path — "
-            f"{kind!r} reads {sorted(_BAND_SOURCE_KIND_KEYS[kind])!r}"
-        )
+_BAND_SOURCE_KINDS: frozenset[str] = frozenset({BAND_SOURCE_KIND_PRODUCER_JOURNAL})
 
 
 def _parse_band_source(
@@ -315,24 +281,6 @@ def _parse_band_source(
         "read_on": read_on,
         "failure": failure,
     }
-    _refuse_keys_of_the_other_kind(block, kind, path, ctx)
-    if kind == BAND_SOURCE_KIND_KIS_QUOTE_GET:
-        tr_id = require_filled_str(block, "tr_id", path, ctx)
-        if not _QUOTE_TR_ID_PATTERN.match(tr_id):
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx}.tr_id {tr_id!r} does not match the measured KIS quotations TR "
-                "id shape ('FH' + 3 letters + 8 digits — "
-                "tos_runtime.transport.kis_quote.config's own module docstring records the "
-                "measurement and its citations)"
-            )
-        return KisQuoteGetBandSource(
-            tr_id=tr_id,
-            upper_field=require_filled_str(block, "upper_field", path, ctx),
-            lower_field=require_filled_str(block, "lower_field", path, ctx),
-            basis_field=require_filled_str(block, "basis_field", path, ctx),
-            timeout_ms=_require_positive_int_key(block, "timeout_ms", path, ctx),
-            **common,
-        )
     prefixes = tuple(
         require_str_list(
             require_list(block, "approved_source_prefixes", path, ctx),
@@ -361,7 +309,6 @@ def _cross_check_band_source(
     runtime_raw: dict[str, Any],
     scope_instrument: str,
     shape_constraints: VenueShapeConstraints,
-    transport_instrument_reader: Callable[[], str | None] | None,
     path: Path,
 ) -> int | None:
     """The cross-document rules a DECLARED band source must satisfy, and the"""
@@ -394,25 +341,6 @@ def _cross_check_band_source(
             f"{path}: _runtime.price_scale {price_scale!r} != "
             f"_runtime.band_source.price_scale {band_source.price_scale!r} — the band and the "
             "order price would be compared in different units (plan §4.1 가격 척도)"
-        )
-    if band_source.kind != BAND_SOURCE_KIND_KIS_QUOTE_GET:
-        return price_scale
-    transport_instrument = (
-        None if transport_instrument_reader is None else transport_instrument_reader()
-    )
-    if transport_instrument is None:
-        raise VenuePolicyConfigError(
-            f"{path}: _runtime.band_source is declared but this deployment carries no "
-            "kis_quote transport document — the band GET reuses that document's host seal and "
-            "paths, so there is nothing to read it through (plan §4.1)"
-        )
-    if transport_instrument != band_source.instrument:
-        raise VenuePolicyConfigError(
-            f"{path}: kis_quote transport instrument {transport_instrument!r} != "
-            f"_runtime.band_source.instrument {band_source.instrument!r} — a config whose two "
-            "contract declarations disagree is an operations error on its face (plan §4.4b's "
-            "config-consistency rule; it becomes a GUARD once the same transport is also the "
-            "order price's source)"
         )
     return price_scale
 
@@ -636,7 +564,6 @@ def load_venue_constraint_policy(
     path: Path,
     *,
     scheme: CanonicalizationScheme,
-    band_transport_instrument_reader: Callable[[], str | None] | None = None,
 ) -> LoadedVenuePolicy:
     """Load, fail-closed-validate, and kernel-issue a Venue Constraint Policy"""
     raw = load_mapping(path, "venue constraint policy")
@@ -665,7 +592,6 @@ def load_venue_constraint_policy(
         runtime_raw=runtime_raw,
         scope_instrument=scope.instrument,
         shape_constraints=shape_constraints,
-        transport_instrument_reader=band_transport_instrument_reader,
         path=path,
     )
 

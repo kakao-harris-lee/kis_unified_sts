@@ -62,7 +62,6 @@ def apply_release_wiring(
         monotonic_source=monotonic_source,
         account=instrument_key.account,
         instrument=instrument_key.instrument,
-        release_proof_wait_ms=finality_config.release_proof_wait_ms,
     )
     runtime.driver.bind_release_consumer(consumer)
     post_trade_dimension_state.consumer = consumer

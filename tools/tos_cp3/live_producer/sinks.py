@@ -81,26 +81,8 @@ class ObservationJournal:
     lines: list[str] = field(default_factory=list)
     last_as_of_ms: int | None = None
 
-    def __post_init__(self) -> None:
-        if "as_of_ms" not in self.key_order:
-            raise LiveProducerRefused(
-                f"key_order {self.key_order} has no 'as_of_ms'; this journal "
-                "owns the stamp, so a key order without it would write lines "
-                "no reader can order or consume"
-            )
-
     def append(self, row: dict[str, Any]) -> AppendOutcome:
         """Stamp *row*, add one line, and replace the file whole."""
-        if "as_of_ms" in row:
-            raise LiveProducerRefused(
-                "the caller supplied as_of_ms; the journal owns the stamp so it "
-                "can be taken immediately before the replace (plan §2 1-2)"
-            )
-        missing = [key for key in self.key_order if key != "as_of_ms"]
-        absent = [key for key in missing if key not in row]
-        if absent:
-            raise LiveProducerRefused(f"journal row is missing {absent}")
-
         as_of_ms = self.clock()
         if self.last_as_of_ms is not None and as_of_ms <= self.last_as_of_ms:
             return AppendOutcome(

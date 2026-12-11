@@ -56,7 +56,7 @@ from tos_runtime.compose._venue_ledger_wiring import (
     build_synthetic_venue_ledger,
 )
 from tos_runtime.compose._venue_wiring import (
-    build_band_reader_factory,
+    build_producer_journal_band_reader_factory,
     build_venue_service,
 )
 from tos_runtime.compose._wiring import (
@@ -222,12 +222,9 @@ def compose_paper_runtime(
         transport_kind=transport_kind,
         calendar_config=calendar_config,
         transport_config=boot.transport_config,
-        band_reader_factory=build_band_reader_factory(
-            config_dir=config_dir,
-            broker_scopes=boot.broker_scopes,
+        band_reader_factory=build_producer_journal_band_reader_factory(
             monotonic=boot.infra.monotonic_source,
             evidence_sink=evidence_recorder(boot.infra.evidence_store, boot.identity),
-            credential_sessions_cell=credential_sessions_cell,
         ),
         trading_date_reader=refreshing_trading_date_reader,
     )
@@ -449,11 +446,7 @@ def compose_paper_runtime(
         driver=composed.driver,
         inbox=composed.inbox,
         evidence_store=composed.evidence_store,
-        custody=boot.infra.custody,
         monotonic=boot.infra.monotonic_source,
-        credential_sessions=composed.kis_credential_sessions,
-        broker_scopes=boot.broker_scopes,
-        runtime_identity=boot.identity,
         after_pass=with_authority_heartbeat(composed, fill_observer_pass(composed)),
         construction=construction,
         reservation_projection=boot.risk.projection,

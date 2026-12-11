@@ -24,7 +24,6 @@ from tos_runtime.recon.witness_kis import (
     KisWitnessCredentialSession,
     KisWitnessRequestCredentials,
     KstDateSource,
-    SystemKstDateSource,
 )
 from tos_runtime.recon.witness_kis_client import (
     KisWitnessClientError,
@@ -63,7 +62,6 @@ __all__ = [
     "ReconciliationService",
     "SqliteEvidenceReceiptReader",
     "SyntheticLedgerWitness",
-    "SystemKstDateSource",
     "WitnessOrder",
     "WitnessOrderState",
     "WitnessScope",

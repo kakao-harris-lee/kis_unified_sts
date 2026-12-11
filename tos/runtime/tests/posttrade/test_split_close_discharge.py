@@ -183,7 +183,6 @@ def _consumer_with_permitting_reconciliation(
         monotonic_source=rig.monotonic_source,
         account=cycle._ACCOUNT,
         instrument=cycle._INSTRUMENT,
-        release_proof_wait_ms=60_000,
     )
 
 

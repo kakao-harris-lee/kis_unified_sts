@@ -147,18 +147,6 @@ def test_load_transport_config_kis_mock_refuses_when_instance_path_is_none(
         load_transport_config(TransportKind.KIS_MOCK, tmp_path, scopes)
 
 
-def test_load_transport_config_kis_mock_attests_codec_bound(
-    tmp_path: Path, mock_stock_order_scopes: BrokerScopesConfig
-) -> None:
-    """The compose wiring's own attestation that it binds KisWireCodecDigest — proven here by"""
-    fx.write_kis_mock_transport_config(tmp_path, mode="live")
-    config = load_transport_config(
-        TransportKind.KIS_MOCK, tmp_path, mock_stock_order_scopes
-    )
-    assert config is not None
-    assert config.mode == "live"
-
-
 def _documents_with_rest_base_cleared(
     instance_path: Path, *, environment: str
 ) -> tuple:

@@ -27,7 +27,6 @@ from tos_runtime.safety.monitoring import _load_coverage
 from tos_runtime.strategy.bindings import load_strategy_bindings
 from tos_runtime.time.config import load_time_config
 from tos_runtime.transport.kis_mock.config import load_kis_mock_transport_config
-from tos_runtime.transport.kis_quote.config import load_kis_quote_transport_config
 
 from .example_integrity import (
     KeyPath,
@@ -141,7 +140,6 @@ EXAMPLE_REQUIRED_PATHS: dict[str, list[KeyPath]] = {
         ("value_date",),
         ("source_revision",),
         ("proof_recipe_id",),
-        ("release_proof_wait_ms",),
     ],
     "kis_mock_transport": [
         ("mode",),
@@ -167,21 +165,6 @@ EXAMPLE_REQUIRED_PATHS: dict[str, list[KeyPath]] = {
         ("token_reissue_min_interval_s",),
         ("request_timeout_s",),
         ("allow_plaintext_for_tests",),
-    ],
-    "kis_quote": [
-        ("endpoint_rest_base",),
-        ("allow_plaintext_for_tests",),
-        ("quote_path",),
-        ("tr_id",),
-        ("market_div_code",),
-        ("instrument",),
-        ("token_path",),
-        ("token_reissue_min_interval_s",),
-        ("field_mapping",),
-        ("source_id",),
-        ("request_timeout_s",),
-        ("app_key_min_request_interval_ms",),
-        ("app_key_request_wait_budget_ms",),
     ],
     "kis_witness": [
         ("endpoint_rest_base",),
@@ -320,7 +303,6 @@ EXAMPLE_TOUCHPOINTS: dict[str, frozenset[str]] = {
         }
     ),
     "kis_mock_transport": frozenset({"tos_runtime/compose/_transport_wiring.py"}),
-    "kis_quote": frozenset({"tos_runtime/compose/_marketfeed_wiring.py"}),
     "kis_witness": frozenset(),
     "marketfeed": frozenset({"tos_runtime/compose/_marketfeed_wiring.py"}),
     "monitor_coverage": frozenset({"tos_runtime/compose/_monitor_wiring.py"}),
@@ -378,13 +360,6 @@ EXAMPLE_LOADERS: dict[str, LoaderSpec] = {
     "finality": (load_finality_config, {}),
     "kis_mock_transport": (
         load_kis_mock_transport_config,
-        {
-            "instance_mock_rest_base": "https://mock.example",
-            "instance_real_rest_base": "https://real.example",
-        },
-    ),
-    "kis_quote": (
-        load_kis_quote_transport_config,
         {
             "instance_mock_rest_base": "https://mock.example",
             "instance_real_rest_base": "https://real.example",

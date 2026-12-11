@@ -143,10 +143,6 @@ class LiveProducer:
         refuse_if_journal_exists(self.journal_path)
 
         self.calendar = load_runtime_calendar(self.config.calendar_yaml)
-        if not self.calendar.is_trading_day(self.target):
-            raise LiveProducerRefused(
-                f"{self.target} is not a trading day in {self.calendar.path}"
-            )
         self.window = self.calendar.window(
             self.config.calendar_session_id,
             self.config.calendar_session_phase,
@@ -200,7 +196,6 @@ class LiveProducer:
             fetch_day=self._fetch_day,
             assembler=self.assembler,
         )
-        self._assert_one_anchor()
         self._store_unadjusted_seed()
         self.manifest = self._write_manifest()
         self.log.event({"stage": "seed", **self._seed_lineage()})
@@ -246,20 +241,6 @@ class LiveProducer:
         self.fields_yaml_sha256 = str(record["fields_yaml_sha256"])
         self.log.event(record)
         return document
-
-    def _assert_one_anchor(self) -> None:
-        """One anchor for the whole frame, or refuse."""
-        over_window = resolve_open_anchor(
-            cli_value=self.config.open_anchor,
-            first_session=min(self.seed.days_used),
-            last_session=self.target,
-        )
-        if over_window != self.anchor:
-            raise LiveProducerRefused(
-                f"the assembled frame {min(self.seed.days_used)}..{self.target} "
-                f"resolves the open anchor to {over_window}, not the "
-                f"{self.anchor} the seed was counted with"
-            )
 
     def _seed_lineage(self) -> dict[str, Any]:
         return seed_lineage(

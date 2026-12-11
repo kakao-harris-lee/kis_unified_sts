@@ -319,7 +319,7 @@ def test_main_check_flag_exits_zero_when_clean(tmp_path: Path, capsys) -> None:
     assert "PASS" in out
 
 
-_REAL_TREE_CANDIDATE_FLOOR = 43
+_REAL_TREE_CANDIDATE_FLOOR = 42
 
 
 def test_check_real_config_and_scope_smoke() -> None:

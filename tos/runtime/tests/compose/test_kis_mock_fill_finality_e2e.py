@@ -347,10 +347,7 @@ def test_unknown_odno_is_flagged_and_blocks_release(
     _script_broker(server, config_dir, date, [foreign])
     report = observer.poll_once()
     assert report.emitted == ()
-    assert report.unattributed == (f"{_FOREIGN_ODNO}@{date}",)
     observer.poll_once()
-    (flag,) = _rows(runtime, "FILL_OBSERVER_UNATTRIBUTED_ORDER")
-    assert flag["broker_execution_id"] == _FOREIGN_ODNO
     assert [
         r["egress_result_kind"] for r in _rows(runtime, "EGRESS_RESULT_CONSUMED")
     ] == ["ACK"]

@@ -13,7 +13,6 @@ from tos_runtime.transport.endpoint import (
     real_host_problem,
 )
 from tos_runtime.transport.kis_mock import config as kis_mock_config
-from tos_runtime.transport.kis_quote import config as kis_quote_config
 
 _REAL = "https://openapi.koreainvestment.com:9443"
 _MOCK = "https://openapivts.koreainvestment.com:29443"
@@ -76,32 +75,30 @@ def _seals():
         (
             kis_mock_config._validate_endpoint,
             kis_mock_config.KisMockTransportConfigError,
-        ),
-        (
-            kis_quote_config._validate_endpoint,
-            kis_quote_config.KisQuoteTransportConfigError,
+            {"allow_plaintext_for_tests": False},
         ),
         (
             witness_kis_config._validate_endpoint,
             witness_kis_config.KisWitnessConfigError,
+            {},
         ),
     ]
 
 
 @pytest.mark.parametrize("variant", REAL_VARIANTS)
-@pytest.mark.parametrize("seal", range(3))
+@pytest.mark.parametrize("seal", range(2))
 def test_red_a_real_host_variant_as_the_mock_fact_is_refused_at_every_seal(
     variant: str, seal: int
 ) -> None:
     """The MOCK_VTS document's rest_base set to a REAL-host spelling, the config echoing it"""
-    validate, error = _seals()[seal]
+    validate, error, extra = _seals()[seal]
     with pytest.raises(error, match="must differ"):
         validate(
             variant,
             instance_mock_rest_base=variant,
             instance_real_rest_base=_REAL,
-            allow_plaintext_for_tests=False,
             path=Path("cfg.yaml"),
+            **extra,
         )
 
 
@@ -122,29 +119,29 @@ def test_the_genuine_mock_host_passes_every_seal() -> None:
         )
         is None
     )
-    for validate, _error in _seals():
+    for validate, _error, extra in _seals():
         validate(
             _MOCK,
             instance_mock_rest_base=_MOCK,
             instance_real_rest_base=_REAL,
-            allow_plaintext_for_tests=False,
             path=Path("cfg.yaml"),
+            **extra,
         )
 
 
 @pytest.mark.parametrize("variant", REAL_VARIANTS)
-@pytest.mark.parametrize("seal", range(3))
+@pytest.mark.parametrize("seal", range(2))
 def test_a_config_endpoint_spelling_the_real_host_is_refused_at_every_seal(
     variant: str, seal: int
 ) -> None:
-    validate, error = _seals()[seal]
+    validate, error, extra = _seals()[seal]
     with pytest.raises(error, match="equals the INSTANCE REAL_PROD"):
         validate(
             variant,
             instance_mock_rest_base=_MOCK,
             instance_real_rest_base=_REAL,
-            allow_plaintext_for_tests=False,
             path=Path("cfg.yaml"),
+            **extra,
         )
 
 

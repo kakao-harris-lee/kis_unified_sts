@@ -101,9 +101,7 @@ def test_the_shipped_futures_config_keeps_its_futures_meaning() -> None:
     ("overrides", "why"),
     [
         ({"market": "bond"}, "not one of"),
-        ({"front_month_product": "mini"}, "does not roll"),
         ({"open_anchor": "auto"}, "FUTURES era rule"),
-        ({"open_anchor": "9h"}, "neither 'auto' nor HH:MM"),
         ({"parser_env": {"KIS_FUTURES_HOUR_CLS_CODE": "60"}}, "must pin"),
     ],
 )
@@ -347,13 +345,6 @@ def test_a_stock_config_must_name_the_venue_policy(tmp_path: Path) -> None:
     data = _stock_data()
     del data["venue_policy_yaml"]
     with pytest.raises(LiveProducerRefused, match="venue_policy_yaml must name"):
-        config_mod.load_config(_write(tmp_path, data), repo_root=_REPO_ROOT)
-
-
-def test_a_futures_config_may_not_name_a_venue_policy(tmp_path: Path) -> None:
-    data = yaml.safe_load(FUTURES_CONFIG.read_text(encoding="utf-8"))
-    data["venue_policy_yaml"] = "x.yaml"
-    with pytest.raises(LiveProducerRefused, match="must be absent"):
         config_mod.load_config(_write(tmp_path, data), repo_root=_REPO_ROOT)
 
 

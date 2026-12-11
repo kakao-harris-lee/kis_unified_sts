@@ -188,41 +188,6 @@ PVL_A05611_UPPER = "1162.72"
 PVL_A05611_LOWER = "990.48"
 
 
-def band_source_runtime_extra(
-    *,
-    instrument: str = "K200F",
-    price_scale: str | None = "100",
-    band_price_scale: str = "100",
-    timeout_ms: str = "5000",
-    kind: str = '"kis_quote_get"',
-    tr_id: str = '"FHMIF10000000"',
-    upper_field: str = '"futs_mxpr"',
-    lower_field: str = '"futs_llam"',
-    basis_field: str = '"futs_sdpr"',
-    bound: str = '"trading_date_kst"',
-    read_on: str = '["boot", "phase_change"]',
-    failure: str = '"unknown"',
-) -> str:
-    """A ``_runtime`` tail declaring a band source (plan §4.1's YAML block), for"""
-    block = textwrap.dedent(f"""\
-        band_source:
-          kind: {kind}
-          tr_id: {tr_id}
-          instrument: "{instrument}"
-          upper_field: {upper_field}
-          lower_field: {lower_field}
-          basis_field: {basis_field}
-          price_scale: {band_price_scale}
-          timeout_ms: {timeout_ms}
-          bound: {bound}
-          read_on: {read_on}
-          failure: {failure}
-        """)
-    if price_scale is None:
-        return block
-    return f"price_scale: {price_scale}\n{block}"
-
-
 def producer_journal_band_source_runtime_extra(
     *,
     instrument: str = "K200F",

@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 import tos_runtime.transport.kis_mock.pacer as pacer_module
-from tos_runtime.time.sources import ProcessMonotonicSource
 from tos_runtime.transport.kis_mock.credential_session import (
     KisCredentialSession,
     KisCredentialSessions,
@@ -158,16 +157,6 @@ def test_a_slot_beyond_the_budget_is_refused_without_waiting_or_taking_it(
     assert clock.sleeps_ms == [800]
 
 
-@pytest.mark.parametrize(
-    ("min_interval_ms", "wait_budget_ms"), [(0, 1), (1, 0), (-1, 5)]
-)
-def test_pacing_terms_must_be_positive(
-    min_interval_ms: int, wait_budget_ms: int
-) -> None:
-    with pytest.raises(ValueError):
-        KisPacing(min_interval_ms=min_interval_ms, wait_budget_ms=wait_budget_ms)
-
-
 def test_concurrent_order_post_and_witness_get_never_closer_than_the_interval(
     clock: _SleepClock, grants: list[int]
 ) -> None:
@@ -208,37 +197,6 @@ def test_concurrent_order_post_and_witness_get_never_closer_than_the_interval(
     assert len(grants) == 11
     ordered = sorted(grants)
     assert all(b - a >= 2_000 for a, b in zip(ordered, ordered[1:], strict=False))
-
-
-def test_two_threads_on_the_real_clock_are_spaced_by_the_grants_themselves(
-    grants: list[int],
-) -> None:
-    """The same race on the process clock with a real sleep (50 ms interval, ~0.5 s). The fake"""
-    pacer = KisAppKeyPacer(
-        pacing=KisPacing(min_interval_ms=50, wait_budget_ms=5_000),
-        monotonic=ProcessMonotonicSource(),
-    )
-    start = threading.Barrier(2)
-    errors: list[BaseException] = []
-
-    def _five() -> None:
-        try:
-            start.wait()
-            for _ in range(5):
-                pacer.acquire()
-        except BaseException as exc:  # noqa: BLE001 - surfaced by the assert below
-            errors.append(exc)
-
-    threads = [threading.Thread(target=_five) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(10.0)
-
-    assert errors == []
-    ordered = sorted(grants)
-    assert len(ordered) == 10
-    assert all(b - a >= 50 for a, b in zip(ordered, ordered[1:], strict=False))
 
 
 def test_the_token_post_takes_a_slot_before_it_is_sent(

@@ -67,7 +67,6 @@ __all__ = [
     "FILL_OBSERVER_OVERDUE_KIND",
     "FILL_OBSERVER_READ_FAILED_KIND",
     "FILL_OBSERVER_RELEASE_SNAPSHOT_KIND",
-    "FILL_OBSERVER_UNATTRIBUTED_KIND",
     "UNCERTAIN_SEND_RECONCILED_KIND",
     "FillObserverConfig",
     "FillObserverConfigError",
@@ -78,7 +77,6 @@ __all__ = [
 ]
 
 FILL_OBSERVED_KIND = "FILL_OBSERVED"
-FILL_OBSERVER_UNATTRIBUTED_KIND = "FILL_OBSERVER_UNATTRIBUTED_ORDER"
 FILL_OBSERVER_READ_FAILED_KIND = "FILL_OBSERVER_READ_FAILED"
 FILL_OBSERVER_OVERDUE_KIND = "FILL_OBSERVER_OVERDUE"
 FILL_OBSERVER_ENGINE_RESERVATION_ABSENT_KIND = "FILL_OBSERVER_ENGINE_RESERVATION_ABSENT"
@@ -131,7 +129,6 @@ class _Tracked:
     last_kind: EgressResultKind = EgressResultKind.ACK
     last_filled: Decimal | None = None
     last_remaining: Decimal | None = None
-    max_filled: Decimal = Decimal("0")
     terminal: bool = False
     released: bool = False
     stuck: bool = False
@@ -148,7 +145,6 @@ class FillPollReport:
 
     polled: bool
     emitted: tuple[tuple[str, EgressResultKind, ResultDisposition | None], ...] = ()
-    unattributed: tuple[str, ...] = ()
     read_failed: bool = False
     reprojected: tuple[tuple[str, bool | None], ...] = ()
     held: tuple[tuple[str, EgressResultKind], ...] = ()
@@ -285,7 +281,6 @@ class KisMockFillObserver:
         tracked = self._tracked_attempts()
         emitted: list[tuple[str, EgressResultKind, ResultDisposition | None]] = []
         held: list[tuple[str, EgressResultKind]] = []
-        unattributed: list[str] = []
         read_failed = False
         uses: list[SnapshotUse] = []
         serving = (
@@ -333,7 +328,6 @@ class KisMockFillObserver:
                     self._read_failed(date, on_date, outcome)
                     read_failed = True
                     continue
-                unattributed.extend(self._flag_unattributed(outcome, tracked))
                 emitted.extend(self._emit(on_date, outcome, held))
         self._record_snapshot_uses(uses)
         self._apply_ack_date_read(result.ack_date_read)
@@ -343,7 +337,6 @@ class KisMockFillObserver:
         return FillPollReport(
             polled=bool(result.reads),
             emitted=tuple(emitted),
-            unattributed=tuple(unattributed),
             read_failed=read_failed,
             reprojected=reprojected,
             held=tuple(held),
@@ -620,8 +613,6 @@ class KisMockFillObserver:
             attempt.last_kind = kind
             attempt.last_filled = filled
             attempt.last_remaining = _decimal(row.get("remaining_quantity"))
-            if filled is not None and filled > attempt.max_filled:
-                attempt.max_filled = filled
             if kind in _TERMINAL_KINDS:
                 attempt.terminal = True
         for attempt_id, quantity in self._sealed_quantities().items():
@@ -753,42 +744,6 @@ class KisMockFillObserver:
                 sealed[attempt_id] = _decimal(seal.get("outbound_quantity"))
         return sealed
 
-    def _flag_unattributed(
-        self, rows: tuple[KisOrderRow, ...], tracked: dict[str, _Tracked]
-    ) -> tuple[str, ...]:
-        known = {(odno_key(t.odno), t.trading_date) for t in tracked.values()}
-        already = self._recorded_unattributed()
-        flagged = []
-        for row in rows:
-            identity = (odno_key(row.odno), row.ord_dt)
-            if identity in known or (odno_key(row.orgn_odno), row.ord_dt) in known:
-                continue
-            label = f"{row.odno}@{row.ord_dt}"
-            if label not in already:
-                self._record(
-                    FILL_OBSERVER_UNATTRIBUTED_KIND,
-                    {
-                        "broker_execution_id": row.odno,
-                        "order_date": row.ord_dt,
-                        "instrument": row.pdno,
-                        "tot_ccld_qty": _text(row.tot_ccld_qty),
-                    },
-                )
-                already.add(label)
-            flagged.append(label)
-        return tuple(flagged)
-
-    def _recorded_unattributed(self) -> set[str]:
-        rows = self.evidence_store.connection.execute(
-            "SELECT payload_json FROM entries WHERE kind = ?",
-            (FILL_OBSERVER_UNATTRIBUTED_KIND,),
-        ).fetchall()
-        labels = set()
-        for (payload_json,) in rows:
-            row = json.loads(payload_json).get("payload", {})
-            labels.add(f"{row.get('broker_execution_id')}@{row.get('order_date')}")
-        return labels
-
     def _classify(
         self, attempt: _Tracked, rows: tuple[KisOrderRow, ...]
     ) -> tuple[EgressResultPayload | None, str]:
@@ -824,8 +779,6 @@ class KisMockFillObserver:
             return None, reason
         if kind is EgressResultKind.UNKNOWN:
             return self._unknown(attempt, reason)
-        if filled is not None and filled < attempt.max_filled:
-            return self._unknown(attempt, "fill_regressed")
         if (kind, filled, remaining) == (
             attempt.last_kind,
             attempt.last_filled,

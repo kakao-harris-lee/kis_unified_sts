@@ -18,9 +18,7 @@ from tos.posttrade import (
     ObligationLegScope,
     PostTradeFinalityProof,
     PostTradeObligationLifecycleState,
-    finality_dimensions_orthogonal,
     finality_proof_class_specific,
-    obligation_leg_set_complete,
 )
 
 from tos_runtime.posttrade.config import FinalityConfig
@@ -47,10 +45,6 @@ NON_EXECUTION_OBLIGATION_ID_PREFIX = "synthetic-fqp-nonexec-obligation"
 NON_EXECUTION_PROOF_ID_PREFIX = "synthetic-fqp-nonexec-proof"
 PARTIAL_FILL_OBLIGATION_ID_PREFIX = "synthetic-fqp-partial-obligation"
 PARTIAL_FILL_PROOF_ID_PREFIX = "synthetic-fqp-partial-proof"
-
-_REQUIRED_LEGS: frozenset[ObligationLegDirection] = frozenset(
-    {ObligationLegDirection.RECEIPT}
-)
 
 _ORDER_FQP_DOES_NOT_PROVE: tuple[str, ...] = tuple(
     dimension.value
@@ -204,19 +198,6 @@ def build_order_fqp_result(
         scope=leg_scope,
     )
     leg_magnitudes = {ObligationLegDirection.RECEIPT: quantity}
-
-    if not obligation_leg_set_complete(
-        required_legs=_REQUIRED_LEGS,
-        present_legs=frozenset({ObligationLegDirection.RECEIPT}),
-        leg_magnitudes=leg_magnitudes,
-    ):
-        return None
-
-    proof_present = {FinalityDimensionKind.ORDER_FQP: True}
-    if not finality_dimensions_orthogonal(
-        FinalityDimensionKind.ORDER_FQP, proof_present
-    ):
-        return None
 
     obligation_id = derive_id(
         obligation_id_prefix,

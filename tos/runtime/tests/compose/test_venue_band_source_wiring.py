@@ -12,20 +12,11 @@ import yaml
 from tos.canonical import EV_L1_PROVISIONAL_VERSION, get_scheme
 from tos_runtime.brokercap.instance import load_instance_documents
 from tos_runtime.compose._transport_wiring import TransportKind
-from tos_runtime.compose._venue_wiring import VenueBandSourceUnwired
 from tos_runtime.compose.root import compose_paper_runtime
-from tos_runtime.transport.kis_mock.credential_session import (
-    KisCredentialSessionConflict,
-)
-from tos_runtime.transport.kis_quote.config import (
-    KisQuoteTransportConfigError,
-    read_declared_instrument,
-)
-from tos_runtime.venue import VenuePolicyConfigError, load_venue_constraint_policy
+from tos_runtime.venue import load_venue_constraint_policy
 from tos_runtime.venue.band_journal import ProducerJournalBandReader
 
 from ..venue._documents import (
-    band_source_runtime_extra,
     producer_journal_band_source_runtime_extra,
     venue_policy_yaml,
 )
@@ -45,8 +36,6 @@ from .test_compose_root import (
     _LiveRuntimeFacts,
     _reach_trusted,
 )
-from .test_marketfeed_intake_kind_wiring import _write_kis_quote_transport_config
-from .test_transport_wiring import _activate_mock_stock_order, _build_custody
 
 pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
 
@@ -95,25 +84,6 @@ def _payloads(runtime: Any, kind: str) -> list[dict[str, Any]]:
         "SELECT payload_json FROM entries WHERE kind = ? ORDER BY seq ASC", (kind,)
     )
     return [json.loads(row[0])["payload"] for row in cursor.fetchall()]
-
-
-def _declare_band_source(config_dir: Path, **overrides: Any) -> None:
-    """Rewrite the compose fixture's venue policy so it DECLARES a band source."""
-    overrides.setdefault("instrument", _VENUE_POLICY_INSTRUMENT)
-    (config_dir / "venue_constraint_policy.yaml").write_text(
-        venue_policy_yaml(
-            environment=_VENUE_POLICY_ENVIRONMENT,
-            account=_VENUE_POLICY_ACCOUNT,
-            instrument=_VENUE_POLICY_INSTRUMENT,
-            instrument_class=_VENUE_POLICY_INSTRUMENT_CLASS,
-            admitting_phases=f'["{_VENUE_POLICY_ADMITTING_PHASE}"]',
-            price_min="null",
-            price_max="null",
-            tick_size="2",
-            runtime_extra=band_source_runtime_extra(**overrides),
-        ),
-        encoding="utf-8",
-    )
 
 
 def _declare_producer_journal_band_source(
@@ -188,11 +158,6 @@ class TestShippedTreesDeclareNoBandSource:
         assert loaded.policy.shape_constraints.price_min is None
         assert loaded.policy.shape_constraints.price_max is None
 
-    @pytest.mark.parametrize("tree", _SHIPPED_TREES)
-    def test_no_tree_carries_a_kis_quote_document_today(self, tree: str) -> None:
-        """Reading an ABSENT transport document answers ``None`` rather than raising — which"""
-        assert read_declared_instrument(_CONFIG_ROOT / tree / "kis_quote.yaml") is None
-
 
 class TestTheLongTenantTreeDeclaresTheProducerJournal:
     """2026-10-15 plan §4 "켜는 배포: LONG tenant 만" — the one tree that is ON, read off the"""
@@ -212,7 +177,7 @@ class TestTheLongTenantTreeDeclaresTheProducerJournal:
         assert band_source["approved_source_prefixes"] == ["TBD"]
 
     def test_it_declares_no_leaf_of_the_other_kind(self) -> None:
-        """The loader refuses one (``_refuse_keys_of_the_other_kind``); this says the shipped"""
+        """The shipped block carries exactly the keys this kind reads, and nothing else."""
         band_source = _tree_runtime_block(_TREE_WITH_A_BAND_SOURCE)["band_source"]
 
         assert set(band_source) == {
@@ -333,184 +298,6 @@ class TestStepThreeAndItemElevenReadOneObject:
         finally:
             runtime.rcl_log.close()
             runtime.evidence_store.close()
-
-
-class TestADeclaredSourceAtBoot:
-    """Plan §4/§8 6/§8 7 — what a deployment that turns the source on actually gets."""
-
-    def _kis_mock_boot(self, config_dir: Path, custody_root: Path) -> None:
-        """The fixture setup a ``kis_quote``-document boot needs: the MOCK_STOCK_ORDER scope"""
-        _activate_mock_stock_order(config_dir)
-        fx.write_kis_mock_transport_config(config_dir)
-        _build_custody(custody_root)
-
-    def test_a_phase_change_only_kis_source_boots_and_reads_nothing_at_boot(
-        self, tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-    ) -> None:
-        """Plan §6 (A): the band GET is the paper runtime's FIRST external call. A"""
-        self._kis_mock_boot(config_dir, custody_root)
-        _write_kis_quote_transport_config(
-            config_dir, instrument=_VENUE_POLICY_INSTRUMENT
-        )
-        _declare_band_source(config_dir, read_on='["phase_change"]')
-
-        runtime = _compose(
-            tmp_path,
-            config_dir,
-            data_dir,
-            custody_root,
-            transport_kind=TransportKind.KIS_MOCK,
-        )
-        try:
-            assert runtime.venue._band_reader is not None  # noqa: SLF001
-            assert runtime.venue._trading_date_reader is not None  # noqa: SLF001
-            assert runtime.venue._band_source_declared is True  # noqa: SLF001
-            assert runtime.venue._band is None  # noqa: SLF001
-            assert _payloads(runtime, "VENUE_BAND_OBSERVED") == []
-            (policy_row,) = _payloads(runtime, "VENUE_POLICY_BOUND")
-            assert policy_row["band_source_digest"] is not None
-            assert policy_row["price_scale"] == 100
-        finally:
-            runtime.rcl_log.close()
-            runtime.evidence_store.close()
-
-    def test_a_real_rest_base_refuses_at_boot_through_the_transports_own_seal(
-        self, tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-    ) -> None:
-        """Plan §8 7. The refusal comes from"""
-        self._kis_mock_boot(config_dir, custody_root)
-        _write_kis_quote_transport_config(
-            config_dir,
-            instrument=_VENUE_POLICY_INSTRUMENT,
-            endpoint_rest_base=_real_prod_rest_base(),
-        )
-        _declare_band_source(config_dir)
-
-        with pytest.raises(KisQuoteTransportConfigError) as excinfo:
-            _compose(
-                tmp_path,
-                config_dir,
-                data_dir,
-                custody_root,
-                transport_kind=TransportKind.KIS_MOCK,
-            )
-
-        assert "REAL_PROD" in str(excinfo.value)
-
-    def test_the_order_transport_stays_the_shared_sessions_creator(
-        self, tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-    ) -> None:
-        """Re-review LOW-2. ``KisCredentialSessions.session_for`` CREATES the one app-key"""
-        self._kis_mock_boot(config_dir, custody_root)
-        _write_kis_quote_transport_config(
-            config_dir, instrument=_VENUE_POLICY_INSTRUMENT
-        )
-        _declare_band_source(config_dir, read_on='["phase_change"]')
-
-        runtime = _compose(
-            tmp_path,
-            config_dir,
-            data_dir,
-            custody_root,
-            transport_kind=TransportKind.KIS_MOCK,
-        )
-        try:
-            transport = runtime.transport
-            session = transport._credential_session  # noqa: SLF001
-            assert (
-                session._lifecycle._client  # noqa: SLF001
-                is transport._client  # noqa: SLF001
-            )
-        finally:
-            runtime.rcl_log.close()
-            runtime.evidence_store.close()
-
-    def test_a_session_terms_conflict_refuses_at_BOOT_not_at_the_first_decision(
-        self, tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-    ) -> None:
-        """Independent review M1. One app key gets one token lifecycle (C-2 decision (C)), so"""
-        self._kis_mock_boot(config_dir, custody_root)
-        _write_kis_quote_transport_config(
-            config_dir,
-            instrument=_VENUE_POLICY_INSTRUMENT,
-            token_reissue_min_interval_s=61,
-        )
-        _declare_band_source(config_dir, read_on='["phase_change"]')
-
-        with pytest.raises(KisCredentialSessionConflict):
-            _compose(
-                tmp_path,
-                config_dir,
-                data_dir,
-                custody_root,
-                transport_kind=TransportKind.KIS_MOCK,
-            )
-
-    def test_a_kis_source_that_declares_boot_refuses_the_boot(
-        self, tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-    ) -> None:
-        """Rescope plan M1 — the one input that reaches :class:`VenueBandSourceUnwired`."""
-        self._kis_mock_boot(config_dir, custody_root)
-        _write_kis_quote_transport_config(
-            config_dir, instrument=_VENUE_POLICY_INSTRUMENT
-        )
-        _declare_band_source(config_dir, read_on='["boot", "phase_change"]')
-
-        with pytest.raises(VenueBandSourceUnwired) as excinfo:
-            _compose(
-                tmp_path,
-                config_dir,
-                data_dir,
-                custody_root,
-                transport_kind=TransportKind.KIS_MOCK,
-            )
-
-        assert "kis_quote_get" in str(excinfo.value)
-        assert "producer_journal" in str(excinfo.value)
-
-    def test_a_null_band_source_boots_beside_a_still_TBD_transport_document(
-        self, tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-    ) -> None:
-        """Independent review L1. ``build_venue_service`` hands the loader a THUNK, which the"""
-        self._kis_mock_boot(config_dir, custody_root)
-        _write_kis_quote_transport_config(
-            config_dir, instrument="TBD", token_path="TBD"
-        )
-        assert "band_source" not in (
-            config_dir / "venue_constraint_policy.yaml"
-        ).read_text(encoding="utf-8")
-
-        runtime = _compose(
-            tmp_path,
-            config_dir,
-            data_dir,
-            custody_root,
-            transport_kind=TransportKind.KIS_MOCK,
-        )
-        try:
-            assert runtime.venue._band_reader is None  # noqa: SLF001
-        finally:
-            runtime.rcl_log.close()
-            runtime.evidence_store.close()
-
-    def test_a_declared_source_without_a_transport_document_refuses_at_boot(
-        self, tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-    ) -> None:
-        """Plan §4.1's "transport 설정 부재" refusal, reached through the real compose root —"""
-        self._kis_mock_boot(config_dir, custody_root)
-        assert not (config_dir / "kis_quote.yaml").exists()
-        _declare_band_source(config_dir)
-
-        with pytest.raises(VenuePolicyConfigError) as excinfo:
-            _compose(
-                tmp_path,
-                config_dir,
-                data_dir,
-                custody_root,
-                transport_kind=TransportKind.KIS_MOCK,
-            )
-
-        assert "no kis_quote transport document" in str(excinfo.value)
 
 
 class TestTheProducerJournalKindReadsAtBoot:
