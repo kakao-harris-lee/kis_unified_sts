@@ -115,7 +115,7 @@ class TestDeclaredVocabulary:
                 _write(
                     tmp_path,
                     runtime_extra=producer_journal_band_source_runtime_extra(
-                        instrument=_INSTRUMENT, kind='"regulation_calc"'
+                        instrument=_INSTRUMENT, kind='"kis_quote_get"'
                     ),
                 )
             )
