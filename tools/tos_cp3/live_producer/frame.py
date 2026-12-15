@@ -8,11 +8,11 @@ from datetime import date, datetime
 from typing import Any
 
 from shared.collector.historical.ohlcv_parser import parse_ohlcv
+from shared.indicators.fields import FieldsDocument
 from tools.tos_cp3.live_producer.calendar import RuntimeCalendar
 from tools.tos_cp3.live_producer.config import LiveProducerRefused
 from tools.tos_cp3.minute_probe import frame as bars_to_frame
 from tools.tos_cp3.minute_probe import seed_capacity
-from tools.tos_cp3.produce_fields import OpenAnchor, StrategyInputs
 from tools.tos_cp3.quote_client import raw_stamp
 
 Bar = tuple
@@ -157,15 +157,16 @@ def build_seed(
     *,
     target: date,
     calendar: RuntimeCalendar,
-    strategy: StrategyInputs,
-    anchor: OpenAnchor,
+    document: FieldsDocument,
     min_bars_per_day: int,
     max_calendar_days: int,
     fetch_day: FetchDay,
     assembler: SeedAssembler,
 ) -> Seed:
-    """Walk trading days backwards until the causal vol window is FILLED."""
-    required = int(strategy.entry_config.vol_window_bars)
+    """Walk trading days backwards until the declared seed window is FILLED."""
+    if document.seed is None:
+        raise LiveProducerRefused("the tenant declaration carries no 'seed' block")
+    required = document.seed.min_samples
     sessions: list[SeedSession] = []
     kept: list[SeedDay] = []
 
@@ -195,7 +196,7 @@ def build_seed(
             continue
         kept.append(SeedDay(day=day, contract=contract, bars=tuple(parsed)))
         _next_contract, frame = assembler(day, kept)
-        capacity = seed_capacity(frame, strategy, anchor)
+        capacity = seed_capacity(frame, document)
         if capacity >= required:
             return _filled_seed(
                 frame=frame,
@@ -256,9 +257,9 @@ def _unfilled_seed_refusal(
         f"{sum(1 for s in sessions if s.density_pass)} passed the "
         f"{min_bars_per_day}-bar density gate "
         f"({empty} returned no rows at all, {thin} were too thin), and the "
-        f"causal vol window needs {required} in-entry-window bars. Refusing to "
-        "start: a short seed makes hi_vol's percentile differ from B1a's, so "
-        "the real-time and offline lines for the same bar would not match "
+        f"declaration's seed block needs {required} samples. Refusing to "
+        "start: a short seed leaves a gated window unfilled, so the real-time "
+        "and offline lines for the same bar would not match "
         "(plan §3.2). With the SAME-contract assembler the post-roll blackout "
         "this produces is INTENDED behaviour, not a defect; its disposition — "
         "plan §3.2a's cross-contract stitching — shipped in PR-2b, so reaching "

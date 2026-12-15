@@ -859,3 +859,100 @@ class TestLoadFromFile:
         path.write_text("schema: [unterminated\n", encoding="utf-8")
         with pytest.raises(FieldSpecError, match="not valid YAML"):
             load_fields_file(path)
+
+
+class TestSeed:
+    """The optional ``seed:`` block — how long a seed a producer must build."""
+
+    @staticmethod
+    def _with_seed(seed: Any) -> dict[str, Any]:
+        raw = document([_CLOSE, _POSITIVE])
+        raw["seed"] = seed
+        return raw
+
+    _GOOD: dict[str, Any] = {
+        "min_samples": 780,
+        "sample_when": "positive",
+        "skip_first_session": True,
+    }
+
+    def test_a_document_without_a_seed_block_loads(self) -> None:
+        assert parse_fields_document(document([_CLOSE, _POSITIVE])).seed is None
+
+    def test_a_seed_block_loads(self) -> None:
+        seed = parse_fields_document(self._with_seed(dict(self._GOOD))).seed
+        assert seed is not None
+        assert (seed.min_samples, seed.sample_when, seed.skip_first_session) == (
+            780,
+            "positive",
+            True,
+        )
+
+    def test_an_unknown_key(self) -> None:
+        _refuse(self._with_seed(dict(self._GOOD, window=780)), "unknown key")
+
+    def test_a_missing_key(self) -> None:
+        seed = dict(self._GOOD)
+        del seed["sample_when"]
+        _refuse(self._with_seed(seed), r"seed: missing key\(s\)")
+
+    def test_min_samples_must_be_a_positive_integer(self) -> None:
+        _refuse(self._with_seed(dict(self._GOOD, min_samples=0)), "must be >= 1")
+
+    def test_sample_when_must_name_a_declared_field(self) -> None:
+        _refuse(
+            self._with_seed(dict(self._GOOD, sample_when="nowhere")),
+            "unknown reference",
+        )
+
+    def test_sample_when_must_name_a_bool(self) -> None:
+        _refuse(self._with_seed(dict(self._GOOD, sample_when="close")), "value kind")
+
+    def test_sample_when_must_be_definite(self) -> None:
+        """A gate with no warmup verdict would make the seed length depend on it."""
+        raw = document(
+            [
+                _CLOSE,
+                {"name": "always", "op": "time_ge", "params": {"at": "09:00"}},
+                {
+                    "name": "lagged",
+                    "op": "gated_lag",
+                    "inputs": ["close"],
+                    "params": {"sample_when": "always"},
+                },
+                {
+                    "name": "warm",
+                    "op": "gt",
+                    "inputs": ["lagged"],
+                    "params": {"const": 0},
+                },
+            ],
+            publish=[{"field": "always"}],
+        )
+        raw["seed"] = dict(self._GOOD, sample_when="warm")
+        _refuse(raw, "may be missing")
+
+    def test_a_window_longer_than_the_seed_is_refused(self) -> None:
+        """A seed this short cannot fill the window it exists to fill."""
+        raw = document(
+            [
+                _CLOSE,
+                {"name": "gate", "op": "time_ge", "params": {"at": "09:00"}},
+                {
+                    "name": "high_water",
+                    "op": "gated_max",
+                    "inputs": ["close"],
+                    "params": {"window": 781, "warmup": 10, "sample_when": "gate"},
+                },
+            ],
+            publish=[{"field": "gate"}],
+        )
+        raw["seed"] = dict(self._GOOD, sample_when="gate")
+        _refuse(raw, "shorter than field 'high_water'")
+
+    def test_skip_first_session_false_is_refused(self) -> None:
+        """The producer WARMS that session, so its bars are never samples."""
+        _refuse(
+            self._with_seed(dict(self._GOOD, skip_first_session=False)),
+            "skip_first_session=false",
+        )

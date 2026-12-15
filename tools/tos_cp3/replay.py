@@ -38,10 +38,6 @@ from tools.tos_cp3 import (  # noqa: E402
     inspect_session,
     synthetic_bars,
 )
-from tools.tos_cp3.fields_equivalence import (  # noqa: E402
-    DEFAULT_STRATEGY_YAML,
-    _contract_spec,
-)
 from tools.tos_cp3.live_producer.declaration import (  # noqa: E402
     LiveProducerRefused,
     fields_yaml_of,
@@ -55,8 +51,8 @@ from tools.tos_cp3.produce_fields import (  # noqa: E402
     ProduceFieldsError,
     _apply_density_gate,
     _asset_class,
+    contract_spec_for,
     load_bars,
-    load_strategy_inputs,
     produce_bars_declarative,
     resolve_open_anchor,
 )
@@ -548,7 +544,6 @@ def replay(
     symbol: str,
     bars: Any,
     min_bars_per_day: int = DEFAULT_MIN_BARS_PER_DAY,
-    strategy_yaml: Path = DEFAULT_STRATEGY_YAML,
     market_open: str = "auto",
     seed_sessions: int = 0,
     bars_source: str = MISSING,
@@ -563,7 +558,6 @@ def replay(
             symbol=symbol,
             frame=bars,
             min_bars_per_day=min_bars_per_day,
-            strategy_yaml=strategy_yaml,
             market_open=market_open,
             seed_sessions=seed_sessions,
             bars_source=bars_source,
@@ -575,7 +569,6 @@ def replay(
             symbol=symbol,
             frame=bars,
             min_bars_per_day=min_bars_per_day,
-            strategy_yaml=strategy_yaml,
             market_open=market_open,
             seed_sessions=seed_sessions,
             bars_source=bars_source,
@@ -589,7 +582,6 @@ def _replay_in(
     symbol: str,
     frame: Any,
     min_bars_per_day: int,
-    strategy_yaml: Path,
     market_open: str,
     seed_sessions: int,
     bars_source: str = MISSING,
@@ -615,10 +607,7 @@ def _replay_in(
         last_session=sessions[-1],
     )
     try:
-        strategy = load_strategy_inputs(strategy_yaml)
-        document, _record = load_declaration(
-            facts.tree_dir, strategy=strategy, anchor=anchor
-        )
+        document, _record = load_declaration(facts.tree_dir, anchor=anchor)
         produced = produce_bars_declarative(
             gated,
             symbol=symbol,
@@ -749,7 +738,7 @@ def _hypothetical(
     )
     try:
         field, scale = export_bars._price_field(render_dir, fields_doc)
-        spec = _contract_spec(
+        spec = contract_spec_for(
             symbol,
             asset_class=facts.asset_class,
             execution_yaml=export_bars.CONTRACT_SPEC_CONFIG,
@@ -1329,12 +1318,6 @@ def _parser() -> argparse.ArgumentParser:
         default="auto",
         help="개장 앵커 HH:MM, 또는 'auto'(선물은 시대 규칙, 주식은 설정의 정규장 개장)",
     )
-    parser.add_argument(
-        "--strategy-yaml",
-        type=Path,
-        default=DEFAULT_STRATEGY_YAML,
-        help="선언 bind 검사가 읽는 전략 YAML (시드 길이·창의 출처)",
-    )
     parser.add_argument("--json", dest="as_json", action="store_true")
     parser.add_argument(
         "--runs", action="store_true", help="결정 구간표만 (정답 파일과 같은 모양)"
@@ -1429,7 +1412,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             symbol=symbol,
             bars=frame,
             min_bars_per_day=args.min_bars_per_day,
-            strategy_yaml=args.strategy_yaml,
             market_open=args.market_open,
             seed_sessions=args.seed_sessions,
             bars_source=_bars_source_of(args),
