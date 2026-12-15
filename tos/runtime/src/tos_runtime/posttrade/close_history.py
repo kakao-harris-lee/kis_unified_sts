@@ -9,13 +9,14 @@ from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any
 
-from tos.engine.vocabulary import EgressResultKind
 from tos.rcl import CapacityState, CommandType, TransitionCause
 
 from tos_runtime.evidence.store import SqliteEvidenceStore
-from tos_runtime.posttrade.partial_fill import (
-    ResultQuantity,
-    cancelled_partial_quantity,
+from tos_runtime.posttrade.close_quantities import (
+    ReceiptObservation,
+    final_cancelled_partial_quantity,
+    final_full_fill_quantity,
+    final_non_execution_zero,
 )
 from tos_runtime.posttrade.unsent_release import NEVER_SENT_RELEASE_CAUSES
 from tos_runtime.rcl.log import (
@@ -55,6 +56,11 @@ _PARTIAL_FILL_OBLIGATION_PREFIXES = (
     "synthetic-fqp-partial-obligation:",
     "broker-fqp-partial-obligation:",
 )
+_NON_EXECUTION_PROOF_PREFIXES = (
+    "synthetic-fqp-nonexec-proof:",
+    "broker-fqp-nonexec-proof:",
+)
+_ORDER_FQP_CLASS = "ORDER_FQP"
 
 
 class CloseHistoryRefusal(StrEnum):
@@ -104,19 +110,6 @@ class _ReleaseEvidence:
     reason: str | None
     destination: str | None
     proof_id: str | None
-
-
-@dataclass(frozen=True)
-class _ReceiptObservation:
-    attempt_id: str | None
-    account: str | None
-    instrument: str | None
-    egress_result_kind: str | None
-    filled_quantity: Decimal | None
-    remaining_quantity: Decimal | None
-    finality_proof_recorded: bool
-    partial_fill_proof_recorded: bool
-    partial_fill_obligation_quantity: Decimal | None
 
 
 @dataclass(frozen=True)
@@ -204,7 +197,7 @@ def _partial_fill_obligation_quantities(
 
 def _read_all_receipts(
     store: SqliteEvidenceStore,
-) -> tuple[_ReceiptObservation, ...] | None:
+) -> tuple[ReceiptObservation, ...] | None:
     """Read all result receipts so an attempt cannot hide a conflicting foreign scope."""
     placeholders = ",".join("?" for _ in _EGRESS_RESULT_KINDS)
     try:
@@ -226,6 +219,7 @@ def _read_all_receipts(
     try:
         proven: set[str] = set()
         partially_proven: set[str] = set()
+        non_execution_proven: set[str] = set()
         for (payload_json,) in proof_rows:
             payload = _evidence_payload(payload_json)
             key = payload.get("idempotency_key")
@@ -237,8 +231,16 @@ def _read_all_receipts(
             for prefix in _PARTIAL_FILL_PROOF_PREFIXES:
                 if key.startswith(prefix):
                     partially_proven.add(key[len(prefix) :])
+            # SAFETY: «수량 0 의 ORDER_FQP 증명 행» 은 그 행이 스스로 말하는 0 이다 — 열쇠만 보고 0 으로 읽으면 부분 체결분을 증명한 행도 체결 0 으로 통과한다
+            if (
+                payload.get("finality_class") == _ORDER_FQP_CLASS
+                and _as_decimal(payload.get("amount")) == 0
+            ):
+                for prefix in _NON_EXECUTION_PROOF_PREFIXES:
+                    if key.startswith(prefix):
+                        non_execution_proven.add(key[len(prefix) :])
         partial_obligations = _partial_fill_obligation_quantities(obligation_rows)
-        observations: list[_ReceiptObservation] = []
+        observations: list[ReceiptObservation] = []
         for _kind, payload_json in receipt_rows:
             payload = _evidence_payload(payload_json)
             attempt = payload.get("attempt_id")
@@ -256,7 +258,7 @@ def _read_all_receipts(
             )
             result_kind = payload.get("egress_result_kind")
             observations.append(
-                _ReceiptObservation(
+                ReceiptObservation(
                     attempt_id=attempt_id,
                     account=account if isinstance(account, str) else None,
                     instrument=instrument if isinstance(instrument, str) else None,
@@ -275,6 +277,9 @@ def _read_all_receipts(
                         None
                         if attempt_id is None
                         else partial_obligations.get(attempt_id)
+                    ),
+                    non_execution_proof_recorded=(
+                        attempt_id is not None and attempt_id in non_execution_proven
                     ),
                 )
             )
@@ -404,93 +409,6 @@ def _never_sent_release_proven(
         and transition.scope.account == account
         and transition.scope.instrument == instrument
     )
-
-
-def _final_full_fill_quantity(
-    rows: tuple[_ReceiptObservation, ...],
-    *,
-    attempt_id: str,
-    account: str,
-    instrument: str,
-) -> Decimal | None:
-    """Return only one unambiguous terminal FULL_FILL quantity for ``attempt_id``."""
-    matching = tuple(row for row in rows if row.attempt_id == attempt_id)
-    if not matching:
-        return None
-    if any(row.account != account or row.instrument != instrument for row in matching):
-        return None
-    terminal = matching[-1]
-    if terminal.egress_result_kind != EgressResultKind.FULL_FILL.value:
-        return None
-    if terminal.filled_quantity is None or terminal.remaining_quantity is None:
-        return None
-    try:
-        quantity = Decimal(terminal.filled_quantity)
-        remaining = Decimal(terminal.remaining_quantity)
-    except (InvalidOperation, TypeError, ValueError):
-        return None
-    if not quantity.is_finite() or quantity <= 0 or remaining != 0:
-        return None
-    full_fills = tuple(
-        row
-        for row in matching
-        if row.egress_result_kind == EgressResultKind.FULL_FILL.value
-    )
-    for row in full_fills:
-        if (
-            row.filled_quantity is None
-            or row.remaining_quantity is None
-            or row.finality_proof_recorded is not True
-        ):
-            return None
-        try:
-            if (
-                Decimal(row.filled_quantity) != quantity
-                or Decimal(row.remaining_quantity) != 0
-            ):
-                return None
-        except (InvalidOperation, TypeError, ValueError):
-            return None
-    if not full_fills or terminal.finality_proof_recorded is not True:
-        return None
-    return quantity
-
-
-def _final_cancelled_partial_quantity(
-    rows: tuple[_ReceiptObservation, ...],
-    *,
-    attempt_id: str,
-    account: str,
-    instrument: str,
-) -> Decimal | None:
-    """The position a cancelled/expired partial fill left for ``attempt_id`` to close (#980)."""
-    matching = tuple(row for row in rows if row.attempt_id == attempt_id)
-    if not matching:
-        return None
-    if any(row.account != account or row.instrument != instrument for row in matching):
-        return None
-    terminal = matching[-1]
-    # SAFETY: without the attempt's own partial-fill finality proof the quantity is an
-    # unwitnessed reading of receipts, and a CLOSE sized from it would discharge a position
-    # no proof backs.
-    if terminal.partial_fill_proof_recorded is not True:
-        return None
-    quantity = cancelled_partial_quantity(
-        tuple(
-            ResultQuantity(
-                kind=row.egress_result_kind,
-                filled=row.filled_quantity,
-                remaining=row.remaining_quantity,
-            )
-            for row in matching
-        ),
-        terminal_kind=terminal.egress_result_kind,
-    )
-    # SAFETY: the receipts may have grown since the proof was issued (a late, unmatched fill) —
-    # only the quantity the recorded obligation names may size a CLOSE (#1160 review MEDIUM-1).
-    if quantity is None or quantity != terminal.partial_fill_obligation_quantity:
-        return None
-    return quantity
 
 
 def _release_proven(
@@ -718,7 +636,7 @@ def _prove_candidates(
     account: str,
     instrument: str,
     transitions: tuple[ReservationTransitionRecord, ...],
-    receipt_rows: tuple[_ReceiptObservation, ...],
+    receipt_rows: tuple[ReceiptObservation, ...],
     release_evidence: tuple[_ReleaseEvidence, ...],
     never_sent_ids: frozenset[str],
 ) -> tuple[Decimal, Decimal | None] | CloseHistoryRefusal:
@@ -751,25 +669,39 @@ def _prove_candidates(
             and attempt_id != current_attempt_id
         ):
             return CloseHistoryRefusal.CURRENT_ATTEMPT_UNPROVEN
-        quantity = _final_full_fill_quantity(
+        quantity = final_full_fill_quantity(
             receipt_rows,
             attempt_id=attempt_id,
             account=account,
             instrument=instrument,
         )
-        if quantity is None:
-            return CloseHistoryRefusal.FILL_UNPROVEN
         reservation_transitions = tuple(
             row for row in transitions if row.reservation_id == reservation_id
         )
-        if not _release_proven(
+        release_proven = _release_proven(
             reservation_transitions,
             release_evidence,
             reservation_id=reservation_id,
             attempt_id=attempt_id,
             account=account,
             instrument=instrument,
-        ):
+        )
+        executed_nothing = (
+            quantity is None
+            and release_proven
+            and final_non_execution_zero(
+                receipt_rows,
+                attempt_id=attempt_id,
+                account=account,
+                instrument=instrument,
+            )
+        )
+        if executed_nothing:
+            # SAFETY: 해제가 증명된 체결 0 청산만 0 으로 넘긴다 — 해제가 증명되지 않은 후보까지 넘기면 아직 체결될 수 있는 청산을 «없었다» 로 읽고 그 보유를 이력이 잃는다 (DR-0007 E4 · 해소 설계 D1)
+            quantity = Decimal(0)
+        if quantity is None:
+            return CloseHistoryRefusal.FILL_UNPROVEN
+        if not release_proven:
             return CloseHistoryRefusal.RELEASE_UNPROVEN
         bound, ambiguous = _entry_binding_proven(
             release_evidence,
@@ -779,7 +711,12 @@ def _prove_candidates(
         )
         if ambiguous:
             return CloseHistoryRefusal.ENTRY_BINDING_AMBIGUOUS
-        if reservation_id != current_reservation_id and not bound:
+        # SAFETY: 진입 결속의 증거는 청산이 수행한 진입 해제인데, 체결 0 청산은 소비한 포지션이 없어 그 행을 영원히 남기지 않는다(실측: 자기 예약의 RELEASE_INTENT 하나뿐) — 결속을 요구하면 E4 가 아무것도 풀지 못한다. 0 을 더하는 것은 닫힌 수량을 잘못 말할 수 없고, 남의 예약을 가리키는 행(ambiguous)은 위에서 그대로 막는다
+        if (
+            reservation_id != current_reservation_id
+            and not bound
+            and not executed_nothing
+        ):
             return CloseHistoryRefusal.ENTRY_BINDING_UNPROVEN
         if reservation_id == current_reservation_id:
             current_quantity = quantity
@@ -879,7 +816,7 @@ def _entry_proof(
     entry_reservation_id: str,
     account: str,
     instrument: str,
-) -> tuple[str, Decimal, tuple[_ReceiptObservation, ...]] | None:
+) -> tuple[str, Decimal, tuple[ReceiptObservation, ...]] | None:
     """Resolve the entry's attempt and final fill from exact-scope evidence."""
     attempt_id = _entry_attempt(
         evidence_store,
@@ -892,14 +829,14 @@ def _entry_proof(
     receipt_rows = _read_all_receipts(evidence_store)
     if receipt_rows is None:
         return None
-    quantity = _final_full_fill_quantity(
+    quantity = final_full_fill_quantity(
         receipt_rows,
         attempt_id=attempt_id,
         account=account,
         instrument=instrument,
     )
     if quantity is None:
-        quantity = _final_cancelled_partial_quantity(
+        quantity = final_cancelled_partial_quantity(
             receipt_rows,
             attempt_id=attempt_id,
             account=account,
