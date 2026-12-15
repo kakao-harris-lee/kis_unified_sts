@@ -244,6 +244,30 @@ def test_with_the_key_off_the_observer_behaves_as_it_does_today(
     assert _rows_of_kind(store, FILL_OBSERVER_DAY_ORDER_NOT_VISIBLE_KIND) == []
 
 
+def test_a_recorded_expiry_is_not_emitted_again_after_a_restart(
+    store: SqliteEvidenceStore,
+) -> None:
+    """A second ``EXPIRED`` would be a second inbox event, so the leaf would replay differently."""
+    engine = _Engine()
+    _observer(store, (_unfilled_row(),), engine).poll_once()
+    assert [payload.kind for payload in engine.payloads] == [EgressResultKind.EXPIRED]
+    store.append(
+        {
+            "attempt_id": _ATTEMPT,
+            "instrument_key": {"account": _ACCOUNT, "instrument": _INSTRUMENT},
+            "egress_result_kind": "EXPIRED",
+            "broker_execution_id": _ODNO,
+            "trading_date": _LAPSED_DAY,
+        },
+        kind="EGRESS_RESULT_CONSUMED",
+        record_class="EGRESS_RESULT_CONSUMED",
+    )
+
+    _observer(store, (_unfilled_row(),), engine).poll_once()
+
+    assert [payload.kind for payload in engine.payloads] == [EgressResultKind.EXPIRED]
+
+
 def test_a_complete_prior_day_read_with_no_row_records_why_it_could_not_close(
     store: SqliteEvidenceStore,
 ) -> None:
