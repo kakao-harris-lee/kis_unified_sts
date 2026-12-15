@@ -144,12 +144,7 @@ def test_a_close_that_executed_nothing_leaves_the_whole_entry_to_close(
 
 
 def test_a_cancel_settled_close_is_still_refused(rig: Rig) -> None:
-    """The key-off shape, and D1's: everything E4 needs except an ``EXPIRED`` receipt.
-
-    A tenant without ``fill_observer.yaml::day_order_expiry`` never produces an ``EXPIRED``
-    receipt at all, so this branch cannot become true there. Closing a cancel-settled close at
-    zero is 해소 설계 D1, which waits for D3 (order D3 -> D1 -> D2).
-    """
+    """Everything E4 needs except an ``EXPIRED`` receipt — the key-off shape, and D1's"""
     payload = _arrange_non_execution_close(rig, EgressResultKind.CANCEL_ACK)
     consumer = cycle._cycle_consumer(
         rig, witness=_ZeroCloseWitness(WitnessOrderState.CANCELLED)
