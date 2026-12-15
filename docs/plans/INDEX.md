@@ -61,6 +61,7 @@
 | Plan | Status |
 |---|---|
 | [2026-12-12-tos-yaml-native-futures-strategy-plan.md](2026-12-12-tos-yaml-native-futures-strategy-plan.md) | **운영자 방향 결정 반영, 구현 전** — 레거시 Setup D 백테스트·전략 클래스·과거 성과를 퇴역시키고 tenant YAML을 생산·리플레이·연구의 단일 정본으로 완성한다. fields 시드 선언, KIS GET-only mini 데이터, 다음 봉·비용·미체결·독립 표본 검증을 Y1 동등성 → Y2 삭제 → Y3 측정 → Y4 Gate 3 순서로 진행한다. |
+| [2026-12-16-tos-yaml-native-y0-baseline.md](2026-12-16-tos-yaml-native-y0-baseline.md) | 위 계획의 Y0 기록 — 다섯 트리의 결정(정답 575 · 561 · 380 · 474 · 707 구간) · 시드 요구 780 과 첫 세션 제외 · 고정 프레임의 생산 저널 해시 다섯 · `sample_when` 후보 비교(`usable` 과 오늘의 `seed_capacity` 가 고정본·실데이터 양쪽에서 같은 4303 / 7944 / 662). Y1 이 `decision_digest` · `expected_code_digest` · 상주 paper 세션에 닿지 않는다는 조사(§6). |
 | [2026-12-03-operational-valid-code-realignment-plan.md](2026-12-03-operational-valid-code-realignment-plan.md) | **수행 중(12-03 첫날 기록 §8) — 실운영 유효 코드 중심 재편.** 기준선 재현 후 백업·복원과 보안 수정을 우선한다. 미사용 코드·중복·시험 경로는 독립적으로 정리하고, 이후 읽기 전용 replay/perf 조회를 확장한다. 줄 수보다 실제 위험 증거와 사용자 작업 완료를 게이트로 삼는다. |
 | [2026-12-03-tos-rfc-alignment-and-modularization.md](2026-12-03-tos-rfc-alignment-and-modularization.md) | TOS 아키텍처 조사와 원본 RFC 대조 — 한 저장소를 유지하고 시세 · 전략 · 실행 · 조회 · 연구의 변경 범위를 좁힌다. 첫 후보는 거래 일지 집계, 둘째는 종목 식별 반복. 거래 실행 코어의 통합 범위는 보류. |
 | [2026-12-03-tos-rfc-alignment-execution-plan.md](2026-12-03-tos-rfc-alignment-execution-plan.md) | 위 계획의 실행 계획 — 네 단계를 코드와 대조해 지금 할 수 있는 것(대조 · 일지 합계 단일화 M11)과 막힌 것(종목 등록 · 코어)으로 나눈다. 판정표는 [수행 기록](2026-12-03-tos-rfc-alignment-execution-record.md). |
