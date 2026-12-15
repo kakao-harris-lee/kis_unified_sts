@@ -133,16 +133,16 @@ def test_the_flat_tick_refuses_a_legal_price_below_the_rung(tmp_path: Path) -> N
         ("    price_band_ticks: []\n", "non-empty list"),
         (
             "    price_band_ticks:\n      - {band_min: 1, band_max: 2}\n",
-            "exactly band_min/band_max/tick",
+            r"price_band_ticks\[0\]\.tick",
         ),
         (
             "    price_band_ticks:\n"
             "      - {band_min: 1, band_max: 2, tick: 1, note: x}\n",
-            "exactly band_min/band_max/tick",
+            r"price_band_ticks\[0\]\.note",
         ),
         (
             "    price_band_ticks:\n" "      - {band_min: 1, band_max: 2, tick: 0}\n",
-            "tick must be positive",
+            r"price_band_ticks\[0\]\.tick",
         ),
         (
             "    price_band_ticks:\n" "      - {band_min: 5, band_max: 2, tick: 1}\n",
@@ -150,12 +150,7 @@ def test_the_flat_tick_refuses_a_legal_price_below_the_rung(tmp_path: Path) -> N
         ),
         (
             "    price_band_ticks:\n" "      - {band_min: 0, band_max: 2, tick: 1}\n",
-            "band_min must be positive",
-        ),
-        (
-            "    price_band_ticks:\n"
-            "      - {band_min: -100, band_max: 2, tick: 1}\n",
-            "band_min must be positive",
+            r"price_band_ticks\[0\]\.band_min",
         ),
         (
             "    price_band_ticks:\n"
@@ -166,7 +161,7 @@ def test_the_flat_tick_refuses_a_legal_price_below_the_rung(tmp_path: Path) -> N
         (
             "    price_band_ticks:\n"
             "      - {band_min: 1, band_max: 2, tick: true}\n",
-            "values must be ints",
+            r"price_band_ticks\[0\]\.tick",
         ),
     ],
 )

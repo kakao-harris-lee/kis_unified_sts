@@ -20,8 +20,10 @@ relevant loader in this codebase actually uses to read a raw mapping — ``yaml.
 references ANY of the known guard idioms this codebase's own named-TBD loaders use
 (:mod:`tos_runtime._named_tbd`'s ``reject_named_tbd``/``is_named_tbd_placeholder``/
 ``first_named_tbd_leaf``, a local ``TBD_STR``/``_TBD_STR``/``TBD_DIGEST``/
-``NAMED_TBD_PLACEHOLDER`` constant, or one of the pre-existing TBD-checking helpers
-``require_filled_str``/``optional_str``/``require_str_field``/``_tbd_to_none``). A
+``NAMED_TBD_PLACEHOLDER`` constant, one of the pre-existing TBD-checking helpers
+``require_filled_str``/``optional_str``/``require_str_field``/``_tbd_to_none``, or one of
+the ``FilledStr`` pydantic annotated types whose own ``AfterValidator`` refuses ``"TBD"``
+(``FilledStr``/``OptionalFilledStr``/``FilledStrList``/``CipFilledStr``)). A
 candidate file with none of these is a violation — ``--check`` exits 1 — UNLESS it is
 registered in ``config/tos_named_tbd_guard.yaml`` with a reason a human can verify
 (mirrors ``tools/tos_size_budget.py``'s own "registration is visibility, not a licence"
@@ -132,6 +134,7 @@ _GUARD_TOKENS: tuple[str, ...] = (
     "optional_str",
     "require_str_field",
     "_tbd_to_none",
+    "FilledStr",
 )
 
 _PRUNED_DIR_NAMES = frozenset({"__pycache__", ".venv"})

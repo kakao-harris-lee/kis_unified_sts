@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Literal
 
+from pydantic import Field, ValidationError, field_validator, model_validator
 from tos.canonical import CanonicalizationScheme
 from tos.egressgw import VenueQuantityConstraint
 from tos.ioc import QuantityUnitKind
 from tos.venue import (
-    ActionClass,
     ActionPhaseAdmission,
     ConstraintClass,
     ConstraintDependencyClosure,
@@ -22,24 +22,22 @@ from tos.venue import (
 )
 
 from tos_runtime.venue._policy_primitives import (
-    ACCEPTED_SCHEMA_VERSION,
-    TBD_STR,
-    TEMPLATE_MAPPING_KEYS,
+    AcceptedSchemaVersion,
+    ActionClassToken,
+    FilledStr,
+    FilledStrList,
+    IssuedStatus,
+    NonEmptyStr,
+    PolicyDocumentModel,
+    PositiveInt,
+    SingletonScopeList,
+    TemplateMapping,
+    TemplateRuleList,
     VenuePolicyConfigError,
     check_canonical_digest,
+    enum_token,
     load_mapping,
-    parse_action_classes,
-    require_exact_str,
-    require_filled_str,
-    require_int,
-    require_issued_status,
-    require_list,
-    require_mapping_key,
-    require_nullable_str_key_present,
-    require_singleton_list_str,
-    require_str,
-    require_str_list,
-    require_template_shape,
+    render_validation_error,
 )
 from tos_runtime.venue.band_journal import (
     BAND_SOURCE_KIND_PRODUCER_JOURNAL,
@@ -62,8 +60,6 @@ __all__ = [
 
 VENUE_POLICY_CONFIG_NAME = "venue_constraint_policy.yaml"
 
-_VENUE_ARTIFACT_TYPE = "VENUE_CONSTRAINT_POLICY"
-
 _NULLABLE_SHAPE_BOUNDS: tuple[str, ...] = (
     "price_min",
     "price_max",
@@ -73,54 +69,13 @@ _NULLABLE_SHAPE_BOUNDS: tuple[str, ...] = (
     "max_quantity",
 )
 
-_SHAPE_ALLOWED_SET_KEYS: tuple[str, ...] = (
-    "allowed_order_types",
-    "allowed_tifs",
-    "allowed_sides",
-    "allowed_position_effects",
-)
+_BAND_SOURCE_KINDS: frozenset[str] = frozenset({BAND_SOURCE_KIND_PRODUCER_JOURNAL})
 
-_VENUE_TEMPLATE_LIST_KEYS: tuple[str, ...] = (
-    "approved_sources",
-    "source_continuity_rules",
-    "session_phase_state_machines",
-    "halt_suspension_and_tradability_rules",
-    "instrument_and_contract_rules",
-    "price_band_tick_and_lot_rules",
-    "quantity_notional_and_rounding_rules",
-    "order_type_time_in_force_and_routing_rules",
-    "account_permission_rules",
-    "margin_collateral_and_buying_power_rules",
-    "borrow_locate_and_short_sale_rules",
-    "settlement_currency_and_expiration_rules",
-    "broker_capability_requirements",
-    "corroboration_and_independence_rules",
-    "dependency_and_invalidation_rules",
-    "conservative_failure_responses",
-    "protective_only_restrictions",
-    "residual_risks",
-    "approved_by",
-)
+VenueArtifactType = Literal["VENUE_CONSTRAINT_POLICY"]
 
-_VENUE_SCOPE_SINGLETON_KEYS: tuple[str, ...] = (
-    "environments",
-    "brokers",
-    "accounts",
-    "venues",
-    "market_segments",
-    "instruments",
-)
+ConstraintClassToken = Annotated[ConstraintClass, enum_token(ConstraintClass)]
 
-_VENUE_SCOPE_SINGLETON_FIELD_NAMES: tuple[str, ...] = (
-    "environment",
-    "broker",
-    "account",
-    "venue",
-    "market_segment",
-    "instrument",
-)
-
-_VENUE_SCOPE_LIST_KEYS: tuple[str, ...] = ("safety_cells", "contracts")
+QuantityUnitToken = Annotated[QuantityUnitKind, enum_token(QuantityUnitKind)]
 
 
 @dataclass(frozen=True)
@@ -151,34 +106,273 @@ class LoadedVenuePolicy:
     price_scale: int | None = None
 
 
+class ScopeBlock(PolicyDocumentModel):
+    """``scope`` — the one deployment coordinate this policy is approved for."""
+
+    environments: SingletonScopeList
+    safety_cells: list[str]
+    brokers: SingletonScopeList
+    accounts: SingletonScopeList
+    venues: SingletonScopeList
+    market_segments: SingletonScopeList
+    instruments: SingletonScopeList
+    contracts: list[str]
+    action_classes: list[ActionClassToken]
+
+
+class AdmittingPhaseRuleRow(PolicyDocumentModel):
+    """One ``_model_view.admitting_phase_rules`` row."""
+
+    action: ActionClassToken
+    admitting_phases: list[str]
+
+
+class DependencyEdgeRow(PolicyDocumentModel):
+    """One ``_model_view.dependency_closure.edges`` row."""
+
+    node: FilledStr
+    dependents: FilledStrList
+
+
+class DependencyClosureBlock(PolicyDocumentModel):
+    """``_model_view.dependency_closure``."""
+
+    edges: list[DependencyEdgeRow]
+
+
+class PriceBandTickRow(PolicyDocumentModel):
+    """One rung of the per-price-band tick ladder."""
+
+    band_min: PositiveInt
+    band_max: int
+    tick: PositiveInt
+
+    @model_validator(mode="after")
+    def _rung_is_non_empty(self) -> PriceBandTickRow:
+        # SAFETY: band_min > band_max names an empty rung, so every price it was meant to govern falls through to another rung's tick and an off-grid order is admitted
+        if self.band_min > self.band_max:
+            raise ValueError("band_min > band_max")
+        return self
+
+
+class ShapeConstraintsBlock(PolicyDocumentModel):
+    """``_model_view.shape_constraints`` — the kernel's venue shape bounds, as declared."""
+
+    price_min: int | None
+    price_max: int | None
+    tick_size: int | None
+    lot_size: int | None
+    min_quantity: int | None
+    max_quantity: int | None
+    price_band_ticks: list[PriceBandTickRow] | None = None
+    allowed_order_types: list[str]
+    allowed_tifs: list[str]
+    allowed_sides: list[str]
+    allowed_position_effects: list[str]
+
+    @field_validator("price_band_ticks")
+    @classmethod
+    def _table_is_declared_or_absent(
+        cls, rows: list[PriceBandTickRow] | None
+    ) -> list[PriceBandTickRow] | None:
+        # SAFETY: an empty list is not "no table" — it would leave every price without a rung while the ladder rule below still forces the flat tick to null
+        if rows is not None and not rows:
+            raise ValueError("must be a non-empty list of rows, or null for no table")
+        return rows
+
+    @model_validator(mode="after")
+    def _ladder_rules(self) -> ShapeConstraintsBlock:
+        rows = self.price_band_ticks
+        if rows is None:
+            return self
+        # SAFETY: the table governs every price, so a surviving flat tick_size would be a second, disagreeing grid for the same order
+        if self.tick_size is not None:
+            raise ValueError(
+                "_model_view.shape_constraints.price_band_ticks is declared AND "
+                f"tick_size carries a literal ({self.tick_size!r}) — the table governs "
+                "every price, so tick_size must be null"
+            )
+        # SAFETY: overlapping or descending rungs make the tick for a price depend on row order, so the same price resolves to two different grids
+        for index in range(1, len(rows)):
+            if rows[index].band_min <= rows[index - 1].band_max:
+                raise ValueError(
+                    f"price_band_ticks[{index}] overlaps or precedes row {index - 1} — "
+                    "rows must be ascending and disjoint"
+                )
+        return self
+
+
+class ModelViewBlock(PolicyDocumentModel):
+    """``_model_view`` — the kernel-issued half of the venue policy."""
+
+    admitting_phase_rules: list[AdmittingPhaseRuleRow]
+    required_constraint_classes: list[ConstraintClassToken]
+    shape_constraints: ShapeConstraintsBlock
+    dependency_closure: DependencyClosureBlock
+
+
+class BandSourceBlock(PolicyDocumentModel):
+    """``_runtime.band_source`` — the declared broker price-band source (plan §4.1)."""
+
+    kind: FilledStr
+    instrument: FilledStr
+    price_scale: PositiveInt
+    bound: FilledStr
+    read_on: list[str]
+    failure: FilledStr
+    band_journal_path: FilledStr
+    approved_source_prefixes: list[str]
+
+    @field_validator("kind")
+    @classmethod
+    def _kind_has_a_reader(cls, kind: str) -> str:
+        # SAFETY: the runtime has no reader for any other kind, and a declared-but-unreadable source boots as "band always None", indistinguishable from a broker outage
+        if kind not in _BAND_SOURCE_KINDS:
+            raise ValueError(f"{kind!r} is not one of {sorted(_BAND_SOURCE_KINDS)!r}")
+        return kind
+
+    @field_validator("bound")
+    @classmethod
+    def _bound_is_implemented(cls, bound: str) -> str:
+        # SAFETY: the trading-date bond (plan §4.4a) is the only invalidation this runtime implements, so any other declared bond would never fire
+        if bound != BAND_SOURCE_BOUND_TRADING_DATE_KST:
+            raise ValueError(f"{bound!r} is not {BAND_SOURCE_BOUND_TRADING_DATE_KST!r}")
+        return bound
+
+    @field_validator("failure")
+    @classmethod
+    def _failure_is_implemented(cls, failure: str) -> str:
+        # SAFETY: every read/validation failure is band None and therefore kernel UNKNOWN (plan §4.6); declaring another response would promise a fallback that does not exist
+        if failure != BAND_SOURCE_FAILURE_UNKNOWN:
+            raise ValueError(f"{failure!r} is not {BAND_SOURCE_FAILURE_UNKNOWN!r}")
+        return failure
+
+    @field_validator("read_on")
+    @classmethod
+    def _read_on_is_implemented(cls, read_on: list[str]) -> list[str]:
+        # SAFETY: a token outside that set names a read instant nothing implements (plan §4.3), and an empty list reads the band never
+        if not read_on or set(read_on) - BAND_SOURCE_READ_ON_TOKENS:
+            raise ValueError(
+                f"{read_on!r} must be a non-empty subset of "
+                f"{sorted(BAND_SOURCE_READ_ON_TOKENS)!r}"
+            )
+        return read_on
+
+    @field_validator("approved_source_prefixes")
+    @classmethod
+    def _prefixes_approve_a_named_writer(cls, prefixes: list[str]) -> list[str]:
+        # SAFETY: an empty list approves no writer (so the band is permanently absent) and an empty ENTRY approves every one of them (2026-10-15 plan §3.4 C1)
+        if not prefixes or any(not prefix.strip() for prefix in prefixes):
+            raise ValueError(
+                f"{prefixes!r} must be a non-empty list of non-empty strings"
+            )
+        return prefixes
+
+
+class RuntimeBlock(PolicyDocumentModel):
+    """``_runtime`` — the runtime-only completion of the kernel-issued policy."""
+
+    instrument_class: NonEmptyStr
+    quantity_unit: QuantityUnitToken
+    currency: str | None
+    price_scale: PositiveInt | None = None
+    band_source: BandSourceBlock | None = None
+
+    @model_validator(mode="after")
+    def _price_scale_is_filled_where_it_is_read(self) -> RuntimeBlock:
+        # SAFETY: an explicit `price_scale: null` is an unfilled leaf, not "no scale" — admitting it would leave band and order price compared in units nobody declared
+        if self.price_scale is None and "price_scale" in self.model_fields_set:
+            raise ValueError("_runtime.price_scale must be a positive int, not null")
+        if self.band_source is not None and self.price_scale is None:
+            raise ValueError(
+                "_runtime.price_scale must be a positive int — a band source cannot be "
+                "enabled with an absent value here (plan §4.1)"
+            )
+        return self
+
+
+class VenueConstraintPolicyDocument(PolicyDocumentModel):
+    """The whole ``venue_constraint_policy.yaml`` INSTANCE document."""
+
+    artifact_type: VenueArtifactType
+    schema_version: AcceptedSchemaVersion
+    policy_id: FilledStr
+    policy_generation: int
+    canonical_digest: str
+    # SAFETY: a DRAFT (or any other non-ISSUED) policy records a decision still under review — activating one would send orders under constraints nobody approved
+    status: IssuedStatus
+    approved_by: TemplateRuleList
+    effective_from: str | None
+    review_due: str | None
+    scope: ScopeBlock
+    approved_sources: TemplateRuleList
+    source_continuity_rules: TemplateRuleList
+    session_phase_state_machines: TemplateRuleList
+    halt_suspension_and_tradability_rules: TemplateRuleList
+    instrument_and_contract_rules: TemplateRuleList
+    price_band_tick_and_lot_rules: TemplateRuleList
+    quantity_notional_and_rounding_rules: TemplateRuleList
+    order_type_time_in_force_and_routing_rules: TemplateRuleList
+    account_permission_rules: TemplateRuleList
+    margin_collateral_and_buying_power_rules: TemplateRuleList
+    borrow_locate_and_short_sale_rules: TemplateRuleList
+    settlement_currency_and_expiration_rules: TemplateRuleList
+    broker_capability_requirements: TemplateRuleList
+    corroboration_and_independence_rules: TemplateRuleList
+    dependency_and_invalidation_rules: TemplateRuleList
+    conservative_failure_responses: TemplateRuleList
+    protective_only_restrictions: TemplateRuleList
+    residual_risks: TemplateRuleList
+    authority: TemplateMapping
+    evidence: TemplateMapping
+    model_view: ModelViewBlock = Field(alias="_model_view")
+    runtime: RuntimeBlock = Field(alias="_runtime")
+
+    @model_validator(mode="after")
+    def _cross_block_bonds(self) -> VenueConstraintPolicyDocument:
+        scope_action_classes = frozenset(self.scope.action_classes)
+        for rule in self.model_view.admitting_phase_rules:
+            # SAFETY: a policy that admits an action outside its own declared scope would authorize sending in a coordinate the approval never covered
+            if rule.action not in scope_action_classes:
+                raise ValueError(
+                    "_model_view.admitting_phase_rules declares action "
+                    f"{rule.action!r} which is not in scope.action_classes "
+                    f"{sorted(a.value for a in scope_action_classes)!r} — a policy "
+                    "may not admit an action outside its own declared scope"
+                )
+        band_source = self.runtime.band_source
+        if band_source is None:
+            return self
+        shape = self.model_view.shape_constraints
+        # SAFETY: two sources for one bound — the band source fills price_min/price_max, so a surviving literal would silently win or lose depending on read order
+        if shape.price_min is not None or shape.price_max is not None:
+            raise ValueError(
+                "_runtime.band_source is declared AND "
+                "_model_view.shape_constraints.price_min/price_max carry literals "
+                f"({shape.price_min!r}/{shape.price_max!r}) — two sources "
+                "for one bound; the band source fills them, so the literals must be null"
+            )
+        # SAFETY: a band read for one contract folded onto another contract's policy is the "wrong contract/account mapping" of ADR-002-019:357
+        if band_source.instrument != self.scope.instruments[0]:
+            raise ValueError(
+                f"_runtime.band_source.instrument {band_source.instrument!r} != "
+                f"scope.instruments' sole element {self.scope.instruments[0]!r} — a band "
+                "read for one contract would be folded onto another contract's policy "
+                "(plan §4.4b)"
+            )
+        # SAFETY: a disagreeing scale compares the band and the order price in different units (plan §4.1 가격 척도)
+        if self.runtime.price_scale != band_source.price_scale:
+            raise ValueError(
+                f"_runtime.price_scale {self.runtime.price_scale!r} != "
+                f"_runtime.band_source.price_scale {band_source.price_scale!r} — the band "
+                "and the order price would be compared in different units"
+            )
+        return self
+
+
 def _as_decimal(value: int | None) -> Decimal | None:
     """``VenueShapeConstraints``'s numeric bounds are plain ``int`` (venue is"""
     return None if value is None else Decimal(value)
-
-
-def _parse_venue_scope(
-    raw: dict[str, Any], path: Path
-) -> tuple[str, str, str, str, str, str, frozenset[ActionClass]]:
-    scope_raw = require_mapping_key(raw, "scope", path)
-    singletons = {
-        field_name: require_singleton_list_str(scope_raw, key, path, "scope")
-        for key, field_name in zip(
-            _VENUE_SCOPE_SINGLETON_KEYS, _VENUE_SCOPE_SINGLETON_FIELD_NAMES, strict=True
-        )
-    }
-    for key in _VENUE_SCOPE_LIST_KEYS:
-        entries = require_list(scope_raw, key, path, "scope")
-        require_str_list(entries, path, f"scope.{key}")
-    action_classes = parse_action_classes(scope_raw, path, "scope")
-    return (
-        singletons["environment"],
-        singletons["broker"],
-        singletons["account"],
-        singletons["venue"],
-        singletons["market_segment"],
-        singletons["instrument"],
-        action_classes,
-    )
 
 
 def _scope_identity(scope: VenuePolicyScope) -> str:
@@ -195,368 +389,66 @@ def _scope_identity(scope: VenuePolicyScope) -> str:
     )
 
 
-def _parse_venue_runtime_block(
-    raw: dict[str, Any], path: Path
-) -> tuple[str, QuantityUnitKind, str | None, dict[str, Any]]:
-    runtime_raw = require_mapping_key(raw, "_runtime", path)
-    instrument_class = require_str(runtime_raw, "instrument_class", path, "_runtime")
-    unit_token = require_str(runtime_raw, "quantity_unit", path, "_runtime")
-    try:
-        quantity_unit = QuantityUnitKind(unit_token)
-    except ValueError as exc:
-        raise VenuePolicyConfigError(
-            f"{path}: _runtime.quantity_unit {unit_token!r} is not a known QuantityUnitKind"
-        ) from exc
-    currency = runtime_raw.get("currency")
-    if currency is not None and not isinstance(currency, str):
-        raise VenuePolicyConfigError(
-            f"{path}: _runtime.currency must be a string or null"
-        )
-    return instrument_class, quantity_unit, currency, runtime_raw
-
-
-def _require_positive_int_key(
-    raw: dict[str, Any], key: str, path: Path, ctx: str
-) -> int:
-    value = raw.get(key)
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise VenuePolicyConfigError(
-            f"{path}: {ctx}.{key} must be a positive int, got {value!r} — a band source "
-            "cannot be enabled with an unbounded or absent value here (plan §4.1)"
-        )
-    return value
-
-
-_BAND_SOURCE_KINDS: frozenset[str] = frozenset({BAND_SOURCE_KIND_PRODUCER_JOURNAL})
-
-
-def _parse_band_source(
-    runtime_raw: dict[str, Any], path: Path
-) -> BandSourceConfig | None:
-    """Parse ``_runtime.band_source`` (plan §4.1's YAML block), or ``None``."""
-    block = runtime_raw.get("band_source")
-    if block is None:
-        return None
-    if not isinstance(block, dict):
-        raise VenuePolicyConfigError(
-            f"{path}: _runtime.band_source must be a mapping or null, got {block!r}"
-        )
-    ctx = "_runtime.band_source"
-    kind = require_filled_str(block, "kind", path, ctx)
-    if kind not in _BAND_SOURCE_KINDS:
-        raise VenuePolicyConfigError(
-            f"{path}: {ctx}.kind {kind!r} is not one of {sorted(_BAND_SOURCE_KINDS)!r} — the "
-            "runtime has no reader for any other kind, and a declared-but-unreadable source "
-            "would boot as 'band always None', indistinguishable from a broker outage"
-        )
-    bound = require_filled_str(block, "bound", path, ctx)
-    if bound != BAND_SOURCE_BOUND_TRADING_DATE_KST:
-        raise VenuePolicyConfigError(
-            f"{path}: {ctx}.bound {bound!r} is not "
-            f"{BAND_SOURCE_BOUND_TRADING_DATE_KST!r} — the trading-date bond (plan §4.4a) is "
-            "the only invalidation this runtime implements"
-        )
-    failure = require_filled_str(block, "failure", path, ctx)
-    if failure != BAND_SOURCE_FAILURE_UNKNOWN:
-        raise VenuePolicyConfigError(
-            f"{path}: {ctx}.failure {failure!r} is not {BAND_SOURCE_FAILURE_UNKNOWN!r} — "
-            "every read/validation failure is band None and therefore kernel UNKNOWN "
-            "(plan §4.6); no other failure response exists to declare"
-        )
-    read_on = tuple(
-        require_str_list(require_list(block, "read_on", path, ctx), path, ctx)
-    )
-    unknown_tokens = sorted(set(read_on) - BAND_SOURCE_READ_ON_TOKENS)
-    if unknown_tokens or not read_on:
-        raise VenuePolicyConfigError(
-            f"{path}: {ctx}.read_on {list(read_on)!r} must be a non-empty subset of "
-            f"{sorted(BAND_SOURCE_READ_ON_TOKENS)!r} — a token outside that set names a read "
-            "instant nothing implements (plan §4.3)"
-        )
-    common: dict[str, Any] = {
-        "kind": kind,
-        "instrument": require_filled_str(block, "instrument", path, ctx),
-        "price_scale": _require_positive_int_key(block, "price_scale", path, ctx),
-        "bound": bound,
-        "read_on": read_on,
-        "failure": failure,
-    }
-    prefixes = tuple(
-        require_str_list(
-            require_list(block, "approved_source_prefixes", path, ctx),
-            path,
-            f"{ctx}.approved_source_prefixes",
-        )
-    )
-    if not prefixes or any(not prefix.strip() for prefix in prefixes):
-        raise VenuePolicyConfigError(
-            f"{path}: {ctx}.approved_source_prefixes {list(prefixes)!r} must be a non-empty "
-            "list of non-empty strings — an empty list approves no writer (so the band is "
-            "permanently absent) and an empty ENTRY approves every one of them (2026-10-15 "
-            "plan §3.4 C1; the same rule tools/tos_cp3/bootproof_guard.py applies to its own "
-            "list)"
-        )
-    return ProducerJournalBandSource(
-        band_journal_path=require_filled_str(block, "band_journal_path", path, ctx),
-        approved_source_prefixes=prefixes,
-        **common,
+def _build_scope(document: VenueConstraintPolicyDocument) -> VenuePolicyScope:
+    scope = document.scope
+    return VenuePolicyScope(
+        environment=scope.environments[0],
+        broker=scope.brokers[0],
+        account=scope.accounts[0],
+        venue=scope.venues[0],
+        market_segment=scope.market_segments[0],
+        instrument=scope.instruments[0],
+        instrument_class=document.runtime.instrument_class,
+        currency=document.runtime.currency,
+        quantity_unit=document.runtime.quantity_unit,
     )
 
 
-def _cross_check_band_source(
-    band_source: BandSourceConfig | None,
-    *,
-    runtime_raw: dict[str, Any],
-    scope_instrument: str,
-    shape_constraints: VenueShapeConstraints,
-    path: Path,
-) -> int | None:
-    """The cross-document rules a DECLARED band source must satisfy, and the"""
-    if band_source is None:
-        if "price_scale" not in runtime_raw:
-            return None
-        return _require_positive_int_key(runtime_raw, "price_scale", path, "_runtime")
-    if (
-        shape_constraints.price_min is not None
-        or shape_constraints.price_max is not None
-    ):
-        raise VenuePolicyConfigError(
-            f"{path}: _runtime.band_source is declared AND "
-            f"_model_view.shape_constraints.price_min/price_max carry literals "
-            f"({shape_constraints.price_min!r}/{shape_constraints.price_max!r}) — two sources "
-            "for one bound; the band source fills them, so the literals must be null"
-        )
-    if band_source.instrument != scope_instrument:
-        raise VenuePolicyConfigError(
-            f"{path}: _runtime.band_source.instrument {band_source.instrument!r} != "
-            f"scope.instruments' sole element {scope_instrument!r} — a band read for one "
-            "contract would be folded onto another contract's policy (plan §4.4b; "
-            "ADR-002-019:357 'wrong contract/account mapping')"
-        )
-    price_scale = _require_positive_int_key(
-        runtime_raw, "price_scale", path, "_runtime"
-    )
-    if price_scale != band_source.price_scale:
-        raise VenuePolicyConfigError(
-            f"{path}: _runtime.price_scale {price_scale!r} != "
-            f"_runtime.band_source.price_scale {band_source.price_scale!r} — the band and the "
-            "order price would be compared in different units (plan §4.1 가격 척도)"
-        )
-    return price_scale
-
-
-def _parse_admitting_phase_rules(
-    raw: dict[str, Any], path: Path
-) -> tuple[ActionPhaseAdmission, ...]:
-    entries = require_list(raw, "admitting_phase_rules", path, "_model_view")
-    rules = []
-    for i, entry in enumerate(entries):
-        ctx = f"_model_view.admitting_phase_rules[{i}]"
-        if not isinstance(entry, dict):
-            raise VenuePolicyConfigError(f"{path}: {ctx} must be a mapping")
-        action_token = require_str(entry, "action", path, ctx)
-        try:
-            action = ActionClass(action_token)
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx} action {action_token!r} is not a known ActionClass"
-            ) from exc
-        phases = require_list(entry, "admitting_phases", path, ctx)
-        phase_strs = require_str_list(phases, path, f"{ctx}.admitting_phases")
-        rules.append(
-            ActionPhaseAdmission(action=action, admitting_phases=frozenset(phase_strs))
-        )
-    return tuple(rules)
-
-
-def _parse_required_constraint_classes(
-    raw: dict[str, Any], path: Path
-) -> frozenset[ConstraintClass]:
-    entries = require_list(raw, "required_constraint_classes", path, "_model_view")
-    classes: set[ConstraintClass] = set()
-    for token in entries:
-        if not isinstance(token, str):
-            raise VenuePolicyConfigError(
-                f"{path}: _model_view.required_constraint_classes entries must be strings"
-            )
-        try:
-            classes.add(ConstraintClass(token))
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: _model_view.required_constraint_classes {token!r} is not "
-                "a known ConstraintClass"
-            ) from exc
-    return frozenset(classes)
-
-
-def _parse_numeric_bounds(
-    sc_raw: dict[str, Any], path: Path
-) -> tuple[dict[str, int | None], tuple[str, ...]]:
-    bounds: dict[str, int | None] = {}
-    null_bounds: list[str] = []
-    for name in _NULLABLE_SHAPE_BOUNDS:
-        if name not in sc_raw:
-            raise VenuePolicyConfigError(
-                f"{path}: _model_view.shape_constraints missing required key {name!r} "
-                "(pass null explicitly if the source is absent)"
-            )
-        value = sc_raw[name]
-        if value is None:
-            bounds[name] = None
-            null_bounds.append(name)
-            continue
-        if not isinstance(value, int) or isinstance(value, bool):
-            raise VenuePolicyConfigError(
-                f"{path}: _model_view.shape_constraints.{name} must be an int or null"
-            )
-        bounds[name] = value
-    return bounds, tuple(null_bounds)
-
-
-def _parse_price_band_ticks(
-    sc_raw: dict[str, Any], path: Path
-) -> tuple[PriceBandTick, ...] | None:
-    """``_model_view.shape_constraints.price_band_ticks`` — the kernel's per-price-band tick"""
-    raw = sc_raw.get("price_band_ticks")
-    if raw is None:
-        return None
-    ctx = f"{path}: _model_view.shape_constraints.price_band_ticks"
-    if not isinstance(raw, list) or not raw:
-        raise VenuePolicyConfigError(
-            f"{ctx} must be a non-empty list of rows, or null for no table"
-        )
-    rows: list[PriceBandTick] = []
-    for index, row in enumerate(raw):
-        if not isinstance(row, dict) or set(row) != {"band_min", "band_max", "tick"}:
-            raise VenuePolicyConfigError(
-                f"{ctx}[{index}] must be a mapping of exactly band_min/band_max/tick"
-            )
-        values = [row["band_min"], row["band_max"], row["tick"]]
-        if any(not isinstance(v, int) or isinstance(v, bool) for v in values):
-            raise VenuePolicyConfigError(f"{ctx}[{index}] values must be ints")
-        band_min, band_max, tick = values
-        if tick <= 0:
-            raise VenuePolicyConfigError(f"{ctx}[{index}].tick must be positive")
-        if band_min <= 0:
-            raise VenuePolicyConfigError(f"{ctx}[{index}].band_min must be positive")
-        if band_min > band_max:
-            raise VenuePolicyConfigError(f"{ctx}[{index}] band_min > band_max")
-        if rows and band_min <= rows[-1].band_max:
-            raise VenuePolicyConfigError(
-                f"{ctx}[{index}] overlaps or precedes row {index - 1} — rows must be "
-                "ascending and disjoint"
-            )
-        rows.append(PriceBandTick(band_min=band_min, band_max=band_max, tick=tick))
-    return tuple(rows)
-
-
-def _parse_shape_constraints(
-    raw: dict[str, Any], path: Path
+def _build_shape_constraints(
+    block: ShapeConstraintsBlock,
 ) -> tuple[VenueShapeConstraints, tuple[str, ...]]:
-    sc_raw = require_mapping_key(raw, "shape_constraints", path)
-    bounds, null_bounds = _parse_numeric_bounds(sc_raw, path)
-    price_band_ticks = _parse_price_band_ticks(sc_raw, path)
-    if price_band_ticks is not None:
-        if bounds["tick_size"] is not None:
-            raise VenuePolicyConfigError(
-                f"{path}: _model_view.shape_constraints.price_band_ticks is declared AND "
-                f"tick_size carries a literal ({bounds['tick_size']!r}) — the table governs "
-                "every price, so tick_size must be null"
-            )
-        null_bounds = tuple(name for name in null_bounds if name != "tick_size")
-    allowed_sets: dict[str, frozenset[str]] = {}
-    for key in _SHAPE_ALLOWED_SET_KEYS:
-        entries = require_list(sc_raw, key, path, "_model_view.shape_constraints")
-        allowed_sets[key] = frozenset(
-            require_str_list(entries, path, f"_model_view.shape_constraints.{key}")
+    price_band_ticks = (
+        None
+        if block.price_band_ticks is None
+        else tuple(
+            PriceBandTick(band_min=row.band_min, band_max=row.band_max, tick=row.tick)
+            for row in block.price_band_ticks
         )
+    )
+    null_bounds = tuple(
+        name
+        for name in _NULLABLE_SHAPE_BOUNDS
+        if getattr(block, name) is None
+        and not (name == "tick_size" and price_band_ticks is not None)
+    )
     constraints = VenueShapeConstraints(
-        price_min=bounds["price_min"],
-        price_max=bounds["price_max"],
-        tick_size=bounds["tick_size"],
+        price_min=block.price_min,
+        price_max=block.price_max,
+        tick_size=block.tick_size,
         price_band_ticks=price_band_ticks,
-        lot_size=bounds["lot_size"],
-        min_quantity=bounds["min_quantity"],
-        max_quantity=bounds["max_quantity"],
-        allowed_order_types=allowed_sets["allowed_order_types"],
-        allowed_tifs=allowed_sets["allowed_tifs"],
-        allowed_sides=allowed_sets["allowed_sides"],
-        allowed_position_effects=allowed_sets["allowed_position_effects"],
+        lot_size=block.lot_size,
+        min_quantity=block.min_quantity,
+        max_quantity=block.max_quantity,
+        allowed_order_types=frozenset(block.allowed_order_types),
+        allowed_tifs=frozenset(block.allowed_tifs),
+        allowed_sides=frozenset(block.allowed_sides),
+        allowed_position_effects=frozenset(block.allowed_position_effects),
     )
     return constraints, null_bounds
 
 
-def _parse_dependency_closure(
-    raw: dict[str, Any], path: Path
-) -> ConstraintDependencyClosure:
-    dc_raw = require_mapping_key(raw, "dependency_closure", path)
-    entries = require_list(dc_raw, "edges", path, "_model_view.dependency_closure")
-    edges = []
-    for i, entry in enumerate(entries):
-        ctx = f"_model_view.dependency_closure.edges[{i}]"
-        if not isinstance(entry, dict):
-            raise VenuePolicyConfigError(f"{path}: {ctx} must be a mapping")
-        node = require_filled_str(entry, "node", path, ctx)
-        dependents = require_list(entry, "dependents", path, ctx)
-        dependent_strs = require_str_list(dependents, path, f"{ctx}.dependents")
-        if TBD_STR in dependent_strs:
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx}.dependents still carries the template placeholder "
-                f"{TBD_STR!r} — operator-fill before activation"
-            )
-        edges.append(DependencyEdge(node=node, dependents=frozenset(dependent_strs)))
-    return ConstraintDependencyClosure(edges=tuple(edges))
-
-
-def _cross_check_admitting_actions_in_scope(
-    admitting_phase_rules: tuple[ActionPhaseAdmission, ...],
-    scope_action_classes: frozenset[ActionClass],
-    path: Path,
-) -> None:
-    for rule in admitting_phase_rules:
-        if rule.action is not None and rule.action not in scope_action_classes:
-            raise VenuePolicyConfigError(
-                f"{path}: _model_view.admitting_phase_rules declares action "
-                f"{rule.action!r} which is not in scope.action_classes "
-                f"{sorted(a.value for a in scope_action_classes)!r} — a policy "
-                "may not admit an action outside its own declared scope"
-            )
-
-
-def _build_venue_scope(
-    raw: dict[str, Any], path: Path
-) -> tuple[
-    VenuePolicyScope, frozenset[ActionClass], dict[str, Any], BandSourceConfig | None
-]:
-    """The ``scope`` block plus the ``_runtime`` block it is completed from — split out of"""
-    (
-        environment,
-        broker,
-        account,
-        venue,
-        market_segment,
-        instrument,
-        scope_action_classes,
-    ) = _parse_venue_scope(raw, path)
-    instrument_class, quantity_unit, currency, runtime_raw = _parse_venue_runtime_block(
-        raw, path
-    )
-    scope = VenuePolicyScope(
-        environment=environment,
-        broker=broker,
-        account=account,
-        venue=venue,
-        market_segment=market_segment,
-        instrument=instrument,
-        instrument_class=instrument_class,
-        currency=currency,
-        quantity_unit=quantity_unit,
-    )
-    return (
-        scope,
-        scope_action_classes,
-        runtime_raw,
-        _parse_band_source(runtime_raw, path),
+def _build_band_source(block: BandSourceBlock | None) -> BandSourceConfig | None:
+    if block is None:
+        return None
+    return ProducerJournalBandSource(
+        kind=block.kind,
+        instrument=block.instrument,
+        price_scale=block.price_scale,
+        bound=block.bound,
+        read_on=tuple(block.read_on),
+        failure=block.failure,
+        band_journal_path=block.band_journal_path,
+        approved_source_prefixes=tuple(block.approved_source_prefixes),
     )
 
 
@@ -567,68 +459,57 @@ def load_venue_constraint_policy(
 ) -> LoadedVenuePolicy:
     """Load, fail-closed-validate, and kernel-issue a Venue Constraint Policy"""
     raw = load_mapping(path, "venue constraint policy")
-    require_exact_str(raw, "artifact_type", _VENUE_ARTIFACT_TYPE, path, "policy")
-    require_exact_str(raw, "schema_version", ACCEPTED_SCHEMA_VERSION, path, "policy")
-    require_issued_status(raw, path)
-    policy_id = require_filled_str(raw, "policy_id", path, "policy")
-    policy_generation = require_int(raw, "policy_generation", path, "policy")
-    require_nullable_str_key_present(raw, "effective_from", path, "policy")
-    require_nullable_str_key_present(raw, "review_due", path, "policy")
+    try:
+        document = VenueConstraintPolicyDocument.model_validate(raw)
+    except ValidationError as exc:
+        raise VenuePolicyConfigError(
+            render_validation_error(exc, path, "venue constraint policy")
+        ) from exc
 
-    scope, scope_action_classes, runtime_raw, band_source = _build_venue_scope(
-        raw, path
+    scope = _build_scope(document)
+    shape_constraints, null_bounds = _build_shape_constraints(
+        document.model_view.shape_constraints
     )
-
-    mv_raw = require_mapping_key(raw, "_model_view", path)
-    admitting_phase_rules = _parse_admitting_phase_rules(mv_raw, path)
-    required_constraint_classes = _parse_required_constraint_classes(mv_raw, path)
-    shape_constraints, null_bounds = _parse_shape_constraints(mv_raw, path)
-    dependency_closure = _parse_dependency_closure(mv_raw, path)
-    _cross_check_admitting_actions_in_scope(
-        admitting_phase_rules, scope_action_classes, path
-    )
-    price_scale = _cross_check_band_source(
-        band_source,
-        runtime_raw=runtime_raw,
-        scope_instrument=scope.instrument,
-        shape_constraints=shape_constraints,
-        path=path,
-    )
-
-    require_template_shape(
-        raw,
-        path,
-        list_keys=_VENUE_TEMPLATE_LIST_KEYS,
-        mapping_keys=TEMPLATE_MAPPING_KEYS,
-    )
+    band_source = _build_band_source(document.runtime.band_source)
 
     policy = VenueConstraintPolicy.issue(
         scheme=scheme,
-        policy_id=policy_id,
-        policy_generation=policy_generation,
+        policy_id=document.policy_id,
+        policy_generation=document.policy_generation,
         scope=_scope_identity(scope),
-        admitting_phase_rules=admitting_phase_rules,
-        required_constraint_classes=required_constraint_classes,
+        admitting_phase_rules=tuple(
+            ActionPhaseAdmission(
+                action=rule.action, admitting_phases=frozenset(rule.admitting_phases)
+            )
+            for rule in document.model_view.admitting_phase_rules
+        ),
+        required_constraint_classes=frozenset(
+            document.model_view.required_constraint_classes
+        ),
         shape_constraints=shape_constraints,
-        dependency_closure=dependency_closure,
+        dependency_closure=ConstraintDependencyClosure(
+            edges=tuple(
+                DependencyEdge(node=edge.node, dependents=frozenset(edge.dependents))
+                for edge in document.model_view.dependency_closure.edges
+            )
+        ),
     )
     assert isinstance(policy, VenueConstraintPolicy)
     check_canonical_digest(raw, path, policy.canonical_digest, "policy")
 
-    quantity_constraint = VenueQuantityConstraint(
-        lot_size=_as_decimal(shape_constraints.lot_size),
-        min_quantity=_as_decimal(shape_constraints.min_quantity),
-        max_quantity=_as_decimal(shape_constraints.max_quantity),
-        quantity_unit=scope.quantity_unit,
-    )
     return LoadedVenuePolicy(
         policy=policy,
         scope=scope,
-        quantity_constraint=quantity_constraint,
+        quantity_constraint=VenueQuantityConstraint(
+            lot_size=_as_decimal(shape_constraints.lot_size),
+            min_quantity=_as_decimal(shape_constraints.min_quantity),
+            max_quantity=_as_decimal(shape_constraints.max_quantity),
+            quantity_unit=scope.quantity_unit,
+        ),
         null_shape_bounds=null_bounds,
         band_source=band_source,
         band_source_digest=(
             None if band_source is None else band_source_digest(band_source)
         ),
-        price_scale=price_scale,
+        price_scale=document.runtime.price_scale,
     )

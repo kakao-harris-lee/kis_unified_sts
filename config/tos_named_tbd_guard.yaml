@@ -17,7 +17,8 @@
 # 가드 판정 규칙: 후보 파일이 아래 토큰 중 하나라도 참조하면 통과 —
 #   reject_named_tbd · is_named_tbd_placeholder · first_named_tbd_leaf · TBD_STR ·
 #   _TBD_STR · TBD_DIGEST · NAMED_TBD_PLACEHOLDER · require_filled_str · optional_str ·
-#   require_str_field · _tbd_to_none
+#   require_str_field · _tbd_to_none · FilledStr (FilledStr/OptionalFilledStr/
+#   FilledStrList/CipFilledStr — pydantic annotated types whose AfterValidator refuses "TBD")
 #
 # 참조가 하나도 없는 후보는 --check 가 red 를 낸다 — 여기 등재하고 이유를 적어야
 # 통과한다. 새 로더가 이 가드 없이 추가되면 자동으로 걸린다(레지스트리를 신뢰하는 게

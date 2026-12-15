@@ -980,7 +980,7 @@ def normalize_account(raw: str) -> str:
 
     **Measured (2026-09-23): no tos loader validates the account's FORMAT at all.** Every one
     accepts any non-empty, non-``"TBD"`` string —
-    ``tos_runtime/venue/_policy_primitives.py::require_singleton_list_str`` (venue/OCP
+    ``tos_runtime/venue/_policy_primitives.py::SingletonScopeList`` (venue/OCP
     ``scope.accounts``), ``tos_runtime/riskstate/_action_flow_policy_loader.py:471-490``
     (``account_scope``), ``_aggregate_risk_policy_loader`` (same), and
     ``tos_runtime/compose/_construction_config.py::_require_str`` (``construction.yaml``).

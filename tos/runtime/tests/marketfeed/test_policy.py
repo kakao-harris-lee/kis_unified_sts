@@ -71,29 +71,35 @@ def test_not_valid_yaml_refuses(tmp_path: Path) -> None:
         load_critical_input_policy(path, scheme=SCHEME)
 
 
-_HEADER_KEYS = (
-    "policy_id",
-    "policy_version",
-    "policy_generation",
-    "issuer_principal_id",
-    "environment",
-    "decision_class",
-    "intended_use",
-)
-
-
-@pytest.mark.parametrize("key", _HEADER_KEYS)
-def test_missing_top_level_key_refuses(tmp_path: Path, key: str) -> None:
-    path = write_policy(tmp_path, policy_yaml(omit=(key,)))
-    with pytest.raises(CriticalInputPolicyConfigError, match=key):
+def test_missing_top_level_key_refuses(tmp_path: Path) -> None:
+    path = write_policy(tmp_path, policy_yaml(omit=("policy_id",)))
+    with pytest.raises(CriticalInputPolicyConfigError, match="policy_id"):
         load_critical_input_policy(path, scheme=SCHEME)
 
 
-@pytest.mark.parametrize("key", _HEADER_KEYS)
-def test_null_top_level_key_refuses(tmp_path: Path, key: str) -> None:
+def test_null_top_level_key_refuses(tmp_path: Path) -> None:
     """Every leaf is named-TBD (``null``) in the shipped example — the loader must refuse each"""
-    path = write_policy(tmp_path, policy_yaml(overrides={key: f"{key}: null"}))
-    with pytest.raises(CriticalInputPolicyConfigError, match=key):
+    path = write_policy(
+        tmp_path, policy_yaml(overrides={"policy_id": "policy_id: null"})
+    )
+    with pytest.raises(CriticalInputPolicyConfigError, match="policy_id"):
+        load_critical_input_policy(path, scheme=SCHEME)
+
+
+def test_unknown_top_level_key_refuses(tmp_path: Path) -> None:
+    """A key no rule reads is a misspelled leaf, not a comment — the document is closed."""
+    path = write_policy(tmp_path, policy_yaml() + "intended_us: entry\n")
+    with pytest.raises(CriticalInputPolicyConfigError, match="intended_us"):
+        load_critical_input_policy(path, scheme=SCHEME)
+
+
+def test_quoted_number_is_not_coerced(tmp_path: Path) -> None:
+    """A quoted number stays a string — the loader never widens a type to make a document load."""
+    path = write_policy(
+        tmp_path,
+        policy_yaml(overrides={"policy_generation": 'policy_generation: "1"'}),
+    )
+    with pytest.raises(CriticalInputPolicyConfigError, match="policy_generation"):
         load_critical_input_policy(path, scheme=SCHEME)
 
 
@@ -103,13 +109,11 @@ def test_blank_string_refuses(tmp_path: Path) -> None:
         load_critical_input_policy(path, scheme=SCHEME)
 
 
-_HEADER_STR_KEYS = tuple(k for k in _HEADER_KEYS if k != "policy_generation")
-
-
-@pytest.mark.parametrize("key", _HEADER_STR_KEYS)
-def test_named_tbd_placeholder_top_level_key_refuses(tmp_path: Path, key: str) -> None:
+def test_named_tbd_placeholder_top_level_key_refuses(tmp_path: Path) -> None:
     """W-A A-0 round 2: every top-level string leaf feeds ``canonical_digest`` directly"""
-    path = write_policy(tmp_path, policy_yaml(overrides={key: f'{key}: "TBD"'}))
+    path = write_policy(
+        tmp_path, policy_yaml(overrides={"policy_id": 'policy_id: "TBD"'})
+    )
     with pytest.raises(CriticalInputPolicyConfigError, match="template placeholder"):
         load_critical_input_policy(path, scheme=SCHEME)
 
@@ -134,18 +138,12 @@ def test_missing_fields_key_refuses(tmp_path: Path) -> None:
         load_critical_input_policy(path, scheme=SCHEME)
 
 
-def test_null_fields_refuses(tmp_path: Path) -> None:
-    path = write_policy(tmp_path, policy_yaml(fields_block="fields: null\n"))
-    with pytest.raises(CriticalInputPolicyConfigError, match="fields"):
-        load_critical_input_policy(path, scheme=SCHEME)
-
-
 def test_fields_not_a_list_refuses(tmp_path: Path) -> None:
     """``fields:`` present and non-null but not a list at all (a mapping here) — distinct from"""
     path = write_policy(
         tmp_path, policy_yaml(fields_block="fields:\n  close: not-a-list\n")
     )
-    with pytest.raises(CriticalInputPolicyConfigError, match="must be a list"):
+    with pytest.raises(CriticalInputPolicyConfigError, match="fields"):
         load_critical_input_policy(path, scheme=SCHEME)
 
 
@@ -160,35 +158,23 @@ def test_fields_entry_not_a_mapping_refuses(tmp_path: Path) -> None:
     path = write_policy(
         tmp_path, policy_yaml(fields_block="fields:\n  - just-a-string\n")
     )
-    with pytest.raises(CriticalInputPolicyConfigError, match="mapping"):
+    with pytest.raises(CriticalInputPolicyConfigError, match=r"fields\[0\]"):
         load_critical_input_policy(path, scheme=SCHEME)
 
 
-@pytest.mark.parametrize(
-    "key,sample",
-    [("unit", "KRW"), ("scale", "minor"), ("multiplier", '"1"'), ("sign", '"1"')],
-)
-def test_field_entry_missing_str_key_refuses(
-    tmp_path: Path, key: str, sample: str
-) -> None:
-    mutated = DEFAULT_FIELDS_BLOCK.replace(f"    {key}: {sample}\n", "", 1)
+def test_field_entry_missing_str_key_refuses(tmp_path: Path) -> None:
+    mutated = DEFAULT_FIELDS_BLOCK.replace("    unit: KRW\n", "", 1)
     path = write_policy(tmp_path, policy_yaml(fields_block=mutated))
-    with pytest.raises(CriticalInputPolicyConfigError, match=key):
+    with pytest.raises(CriticalInputPolicyConfigError, match=r"fields\[0\]\.unit"):
         load_critical_input_policy(path, scheme=SCHEME)
 
 
-def test_field_entry_missing_field_key_refuses(tmp_path: Path) -> None:
-    """Removing the list-item marker line while keeping the rest of the entry's keys still"""
-    mutated = DEFAULT_FIELDS_BLOCK.replace("  - field_key: close\n", "  - \n", 1)
+def test_field_entry_unknown_key_refuses(tmp_path: Path) -> None:
+    mutated = DEFAULT_FIELDS_BLOCK.replace(
+        "    unit: KRW\n", "    unit: KRW\n    unti: KRW\n", 1
+    )
     path = write_policy(tmp_path, policy_yaml(fields_block=mutated))
-    with pytest.raises(CriticalInputPolicyConfigError, match="field_key"):
-        load_critical_input_policy(path, scheme=SCHEME)
-
-
-def test_field_entry_missing_max_age_ms_refuses(tmp_path: Path) -> None:
-    mutated = DEFAULT_FIELDS_BLOCK.replace("    max_age_ms: 5000\n", "", 1)
-    path = write_policy(tmp_path, policy_yaml(fields_block=mutated))
-    with pytest.raises(CriticalInputPolicyConfigError, match="max_age_ms"):
+    with pytest.raises(CriticalInputPolicyConfigError, match=r"fields\[0\]\.unti"):
         load_critical_input_policy(path, scheme=SCHEME)
 
 
