@@ -53,6 +53,7 @@ from tos_runtime.recon.witness_kis import (
     CancelParents,
     KisOrderRow,
     confirmed_cancel_parents,
+    origin_claims,
 )
 from tos_runtime.time.sources import MonotonicSource
 
@@ -61,6 +62,7 @@ __all__ = [
     "FILL_OBSERVER_ACK_DATE_RECOVERY_KIND",
     "FILL_OBSERVER_CANCEL_UNSUPPORTED_KIND",
     "FILL_OBSERVER_CONFIG_NAME",
+    "FILL_OBSERVER_DAY_ORDER_NOT_VISIBLE_KIND",
     "FILL_OBSERVER_ACK_UNTRACKABLE_KIND",
     "FILL_OBSERVER_ENGINE_RESERVATION_ABSENT_KIND",
     "FILL_OBSERVER_FINALITY_STUCK_KIND",
@@ -84,6 +86,7 @@ FILL_OBSERVER_ACK_UNTRACKABLE_KIND = "FILL_OBSERVER_ACK_UNTRACKABLE"
 FILL_OBSERVER_FINALITY_STUCK_KIND = "FILL_OBSERVER_FINALITY_STUCK"
 FILL_OBSERVER_CANCEL_UNSUPPORTED_KIND = "FILL_OBSERVER_CANCEL_UNSUPPORTED"
 FILL_OBSERVER_RELEASE_SNAPSHOT_KIND = "FILL_OBSERVER_RELEASE_SNAPSHOT"
+FILL_OBSERVER_DAY_ORDER_NOT_VISIBLE_KIND = "FILL_OBSERVER_DAY_ORDER_NOT_VISIBLE"
 
 _CANCEL_REASONS = frozenset(
     {"cancel_remainder_working", "cancelled_after_fill", "derived_order_row"}
@@ -126,6 +129,7 @@ class _Tracked:
     instrument_key: InstrumentKey
     odno: str
     trading_date: str
+    ack_stamped_date: bool = False
     last_kind: EgressResultKind = EgressResultKind.ACK
     last_filled: Decimal | None = None
     last_remaining: Decimal | None = None
@@ -193,7 +197,7 @@ class KisMockFillObserver:
     _untrackable_recorded: set[str] = field(default_factory=set, init=False)
     _last_prior_day_read_ms: dict[str, int] = field(default_factory=dict, init=False)
     _first_pending_ms: dict[str, int] = field(default_factory=dict, init=False)
-    _overdue_recorded: set[str] = field(default_factory=set, init=False)
+    _once_recorded: dict[str, set[str]] = field(default_factory=dict, init=False)
     _last_read_failed: bool = field(default=False, init=False)
     _runner: FetchRunner | None = field(default=None, init=False)
     _closed: bool = field(default=False, init=False)
@@ -391,6 +395,8 @@ class KisMockFillObserver:
         for attempt in attempts:
             payload, reason = self._classify(attempt, rows)
             if payload is None:
+                if reason == "not_visible":
+                    self._record_day_order_not_visible(attempt)
                 self._check_overdue(attempt)
                 continue
             if reason in _CANCEL_REASONS:
@@ -593,6 +599,7 @@ class KisMockFillObserver:
                             ),
                             odno=odno,
                             trading_date=trackable,
+                            ack_stamped_date=isinstance(stamped, str),
                         )
                     elif date is None and odno_key(odno) is not None:
                         undated.append((attempt_id, odno))
@@ -773,7 +780,9 @@ class KisMockFillObserver:
         ):
             return self._unknown(attempt, "ordered_quantity_mismatch")
         kind, filled, remaining, reason = _fill_state(
-            mine[0], cancel_parents=cancel_parents
+            mine[0],
+            cancel_parents=cancel_parents,
+            day_order_lapsed=self._day_order_lapsed(attempt, mine[0], rows),
         )
         if kind is None:
             return None, reason
@@ -786,6 +795,25 @@ class KisMockFillObserver:
         ):
             return None, "already_reported"
         return self._payload(attempt, kind, filled, remaining), reason
+
+    def _day_order_lapsed(
+        self, attempt: _Tracked, row: KisOrderRow, rows: tuple[KisOrderRow, ...]
+    ) -> bool:
+        """DR-0007 E1 on this attempt's own row — the witness calls the same predicate (E2)."""
+        # SAFETY: 날짜 복구(#1096)나 미해결 송신 바인딩이 준 거래일은 남의 주문의 날짜일 수 있다 — 그 날짜의 «체결 0» 은 이 주문에 대한 진술이 아니므로 닫지 않는다 (DR-0007 §2)
+        if not self.config.day_order_expiry or not attempt.ack_stamped_date:
+            return False
+        return row.day_order_lapsed(today=self.today(), origins=origin_claims(rows))
+
+    def _record_day_order_not_visible(self, attempt: _Tracked) -> None:
+        """A complete read of a PAST trading date holding no row for this attempt (DR-0007 E3)."""
+        today = self.today()
+        if not self.config.day_order_expiry or today is None:
+            return
+        if attempt.trading_date >= today:
+            return
+        # SAFETY: #1348 에서 성공한 전일 조회 89번이 흔적을 남기지 않아 «미체결» 과 «행 없음» 을 진단이 가르지 못했다 — 닫지 못한 이유를 남기는 행이다
+        self._record_once(FILL_OBSERVER_DAY_ORDER_NOT_VISIBLE_KIND, attempt, {})
 
     def _cancel_reason(
         self,
@@ -849,29 +877,35 @@ class KisMockFillObserver:
         first = self._first_pending_ms.setdefault(attempt.attempt_id, now)
         if now - first < self.config.overdue_after_ms:
             return
-        if attempt.attempt_id not in self._overdue_recorded:
-            self._overdue_recorded |= self._recorded_overdue()
-        if attempt.attempt_id not in self._overdue_recorded:
-            self._record(
-                FILL_OBSERVER_OVERDUE_KIND,
-                {
-                    "attempt_id": attempt.attempt_id,
-                    "broker_execution_id": attempt.odno,
-                    "trading_date": attempt.trading_date,
-                    "waited_ms": now - first,
-                },
-            )
-            self._overdue_recorded.add(attempt.attempt_id)
+        self._record_once(
+            FILL_OBSERVER_OVERDUE_KIND, attempt, {"waited_ms": now - first}
+        )
 
-    def _recorded_overdue(self) -> set[str]:
-        rows = self.evidence_store.connection.execute(
-            "SELECT payload_json FROM entries WHERE kind = ?",
-            (FILL_OBSERVER_OVERDUE_KIND,),
-        ).fetchall()
-        return {
+    def _record_once(
+        self, kind: str, attempt: _Tracked, fields: dict[str, Any]
+    ) -> None:
+        """One durable row of ``kind`` per attempt, EVER — a restart re-seeds the process set"""
+        seen = self._once_recorded.setdefault(kind, set())
+        if attempt.attempt_id in seen:
+            return
+        seen |= {
             str(json.loads(payload_json).get("payload", {}).get("attempt_id"))
-            for (payload_json,) in rows
+            for (payload_json,) in self.evidence_store.connection.execute(
+                "SELECT payload_json FROM entries WHERE kind = ?", (kind,)
+            )
         }
+        if attempt.attempt_id in seen:
+            return
+        self._record(
+            kind,
+            {
+                "attempt_id": attempt.attempt_id,
+                "broker_execution_id": attempt.odno,
+                "trading_date": attempt.trading_date,
+                **fields,
+            },
+        )
+        seen.add(attempt.attempt_id)
 
     def _record(self, kind: str, fields: dict[str, Any]) -> None:
         self.evidence_store.append(fields, kind=kind, record_class=kind)
@@ -908,7 +942,10 @@ def _reprojectable(attempt: _Tracked) -> bool:
 
 
 def _fill_state(
-    row: KisOrderRow, *, cancel_parents: CancelParents = frozenset()
+    row: KisOrderRow,
+    *,
+    cancel_parents: CancelParents = frozenset(),
+    day_order_lapsed: bool = False,
 ) -> tuple[EgressResultKind | None, Decimal | None, Decimal | None, str]:
     """``(kind, filled, remaining, reason)`` for one attributed row (module docstring's"""
     ordered, filled, remaining = row.ord_qty, row.tot_ccld_qty, row.rmn_qty
@@ -938,6 +975,9 @@ def _fill_state(
     if filled < 0 or remaining < 0 or filled + remaining != ordered:
         return EgressResultKind.UNKNOWN, None, None, "quantity_inconsistent"
     if filled == 0:
+        if day_order_lapsed:
+            # SAFETY: 수량 칸은 비운다 — 커널이 비체결 종류에 실린 수량을 거부하고(records.py::_fill_shape_consistent), 대사는 «체결 0 · 잔량 0» 을 종류에서 읽는다 (service.py::_asserts_zero_execution)
+            return EgressResultKind.EXPIRED, None, None, "day_order_lapsed"
         return None, None, None, "working"
     if remaining == 0:
         return EgressResultKind.FULL_FILL, filled, remaining, "filled"

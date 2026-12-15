@@ -49,6 +49,7 @@ from tos_runtime.recon.ports import (
     WitnessSnapshot,
 )
 from tos_runtime.recon.service import ReconciliationClass, ReconciliationService
+from tos_runtime.recon.witness_kis import KisOrderRow, KisStockBrokerWitness
 from tos_runtime.risk.ledger_stages import verdict_for_scope
 from tos_runtime.riskstate.close_bound import DurableEntryCloseBoundReader
 
@@ -639,6 +640,65 @@ def test_cancel_ack_releases_on_the_undoctored_reconciliation_path(
         witness=_IndependentCancelledWitness(),
     )
     outcome = consumer.consume(payload)
+
+    assert outcome.released is True
+    assert _reservation_state(rig.rcl_log) is CapacityState.RELEASED
+    assert _held_rows(rig.evidence_store) == []
+    assert _count_kind(rig.evidence_store, "POSTTRADE_FINALITY_PROOF") == 1
+
+
+_LAPSED_ODNO = "0000004470"
+_LAPSED_DAY = "20261207"
+
+
+class _LapsedDayOrderWitness:
+    """The REAL KIS witness parse of the measured prior-day unfilled DAY row (DR-0007 E2)."""
+
+    def observe(self, _scope: WitnessScope) -> WitnessSnapshot:
+        row = KisOrderRow.from_wire(
+            {
+                "ord_dt": _LAPSED_DAY,
+                "odno": _LAPSED_ODNO,
+                "orgn_odno": "0000000000",
+                "pdno": _INSTRUMENT,
+                "ord_qty": "10",
+                "tot_ccld_qty": "0",
+                "rmn_qty": "10",
+                "rjct_qty": "0",
+                "cncl_yn": "N",
+            }
+        )
+        return WitnessSnapshot(
+            observed_at_generation=1,
+            orders=(
+                KisStockBrokerWitness._order_from_row(  # noqa: SLF001
+                    row, today="20261209", day_order_expiry=True
+                ),
+            ),
+            provenance="independent-broker-double",
+            independent_of_evidence_store=True,
+        )
+
+
+def test_a_lapsed_day_order_releases_on_the_undoctored_reconciliation_path(
+    rig: Rig,
+) -> None:
+    """DR-0007 at the release gate (#1348): the ``EXPIRED`` receipt and the witness's own"""
+    payload = _payload(EgressResultKind.EXPIRED)
+    rig.evidence_store.append(
+        {
+            "attempt_id": _ATTEMPT_ID,
+            "instrument_key": {"account": _ACCOUNT, "instrument": _INSTRUMENT},
+            "egress_result_kind": "EXPIRED",
+            "broker_execution_id": _LAPSED_ODNO,
+            "trading_date": _LAPSED_DAY,
+        },
+        kind="EGRESS_RESULT_CONSUMED",
+        record_class="EGRESS_RESULT_CONSUMED",
+    )
+    _open_reservation(rig.rcl_log)
+
+    outcome = _consumer(rig, witness=_LapsedDayOrderWitness()).consume(payload)
 
     assert outcome.released is True
     assert _reservation_state(rig.rcl_log) is CapacityState.RELEASED

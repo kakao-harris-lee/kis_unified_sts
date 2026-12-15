@@ -399,7 +399,12 @@ def _placed_before_our_first_order(
 
 
 _FINISHED_WITNESS_STATES = frozenset(
-    (WitnessOrderState.FILLED, WitnessOrderState.CANCELLED)
+    (
+        WitnessOrderState.FILLED,
+        WitnessOrderState.CANCELLED,
+        # SAFETY: EXPIRED 는 거래일이 끝난 DAY 주문에만 붙고(witness_kis.py::day_order_lapsed), 그런 주문은 다시 체결될 수 없다 — 종결로 치지 않으면 그 행이 자기 해제를 영원히 막는다 (#1348)
+        WitnessOrderState.EXPIRED,
+    )
 )
 
 
