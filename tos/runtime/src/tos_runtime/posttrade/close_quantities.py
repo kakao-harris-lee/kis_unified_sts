@@ -19,9 +19,8 @@ __all__ = [
     "final_non_execution_zero",
 ]
 
-_ZERO_CLOSE_KINDS = frozenset(
-    (EgressResultKind.CANCEL_ACK.value, EgressResultKind.EXPIRED.value)
-)
+# SAFETY: `EXPIRED` 하나뿐이다 — `CANCEL_ACK`(해소 설계 D1)을 여기 더하면 설정 키에 갇히지 않은 채로 «취소 정리된 청산 뒤 재전송» 이 바로 켜진다. D1 은 두 상위 설계가 정한 D3 → D1 → D2 순서를 따라 D3 뒤 별도 PR 로 간다 (운영자 결정 2026-12-16)
+_ZERO_CLOSE_KINDS = frozenset((EgressResultKind.EXPIRED.value,))
 
 
 @dataclass(frozen=True)

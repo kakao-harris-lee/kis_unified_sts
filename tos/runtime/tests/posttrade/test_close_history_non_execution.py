@@ -1,10 +1,9 @@
-"""DR-0007 E4 + 해소 설계 D1 — a close that executed nothing counts as zero (#1348 · #1242)."""
+"""DR-0007 E4 — a close that EXPIRED having executed nothing counts as zero (#1348 · #1242)."""
 
 from __future__ import annotations
 
 from decimal import Decimal
 
-import pytest
 from tos.engine.records import EgressResultPayload
 from tos.engine.vocabulary import EgressResultKind
 from tos.rcl import CapacityState
@@ -21,11 +20,6 @@ from tos_runtime.recon.ports import (
 
 from . import test_release_consumer as cycle
 from .conftest import Rig
-
-_NON_EXECUTION_CLOSES = [
-    (EgressResultKind.EXPIRED, WitnessOrderState.EXPIRED),
-    (EgressResultKind.CANCEL_ACK, WitnessOrderState.CANCELLED),
-]
 
 
 class _ZeroCloseWitness:
@@ -129,15 +123,14 @@ def _history(rig: Rig):
     )
 
 
-@pytest.mark.parametrize(
-    "kind,witness_state", _NON_EXECUTION_CLOSES, ids=["expired", "cancelled"]
-)
 def test_a_close_that_executed_nothing_leaves_the_whole_entry_to_close(
-    rig: Rig, kind: EgressResultKind, witness_state: WitnessOrderState
+    rig: Rig,
 ) -> None:
     """Without this the released close stays ``FILL_UNPROVEN`` and the next CLOSE is refused"""
-    payload = _arrange_non_execution_close(rig, kind)
-    consumer = cycle._cycle_consumer(rig, witness=_ZeroCloseWitness(witness_state))
+    payload = _arrange_non_execution_close(rig, EgressResultKind.EXPIRED)
+    consumer = cycle._cycle_consumer(
+        rig, witness=_ZeroCloseWitness(WitnessOrderState.EXPIRED)
+    )
 
     assert consumer.consume(payload).released is True
     history = _history(rig)
@@ -148,6 +141,22 @@ def test_a_close_that_executed_nothing_leaves_the_whole_entry_to_close(
         Decimal("0"),
         Decimal("0"),
     )
+
+
+def test_a_cancel_settled_close_is_still_refused(rig: Rig) -> None:
+    """The key-off shape, and D1's: everything E4 needs except an ``EXPIRED`` receipt.
+
+    A tenant without ``fill_observer.yaml::day_order_expiry`` never produces an ``EXPIRED``
+    receipt at all, so this branch cannot become true there. Closing a cancel-settled close at
+    zero is 해소 설계 D1, which waits for D3 (order D3 -> D1 -> D2).
+    """
+    payload = _arrange_non_execution_close(rig, EgressResultKind.CANCEL_ACK)
+    consumer = cycle._cycle_consumer(
+        rig, witness=_ZeroCloseWitness(WitnessOrderState.CANCELLED)
+    )
+
+    assert consumer.consume(payload).released is True
+    assert _history(rig).refusal is CloseHistoryRefusal.FILL_UNPROVEN
 
 
 def test_a_close_whose_release_is_not_proven_is_still_refused(rig: Rig) -> None:
