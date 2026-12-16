@@ -896,8 +896,8 @@ def read_leaf(data_dir: Path) -> LeafFacts:
     # SAFETY: 읽기 **앞**에서 잰다 — 읽는 중에 붙은 행은 뒤에서 재면 이 사실에 없는데도 같은 수가 되어, 그 행을 못 본 사본이 다시 쓰인다
     facts.max_seq = max_evidence_seq(data_dir)
     try:
-        facts.records = si.live_decision_records(data_dir)
-        facts.snapshots = si.read_snapshots(data_dir)
+        # SAFETY: 결정 기록과 스냅숏은 **같은 한 번의 읽기**에서 온다 — 따로 읽으면 라이브 잎에서 뒤의 읽기만 가진 봉이 생겨, 기록 없는 스냅숏이 그 날의 봉 수에 선다
+        facts.records, facts.snapshots = si.live_decisions(data_dir)
         conn = si._connect_ro(
             data_dir / si.EVIDENCE_FILE_NAME,
             label="evidence",
