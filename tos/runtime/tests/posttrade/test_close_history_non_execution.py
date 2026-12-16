@@ -11,6 +11,10 @@ from tos_runtime.posttrade.close_history import (
     CloseHistoryRefusal,
     durable_close_history,
 )
+from tos_runtime.posttrade.close_quantities import (
+    ReceiptObservation,
+    final_non_execution_zero,
+)
 from tos_runtime.recon.ports import (
     WitnessOrder,
     WitnessOrderState,
@@ -198,3 +202,49 @@ def test_a_partially_filled_close_that_then_expired_is_not_zero(rig: Rig) -> Non
     consumer.consume(payload)
 
     assert _history(rig).refusal is CloseHistoryRefusal.FILL_UNPROVEN
+
+
+def _receipt(
+    kind: str,
+    *,
+    filled: Decimal | None = None,
+    non_execution_proof: bool = True,
+    partial_proof: bool = False,
+) -> ReceiptObservation:
+    return ReceiptObservation(
+        attempt_id=cycle._CLOSE_ATTEMPT,
+        account=cycle._ACCOUNT,
+        instrument=cycle._INSTRUMENT,
+        egress_result_kind=kind,
+        filled_quantity=filled,
+        remaining_quantity=None if filled is None else Decimal("6"),
+        finality_proof_recorded=False,
+        partial_fill_proof_recorded=partial_proof,
+        partial_fill_obligation_quantity=None if not partial_proof else filled,
+        non_execution_proof_recorded=non_execution_proof,
+    )
+
+
+def _zero(rows: tuple[ReceiptObservation, ...]) -> bool:
+    return final_non_execution_zero(
+        rows,
+        attempt_id=cycle._CLOSE_ATTEMPT,
+        account=cycle._ACCOUNT,
+        instrument=cycle._INSTRUMENT,
+    )
+
+
+def test_the_proven_zero_predicate_needs_both_of_its_guards() -> None:
+    """#1379: isolates the two guards the integrated refusal tests cannot distinguish."""
+    expired = _receipt(EgressResultKind.EXPIRED.value)
+    assert _zero((expired,)) is True
+
+    partial = _receipt(
+        EgressResultKind.PARTIAL_FILL.value, filled=Decimal("4"), partial_proof=True
+    )
+    assert _zero((partial, expired)) is False, "a partial fill left a position (#1244)"
+
+    assert (
+        _zero((_receipt(EgressResultKind.EXPIRED.value, non_execution_proof=False),))
+        is False
+    ), "the receipt's silence is not a proven zero"

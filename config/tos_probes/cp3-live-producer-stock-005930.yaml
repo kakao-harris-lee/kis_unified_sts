@@ -19,8 +19,6 @@ env_file: /home/deploy/project/kis_unified_sts/.env.real
 token_cache_dir: /home/deploy/.cache/tos-cp3-live-producer-stock/token
 
 # --- 입력 파일 ---
-# 규칙은 선물 Setup D YAML 을 **그대로** 쓴다(운영자 결정: 규칙 재사용).
-strategy_yaml: config/strategies/futures/setup_d_vwap_reversion.yaml
 calendar_yaml: config/tos_runtime/cp3-setup-d-stock-005930/calendar.yaml
 # The tree's venue policy: the band probe compares the broker's aspr_unit (호가단위)
 # for the quoted price with this file's price_band_ticks rung (#929 review MEDIUM) and

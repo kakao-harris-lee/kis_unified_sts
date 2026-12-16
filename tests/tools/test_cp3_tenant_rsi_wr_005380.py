@@ -12,13 +12,10 @@ import yaml
 
 from shared.indicators.fields import load_fields_file
 from tools.tos_cp3 import produce_fields as pf
-from tools.tos_cp3.produce_fields import OpenAnchor, load_strategy_inputs
+from tools.tos_cp3.produce_fields import OpenAnchor
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TREE = REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-stock-005380"
-LEGACY_STRATEGY_YAML = (
-    REPO_ROOT / "config" / "strategies" / "futures" / "setup_d_vwap_reversion.yaml"
-)
 
 #: What the declaration publishes, in order. The kernel refuses a poll whole on a missing
 #: journal key, so this set is a contract with three other files at once: the tree's
@@ -109,22 +106,13 @@ class TestTheProducerStartupBinds:
     def test_every_dsl_resolved_value_is_published(self, document: Any) -> None:
         pf.assert_dsl_refs_are_published(document, strategies_dir=TREE / "strategies")
 
-    def test_it_binds_to_a_09_00_session_and_the_seed_window(
-        self, document: Any
-    ) -> None:
-        """``vol_ref`` stays declared because the seed length is sized from it."""
-        pf.assert_declaration_binds_to_the_run(
-            document,
-            strategy=load_strategy_inputs(LEGACY_STRATEGY_YAML),
-            anchor=OpenAnchor(9, 0, "test"),
-        )
+    def test_it_binds_to_a_09_00_session(self, document: Any) -> None:
+        pf.assert_declaration_binds_to_the_run(document, anchor=OpenAnchor(9, 0, "t"))
 
     def test_a_shifted_open_anchor_is_refused(self, document: Any) -> None:
         with pytest.raises(pf.ProduceFieldsError, match="open anchor"):
             pf.assert_declaration_binds_to_the_run(
-                document,
-                strategy=load_strategy_inputs(LEGACY_STRATEGY_YAML),
-                anchor=OpenAnchor(8, 45, "test"),
+                document, anchor=OpenAnchor(8, 45, "test")
             )
 
 

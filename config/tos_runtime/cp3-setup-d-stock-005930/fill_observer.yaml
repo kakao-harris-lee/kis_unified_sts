@@ -24,6 +24,9 @@ ack_date_recovery_lookback_trading_days: 5
 broker_flat_release: true
 broker_flat_release_settle_ms: 30000
 
+# SAFETY: 꺼 두면 접수된 DAY 지정가가 체결 없이 장을 넘길 때 어떤 종결 행도 얻지 못해 예약이 COMMITTED_UNBOUND 로 남고, tenant 가 잎을 바꿀 때까지 멎는다 — 실제로 세 번 멎었다 (#1348 · DR-0007 E1~E4)
+day_order_expiry: true
+
 uncertain_send_reconcile: true
 uncertain_send_settle_ms: 30000
 uncertain_send_ord_tmd_tolerance_s: 5

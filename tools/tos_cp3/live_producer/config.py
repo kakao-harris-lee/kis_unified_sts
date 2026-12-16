@@ -20,7 +20,6 @@ class LiveProducerRefused(RuntimeError):
 _REQUIRED: tuple[tuple[str, type], ...] = (
     ("env_file", str),
     ("token_cache_dir", str),
-    ("strategy_yaml", str),
     ("calendar_yaml", str),
     ("execution_yaml", str),
     ("calendar_session_id", str),
@@ -84,7 +83,6 @@ class LiveProducerConfig:
     sha256: str
     env_file: Path
     token_cache_dir: Path
-    strategy_yaml: Path
     calendar_yaml: Path
     execution_yaml: Path
     calendar_session_id: str
@@ -227,7 +225,6 @@ def load_config(path: Path, *, repo_root: Path) -> LiveProducerConfig:
         sha256=hashlib.sha256(raw_bytes).hexdigest(),
         env_file=_resolve(repo_root, values.pop("env_file")),
         token_cache_dir=_resolve(repo_root, values.pop("token_cache_dir")),
-        strategy_yaml=_resolve(repo_root, values.pop("strategy_yaml")),
         calendar_yaml=_resolve(repo_root, values.pop("calendar_yaml")),
         execution_yaml=_resolve(repo_root, values.pop("execution_yaml")),
         parser_env=pins,

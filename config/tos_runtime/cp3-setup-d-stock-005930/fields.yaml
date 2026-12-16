@@ -99,3 +99,12 @@ publish:
   - {field: entry_window, as: entry_window}
   - {field: vwap_reverted, as: vwap_reverted}
   - {field: eod, as: eod}
+
+# 시드 요구 — 세션을 시작하기 전에 시드가 담아야 할 표본 수. 780 은 `vol_ref` 의 창과 같은
+# 값이고(진입창 안 봉으로 약 2 KOSPI 세션), 첫 세션은 생산자가 결정 없이 «웜업만» 하므로
+# 표본이 아니다.
+# SAFETY: `sample_when` 을 `vol_ref` 의 것과 다른 관문으로 바꾸면 시드를 한 창으로 재고 다른 창이 소비하게 되어, 덜 찬 창 위에서 세션이 시작되고 같은 봉의 실시간·오프라인 값이 어긋난다.
+seed:
+  min_samples: 780
+  sample_when: usable
+  skip_first_session: true

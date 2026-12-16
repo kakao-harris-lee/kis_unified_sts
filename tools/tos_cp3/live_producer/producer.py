@@ -67,9 +67,7 @@ from tools.tos_cp3.produce_fields import (  # noqa: E402
     ContractSpecRegistry,
     OpenAnchor,
     ProduceFieldsError,
-    StrategyInputs,
     derive_raw_event_id,
-    load_strategy_inputs,
     resolve_contract_spec,
     resolve_open_anchor,
 )
@@ -105,7 +103,6 @@ class LiveProducer:
 
     calendar: RuntimeCalendar = field(init=False)
     window: SessionWindow = field(init=False)
-    strategy: StrategyInputs = field(init=False)
     document: FieldsDocument = field(init=False)
     fields_yaml_sha256: str = field(init=False)
     anchor: OpenAnchor = field(init=False)
@@ -153,7 +150,6 @@ class LiveProducer:
             window=self.window,
             target=self.target,
         )
-        self.strategy = load_strategy_inputs(self.config.strategy_yaml)
         self.anchor = resolve_open_anchor(
             cli_value=self.config.open_anchor,
             first_session=self.target,
@@ -189,8 +185,7 @@ class LiveProducer:
         self.seed = build_seed(
             target=self.target,
             calendar=self.calendar,
-            strategy=self.strategy,
-            anchor=self.anchor,
+            document=self.document,
             min_bars_per_day=self.config.min_bars_per_day,
             max_calendar_days=self.config.max_seed_calendar_days,
             fetch_day=self._fetch_day,
@@ -235,9 +230,7 @@ class LiveProducer:
 
     def _load_declaration(self) -> FieldsDocument:
         """Load and bind the tenant's declaration, or refuse to start."""
-        document, record = load_declaration(
-            self.tenant_tree, strategy=self.strategy, anchor=self.anchor
-        )
+        document, record = load_declaration(self.tenant_tree, anchor=self.anchor)
         self.fields_yaml_sha256 = str(record["fields_yaml_sha256"])
         self.log.event(record)
         return document

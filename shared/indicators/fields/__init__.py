@@ -86,6 +86,7 @@ from shared.indicators.fields.schema import (
     FieldSpec,
     PublishSpec,
     ScaleSpec,
+    SeedSpec,
     load_fields_file,
     parse_fields_document,
 )
@@ -125,6 +126,7 @@ __all__ = [
     "PublishSpec",
     "PublishedValue",
     "ScaleSpec",
+    "SeedSpec",
     "SessionVwapTypical",
     "ValueKind",
     "WilderRsi",
