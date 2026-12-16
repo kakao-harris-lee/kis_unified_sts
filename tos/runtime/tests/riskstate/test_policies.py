@@ -186,6 +186,25 @@ def test_are_missing_file_refused(tmp_path: Path) -> None:
         load_aggregate_risk_policy(tmp_path / "missing.yaml", scheme=SCHEME)
 
 
+def test_are_unknown_key_refused(tmp_path: Path) -> None:
+    """A key no rule reads is a misspelled leaf, not a comment — the document is closed."""
+    path = _write(
+        tmp_path, "are.yaml", aggregate_risk_policy_yaml() + "risk_dimensionss: []\n"
+    )
+    with pytest.raises(VenuePolicyConfigError, match="risk_dimensionss"):
+        load_aggregate_risk_policy(path, scheme=SCHEME)
+
+
+def test_are_quoted_number_is_not_coerced(tmp_path: Path) -> None:
+    """A quoted number stays a string — the loader never widens a type to make a document load."""
+    text = aggregate_risk_policy_yaml().replace(
+        "aggregate_risk_generation: 1", 'aggregate_risk_generation: "1"'
+    )
+    path = _write(tmp_path, "are.yaml", text)
+    with pytest.raises(VenuePolicyConfigError, match="aggregate_risk_generation"):
+        load_aggregate_risk_policy(path, scheme=SCHEME)
+
+
 def test_load_action_flow_policy_happy_path(tmp_path: Path) -> None:
     path = _write(tmp_path, "afg.yaml", action_flow_policy_yaml())
     loaded = load_action_flow_policy(path, scheme=SCHEME)
