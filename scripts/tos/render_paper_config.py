@@ -983,7 +983,7 @@ def normalize_account(raw: str) -> str:
     ``tos_runtime/venue/_policy_primitives.py::SingletonScopeList`` (venue/OCP
     ``scope.accounts``), ``tos_runtime/riskstate/_action_flow_policy_loader.py`` (``account_scope``),
     ``_aggregate_risk_policy_loader`` (same), and
-    ``tos_runtime/compose/_construction_config.py::_require_str`` (``construction.yaml``).
+    ``tos_runtime/compose/_construction_config.py::FilledStrNonBlank`` (``construction.yaml``).
     What IS enforced is cross-file EQUALITY (``compose/_venue_wiring.py:139-142``,
     ``compose/_riskstate_wiring.py:86-89``). So the hyphen question is settled here, once, and
     the same normalized string goes into every slot.
