@@ -3397,6 +3397,10 @@ _READ_TENANT = f"cp3-setup-d-stock-{_STOCK_LEGACY_SYMBOL}"
 #: 잎의 evidence 를 열지 못한 tenant 가 실제로 싣는 `error` (day_report.py:1532 의 꼴).
 _UNREADABLE_LEAF = "체결을 읽지 못했다(SessionInputsError) — 이 tenant 의 손익과 깨끗한 날은 셀 수 없다"
 
+#: 보관된 이전 잎 세대가 돈 날 — `_OPEN_DAY`(2026-10-26) 보다 앞이다.
+_CARRIED_LEAF_FIRST_DAY = "2026-10-22"
+_CARRIED_LEAF_LAST_DAY = "2026-10-23"
+
 
 def _days_document(
     *,
@@ -3407,6 +3411,7 @@ def _days_document(
     standing_from: str | None = "",
     unresolved: int = 0,
     carried: int | None = None,
+    carried_to: str = _CARRIED_LEAF_LAST_DAY,
 ) -> str:
     """`day_report.py --json` 문서에서 래퍼가 읽는 칸만, 실제 문서와 같은 꼴로.
 
@@ -3414,8 +3419,10 @@ def _days_document(
     문서(잎을 못 읽었거나 잎이 아예 없는 tenant), 기본값은 그 거래일 자신이다.
     실측으로 고정한 세 경우는 아래 시험들의 주석에 있다.
 
-    `carried` 는 그 날 **앞에** 선 이전 잎 세대의 `open_quantity_end` 다 — 잎을 바꾼 날의
-    문서 모양(#1368). 그 날 행의 `holding_at_close` 는 새 잎의 것이라 그 수를 모른다.
+    `carried` 는 이전 잎 세대의 `open_quantity_end`, `carried_to` 는 그 세대의 마지막 날이다
+    (#1368). 기본값은 그 날 **앞에서** 끝난 잎 — 그 미청산은 그 날 행의 `holding_at_close`
+    에 들어 있지 않다. `carried_to=day` 는 장중 재시작의 모양이고, 그때 그 수량은 이미
+    그 날 행에 들어 있다.
     """
     generations = (
         []
@@ -3434,9 +3441,9 @@ def _days_document(
         generations.insert(
             0,
             {
-                "tag": "restart-20261209-103000",
-                "from": day,
-                "to": day,
+                "tag": "pre-rules-20261205",
+                "from": _CARRIED_LEAF_FIRST_DAY,
+                "to": carried_to,
                 "fills": 1,
                 "open_quantity_end": carried,
             },
@@ -3630,9 +3637,10 @@ def test_1359_no_unresolved_attempts_add_nothing_to_the_line(env: Env) -> None:
 def test_1368_a_previous_leafs_open_quantity_is_named_too(env: Env) -> None:
     """잎을 바꾼 날 끊긴 세션 — 새 잎의 「보유 0주」 가 이전 잎의 미청산을 덮지 않는다.
 
-    그 날 행의 `holding_at_close` 는 그 날 기록이 있는 세대만 더하므로 새 잎의 0 이다.
-    이전 잎의 미청산은 `generations[].open_quantity_end` 에만 있고, 새 잎은 그 수량을
-    모른다 — 알림이 말하지 않으면 운영자가 그것을 찾을 계기가 없다.
+    실측(실제 `day_report.build_document`, 합성 state, `test_cp3_day_report.py::
+    test_holding_and_fifo_do_not_cross_a_generation_boundary` 의 세대 교체):
+    `generations=[{to 2026-12-04, open_quantity_end 1}, {live from 2026-12-07}]` ·
+    2026-12-07 행 `holding_at_close` 0. 그 1 은 그 날 행에도 새 잎 장부에도 없다.
     """
     _data_parents(env)
     session = _cut_stock_session(env, _OPEN_DAY)
@@ -3648,18 +3656,43 @@ def test_1368_a_previous_leafs_open_quantity_is_named_too(env: Env) -> None:
     )
 
 
-def test_1368_the_standing_generations_own_quantity_is_not_counted_twice(
-    env: Env,
-) -> None:
-    """서 있는 세대의 `open_quantity_end` 는 그 날 행이 이미 세었다."""
+def test_1368_an_intraday_restarts_leftover_is_not_counted_twice(env: Env) -> None:
+    """같은 날 재시작이면 이전 세대의 미청산은 **이미** 그 날 행에 들어 있다.
+
+    `day_report._holding` 은 그 날 기록을 가진 세대를 모두 더한다(`_attributed`).
+    실측(같은 리더, 한 날 두 세대): `generations=[{from·to 2026-12-03, 1},
+    {live from·to 2026-12-03, 1}]` · 2026-12-03 행 `holding_at_close` 2 — 여기에
+    1 을 더해 말하면 원장에 없는 수량을 운영자가 찾으러 간다.
+    """
     _data_parents(env)
     session = _cut_stock_session(env, _OPEN_DAY)
     _session_tree(env, session)
     r = _catchup_cut(
-        env, FAKE_DAYS_READ_STDOUT=_days_document(day=_OPEN_DAY, holding=2)
+        env,
+        FAKE_DAYS_READ_STDOUT=_days_document(
+            day=_OPEN_DAY, holding=2, carried=1, carried_to=_OPEN_DAY
+        ),
     )
     assert r.returncode == 0, r.stdout
     assert "마지막으로 아는 보유 2주" in r.stdout
+    assert "이전 잎 미청산" not in r.stdout.split("notify-body", 1)[1]
+
+
+def test_1368_a_day_after_the_swap_does_not_repeat_the_leftover(env: Env) -> None:
+    """잎을 바꾼 **그 날** 의 줄이다 — 보관된 옛 세대의 미청산이 그 뒤로 끊긴 날마다
+    다시 붙으면, 정작 그 날 생긴 미청산이 그 소음에 묻힌다.
+    """
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        FAKE_DAYS_READ_STDOUT=_days_document(
+            day=_OPEN_DAY, holding=0, carried=1, standing_from="2026-10-24"
+        ),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "마지막으로 아는 보유 0주" in r.stdout
     assert "이전 잎 미청산" not in r.stdout.split("notify-body", 1)[1]
 
 

@@ -934,6 +934,18 @@ runner_alive() {
 # 기록만 없는 날(이월)은 받는다 — 이월이 바로 「마지막으로 아는 보유」다.
 # SAFETY: 세지 못한 0 을 아는 수로 적지 않는다 — 「보유 0주」 는 비었다는 보고이고, 그것이 이 알림이 막으려던 침묵과 같아진다 (#1366 리뷰 HIGH)
 #
+# AND WHEN IT ADDS «이전 잎 미청산». `_holding` 은 그 날 기록을 가진 세대를 **모두** 더하므로
+# (`_attributed`), 그 날에 기록이 있는 세대의 미청산은 이미 `holding_at_close` 안에 있다.
+# 모르는 수는 잎을 바꾼 날 **그 날 앞에서 끝난** 이전 세대의 것 하나뿐이다. 실측(실제
+# `day_report.build_document`, 합성 state, 세대 교체 시나리오):
+#   잎 교체일    generations=[{to 2026-12-04, open_quantity_end 1}, {live from 2026-12-07}]
+#                 · 2026-12-07 행 `holding_at_close` 0   → 그 1 은 어디에도 없다. 말한다.
+#   같은 날 재시작 generations=[{from·to 2026-12-03, 1}, {live from·to 2026-12-03, 1}]
+#                 · 2026-12-03 행 `holding_at_close` 2   → 그 1 은 이미 2 안에 있다. 말하지 않는다.
+# SAFETY: 그 날 기록이 있는 세대의 미청산을 다시 더하지 않는다 — 장중 재시작한 날의 알림이 원장 합의 두 배를 보유로 적고, 운영자가 있지도 않은 수량을 찾으러 간다 (#1402 리뷰 HIGH)
+# 바로 앞 세대 하나만 본다: 미청산을 남기고 보관된 옛 세대가 있으면 그 뒤로 끊긴 날마다 같은
+# 줄이 다시 붙어, 정작 그 날 생긴 미청산이 그 소음에 묻힌다 (#1402 리뷰 MEDIUM).
+#
 # The report's own rc is NOT the gate: rc 1 is «셀 수 없는 것이 하나 있다», and it
 # is raised by another tenant's day or by an end-check disagreement just as often
 # as by this one — the document is whole either way, so the tenant's own cells
@@ -961,12 +973,18 @@ last_known_holding() {
   answer=$("$PY" -P -c 'import json, sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     document = json.load(fh)
+day = sys.argv[3]
 found = [t for t in document["tenants"] if t["tenant"] == sys.argv[2]]
 tenant = found[0] if len(found) == 1 else None
-rows = [] if tenant is None else [d for d in tenant["days"] if d["date"] == sys.argv[3]]
+rows = [] if tenant is None else [d for d in tenant["days"] if d["date"] == day]
 stood = [] if tenant is None else [
-    g for g in tenant["generations"] if g.get("from") and g["from"] <= sys.argv[3]
+    g for g in tenant["generations"] if g.get("from") and g["from"] <= day
 ]
+carried = 0
+if len(stood) > 1 and stood[-1].get("from") == day:
+    previous = stood[-2]
+    if previous.get("to") and previous["to"] < day:
+        carried = max(int(previous["open_quantity_end"]), 0)
 if tenant is None:
     print("no|문서에 이 tenant 의 항목이 하나로 있지 않다")
 elif tenant.get("error"):
@@ -977,9 +995,7 @@ elif len(rows) != 1:
     print("no|그 거래일의 행이 문서에 하나로 있지 않다")
 else:
     print("held|%s|%s|%s" % (
-        rows[0]["holding_at_close"],
-        len(rows[0]["unresolved"]),
-        sum(int(g["open_quantity_end"]) for g in stood[:-1]),
+        rows[0]["holding_at_close"], len(rows[0]["unresolved"]), carried
     ))' \
     "$out" "$TREE" "$day" 2>>"$err")
   case $answer in
@@ -1004,7 +1020,7 @@ else:
   LAST_HOLDING_LINE="마지막으로 아는 보유 ${qty}주"
   # 보유는 아무도 관측하지 못한 체결을 빼고 센다 — 미해결 시도가 있으면 그 수도 말한다.
   [ "$open_n" -gt 0 ] && LAST_HOLDING_LINE="$LAST_HOLDING_LINE · 미해결 ${open_n}건"
-  # SAFETY: 그 날의 `holding_at_close` 는 그 날 기록이 있는 세대만 더하므로, 잎을 바꾼 날 끊긴 세션의 「보유 0주」 는 이전 잎이 미청산으로 끝난 사실을 말하지 않는다 — 새 잎은 그 수량을 모르고, 운영자가 그것을 찾을 계기는 이 알림뿐이다 (#1368 · #1366 리뷰 MEDIUM)
+  # SAFETY: 잎을 바꾼 날, 그 날 앞에서 끝난 이전 잎의 미청산은 그 날 행에도 새 잎 장부에도 없다 — 말하지 않으면 끊긴 세션의 「보유 0주」 가 그 수량을 비었다고 보고한다 (#1368)
   [ "$carried" -gt 0 ] && LAST_HOLDING_LINE="$LAST_HOLDING_LINE · 이전 잎 미청산 ${carried}주"
   LAST_HOLDING_LINE="$LAST_HOLDING_LINE (세션이 끊기기 전 기록 · 브로커 조회가 아니다)"
   return 0
