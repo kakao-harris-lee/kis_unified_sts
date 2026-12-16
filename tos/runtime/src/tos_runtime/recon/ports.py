@@ -31,6 +31,7 @@ class WitnessOrderState(StrEnum):
     FILLED = "FILLED"
     PARTIAL = "PARTIAL"
     CANCELLED = "CANCELLED"
+    EXPIRED = "EXPIRED"
     UNKNOWN = "UNKNOWN"
 
 

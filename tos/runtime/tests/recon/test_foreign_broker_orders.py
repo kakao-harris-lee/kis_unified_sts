@@ -429,6 +429,21 @@ def test_an_earlier_cancelled_orphan_with_nothing_left_does_not_withhold(fresh) 
     assert report.permits_rearm is True
 
 
+def test_an_earlier_expired_orphan_with_nothing_left_does_not_withhold(fresh) -> None:
+    """#1379: a DAY order whose trading day ended can never fill again, so it exempts itself"""
+    report = _reconcile(
+        fresh,
+        orders=(
+            _order(
+                "0000099999", state=WitnessOrderState.EXPIRED, remaining=Decimal("0")
+            ),
+        ),
+    )
+
+    assert report.permits_capacity_release is True
+    assert report.permits_rearm is True
+
+
 @pytest.mark.parametrize("other_date", ["20261119", "20261121"])
 def test_an_orphan_from_another_trading_date_withholds(fresh, other_date: str) -> None:
     """A stamp from a different date is not compared with ours at all, so it proves nothing."""

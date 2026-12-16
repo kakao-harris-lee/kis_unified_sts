@@ -51,6 +51,7 @@ def test_witness_order_state_vocabulary() -> None:
         "FILLED",
         "PARTIAL",
         "CANCELLED",
+        "EXPIRED",
         "UNKNOWN",
     }
 

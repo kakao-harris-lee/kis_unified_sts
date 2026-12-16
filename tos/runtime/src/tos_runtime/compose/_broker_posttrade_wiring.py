@@ -455,6 +455,7 @@ def build_broker_posttrade(
             credential_session=credential_session,
             date_source=date_source,
             date_header_sink=sink,
+            day_order_expiry=observer_config.day_order_expiry,
         )
         if loop_witness_config is not None:
             witness.loop_inner = KisStockBrokerWitness(
@@ -463,6 +464,7 @@ def build_broker_posttrade(
                 credential_session=credential_session,
                 date_source=date_source,
                 date_header_sink=sink,
+                day_order_expiry=observer_config.day_order_expiry,
             )
 
     credential_sessions_cell.on_ready(_build)
