@@ -33,6 +33,7 @@ from tos_runtime.recon.ports import (
     WitnessScope,
     WitnessSnapshot,
     WitnessUnavailable,
+    order_can_never_fill_again,
 )
 
 __all__ = [
@@ -398,31 +399,15 @@ def _placed_before_our_first_order(
     return order_time < earliest_time
 
 
-_FINISHED_WITNESS_STATES = frozenset(
-    (
-        WitnessOrderState.FILLED,
-        WitnessOrderState.CANCELLED,
-        # SAFETY: EXPIRED 는 거래일이 끝난 DAY 주문에만 붙고(witness_kis.py::day_order_lapsed), 그런 주문은 다시 체결될 수 없다 — 종결로 치지 않으면 그 행이 자기 해제를 영원히 막는다 (#1348)
-        WitnessOrderState.EXPIRED,
-    )
-)
-
-
-def _is_finished(order: WitnessOrder) -> bool:
-    """Whether the broker's OWN row says ``order`` can never fill again (2026-11-20)."""
-    return (
-        order.state in _FINISHED_WITNESS_STATES
-        and order.remaining is not None
-        and order.remaining <= 0
-    )
-
-
 def _settles_one_of_ours(order: WitnessOrder, ours: tuple[WitnessOrder, ...]) -> bool:
     """Whether ``order`` is the broker's own settled cancel row for one of OUR orders (#1169)."""
     # SAFETY: 모의 KIS 는 취소를 자기 ODNO 를 가진 «별도 행» 으로 적고 원주문을 orgn_odno 로
     # 가리킨다 (측정 2026-11-24). 그 행을 설명되지 않은 고아로 세면 취소가 벌어 온 바로 그
     # 해제를 스스로 막아, 취소된 주문의 예약이 영원히 풀리지 않는다.
-    if order.state is not WitnessOrderState.CANCELLED or not _is_finished(order):
+    if (
+        order.state is not WitnessOrderState.CANCELLED
+        or not order_can_never_fill_again(order)
+    ):
         return False
     # SAFETY: 체결 수량이 적힌 취소 행(또는 수량을 말하지 않는 행)은 «아무것도 체결하지 않고 거둬 갔다» 가 아니다 — 증인이 코퍼로보레이션에 요구하는 0 과 같은 0 을 여기서도 요구한다 (#1172 리뷰 MEDIUM)
     if order.quantity != _ZERO:
@@ -465,7 +450,7 @@ def _orphans_may_be_ours(
     return any(
         _execution_id(order.broker_execution_id) in own_execution_ids
         or not _placed_before_our_first_order(order, our_orders)
-        or not _is_finished(order)
+        or not order_can_never_fill_again(order)
         for order in orphan_orders
         if not _settles_one_of_ours(order, our_orders)
     )

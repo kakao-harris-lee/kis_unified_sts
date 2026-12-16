@@ -18,6 +18,7 @@ from tos_runtime.recon.ports import (
     WitnessOrderState,
     WitnessScope,
     WitnessSnapshot,
+    order_can_never_fill_again,
 )
 
 __all__ = [
@@ -219,12 +220,9 @@ def _quantity_for_snapshot(
             return None
         if type(order.state) is not WitnessOrderState:
             return None
-        if order.state is not WitnessOrderState.FILLED:
-            return None
         if (
             not isinstance(order.quantity, Decimal)
             or not order.quantity.is_finite()
-            or order.quantity <= 0
             or not isinstance(order.remaining, Decimal)
             or not order.remaining.is_finite()
             or order.remaining != 0
@@ -234,6 +232,12 @@ def _quantity_for_snapshot(
             or order.order_date != snapshot.order_inquiry_date
             or not _valid_trading_date(order.order_date)
         ):
+            return None
+        if order.state is WitnessOrderState.FILLED:
+            if order.quantity <= 0:
+                return None
+        # SAFETY: 체결 0 으로 종결된 행만 더 받는다 — 아직 체결될 수 있는 행이나 체결분이 있는 종결(#1244)까지 받으면 그 주문이 아직 바꿀 잔고를 다 읽은 값으로 치고 거기서 청산 수량을 낸다 (해소 설계 D1 의 술어 공유)
+        elif not (order_can_never_fill_again(order) and order.quantity == 0):
             return None
         identity = (order.order_date, order.broker_execution_id)
         if identity in order_identities:

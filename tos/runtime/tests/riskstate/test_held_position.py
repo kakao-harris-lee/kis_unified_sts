@@ -635,16 +635,32 @@ def test_changed_terminal_order_rows_between_reads_are_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    "state", [WitnessOrderState.FILLED, WitnessOrderState.CANCELLED]
+    ("state", "quantity", "proven"),
+    [
+        pytest.param(WitnessOrderState.FILLED, Decimal("1"), True, id="filled"),
+        pytest.param(
+            WitnessOrderState.CANCELLED,
+            Decimal("0"),
+            True,
+            id="cancel-executed-nothing",
+        ),
+        pytest.param(
+            WitnessOrderState.CANCELLED, Decimal("1"), False, id="cancel-after-a-fill"
+        ),
+        pytest.param(WitnessOrderState.ACKED, Decimal("0"), False, id="still-working"),
+    ],
 )
-def test_only_fully_filled_order_is_proven_terminal(state: WitnessOrderState) -> None:
+def test_which_order_rows_leave_the_read_balance_proven(
+    state: WitnessOrderState, quantity: Decimal, proven: bool
+) -> None:
+    """A row may be ignored only when it executed nothing and can never fill again (D1)."""
     cell, _ = _cell()
     snapshot = _snapshot(
         orders=(
             WitnessOrder(
                 attempt_id=None,
                 broker_execution_id="terminal-order",
-                quantity=Decimal("1"),
+                quantity=quantity,
                 remaining=Decimal(0),
                 state=state,
                 order_date=_DATE,
@@ -653,12 +669,9 @@ def test_only_fully_filled_order_is_proven_terminal(state: WitnessOrderState) ->
     )
 
     published = _publish(cell, snapshot, confirming_snapshot=snapshot)
-    if state is WitnessOrderState.CANCELLED:
-        assert not published
-        assert _consume(cell, _SCOPE, PositionSide.LONG) is None
-    else:
-        assert published
-        assert _consume(cell, _SCOPE, PositionSide.LONG) is not None
+
+    assert published is proven
+    assert (_consume(cell, _SCOPE, PositionSide.LONG) is not None) is proven
 
 
 def test_stale_fetch_token_cannot_publish_over_a_newer_pending_refresh() -> None:
