@@ -2472,6 +2472,42 @@ def test_the_two_blocks_are_byte_identical_on_a_second_build(
 
 
 # --------------------------------------------------------------------------- #
+# 한 프로세스가 같은 잎을 두 번 읽지 않는다 (#1333)
+# --------------------------------------------------------------------------- #
+
+
+def test_a_leaf_already_read_is_not_read_again_while_nothing_was_appended(
+    tmp_path: Path,
+):
+    """판과 일지가 같은 잎을 두 번 읽지 않는다 — 잎은 거래일마다 길어진다."""
+    leaf = _streak_leaf(tmp_path, STREAK_CLEAN_DAYS)
+    leaves: dict[str, sb.LeafFacts] = {}
+
+    first = sb.read_leaf_cached(leaf, leaves)
+
+    assert sb.read_leaf_cached(leaf, leaves) is first
+
+
+def test_a_leaf_that_grew_since_it_was_read_is_read_again(tmp_path: Path):
+    """읽어 둔 뒤에 행이 붙었으면 그 사본을 쓰지 않는다 — 라이브 잎은 읽는 동안에도 자란다."""
+    leaf = _streak_leaf(tmp_path, STREAK_CLEAN_DAYS)
+    leaves: dict[str, sb.LeafFacts] = {}
+    first = sb.read_leaf_cached(leaf, leaves)
+    assert first.records is not None
+    journal.append_decision(
+        leaf,
+        STREAK_INSTRUMENT,
+        journal.Bar(f"{STREAK_CLEAN_DAYS[0]:%Y%m%d}", "0901"),
+        index=len(STREAK_CLEAN_DAYS) + 1,
+    )
+
+    again = sb.read_leaf_cached(leaf, leaves)
+
+    assert again.records is not None
+    assert len(again.records) == len(first.records) + 1
+
+
+# --------------------------------------------------------------------------- #
 # 잔고 평탄 예약 해제 — 그 세션 날짜의 «지금까지» (결정 기록 DR-0006 §4-2)
 # --------------------------------------------------------------------------- #
 
