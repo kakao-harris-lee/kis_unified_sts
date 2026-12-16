@@ -1,13 +1,17 @@
 "use client";
 
-import { useCallback, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { glossaryTerm } from '@/lib/dashboard/tosGlossary';
 
-/** How close the popup may come to either edge of the layout viewport. */
+/** How close the popup may come to any edge of the layout viewport. */
 const EDGE_MARGIN_PX = 8;
 
+/** The gap between the term and its popup, on whichever side it opens. */
+const POPUP_GAP_PX = 4;
+
 /**
- * How far to shift the popup from the term's left edge, so it stays on screen.
+ * Where the popup's left edge goes, in viewport coordinates.
  *
  * The popup opens at the term's left edge by default. A term in a right-hand
  * grid column then puts a 256px box past the right edge: measured at 1280px the
@@ -27,22 +31,45 @@ const EDGE_MARGIN_PX = 8;
  * overflow under Chrome's mobile shrink-to-fit, so measuring against it reports
  * zero overflow for a popup that is in fact off screen.
  *
- * `0` whenever a size is unknown (server render, jsdom, a popup not yet laid
- * out): the default left alignment is what the page had before.
+ * Falls back to the term's own left edge whenever a size is unknown (server
+ * render, jsdom, a popup not yet laid out): that is the default alignment the
+ * page had before.
  */
-export function popupOffsetPx(
+export function popupLeftPx(
   term: { left: number; right: number },
   popupWidth: number,
   viewportWidth: number,
-  margin: number = EDGE_MARGIN_PX,
 ): number {
-  if (!(popupWidth > 0) || !(viewportWidth > 0)) return 0;
-  const rightLimit = viewportWidth - margin;
+  if (!(popupWidth > 0) || !(viewportWidth > 0)) return term.left;
+  const rightLimit = viewportWidth - EDGE_MARGIN_PX;
   let left = term.left;
   if (left + popupWidth > rightLimit) left = term.right - popupWidth;
   if (left + popupWidth > rightLimit) left = rightLimit - popupWidth;
-  if (left < margin) left = margin;
-  return left - term.left;
+  if (left < EDGE_MARGIN_PX) left = EDGE_MARGIN_PX;
+  return left;
+}
+
+/**
+ * Where the popup's top edge goes, in viewport coordinates.
+ *
+ * Below the term, which is where it has always opened. A fixed popup cannot be
+ * scrolled to the way the old in-flow one could, so a term low on screen would
+ * otherwise have its explanation cut off by the viewport: flip above when the
+ * box does not fit below. When neither side fits — a popup taller than the
+ * space either way — keep it below but inside the viewport, so the top of the
+ * sentence is readable rather than its middle.
+ */
+export function popupTopPx(
+  term: { top: number; bottom: number },
+  popupHeight: number,
+  viewportHeight: number,
+): number {
+  const below = term.bottom + POPUP_GAP_PX;
+  if (!(popupHeight > 0) || !(viewportHeight > 0)) return below;
+  if (below + popupHeight <= viewportHeight - EDGE_MARGIN_PX) return below;
+  const above = term.top - POPUP_GAP_PX - popupHeight;
+  if (above >= EDGE_MARGIN_PX) return above;
+  return Math.max(EDGE_MARGIN_PX, viewportHeight - EDGE_MARGIN_PX - popupHeight);
 }
 
 interface TermProps {
@@ -72,35 +99,77 @@ interface TermProps {
  *
  * Touch has no hover, so a tap toggles the same popup a pointer reveals.
  *
- * The popup is placed by `popupOffsetPx`, measured through a callback ref the
- * moment it mounts — before paint, and without a layout effect this component
- * would also run on the server.
+ * **Drawn in a portal, positioned `fixed`.** Half the terms on this page sit in
+ * tables wrapped in `lg:overflow-x-auto`; an absolutely positioned popup is
+ * clipped by that wrapper rather than by the screen, which hid the explanation
+ * on exactly the wide layouts where the wrapper scrolls. A portal to
+ * `document.body` escapes every such ancestor while keeping the contract above:
+ * the popup is still in the DOM only while open, and `aria-describedby` reaches
+ * it by id wherever it is drawn. `createPortal` is only ever reached with
+ * `open` true, which no server render can produce, so `document` is safe here.
+ *
+ * Viewport coordinates then have to be re-measured whenever the layout moves
+ * under the popup, which is why the listeners below exist: a tap-opened popup
+ * survives a rotation or a resize, and hover- and focus-opened ones survive a
+ * scroll of the page or of the table they are drawn over.
  */
 export default function Term({ name, children, className }: TermProps) {
   const term = glossaryTerm(name);
   const id = useId();
   const [open, setOpen] = useState(false);
-  const [offsetPx, setOffsetPx] = useState(0);
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const anchor = useRef<HTMLSpanElement>(null);
+  const popup = useRef<HTMLSpanElement>(null);
   const shown = children ?? term?.label ?? name ?? '알 수 없음';
 
-  // The popup is absolutely positioned, so it contributes nothing to the
-  // anchor's own box: the anchor's rect IS the term's, and it is also the
-  // origin the returned offset is relative to.
-  const place = useCallback((popup: HTMLSpanElement | null) => {
+  // The popup is out of flow, so it contributes nothing to the anchor's own
+  // box: the anchor's rect IS the term's.
+  const measure = useCallback(() => {
     const box = anchor.current?.getBoundingClientRect();
-    if (!popup || !box) return;
-    setOffsetPx(
-      popupOffsetPx(box, popup.offsetWidth, document.documentElement.clientWidth),
+    const node = popup.current;
+    if (!box || !node) return;
+    const view = document.documentElement;
+    const left = popupLeftPx(box, node.offsetWidth, view.clientWidth);
+    const top = popupTopPx(box, node.offsetHeight, view.clientHeight);
+    // Scroll fires far more often than the popup actually moves; re-rendering
+    // only on a changed position keeps a held scroll from re-rendering every
+    // open term's popup on every frame.
+    setAt((previous) =>
+      previous && previous.left === left && previous.top === top ? previous : { left, top },
     );
   }, []);
+
+  // Measured through a callback ref the moment the popup mounts — before
+  // paint, and without a layout effect this component would also run on the
+  // server. Cleared on unmount so a reopened popup is never painted for a
+  // frame at wherever the term used to be.
+  const place = useCallback(
+    (node: HTMLSpanElement | null) => {
+      popup.current = node;
+      if (node) measure();
+      else setAt(null);
+    },
+    [measure],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    // `scroll` does not bubble, so capture is what reaches a scroll inside the
+    // `lg:overflow-x-auto` table wrapper a popup may be drawn over.
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+    };
+  }, [open, measure]);
 
   // Nothing to explain: render the text plainly rather than a control that
   // opens an empty popup.
   if (!term) return <span className={className}>{shown}</span>;
 
   return (
-    <span ref={anchor} className={`relative inline-block ${className ?? ''}`}>
+    <span ref={anchor} className={`inline-block ${className ?? ''}`}>
       <span
         tabIndex={0}
         title={term.meaning}
@@ -130,17 +199,28 @@ export default function Term({ name, children, className }: TermProps) {
       >
         {shown}
       </span>
-      {open && (
-        <span
-          ref={place}
-          id={id}
-          role="tooltip"
-          style={{ left: offsetPx }}
-          className="absolute top-full z-20 mt-1 w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg border border-slate-300 bg-white p-2 text-xs font-normal leading-relaxed text-slate-700 shadow-lg dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
-        >
-          {term.meaning}
-        </span>
-      )}
+      {open &&
+        createPortal(
+          <span
+            ref={place}
+            id={id}
+            role="tooltip"
+            // Hidden, not absent, until measured: `visibility` leaves the box
+            // laid out, which is what `measure` reads to place it.
+            style={{
+              left: at?.left ?? 0,
+              top: at?.top ?? 0,
+              visibility: at ? undefined : 'hidden',
+            }}
+            // Above the sticky header (z-50) and the pinned theme toggle
+            // (z-[60]): a popup that flips above a term just under the header
+            // would otherwise be covered by it.
+            className="fixed z-[70] w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg border border-slate-300 bg-white p-2 text-left text-xs font-normal leading-relaxed text-slate-700 shadow-lg dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+          >
+            {term.meaning}
+          </span>,
+          document.body,
+        )}
     </span>
   );
 }
