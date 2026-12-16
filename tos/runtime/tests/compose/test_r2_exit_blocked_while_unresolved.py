@@ -157,7 +157,9 @@ def _open_refusal(tenant: faults._Tenant) -> str | None:
     """Why the last 전송 전 잔고 GET refused an OPEN, as the evidence row carries it."""
     rows = _rows(tenant.runtime, BROKER_FACTS_OBSERVED_KIND)
     assert rows, faults._diagnose(tenant)
-    return rows[-1]["open_refusal"]
+    refusal = rows[-1]["open_refusal"]
+    assert refusal is None or isinstance(refusal, str), refusal
+    return refusal
 
 
 def _exit_event(seq: int) -> Any:
