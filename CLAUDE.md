@@ -145,11 +145,12 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
   not add or keep response-shape validation for what the official KIS examples
   already guarantee (operator directive 2026-12-10).
 - New validation is declared, not hand-written. A new config/YAML loader is a
-  `pydantic` model (`strict`, `extra='forbid'`); do not add `_require_*` shape
-  checks. A record built only inside the kernel carries its invariants in types
-  (`Literal`, enums, constrained fields); a `model_validator` belongs on records
-  read back from a store or an external boundary. Existing kernel code stays
-  frozen — this applies to new code.
+  `pydantic` model on the conventions of `venue/_policy_primitives.py`
+  (`extra='forbid'`); do not add `_require_*` shape checks. A record built only
+  inside the kernel carries its invariants in types (`Literal`, enums,
+  constrained fields); a `model_validator` belongs on records read back from a
+  store or an external boundary. Existing kernel code stays frozen — this
+  applies to new code.
 - A new test case that differs from an existing test only by input is added with
   `pytest.mark.parametrize`; a helper two test modules need goes in the nearest
   `conftest.py`, not a second copy.
@@ -178,9 +179,9 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
 - Public repo: use synthetic committed test fixtures; real market data stays in
   gitignored `data/` on the host.
 - Run locally only the suites a change touches. The full compose and golden
-  suites run in CI on the PR head; a local full run is for diagnosing a red CI
-  job (2026-12-16: local full runs duplicating green CI timed out a reviewer's
-  run twice).
+  suites run in CI on every PR head, integration-branch PRs included; a local
+  full run is for diagnosing a red CI job, one at a time (2026-12-16: local full
+  runs duplicating green CI timed out a reviewer's run twice).
 - A fix PR to `main` names its issue with `Closes #N`. After a promotion or pin
   move, close the open issues whose fix is on `main` (2026-12-16: nine fixed
   issues were still open).
@@ -199,12 +200,14 @@ exception needs a stated reason.
   migrations; one independent Claude-side review. B = other code and documents
   recording facts an operator decision relies on; one Claude-side review.
   C = other docs, measurement/evidence records, PRs that only add tests or fix a
-  flaky test without removing or weakening an assertion, and mechanical
-  follow-ups to an already-reviewed head (merging `main`, digest re-derivation,
-  attribution fix) whose remaining content the coordinator shows unchanged by
-  patch-id; author verifies cited values, then may merge when CI is green. Keep
-  review separate from authoring. The next PR of a series goes to the reviewer
-  who read the previous one.
+  flaky test without removing or weakening an assertion or changing a committed
+  expected answer (golden decisions, snapshots), and mechanical follow-ups to an
+  already-reviewed head (merging `main`, digest re-derivation, attribution fix)
+  whose remaining content the coordinator shows byte-identical with
+  `git patch-id --verbatim` (the default patch-id ignores whitespace, so a Python
+  re-indent would pass); author verifies cited values, then may merge when CI is
+  green. Keep review separate from authoring. The next PR of a series goes to
+  the reviewer who read the previous one.
 - Codex **code review** is an additional lane for A only, with operator-approved
   scope and cost. Run scoped Codex reviews explicitly through `codex-gate`;
   plan/non-code critique is also opt-in. Review only the requested diff/plan;
