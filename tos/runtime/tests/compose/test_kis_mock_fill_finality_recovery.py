@@ -47,7 +47,7 @@ pytestmark = pytest.mark.usefixtures(
 _DAY_MS = 86_400_000
 
 
-def _set_observer_config(config_dir: Path, **values: int) -> None:
+def _set_observer_config(config_dir: Path, **values: int | bool) -> None:
     path = config_dir / "fill_observer.yaml"
     raw = yaml.safe_load(path.read_text("utf-8"))
     raw.update(values)
@@ -329,6 +329,34 @@ def test_a_fill_while_down_is_applied_and_released_once_across_three_boots(
     _close(runtime3)
 
 
+def test_the_shipped_tree_closes_a_prior_day_unfilled_ack_on_the_next_day(
+    config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
+) -> None:
+    """#1348 at the compose boundary: the shipped stock tree has ``day_order_expiry`` on."""
+    # SAFETY: 여기서 고정하는 것은 «선적 트리로 부팅하면 전일 미체결 ACK 가 다음 날 EXPIRED 로 나간다» 까지다 — 그 뒤의 예약 해제는 Gate 3 이 잔고와 오늘 날짜까지 다시 읽어야 해서 이 하네스의 스크립트로는 NOT_CORROBORATED 로 멎는다. 해제는 posttrade 경계에서 고정돼 있다 (test_release_consumer.py::test_a_lapsed_day_order_releases_on_the_undoctored_reconciliation_path)
+    runtime, attempt_id, ack_date, qty = _acked(
+        tmp_path, config_dir, data_dir, custody_root, server, monkeypatch
+    )
+    _close(runtime)
+    runtime2 = _boot_next_day(tmp_path, config_dir, data_dir, custody_root)
+    observer = runtime2.fill_observer
+    assert observer is not None
+    _script_broker(
+        server,
+        config_dir,
+        ack_date,
+        [_row(date=ack_date, ord_qty=qty, filled=Decimal(0), remaining=qty)],
+    )
+
+    report = observer.poll_once()
+
+    assert [(a, k) for a, k, _d in report.emitted] == [
+        (attempt_id, EgressResultKind.EXPIRED)
+    ]
+    assert observer.poll_once().emitted == ()
+    _close(runtime2)
+
+
 def test_a_prior_day_ack_is_read_at_the_slower_cadence_not_abandoned(
     config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
 ) -> None:
@@ -342,6 +370,8 @@ def test_a_prior_day_ack_is_read_at_the_slower_cadence_not_abandoned(
         monkeypatch,
         overdue_after_ms=1,
         prior_day_poll_interval_ms=3_600_000,
+        # SAFETY: 이 시험의 대상은 «닫지 못한 전일 ACK 를 느린 캐던스로 계속 읽는다» 다 — 선적 트리의 day_order_expiry 가 켜져 있으면 첫 폴이 그 ACK 를 EXPIRED 로 닫아 읽을 시도가 사라지므로, 전제를 설정으로 적는다 (#1348)
+        day_order_expiry=False,
     )
     _close(runtime)
     runtime2 = _boot_next_day(tmp_path, config_dir, data_dir, custody_root)
