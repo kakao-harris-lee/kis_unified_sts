@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -13,20 +12,14 @@ import pytest
 import yaml
 
 from shared.indicators.fields import load_fields_file, parse_fields_document
-from shared.instruments.contract_spec import ContractSpec
 from tools.tos_cp3 import fields_equivalence as fe
-from tools.tos_cp3 import legacy_setup_d_driver as legacy_driver  # noqa: E402
 from tools.tos_cp3 import produce_fields as pf
 from tools.tos_cp3.produce_fields import (
     FIELD_ORDER,
     OpenAnchor,
-    load_strategy_inputs,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-STRATEGY_YAML = (
-    REPO_ROOT / "config" / "strategies" / "futures" / "setup_d_vwap_reversion.yaml"
-)
 TREES = ("cp3-setup-d-long", "cp3-setup-d-short", "cp3-setup-d-stock-005930")
 
 TREE_ANCHORS = {
@@ -44,66 +37,12 @@ def _by_name(document: Any) -> dict[str, Any]:
     return {spec.name: spec for spec in document.fields}
 
 
-@pytest.fixture(scope="module")
-def strategy() -> Any:
-    return load_strategy_inputs(STRATEGY_YAML)
-
-
 @pytest.mark.parametrize("tree", TREES)
 class TestDeclarationMatchesTheStrategyYaml:
     def test_it_loads(self, tree: str) -> None:
         document = load_fields_file(_fields_yaml(tree))
         assert document.fields
         assert document.publish
-
-    def test_entry_window_bounds(self, tree: str, strategy: Any) -> None:
-        spec = _by_name(load_fields_file(_fields_yaml(tree)))["entry_window"]
-        config = strategy.entry_config
-        assert spec.params["lo"] == float(config.valid_minutes_min)
-        assert spec.params["hi"] == float(config.no_entry_after_minutes_since_open)
-
-    def test_vol_window(self, tree: str, strategy: Any) -> None:
-        spec = _by_name(load_fields_file(_fields_yaml(tree)))["vol_ref"]
-        config = strategy.entry_config
-        assert spec.params["window"] == config.vol_window_bars
-        assert spec.params["warmup"] == config.vol_warmup_bars
-        assert spec.params["q"] == float(config.vol_percentile)
-        assert spec.op_name == "gated_percentile"
-
-    def test_min_atr_ratio(self, tree: str, strategy: Any) -> None:
-        spec = _by_name(load_fields_file(_fields_yaml(tree)))["vol_ok_raw"]
-        assert spec.params["mult"] == float(strategy.entry_config.min_atr_ratio)
-
-    def test_range_window(self, tree: str, strategy: Any) -> None:
-        document = load_fields_file(_fields_yaml(tree))
-        config = strategy.entry_config
-        for name in ("recent_high", "recent_low"):
-            spec = _by_name(document)[name]
-            assert spec.params["window"] == config.range_window_bars
-            assert spec.params["warmup"] == config.range_warmup_bars
-
-    def test_extreme_threshold_both_signs(self, tree: str, strategy: Any) -> None:
-        document = _by_name(load_fields_file(_fields_yaml(tree)))
-        extreme = float(strategy.entry_config.extreme_atr_mult)
-        assert document["z_short_side"].params["const"] == extreme
-        assert document["z_long_side"].params["const"] == -extreme
-
-    def test_stall_buffer(self, tree: str, strategy: Any) -> None:
-        document = _by_name(load_fields_file(_fields_yaml(tree)))
-        buffer = float(strategy.entry_config.stall_buffer_atr_mult)
-        assert document["stall_short_raw"].params["const"] == buffer
-        assert document["stall_long_raw"].params["const"] == buffer
-
-    def test_vwap_revert_band(self, tree: str, strategy: Any) -> None:
-        """The band's source is the producer's documented fallback."""
-        spec = _by_name(load_fields_file(_fields_yaml(tree)))["vwap_reverted"]
-        assert spec.params["const"] == strategy.vwap_revert_band
-        assert "reversal_confirm_atr_mult" in strategy.vwap_revert_band_source
-
-    def test_eod_cutoff(self, tree: str, strategy: Any) -> None:
-        spec = _by_name(load_fields_file(_fields_yaml(tree)))["eod"]
-        assert spec.params["at"] == strategy.exit_config.eod_close_time
-        assert strategy.exit_config.eod_close_enabled is True
 
     def test_atr_period(self, tree: str) -> None:
         """14 — the replay's ``_ATR_PERIOD``, which the witness pins."""
@@ -124,40 +63,11 @@ class TestDeclarationMatchesTheStrategyYaml:
         assert published == FIELD_ORDER
         assert len(published) == 15
 
-    def test_reversal_confirmation_matches_the_strategy_yaml(
-        self, tree: str, strategy: Any
-    ) -> None:
-        """The gate that needed the ``const`` op, and its two companions."""
-        document = _by_name(load_fields_file(_fields_yaml(tree)))
-        config = strategy.entry_config
-        assert config.reversal_confirm_enabled is True
-        assert document["improve_raw"].params["const"] == float(
-            config.reversal_confirm_atr_mult
-        )
-        assert document["one"].params["value"] == 1.0
-        assert document["z_improvement"].inputs == ("abs_prev_z", "abs_z", "one")
-        assert config.reversal_confirm_requires_price_turn is True
-        assert set(document["reversal_ok"].inputs) == {
-            "stall_ok",
-            "prev_close_known",
-            "turn_long_gate",
-            "turn_short_gate",
-            "improve_ok",
-        }
-
     def test_a_missing_prior_close_rejects_rather_than_permits(self, tree: str) -> None:
         """Legacy step 6: ``prev_close is None`` -> ``reversal_ok = False``."""
         document = _by_name(load_fields_file(_fields_yaml(tree)))
         for name in ("prev_close_known", "improve_ok", "turn_long", "turn_short"):
             assert document[name].params["when_missing"] is False, name
-
-    def test_no_trend_field_because_the_gate_ships_off(
-        self, tree: str, strategy: Any
-    ) -> None:
-        """The producer refuses a trend-filter run, so no trend field exists."""
-        assert strategy.entry_config.trend_filter_enabled is False
-        document = load_fields_file(_fields_yaml(tree))
-        assert not [spec for spec in document.fields if "trend" in spec.name]
 
 
 class TestTreesDifferOnlyByTheirAnchor:
@@ -216,83 +126,16 @@ def _frame(sessions: int = 7, bars_per_session: int = 360) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _inputs(document: Any, df: pd.DataFrame, strategy: Any) -> fe.Inputs:
+def _inputs(document: Any, df: pd.DataFrame) -> fe.Inputs:
     days = sorted({stamp.date() for stamp in df["timestamp"]})
     return fe.Inputs(
         df=df,
         symbol="101S6000",
         asset_class="futures",
-        strategy=strategy,
-        contract_spec=ContractSpec(
-            name="equivalence",
-            multiplier_krw_per_point=250_000,
-            tick_size_points=0.05,
-            tick_value_krw=12_500,
-            commission_rate=0.00003,
-            symbol_prefix="101",
-        ),
         anchor=OpenAnchor(8, 45, "test"),
         document=document,
         emit_days=frozenset(days[4:]),
     )
-
-
-class TestHarnessEndToEnd:
-    def test_the_shipped_declaration_reproduces_the_legacy_fields(
-        self, strategy: Any
-    ) -> None:
-        """The P2-b claim, on a frame small enough for CI."""
-        document = load_fields_file(_fields_yaml("cp3-setup-d-long"))
-        result = fe.compare(_inputs(document, _frame(), strategy), mode="window")
-        assert result.bars_compared > 500
-        assert result.cells_compared > 7000
-        assert len(result.published_fields) == 15
-        assert result.divergences == (), result.render()
-        assert result.omitted_lists_agree
-        assert result.bar_sets_agree
-        assert result.passed, result.render()
-
-    def test_the_causal_window_is_filled_before_the_compared_days(
-        self, strategy: Any
-    ) -> None:
-        """Measured, never assumed — the live producer's own seed condition."""
-        document = load_fields_file(_fields_yaml("cp3-setup-d-long"))
-        result = fe.compare(_inputs(document, _frame(), strategy), mode="window")
-        assert result.capacity_required == strategy.entry_config.vol_window_bars
-        assert result.capacity_before_first_compared_day >= result.capacity_required
-
-    def test_a_perturbed_threshold_is_caught(self, strategy: Any) -> None:
-        """A comparison that cannot fail proves nothing."""
-        raw = yaml.safe_load(_fields_yaml("cp3-setup-d-long").read_text("utf-8"))
-        for entry in raw["fields"]:
-            if entry["name"] == "vol_ok_raw":
-                entry["params"]["mult"] = 0.91
-        document = parse_fields_document(raw)
-        result = fe.compare(_inputs(document, _frame(), strategy), mode="window")
-        assert not result.passed
-        assert {d.published_field for d in result.divergences} & {"hi_vol", "stall_ok"}
-
-    def test_a_perturbed_sample_gate_is_caught(self, strategy: Any) -> None:
-        """Risk 1 of the plan: sampling the wrong bars into the causal window."""
-        raw = yaml.safe_load(_fields_yaml("cp3-setup-d-long").read_text("utf-8"))
-        flat = _frame()
-        for index in range(1200, 1240):
-            flat.loc[index, ["open", "high", "low", "close"]] = 350.0
-        for entry in raw["fields"]:
-            if entry["name"] in {"vol_ref", "recent_high", "recent_low"}:
-                entry["params"]["sample_when"] = "entry_window"
-        document = parse_fields_document(raw)
-        baseline = load_fields_file(_fields_yaml("cp3-setup-d-long"))
-        good = fe.compare(_inputs(baseline, flat, strategy), mode="window")
-        bad = fe.compare(_inputs(document, flat, strategy), mode="window")
-        assert good.passed, good.render()
-        assert not bad.passed
-        assert bad.divergences, bad.render()
-        assert {d.published_field for d in bad.divergences} & {
-            "hi_vol",
-            "stall_ok",
-            "reversal_ok",
-        }, sorted({d.published_field for d in bad.divergences})
 
 
 _ROW_FIELDS: dict[str, Any] = {
@@ -371,7 +214,7 @@ class TestJournalComparison:
         assert outcome.rows == 3
         assert outcome.compared == 2
         assert [
-            (d.published_field, d.legacy, d.declared) for d in outcome.divergences
+            (d.published_field, d.journal, d.declared) for d in outcome.divergences
         ] == [("z_x1000", -1_901, -1_900)]
         assert outcome.unmatched_ids == (_bar_id(2),)
         assert outcome.missing_fields == ()
@@ -410,20 +253,17 @@ class TestJournalComparison:
 def _result(**overrides: Any) -> fe.EquivalenceResult:
     """A PASSING result, with the one field under test overridden."""
     base: dict[str, Any] = {
-        "mode": "window",
+        "mode": "session",
         "symbol": "005930",
         "asset_class": "stock",
         "emit_days": (date(2026, 11, 10),),
         "bars_replayed": 1_000,
-        "bars_compared": 300,
         "published_fields": tuple(_ROW_FIELDS),
-        "divergences": (),
-        "legacy_omitted": (),
         "declared_omitted": (),
-        "legacy_only_ids": (),
-        "declared_only_ids": (),
         "capacity_before_first_compared_day": 900,
         "capacity_required": 780,
+        "journal_rows": 1,
+        "journal_compared": 1,
     }
     base.update(overrides)
     return fe.EquivalenceResult(**base)
@@ -458,12 +298,8 @@ class TestVerdictGating:
         ).passed
 
     def test_a_session_that_compared_no_journal_row_fails(self) -> None:
-        '"Nothing was compared" is not a pass — and only session mode has a'
-        assert not _result(mode="session", journal_rows=0, journal_compared=0).passed
-        assert _result(mode="stitched").passed
-
-    def test_a_legacy_record_missing_a_published_field_fails(self) -> None:
-        assert not _result(legacy_missing_fields=((_bar_id(0), "eod"),)).passed
+        """ "Nothing was compared" is not a pass."""
+        assert not _result(journal_rows=0, journal_compared=0).passed
 
     def test_a_declared_only_journal_bar_is_reported_but_not_fatal(self) -> None:
         """A frame bar the journal never carried is not a field disagreement."""
@@ -546,64 +382,21 @@ class TestAnchorGuard:
 
 
 class TestDeclarativeProducer:
-    """``produce_bars_declarative`` emits what the legacy loop emitted."""
-
-    def test_it_emits_the_same_records_the_legacy_loop_does(
-        self, strategy: Any
-    ) -> None:
-        """Same join keys, same stamps, same fifteen values, same order."""
-        document = load_fields_file(_fields_yaml("cp3-setup-d-long"))
-        inputs = _inputs(document, _frame(), strategy)
-        legacy = legacy_driver.produce_bars(
-            inputs.df,
-            symbol=inputs.symbol,
-            strategy=strategy,
-            contract_spec=inputs.contract_spec,
-            anchor=inputs.anchor,
-            emit_days=inputs.emit_days,
-        )
-        declared = pf.produce_bars_declarative(
-            inputs.df,
-            symbol=inputs.symbol,
-            document=document,
-            emit_days=inputs.emit_days,
-        )
-        assert [r.raw_event_id for r in declared.records] == [
-            r.raw_event_id for r in legacy.records
-        ]
-        assert [r.as_of_ms for r in declared.records] == [
-            r.as_of_ms for r in legacy.records
-        ]
-        assert [r.fields for r in declared.records] == [
-            r.fields for r in legacy.records
-        ]
-        for record in declared.records:
-            assert tuple(record.fields) == FIELD_ORDER
-        assert declared.omitted == legacy.omitted
+    """What ``produce_bars_declarative`` admits, drops and omits."""
 
     def test_a_bar_outside_the_emit_days_advances_the_windows_without_a_key(
-        self, strategy: Any
+        self,
     ) -> None:
         """Plan §3.2a: replayed, then dropped BEFORE a join key is derived."""
         document = load_fields_file(_fields_yaml("cp3-setup-d-long"))
-        inputs = _inputs(document, _frame(), strategy)
+        inputs = _inputs(document, _frame())
         declared = pf.produce_bars_declarative(
             inputs.df,
             symbol=inputs.symbol,
             document=document,
             emit_days=inputs.emit_days,
         )
-        legacy = legacy_driver.produce_bars(
-            inputs.df,
-            symbol=inputs.symbol,
-            strategy=strategy,
-            contract_spec=inputs.contract_spec,
-            anchor=inputs.anchor,
-            emit_days=inputs.emit_days,
-        )
         assert declared.non_target_segment_bars > 0
-        assert declared.bars_replayed == legacy.bars_replayed
-        assert declared.non_target_segment_bars == legacy.non_target_segment_bars
         assert declared.bars_replayed < len(inputs.df)
         warmup, first_session = pf._bar_accounting(inputs.df)
         assert declared.bars_replayed == len(inputs.df) - warmup - first_session
@@ -612,13 +405,13 @@ class TestDeclarativeProducer:
         }
         assert emitted_days <= inputs.emit_days
 
-    def test_the_omission_gate_is_still_the_producer_s(self, strategy: Any) -> None:
+    def test_the_omission_gate_is_still_the_producer_s(self) -> None:
         """A flat run makes ATR 0, and the bar is OMITTED, not published."""
         document = load_fields_file(_fields_yaml("cp3-setup-d-long"))
         flat = _frame()
         for index in range(1900, 1960):
             flat.loc[index, ["open", "high", "low", "close"]] = 350.0
-        inputs = _inputs(document, flat, strategy)
+        inputs = _inputs(document, flat)
         assert min(inputs.emit_days) <= flat["timestamp"].iloc[1900].date()
         declared = pf.produce_bars_declarative(
             inputs.df,
@@ -626,57 +419,22 @@ class TestDeclarativeProducer:
             document=document,
             emit_days=inputs.emit_days,
         )
-        legacy = legacy_driver.produce_bars(
-            inputs.df,
-            symbol=inputs.symbol,
-            strategy=strategy,
-            contract_spec=inputs.contract_spec,
-            anchor=inputs.anchor,
-            emit_days=inputs.emit_days,
-        )
         assert declared.omitted
-        assert legacy.omitted
-        assert declared.omitted == legacy.omitted
-        assert declared.omitted[0][1] == "atr_14 <= 0 (z is undefined)"
+        assert {reason for _, reason in declared.omitted} == {
+            "atr_14 <= 0 (z is undefined)"
+        }
         published = {r.raw_event_id for r in declared.records}
         assert not published & {bar for bar, _ in declared.omitted}
 
-    def test_emit_days_none_also_matches_the_legacy_loop(self, strategy: Any) -> None:
-        """``emit_days=None`` is the live producer's call — it must agree too."""
-        document = load_fields_file(_fields_yaml("cp3-setup-d-long"))
-        inputs = _inputs(document, _frame(), strategy)
-        legacy = legacy_driver.produce_bars(
-            inputs.df,
-            symbol=inputs.symbol,
-            strategy=strategy,
-            contract_spec=inputs.contract_spec,
-            anchor=inputs.anchor,
-        )
-        declared = pf.produce_bars_declarative(
-            inputs.df, symbol=inputs.symbol, document=document
-        )
-        assert [r.raw_event_id for r in declared.records] == [
-            r.raw_event_id for r in legacy.records
-        ]
-        assert [r.as_of_ms for r in declared.records] == [
-            r.as_of_ms for r in legacy.records
-        ]
-        assert [r.fields for r in declared.records] == [
-            r.fields for r in legacy.records
-        ]
-        assert declared.omitted == legacy.omitted
-        assert declared.bars_replayed == legacy.bars_replayed
-        assert declared.non_target_segment_bars == legacy.non_target_segment_bars == 0
-
     def test_a_non_finite_bar_is_a_corrupt_frame_not_an_omission(
-        self, strategy: Any
+        self,
     ) -> None:
         """NaN raises ``ProduceFieldsError``, on an emit day or not."""
         document = load_fields_file(_fields_yaml("cp3-setup-d-long"))
         for row in (10, 500, 1900):
             frame = _frame()
             frame.loc[row, "close"] = float("nan")
-            inputs = _inputs(document, frame, strategy)
+            inputs = _inputs(document, frame)
             with pytest.raises(pf.ProduceFieldsError, match="non-finite"):
                 pf.produce_bars_declarative(
                     inputs.df,
@@ -685,7 +443,7 @@ class TestDeclarativeProducer:
                     emit_days=inputs.emit_days,
                 )
 
-    def test_a_refusal_the_gate_cannot_name_aborts_the_run(self, strategy: Any) -> None:
+    def test_a_refusal_the_gate_cannot_name_aborts_the_run(self) -> None:
         """A declaration defect must surface, not be counted as a quiet bar."""
         document = load_fields_file(_fields_yaml("cp3-setup-d-long"))
         raw = yaml.safe_load(_fields_yaml("cp3-setup-d-long").read_text("utf-8"))
@@ -693,7 +451,7 @@ class TestDeclarativeProducer:
         assert len(divisors) == 1
         divisors[0]["params"]["value"] = 0.0
         broken = parse_fields_document(raw)
-        inputs = _inputs(document, _frame(), strategy)
+        inputs = _inputs(document, _frame())
         with pytest.raises(pf.ProduceFieldsError, match="omission gate does not name"):
             pf.produce_bars_declarative(
                 inputs.df,
@@ -703,7 +461,7 @@ class TestDeclarativeProducer:
             )
 
     def test_the_row_is_the_declaration_s_publish_list_not_field_order(
-        self, strategy: Any
+        self,
     ) -> None:
         """Review #1067 L2 — a SIXTEENTH published field reaches the journal."""
         raw = yaml.safe_load(_fields_yaml("cp3-setup-d-long").read_text("utf-8"))
@@ -711,9 +469,7 @@ class TestDeclarativeProducer:
             {"field": "mso", "as": "mso_x1", "scale": {"mult": 1, "round": "half_up"}}
         )
         wider = parse_fields_document(raw)
-        inputs = _inputs(
-            load_fields_file(_fields_yaml("cp3-setup-d-long")), _frame(), strategy
-        )
+        inputs = _inputs(load_fields_file(_fields_yaml("cp3-setup-d-long")), _frame())
         declared = pf.produce_bars_declarative(
             inputs.df,
             symbol=inputs.symbol,
@@ -723,15 +479,13 @@ class TestDeclarativeProducer:
         assert tuple(declared.records[0].fields) == FIELD_ORDER + ("mso_x1",)
 
     def test_a_declaration_short_of_a_field_is_not_a_key_error(
-        self, strategy: Any
+        self,
     ) -> None:
         """The other half of L2: fourteen keys, produced, not a bare ``KeyError``."""
         raw = yaml.safe_load(_fields_yaml("cp3-setup-d-long").read_text("utf-8"))
         raw["publish"] = [entry for entry in raw["publish"] if entry["field"] != "eod"]
         narrower = parse_fields_document(raw)
-        inputs = _inputs(
-            load_fields_file(_fields_yaml("cp3-setup-d-long")), _frame(), strategy
-        )
+        inputs = _inputs(load_fields_file(_fields_yaml("cp3-setup-d-long")), _frame())
         declared = pf.produce_bars_declarative(
             inputs.df,
             symbol=inputs.symbol,
@@ -953,43 +707,3 @@ class TestPublishCoverageRefusal:
             load_fields_file(_fields_yaml("cp3-setup-d-long")),
             strategies_dir=strategies,
         )
-
-
-class TestTheRestatedRegistryName:
-    """``produce_fields.SETUP_D_REGISTRY_NAME`` must equal the class attribute."""
-
-    def test_the_literal_equals_the_class_attribute(self) -> None:
-        from shared.decision.setups.vwap_reversion import SetupDVWAPReversion
-
-        assert pf.SETUP_D_REGISTRY_NAME == SetupDVWAPReversion.REGISTRY_NAME
-
-    def test_the_shipped_strategy_yaml_declares_that_type(self) -> None:
-        """...and the string is the one the shipped strategy actually carries,"""
-        raw = yaml.safe_load(STRATEGY_YAML.read_text(encoding="utf-8"))
-        assert raw["strategy"]["entry"]["type"] == pf.SETUP_D_REGISTRY_NAME
-
-    def test_produce_fields_names_the_legacy_class_nowhere(self) -> None:
-        """Plan §5.2, as a number rather than a promise: the count is ZERO."""
-        import ast
-
-        for module, expected in ((pf, False), (legacy_driver, True)):
-            tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
-            named = {
-                node.lineno
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Name) and node.id == "SetupDVWAPReversion"
-            }
-            assert bool(named) is expected, (module.__name__, sorted(named))
-
-    def test_what_of_the_legacy_module_produce_fields_still_binds(self) -> None:
-        """Exactly one name, and it is a CONFIG dataclass — not the setup."""
-        import tools.tos_cp3.produce_fields as module
-
-        bound = {
-            name
-            for name, value in vars(module).items()
-            if getattr(value, "__module__", None)
-            == "shared.decision.setups.vwap_reversion"
-        }
-        assert bound == {"SetupDConfig"}, bound
-        assert sys.modules["shared.decision.setups.vwap_reversion"] is not None

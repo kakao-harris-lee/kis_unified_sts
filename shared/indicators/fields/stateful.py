@@ -9,9 +9,11 @@ is identical, so it is enforced once, here, rather than four times:
 1. **Read before append (strictly causal).** The value returned on bar *i* is a
    function of samples from bars strictly before *i*. The current bar's value
    enters the window only after the read. This is
-   ``shared/decision/setups/vwap_reversion.py::_vol_reference`` /
-   ``_self_range`` ("Append AFTER reading (strictly causal: reference excludes
-   this bar)") expressed once.
+   the retired Setup D witness's ``_vol_reference`` / ``_self_range``
+   ("Append AFTER reading (strictly causal: reference excludes this bar)")
+   expressed once. That witness retired in Y2 of
+   ``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md``; the rule
+   it stated lives here now, and the goldens below are what pin it.
 2. **Sample only when gated.** The legacy windows advance only on bars where the
    early-return chain reached them — in-window bars with usable inputs. A
    declarative field is evaluated on *every* bar, so the window advance is moved

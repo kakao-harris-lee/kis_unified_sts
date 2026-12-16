@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from shared.config import ConfigLoader
 from shared.models.position import Position, PositionSide
 from shared.models.signal import ExitReason
 from shared.strategy.base import ExitContext
@@ -119,9 +118,3 @@ async def test_can_use_detected_price_for_legacy_behavior():
     assert signal is not None
     assert signal.exit_price == pytest.approx(97.9)
     assert signal.metadata["trigger_price"] == pytest.approx(98.0)
-
-
-def test_setup_d_config_uses_setup_target_exit():
-    config = ConfigLoader.load_strategy("futures", "setup_d_vwap_reversion")
-
-    assert config["strategy"]["exit"]["type"] == "setup_target_exit"

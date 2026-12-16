@@ -42,9 +42,9 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
 | `services/dashboard/` | Read-only Control Plane API (BFF): `/api/tos/*`, `/health`, OpenAPI docs |
 | `strategy-builder-ui/` | Product / Operator UI: `/tos`, `/` redirect, `/api` proxy |
 | `config/tos_runtime/` | Tenant Content: DSL, profiles, governed config; no execution authority |
-| `shared/` | Producer/witness support, KIS auth, indicators, config, storage, risk, LLM analysis |
+| `shared/` | Producer support, KIS auth, indicators, config, storage, risk, LLM analysis |
 | `tools/broker_probes/` | KIS capability probes; futures orders interlocked by `config/futures_live.yaml` |
-| `cli/main.py`, `scripts/` | `sts tos` CLI, tenant rendering, Setup D walk-forward support |
+| `cli/main.py`, `scripts/` | `sts tos` CLI, tenant rendering, paper/tenant render scripts |
 
 - **TOS work starts with [tos/CLAUDE.md](tos/CLAUDE.md).** Keep searches and
   edits within its working set unless the task explicitly expands scope.
@@ -57,12 +57,14 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
 - Do not relocate `tos/` as a side effect; repo separation is deferred to the
   live gate. Package dependencies and detailed boundary rules live in
   `tos/CLAUDE.md`.
-- CP-3 sessions are paper/synthetic except KIS **MOCK** stock tenants. The live
-  producer evaluates declarative `fields.yaml`; the offline Setup D witness is
-  driven by `tools/tos_cp3/legacy_setup_d_driver.py` for datasets/equivalence.
-  Its config classes remain on the producer import path. Preserve the witness
-  byte-for-byte until `TOS_PAPER_READY`, per the
-  [preservation contract](docs/plans/2026-11-07-legacy-removal-plan.md).
+- CP-3 sessions are paper/synthetic except KIS **MOCK** stock tenants. Every
+  CP-3 producer — live and replay — evaluates the tenant's declarative
+  `fields.yaml`, which is the only source of a field's value. The legacy Setup D
+  witness, its strategy YAML and the offline dataset producer retired in Y2 of
+  the [YAML-native plan](docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md);
+  there is no witness to preserve and no strategy file on the producer import
+  path. `tools/tos_cp3/fields_equivalence.py` now checks a recorded session's
+  published journal against re-running that tenant's declaration.
 - Every futures order probe must call
   `tools/broker_probes/common.py::assert_no_live_futures_config`, refusing when
   `config/futures_live.yaml::enabled` is true. That interlock does not replace
@@ -134,9 +136,9 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
 - Tests: one per behaviour at a boundary and one per fail-closed outcome. No
   configuration sweeps, wording or log-text asserts, source-text scans, or tests
   of test doubles; delete a test with the code it covers.
-- Keep cleanup behavior-preserving and scoped. Do not rewrite protected witnesses,
-  public contracts, or working domain logic merely to make it stylistically cleaner;
-  run the owning package's existing tests and checks after editing.
+- Keep cleanup behavior-preserving and scoped. Do not rewrite public contracts or
+  working domain logic merely to make it stylistically cleaner; run the owning
+  package's existing tests and checks after editing.
 
 ## Development Discipline
 

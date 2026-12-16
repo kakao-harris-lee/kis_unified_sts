@@ -1,4 +1,11 @@
-"""P6-d (§8-2): live-producer ↔ backtest-replay MarketContext field parity."""
+"""P6-d (§8-2): live-producer ↔ backtest-replay MarketContext field parity.
+
+The three Setup-D-shaped guards this file also carried (the AST scan of which
+``ctx.<field>`` the setup read, and that it never aliased ``ctx``) retired with
+the witness in Y2 of
+``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md``: there is no
+longer a Python setup to scan. The replay ↔ builder parity below is unchanged.
+"""
 
 from __future__ import annotations
 
@@ -19,13 +26,16 @@ from shared.decision.context import (
     MARKET_CONTEXT_FIELDS,
     build_market_context,
 )
-from shared.decision.setups import vwap_reversion
 from shared.execution.contract_spec import ContractSpec
 
 KST = ZoneInfo("Asia/Seoul")
 SYMBOL = "A05603"
 
-_SETUP_READ_FIELDS: frozenset[str] = frozenset(
+#: The value-bearing fields the builder and the replay must agree on bar by bar.
+#: Until Y2 this list was ALSO checked against an AST scan of Setup D's own
+#: ``ctx.<field>`` reads; with the Python setup retired there is no source left to
+#: scan, so it stands on its own as what this parity covers.
+_PARITY_COMPARED_FIELDS: frozenset[str] = frozenset(
     {
         "now",
         "symbol",
@@ -36,53 +46,6 @@ _SETUP_READ_FIELDS: frozenset[str] = frozenset(
         "market_open_minute",
     }
 )
-
-_METHOD_BACKING_FIELDS: dict[str, set[str]] = {
-    "minutes_since_open": {"now", "market_open_hour", "market_open_minute"},
-    "market_open_time": {"now", "market_open_hour", "market_open_minute"},
-    "find_recent_event": {"scheduled_events", "now"},
-}
-
-
-def _ctx_attrs_read_by_setups() -> set[str]:
-    """AST-extract every ``ctx.<attr>`` / ``context.<attr>`` name from Setup D."""
-    attrs: set[str] = set()
-    for mod in (vwap_reversion,):
-        tree = ast.parse(inspect.getsource(mod))
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)
-                and node.value.id in {"ctx", "context"}
-            ):
-                attrs.add(node.attr)
-    return attrs
-
-
-def _ctx_alias_bindings() -> list[str]:
-    """Find every place a setup ALIASES the ``ctx`` param instead of reading it directly."""
-    alias_names = {"ctx", "context"}
-    bindings: list[str] = []
-    for mod in (vwap_reversion,):
-        mod_name = mod.__name__.rsplit(".", 1)[-1]
-        tree = ast.parse(inspect.getsource(mod))
-        for node in ast.walk(tree):
-            value = None
-            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
-                value = node.value
-            if isinstance(value, ast.Name) and value.id in alias_names:
-                bindings.append(
-                    f"{mod_name}:{getattr(node, 'lineno', '?')} rebinds "
-                    f"'{value.id}' to another binding"
-                )
-            if isinstance(node, ast.Call):
-                for arg in (*node.args, *(kw.value for kw in node.keywords)):
-                    if isinstance(arg, ast.Name) and arg.id in alias_names:
-                        bindings.append(
-                            f"{mod_name}:{getattr(node, 'lineno', '?')} forwards "
-                            f"'{arg.id}' as a call argument"
-                        )
-    return bindings
 
 
 def _builder_marketcontext_threading() -> dict[str, set[str]]:
@@ -149,17 +112,6 @@ def test_builder_signature_threads_every_contract_field() -> None:
     )
 
 
-def test_setups_do_not_alias_the_context() -> None:
-    """Setup D must read ``ctx.<field>`` directly — never alias/stash/forward ctx (F2)."""
-    aliases = _ctx_alias_bindings()
-    assert not aliases, (
-        "a setup aliases/forwards the MarketContext instead of reading "
-        "ctx.<field> directly — the parity field-coverage scan can no longer see "
-        "every read. Refactor to read fields directly, or extend the AST scan to "
-        f"follow the alias, THEN update this guard: {aliases}"
-    )
-
-
 def test_replay_constructs_every_contract_field_explicitly() -> None:
     """The replay's direct MarketContext(...) names every contract field."""
     kwargs = _replay_constructor_kwargs()
@@ -167,29 +119,6 @@ def test_replay_constructs_every_contract_field_explicitly() -> None:
         "MarketContextReplay stopped populating a field the contract requires: "
         f"missing={set(MARKET_CONTEXT_FIELDS) - kwargs}, "
         f"extra={kwargs - set(MARKET_CONTEXT_FIELDS)}"
-    )
-
-
-def test_setup_read_fields_are_a_subset_of_the_contract() -> None:
-    """Every field the setups actually read is inside the parity contract set."""
-    assert set(MARKET_CONTEXT_FIELDS) >= _SETUP_READ_FIELDS
-
-
-def test_setup_read_field_list_covers_all_setup_consumption() -> None:
-    """AST proof that ``_SETUP_READ_FIELDS`` covers what Setup D consumes."""
-    contract = set(MARKET_CONTEXT_FIELDS)
-    attrs = _ctx_attrs_read_by_setups()
-
-    consumed: set[str] = {a for a in attrs if a in contract}
-    for attr in attrs:
-        consumed |= _METHOD_BACKING_FIELDS.get(attr, set())
-
-    assert consumed, "AST scan found no ctx.<field> reads in the setup modules"
-
-    uncovered = consumed - _SETUP_READ_FIELDS
-    assert not uncovered, (
-        "setups now read MarketContext field(s) missing from the parity set — "
-        f"add to _SETUP_READ_FIELDS and extend the value-parity test: {uncovered}"
     )
 
 
@@ -326,14 +255,14 @@ def test_builder_reproduces_replay_context_from_same_inputs() -> None:
         market_open_minute=45,
     )
 
-    for field_name in _SETUP_READ_FIELDS:
+    for field_name in _PARITY_COMPARED_FIELDS:
         built_val = getattr(built, field_name)
         replay_val = getattr(ctx, field_name)
         expected = (
             pytest.approx(replay_val) if isinstance(built_val, float) else replay_val
         )
         assert built_val == expected, (
-            f"live↔replay divergence on setup-read field {field_name!r}: "
+            f"live↔replay divergence on compared field {field_name!r}: "
             f"builder={built_val!r} replay={replay_val!r}"
         )
 
