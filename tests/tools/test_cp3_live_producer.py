@@ -166,11 +166,13 @@ def inputs() -> dict[str, Any]:
     strategy = load_strategy_inputs(
         _REPO_ROOT / "config/strategies/futures/setup_d_vwap_reversion.yaml"
     )
+    anchor = resolve_open_anchor(
+        cli_value="auto", first_session=TARGET, last_session=TARGET
+    )
     return {
         "strategy": strategy,
-        "anchor": resolve_open_anchor(
-            cli_value="auto", first_session=TARGET, last_session=TARGET
-        ),
+        "document": declaration_mod.load_declaration(TENANT_TREE, anchor=anchor)[0],
+        "anchor": anchor,
         "contract_spec": resolve_contract_spec(
             INSTRUMENT,
             ContractSpecRegistry.from_yaml(str(_REPO_ROOT / "config/execution.yaml")),
@@ -396,23 +398,17 @@ def _build(tmp_path: Path, market: Market, **overrides: Any):
     return producer, clock, quotes
 
 
-def _declaration_inputs() -> tuple[Any, Any]:
-    """What ``load_declaration`` binds :data:`TENANT_TREE` against in a session.
+def _declaration_anchor() -> Any:
+    """The 08:45 anchor :data:`TENANT_TREE`'s declaration counts from.
 
-    The shipped futures Setup D YAML (the producer config's own
-    ``strategy_yaml``) and the 08:45 anchor that tree's declaration counts
-    from — the pair the bind accepts, so a test can exercise everything around
-    it without a boot.
+    The one value the bind accepts, so a test can exercise everything around it
+    without a boot.
     """
-    strategy = load_strategy_inputs(
-        _REPO_ROOT / "config" / "strategies" / "futures" / "setup_d_vwap_reversion.yaml"
-    )
-    anchor = resolve_open_anchor(
+    return resolve_open_anchor(
         cli_value=f"{OPEN_HM[0]:02d}:{OPEN_HM[1]:02d}",
         first_session=TARGET,
         last_session=TARGET,
     )
-    return strategy, anchor
 
 
 def _minute_of(raw_event_id: str) -> datetime:
@@ -512,8 +508,7 @@ def test_item1_the_window_fill_rule_counts_capacity_not_sessions(
     seed = frame_mod.build_seed(
         target=TARGET,
         calendar=_tenant_calendar(),
-        strategy=inputs["strategy"],
-        anchor=inputs["anchor"],
+        document=inputs["document"],
         min_bars_per_day=330,
         max_calendar_days=90,
         fetch_day=fetch,
@@ -1506,20 +1501,17 @@ def test_a_bind_that_ends_in_a_bare_lookup_error_is_still_a_refusal(
     and ``int()``/``float()`` coercions cannot raise today — which is why the
     test above goes through the loader's refusal. This pins the fallback: an
     exception the bind did not dress up still reaches the caller as the
-    ``LiveProducerRefused`` the runner knows, and the message names BOTH files
-    whose values the bind compares (#1101 re-review LOW 2).
+    ``LiveProducerRefused`` the runner knows, naming the file it read.
     """
-    strategy, anchor = _declaration_inputs()
+    anchor = _declaration_anchor()
 
     def _raise(*_args: Any, **_kwargs: Any) -> None:
         raise KeyError("open_hour")
 
     monkeypatch.setattr(declaration_mod, "assert_declaration_binds_to_the_run", _raise)
     with pytest.raises(LiveProducerRefused, match="open_hour") as excinfo:
-        declaration_mod.load_declaration(TENANT_TREE, strategy=strategy, anchor=anchor)
-    message = str(excinfo.value)
-    assert str(TENANT_TREE / "fields.yaml") in message
-    assert str(strategy.path) in message
+        declaration_mod.load_declaration(TENANT_TREE, anchor=anchor)
+    assert str(TENANT_TREE / "fields.yaml") in str(excinfo.value)
     assert isinstance(excinfo.value.__cause__, KeyError)
 
 
@@ -1532,7 +1524,7 @@ def test_the_declaration_is_read_once_and_the_digest_is_those_bytes(
     — so this counts them. A second read is also a second answer to "which
     declaration is this session's", and the lineage carries only one.
     """
-    strategy, anchor = _declaration_inputs()
+    anchor = _declaration_anchor()
     real_read_bytes = Path.read_bytes
     reads: list[str] = []
 
@@ -1542,9 +1534,7 @@ def test_the_declaration_is_read_once_and_the_digest_is_those_bytes(
         return real_read_bytes(self)
 
     monkeypatch.setattr(Path, "read_bytes", _counting)
-    _document, record = declaration_mod.load_declaration(
-        TENANT_TREE, strategy=strategy, anchor=anchor
-    )
+    _document, record = declaration_mod.load_declaration(TENANT_TREE, anchor=anchor)
 
     assert reads == [str(TENANT_TREE / "fields.yaml")]
     monkeypatch.undo()
@@ -1947,8 +1937,7 @@ def test_an_unlisted_closed_weekday_is_skipped_by_the_seed_walk(inputs: dict) ->
     seed = frame_mod.build_seed(
         target=target,
         calendar=_tenant_calendar(),
-        strategy=inputs["strategy"],
-        anchor=inputs["anchor"],
+        document=inputs["document"],
         min_bars_per_day=330,
         max_calendar_days=90,
         fetch_day=fetch,

@@ -22,7 +22,6 @@ from tools.tos_cp3.live_producer.config import LiveProducerRefused  # noqa: E402
 from tools.tos_cp3.produce_fields import (  # noqa: E402
     OpenAnchor,
     ProduceFieldsError,
-    StrategyInputs,
     assert_declaration_binds_to_the_run,
     assert_dsl_refs_are_published,
     assert_publish_matches_critical_inputs,
@@ -35,7 +34,7 @@ def fields_yaml_of(tenant_tree: Path) -> Path:
 
 
 def load_declaration(
-    tenant_tree: Path, *, strategy: StrategyInputs, anchor: OpenAnchor
+    tenant_tree: Path, *, anchor: OpenAnchor
 ) -> tuple[FieldsDocument, dict[str, Any]]:
     """Load and bind the tenant's ``fields.yaml``, or refuse to start."""
     fields_yaml = fields_yaml_of(tenant_tree)
@@ -48,7 +47,7 @@ def load_declaration(
         assert_publish_matches_critical_inputs(
             document, policy_path=tenant_tree / "critical_input_policy.yaml"
         )
-        assert_declaration_binds_to_the_run(document, strategy=strategy, anchor=anchor)
+        assert_declaration_binds_to_the_run(document, anchor=anchor)
     except (FieldError, ProduceFieldsError, OSError, yaml.YAMLError) as exc:
         raise LiveProducerRefused(
             f"{fields_yaml}: the tenant declaration is not usable for this "
@@ -58,9 +57,7 @@ def load_declaration(
         raise LiveProducerRefused(
             f"{fields_yaml}: the tenant declaration is not usable for this "
             f"session — binding it ended in a raw lookup/coercion error "
-            f"({type(exc).__name__}: {exc}). The bind compares this file's "
-            f"declared params with the strategy YAML it is sized against "
-            f"({strategy.path}), so either side can be the one at fault"
+            f"({type(exc).__name__}: {exc})"
         ) from exc
     record = {
         "stage": "declaration",

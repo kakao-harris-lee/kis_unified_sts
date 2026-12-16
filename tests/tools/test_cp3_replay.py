@@ -113,14 +113,13 @@ def test_as_of_ms_is_the_bars_own_labelled_minute() -> None:
 
 def _declaration() -> tuple[Any, dict[str, Any]]:
     facts = rp.tenant_facts(FUTURES_TREE)
-    strategy = rp.load_strategy_inputs(rp.DEFAULT_STRATEGY_YAML)
     anchor = rp.open_anchor(
         facts,
         cli_value="auto",
         first_session=SESSIONS[0],
         last_session=SESSIONS[-1],
     )
-    return rp.load_declaration(facts.tree_dir, strategy=strategy, anchor=anchor)
+    return rp.load_declaration(facts.tree_dir, anchor=anchor)
 
 
 # ---------------------------------------------------------------------------

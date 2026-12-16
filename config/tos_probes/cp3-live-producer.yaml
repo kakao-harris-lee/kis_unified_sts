@@ -17,7 +17,6 @@ env_file: /home/deploy/project/kis_unified_sts/.env.real
 token_cache_dir: /home/deploy/.cache/tos-cp3-live-producer/token
 
 # --- 입력 파일 ---
-strategy_yaml: config/strategies/futures/setup_d_vwap_reversion.yaml
 # ⛔ shared/collector/historical/calendar.py 는 쓰지 않는다(계획 §3.2): 그 모듈의
 # 하드코딩 휴장일에 2026 대체휴일 둘(08-17 · 10-05)이 빠져 있어 10-12 시드가
 # 10-05 빈 응답에서 기동 거부로 막힌다. 런타임이 세션 게이트에 쓰는 바로 이 파일을 읽는다.

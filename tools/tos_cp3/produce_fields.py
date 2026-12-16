@@ -123,6 +123,17 @@ def _assert_scale_covers_tick(spec: ContractSpec, scale: int) -> None:
         )
 
 
+def contract_spec_for(
+    symbol: str, *, asset_class: AssetClass, execution_yaml: Path
+) -> ContractSpec:
+    """Resolve *symbol*'s contract spec from the block its asset class names."""
+    block = (
+        "futures_contract_spec" if asset_class == "futures" else "stock_contract_spec"
+    )
+    registry = ContractSpecRegistry.from_yaml(str(execution_yaml), block=block)
+    return resolve_contract_spec(symbol, registry)
+
+
 @dataclass(frozen=True)
 class StrategyInputs:
     """The strategy YAML resolved into everything the producer reads from it."""
@@ -669,7 +680,6 @@ def assert_publish_matches_critical_inputs(
 def assert_declaration_binds_to_the_run(
     document: FieldsDocument,
     *,
-    strategy: StrategyInputs,
     anchor: OpenAnchor,
 ) -> None:
     """Refuse a declaration that is not the one this session is set up for."""
@@ -694,26 +704,13 @@ def assert_declaration_binds_to_the_run(
             "a bare bool that cannot say so"
         )
 
-    vol = next((spec for spec in document.fields if spec.name == "vol_ref"), None)
-    if vol is None or vol.op_name != "gated_percentile":
+    if document.seed is None:
         raise ProduceFieldsError(
-            "the declaration has no 'vol_ref' gated_percentile field, so the "
-            "seed the producer builds cannot be checked against the window "
-            "that consumes it"
+            "the declaration carries no 'seed' block, so the producer has no "
+            "declared sample count to build a seed to — it would start a "
+            "session on whatever the first density-passing days happen to "
+            "hold, and a gated window short of its own warmup publishes None"
         )
-    config = strategy.entry_config
-    for key, expected, named in (
-        ("window", int(config.vol_window_bars), "vol_window_bars"),
-        ("warmup", int(config.vol_warmup_bars), "vol_warmup_bars"),
-        ("q", float(config.vol_percentile), "vol_percentile"),
-    ):
-        declared = vol.params[key]
-        if declared != expected:
-            raise ProduceFieldsError(
-                f"fields.yaml's vol_ref {key}={declared!r} but the strategy "
-                f"YAML the seed is sized from declares {named}={expected!r} — "
-                "the seed would be built for one window and consumed by another"
-            )
 
 
 def _dsl_resolved_value_refs(path: Path) -> set[str]:

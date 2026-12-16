@@ -11,6 +11,10 @@ Shape (``docs/plans/2026-11-11-tos-p2-declarative-fields.md`` §2.2)::
     publish:                              # what leaves for the journal, and how
       - {field: close, as: close_x100, scale: {mult: 100, round: half_up}}
       - {field: hi_vol}
+    seed:                                 # optional — how long a seed to build
+      min_samples: 780
+      sample_when: usable
+      skip_first_session: true
 
 Everything here fails at LOAD time, before a bar is read. A declaration this
 module accepts cannot surprise the evaluator with a missing field, an unknown
@@ -39,6 +43,10 @@ refusal                     what it catches
                             published field
 ``publish``                 publishing an undeclared field, or the wrong
                             scale for its kind
+``seed``                    a seed block with a missing key, a non-positive
+                            ``min_samples``, a ``min_samples`` shorter than a
+                            window sampling on its gate, or
+                            ``skip_first_session: false``
 =========================== =============================================
 
 A cycle longer than a self-reference cannot exist: ``fields`` is an ordered list
@@ -78,11 +86,14 @@ SCHEMA_VERSION: Final[str] = "tos-fields/1"
 #: Top-level keys a document may carry. An unknown key is refused rather than
 #: ignored: a mistyped ``publish:`` would otherwise produce an empty journal.
 _DOCUMENT_KEYS: Final[frozenset[str]] = frozenset(
-    {"schema", "catalog", "fields", "publish"}
+    {"schema", "catalog", "fields", "publish", "seed"}
 )
 _FIELD_KEYS: Final[frozenset[str]] = frozenset({"name", "op", "inputs", "params"})
 _PUBLISH_KEYS: Final[frozenset[str]] = frozenset({"field", "as", "scale"})
 _SCALE_KEYS: Final[frozenset[str]] = frozenset({"mult", "round"})
+_SEED_KEYS: Final[frozenset[str]] = frozenset(
+    {"min_samples", "sample_when", "skip_first_session"}
+)
 
 #: Ops whose right-hand side is either a second input or a ``const``.
 _BINARY_COMPARISONS: Final[frozenset[str]] = frozenset({"gt", "ge", "lt", "le"})
@@ -151,18 +162,40 @@ class FieldSpec:
 
 
 @dataclass(frozen=True)
+class SeedSpec:
+    """How long a seed a producer must assemble before it may start.
+
+    Attributes:
+        min_samples: Samples the seed must hold, counted over ``sample_when``.
+        sample_when: Name of the declared bool field that decides whether a bar
+            is a sample — the same gate the ``gated_*`` windows read, so the
+            count is of the bars those windows actually take.
+        skip_first_session: Whether the frame's first session counts. Only
+            ``true`` loads; see :func:`_parse_seed`.
+    """
+
+    min_samples: int
+    sample_when: str
+    skip_first_session: bool
+
+
+@dataclass(frozen=True)
 class FieldsDocument:
     """A loaded, validated ``fields.yaml``.
 
     Attributes:
         fields: Declared fields in evaluation order.
         publish: Journal fields in publication order.
+        seed: The seed requirement, or ``None`` when the document declares none.
+            Optional here because reading a declaration is not producing from
+            one; a producer that builds a seed refuses a document without it.
         catalog: Catalog version the document pinned.
         schema: Document schema version.
     """
 
     fields: tuple[FieldSpec, ...]
     publish: tuple[PublishSpec, ...]
+    seed: SeedSpec | None = None
     catalog: str = CATALOG_VERSION
     schema: str = SCHEMA_VERSION
 
@@ -607,6 +640,101 @@ def _parse_publish(
 
 
 # ---------------------------------------------------------------------------
+# Seed parsing
+# ---------------------------------------------------------------------------
+
+
+def _parse_seed(raw: Any, *, declared: Mapping[str, FieldSpec]) -> SeedSpec:
+    """Validate the optional ``seed:`` block, or refuse.
+
+    The block says how long a seed the producer must assemble before the first
+    decision: how many samples, which bars are samples, and whether the frame's
+    first session counts. Every value is checked against the fields declared
+    above it, so a seed sized for one window and consumed by another is a load
+    refusal rather than a window that silently never fills.
+    """
+    mapping = _require_mapping(raw, "seed")
+    _reject_unknown_keys(mapping, _SEED_KEYS, "seed")
+    missing = sorted(_SEED_KEYS - set(mapping))
+    if missing:
+        raise FieldSpecError(
+            f"seed: missing key(s) {missing}; all of {sorted(_SEED_KEYS)} are "
+            "required once a seed is declared — a defaulted one would be a seed "
+            "length nobody wrote down"
+        )
+
+    min_samples = _as_int(mapping["min_samples"], what="seed min_samples", minimum=1)
+
+    gate_name = mapping["sample_when"]
+    if not isinstance(gate_name, str) or not gate_name:
+        raise FieldSpecError(
+            f"bad params: seed sample_when must name a boolean field, got "
+            f"{gate_name!r}"
+        )
+    gate = _resolve_reference(
+        gate_name,
+        field_name="seed",
+        what="sample_when",
+        declared=declared,
+        later=frozenset(),
+    )
+    if gate.returns is not ValueKind.BOOL:
+        raise FieldSpecError(
+            f"value kind: seed sample_when names {gate_name!r}, which carries "
+            f"{gate.returns.value}, not bool"
+        )
+    if _may_be_missing(gate, declared):
+        raise FieldSpecError(
+            f"may be missing: seed sample_when names {gate_name!r}, which has no "
+            "value during warmup — a bar with no verdict can be neither counted "
+            "nor skipped, so the seed length would depend on where the warmup "
+            "ended; resolve it with 'permissive' first"
+        )
+
+    for spec in declared.values():
+        # Every windowed field sampling on this gate is what the seed exists to
+        # fill, so a window longer than the seed is a field that is None on the
+        # first decided bar however conforming the seed was. Until 2026-12-16
+        # this agreement was checked between `fields.yaml` and the legacy
+        # strategy YAML the seed length used to come from; both operands are in
+        # this file now, so the loader checks it here.
+        if spec.params.get("sample_when") != gate_name or "window" not in spec.params:
+            continue
+        window = int(spec.params["window"])
+        if window > min_samples:
+            raise FieldSpecError(
+                f"seed: min_samples={min_samples} is shorter than field "
+                f"{spec.name!r} (op {spec.op_name!r}), which samples on "
+                f"{gate_name!r} over a window of {window} — a seed this long "
+                "cannot fill that window, so the field has no value on the "
+                "first bar the session decides on"
+            )
+
+    skip_first_session = _as_bool(
+        mapping["skip_first_session"], what="seed skip_first_session"
+    )
+    if not skip_first_session:
+        # A producer evaluates the frame's first session WITHOUT deciding on it
+        # (``FieldEvaluator.warm``): the frame-wide indicators advance, the
+        # ``gated_*`` windows deliberately do not. So those bars hold no
+        # ``sample_when`` verdict at all, and the windows this seed exists to
+        # fill never took them. Accepting `false` would report a seed longer
+        # than the window it feeds and start a session on an unfilled window.
+        raise FieldSpecError(
+            "seed: skip_first_session=false, but the producer warms the frame's "
+            "first session instead of deciding on it, so its bars are never "
+            "samples of the gated windows this seed fills — counting them would "
+            "report a seed that the window it feeds does not hold"
+        )
+
+    return SeedSpec(
+        min_samples=min_samples,
+        sample_when=gate_name,
+        skip_first_session=skip_first_session,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Document parsing
 # ---------------------------------------------------------------------------
 
@@ -678,9 +806,13 @@ def parse_fields_document(raw: Any) -> FieldsDocument:
         taken[publish_spec.name] = publish_spec.field
         published.append(publish_spec)
 
+    raw_seed = document.get("seed")
+    seed = None if raw_seed is None else _parse_seed(raw_seed, declared=declared)
+
     return FieldsDocument(
         fields=tuple(specs),
         publish=tuple(published),
+        seed=seed,
         catalog=CATALOG_VERSION,
         schema=SCHEMA_VERSION,
     )
@@ -737,6 +869,7 @@ __all__ = [
     "FieldsDocument",
     "PublishSpec",
     "ScaleSpec",
+    "SeedSpec",
     "load_fields_file",
     "parse_fields_document",
 ]

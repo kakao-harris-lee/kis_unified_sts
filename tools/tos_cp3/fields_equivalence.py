@@ -25,11 +25,7 @@ from shared.indicators.fields import (  # noqa: E402
     FieldsDocument,
     load_fields_file,
 )
-from shared.instruments.contract_spec import (  # noqa: E402
-    ContractSpec,
-    ContractSpecRegistry,
-    resolve_contract_spec,
-)
+from shared.instruments.contract_spec import ContractSpec  # noqa: E402
 from tools.tos_cp3.legacy_setup_d_driver import produce_bars  # noqa: E402
 from tools.tos_cp3.minute_probe import seed_capacity  # noqa: E402
 from tools.tos_cp3.produce_fields import (  # noqa: E402
@@ -39,6 +35,7 @@ from tools.tos_cp3.produce_fields import (  # noqa: E402
     ProduceFieldsError,
     StrategyInputs,
     _inputs_unusable,
+    contract_spec_for,
     derive_raw_event_id,
     load_bars,
     load_stitched_bars,
@@ -321,27 +318,14 @@ def producer_open_anchor(asset_class: AssetClass) -> str:
     return matches[0][1]
 
 
-def _contract_spec(
-    symbol: str, *, asset_class: AssetClass, execution_yaml: Path
-) -> ContractSpec:
-    """Resolve the spec the same way the live producer does."""
-    block = (
-        "futures_contract_spec" if asset_class == "futures" else "stock_contract_spec"
-    )
-    registry = ContractSpecRegistry.from_yaml(str(execution_yaml), block=block)
-    return resolve_contract_spec(symbol, registry)
-
-
 def _session_days(df: Any) -> list[date]:
     return sorted({stamp.date() for stamp in df["timestamp"]})
 
 
-def _capacity_before(
-    df: Any, *, first_compared: date, strategy: StrategyInputs, anchor: OpenAnchor
-) -> int:
+def _capacity_before(df: Any, *, first_compared: date, document: FieldsDocument) -> int:
     """``seed_capacity`` of the frame standing BEFORE *first_compared*."""
     seed = df[df["timestamp"].dt.date < first_compared]
-    return int(seed_capacity(seed, strategy, anchor))
+    return int(seed_capacity(seed, document))
 
 
 def load_inputs(
@@ -409,7 +393,7 @@ def load_inputs(
         symbol=symbol,
         asset_class=asset_class,
         strategy=strategy,
-        contract_spec=_contract_spec(
+        contract_spec=contract_spec_for(
             symbol, asset_class=asset_class, execution_yaml=execution_yaml
         ),
         anchor=anchor,
@@ -588,10 +572,7 @@ def compare(
         legacy_only_ids=tuple(sorted(set(legacy) - set(declared))),
         declared_only_ids=tuple(sorted(set(declared) - set(legacy))),
         capacity_before_first_compared_day=_capacity_before(
-            inputs.df,
-            first_compared=first_compared,
-            strategy=inputs.strategy,
-            anchor=inputs.anchor,
+            inputs.df, first_compared=first_compared, document=inputs.document
         ),
         capacity_required=int(inputs.strategy.entry_config.vol_window_bars),
         legacy_missing_fields=tuple(legacy_missing_fields),
