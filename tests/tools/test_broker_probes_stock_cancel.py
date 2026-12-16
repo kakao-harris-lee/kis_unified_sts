@@ -419,6 +419,7 @@ def _config_file(tmp_path: Path, **overrides: Any) -> Path:
             "balance_max_pages": 5,
             "ccld_page_row_cap": 15,
             "settle_reads": 3,
+            "settle_interval_s": 0.001,
         },
         "trials": {
             "a": {"quantity": 1, "price_offset_pct": 25.0},
@@ -1112,6 +1113,31 @@ def test_a_sell_back_the_balance_has_not_reflected_yet_is_read_again(
     assert cleanup["holding_final"] is polls[-1], "the verdict reads the LAST poll"
 
 
+def test_the_settle_re_reads_wait_the_configured_interval_between_them(
+    mock_env: None, install: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pacing alone leaves ~6s; the interval is what makes the window cover 12-03.
+
+    The clock is faked, not the probe: nothing sleeps for real here.
+    """
+    install(_Broker(cancel_shape="flag", fills=True, sell_settle_reads=1))
+    slept: list[float] = []
+    monkeypatch.setattr(probes_stock_cancel.time, "sleep", slept.append)
+    run = probe_psc(
+        _args(
+            _config_file(tmp_path, **{"flat_check.settle_interval_s": 7.5}),
+            tmp_path,
+            trial="b",
+        )
+    )
+    cleanup = run.measurements["cleanup"]
+    assert cleanup["status"] == _CLEAN_FLAT
+    assert [p["qty"] for p in cleanup["holding_settle_polls"]] == [2, 0]
+    assert (
+        slept.count(7.5) == 1
+    ), "waited once, BETWEEN the reads — not before the first"
+
+
 def test_a_holding_that_never_settles_is_still_reported_held(
     mock_env: None, install: Any, tmp_path: Path
 ) -> None:
@@ -1137,6 +1163,34 @@ def test_the_late_window_budget_counts_the_settle_re_reads(tmp_path: Path) -> No
         2 * base.flat_check.balance_max_pages
     )
     assert more.run_duration_s("a") > base.run_duration_s("a")
+
+
+def test_the_late_window_budget_counts_the_wait_between_the_re_reads(
+    tmp_path: Path,
+) -> None:
+    """The waiting is wall time too: unpaid-for, a run overruns ``late_end``."""
+    base = load_config(_config_file(tmp_path, **{"flat_check.settle_interval_s": 1.0}))
+    more = load_config(_config_file(tmp_path, **{"flat_check.settle_interval_s": 21.0}))
+    grew = base.flat_check.settle_reads * 20.0
+    assert more.settle_wait_s - base.settle_wait_s == pytest.approx(grew)
+    assert more.run_duration_s("a") - base.run_duration_s("a") == pytest.approx(grew)
+
+
+def test_a_run_is_refused_when_the_settle_wait_is_what_does_not_fit(
+    tmp_path: Path,
+) -> None:
+    """Same instant, same trial: only the wait differs, and that decides the gate."""
+    at = _IN_WINDOW.replace(hour=15, minute=26)
+    fits = load_config(_config_file(tmp_path, **_LIVE_LIKE), late_window=True)
+    assert probes_stock_cancel.assert_late_window(fits, "a", at)["settle_wait_s"] == (
+        fits.settle_wait_s
+    )
+    waits_too_long = load_config(
+        _config_file(tmp_path, **{**_LIVE_LIKE, "flat_check.settle_interval_s": 120.0}),
+        late_window=True,
+    )
+    with pytest.raises(ProbeError, match="needs up to"):
+        probes_stock_cancel.assert_late_window(waits_too_long, "a", at)
 
 
 def test_a_partial_fill_is_reported_when_the_broker_produces_one(
@@ -1329,6 +1383,7 @@ def test_the_shipped_config_loads() -> None:
         "observation.poll_interval_s",
         "flat_check.balance_max_pages",
         "flat_check.settle_reads",
+        "flat_check.settle_interval_s",
         "trials.a.quantity",
         "trials.b.enabled",
         "trials.s.enabled",
@@ -1351,6 +1406,9 @@ def test_a_missing_limit_is_refused_not_defaulted(tmp_path: Path, key: str) -> N
         ({"session.window.end": "09:00"}, "not before end"),
         # 0 re-reads is the single read that mis-reported held on 2026-12-03.
         ({"flat_check.settle_reads": 0}, "must be >= 1"),
+        # No wait between re-reads is the pacer-only window the reads outran.
+        ({"flat_check.settle_interval_s": 0}, "must be positive"),
+        ({"flat_check.settle_interval_s": -5.0}, "must be positive"),
     ],
 )
 def test_an_out_of_bound_value_is_refused(
@@ -2040,7 +2098,7 @@ def test_the_max_run_duration_is_the_session_window_plus_the_tails(
 ) -> None:
     """The bound the token gate reads: config only, no clock, no estimate."""
     cfg = load_config(_config_file(tmp_path))
-    tail = 2 * 0.01 + 2 * 0.001 + cfg.paced_calls("both") * 0.001
+    tail = 2 * 0.01 + 2 * 0.001 + cfg.settle_wait_s + cfg.paced_calls("both") * 0.001
     assert cfg.run_duration_s("both") == pytest.approx(tail), "the run's own time"
     assert cfg.max_run_duration_s("both") == pytest.approx(6 * 3600 + 20 * 60 + tail)
 
@@ -2627,6 +2685,7 @@ _LIVE_LIKE: dict[str, Any] = {
     "limits.cleanup": {"cancel_attempts": 3, "retry_s": 2.0},
     "observation.cancel_window_s": 60.0,
     "observation.poll_interval_s": 5.0,
+    "flat_check.settle_interval_s": 20.0,
     "trials.b.enabled": False,
     "session.window": {"start": "09:00", "end": "15:20", "late_end": "15:30"},
 }
@@ -2659,7 +2718,7 @@ def test_the_late_window_budget_counts_the_paced_calls_before_the_cancel(
     cfg = load_config(_config_file(tmp_path, **_LIVE_LIKE), late_window=True)
     windows_and_sleeps = 60.0 + 3 * 2.0
     assert cfg.run_duration_s("a") == pytest.approx(
-        windows_and_sleeps + cfg.paced_calls("a") * 2.0
+        windows_and_sleeps + cfg.settle_wait_s + cfg.paced_calls("a") * 2.0
     )
     assert cfg.paced_calls("a") >= 2 * cfg.flat_check.balance_max_pages
     assert cfg.run_duration_s("a") > 2 * windows_and_sleeps
