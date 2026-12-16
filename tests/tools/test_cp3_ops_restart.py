@@ -472,13 +472,30 @@ def test_a_pin_the_wrapper_refuses_stops_the_restart_before_the_worktree(
 # block, so the verdict has ONE author.
 
 
-def _wait_for(path: Path, *, seconds: float = 60.0) -> Path:
+def _wait_for(path: Path, *, carries: str | None = None, seconds: float = 60.0) -> Path:
+    """그 파일이 생기기를 기다린다 — `carries` 를 주면 그 글이 **적히기까지** 기다린다.
+
+    대기자의 로그에는 「있다」가 「읽을 것이 있다」가 아니다: 그 파일은
+    `restart_stock_tenant.sh` 의 `>>` 리다이렉션이 러너를 exec 하기 전에 만들고, 안의
+    래퍼는 bash 기동 · 인자 해석 · `resolve_session_ref` 를 지나 첫 줄을 나중에 쓴다.
+    생긴 것만 기다리면 그 사이에 빈 파일을 읽는다 (#1404 CI · 실측은 PR 본문).
+    `session_end_check.json` 에는 그 경합이 없다 — `write_session_end_check` 가 `.tmp`
+    에 쓰고 `mv -f` 로 옮기므로 그 이름이 보이면 내용은 다 있다.
+
+    찾는 것은 바이트다: 쓰이는 중인 UTF-8 로그를 디코드하면 잘린 멀티바이트에서
+    터진다. 덜 쓰인 글은 다음 폴링으로 넘어간다.
+    """
+    needle = None if carries is None else carries.encode("utf-8")
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if path.exists():
+        if path.exists() and (needle is None or needle in path.read_bytes()):
             return path
         time.sleep(0.2)
-    raise AssertionError(f"{path} never appeared")
+    raise AssertionError(
+        f"{path} never appeared"
+        if carries is None
+        else f"{path} never carried {carries!r}"
+    )
 
 
 def test_1214_the_restart_marks_the_session_it_will_have_checked(
@@ -506,7 +523,12 @@ def test_1214_the_waiter_runs_the_wrappers_own_check_when_the_session_ends(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     session = stage.sessions()[0]
-    log = _wait_for(session / "session-end-check.log")
+    # 대기자가 마지막으로 쓰는 줄까지 기다린다 — 추가만 되는 로그라, 그 줄이 있으면
+    # 그 앞의 두 줄도 있다.
+    log = _wait_for(
+        session / "session-end-check.log",
+        carries="세션 종료 점검 — 돌리지 못했다 (모름)",
+    )
     record = json.loads(
         _wait_for(session / "session_end_check.json").read_text(encoding="utf-8")
     )
@@ -562,7 +584,9 @@ def test_1214_the_waiter_waits_for_the_runner_pid_to_exec_first(
     # The confirmation is what the waiter line follows, so the check it runs is
     # the end-of-session one and not a mid-session read.
     session = stage.sessions()[0]
-    body = _wait_for(session / "session-end-check.log").read_text(encoding="utf-8")
+    body = _wait_for(
+        session / "session-end-check.log", carries="END-CHECK 대기"
+    ).read_text(encoding="utf-8")
     assert "END-CHECK 대기" in body
     _wait_for(session / "session_end_check.json")
 
