@@ -21,9 +21,6 @@ model: sonnet
 - **하위 호환성**: 공개 API 변경 시 모든 참조 업데이트
 - **과도한 추상화 금지**: 1회 사용 로직에 대한 불필요한 헬퍼/유틸 생성 금지
 - **삭제 우선**: 미사용 코드는 주석 처리가 아닌 완전 삭제
-- **동결 경로 금지**: `shared/decision/setups/vwap_reversion.py` 와 그 의존성은
-  `TOS_PAPER_READY` 까지 바이트 동일이어야 한다 — 리팩토링 대상이 아니다
-  (`tools/strip_prose.py` 가 그 경로를 거부한다)
 - **tos 경계 존중**: `tos/` 밖에서 `tos`/`tos_runtime` 를 import 하는 «정리» 는
   방화벽 위반이다. 공통화하려다 경계를 넘지 마라
 - **`# SAFETY:`**: 지워지면 안 되는 «왜» 는 한 줄 `# SAFETY:` 주석으로 남긴다
