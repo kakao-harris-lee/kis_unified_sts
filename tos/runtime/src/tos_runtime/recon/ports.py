@@ -21,6 +21,7 @@ __all__ = [
     "WitnessScope",
     "WitnessSnapshot",
     "WitnessUnavailable",
+    "order_can_never_fill_again",
 ]
 
 
@@ -59,6 +60,25 @@ class WitnessOrder:
     order_time: str | None = None
     # The 원주문 this row acts on (``orgn_odno``), when the broker names one (#1169).
     origin_execution_id: str | None = None
+
+
+_FINISHED_WITNESS_STATES = frozenset(
+    (
+        WitnessOrderState.FILLED,
+        WitnessOrderState.CANCELLED,
+        # SAFETY: EXPIRED 는 거래일이 끝난 DAY 주문에만 붙고(witness_kis.py::day_order_lapsed), 그런 주문은 다시 체결될 수 없다 — 종결로 치지 않으면 그 행이 자기 해제를 영원히 막는다 (#1348)
+        WitnessOrderState.EXPIRED,
+    )
+)
+
+
+def order_can_never_fill_again(order: WitnessOrder) -> bool:
+    """Whether the broker's OWN row says ``order`` can never fill again (2026-11-20)."""
+    return (
+        order.state in _FINISHED_WITNESS_STATES
+        and order.remaining is not None
+        and order.remaining <= 0
+    )
 
 
 @dataclass(frozen=True)
