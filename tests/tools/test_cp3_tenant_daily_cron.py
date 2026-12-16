@@ -1215,6 +1215,27 @@ def test_stock_924_a_regular_day_keeps_the_fixed_approval_wait(env: Env) -> None
     assert not env.approval_argv.exists()
 
 
+def test_1353_a_leading_zero_approval_wait_still_writes_the_approval(
+    env: Env,
+) -> None:
+    """대기 횟수는 더해지고 곱해진다 — `08` 이면 래퍼가 승인을 쓰기 전에 끝나서, 세션은
+    떴고 그날 승인은 없으며(송신 0) 그렇다는 알림조차 나가지 않는다.
+    """
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OVERRIDE_DAY,
+        CP3_DAILY_APPROVAL_WAIT_TRIES="08",
+        CP3_DAILY_APPROVAL_WAIT_SLEEP_S="10",
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "value too great for base" not in r.stdout + r.stderr
+    # 8 + 3600/10 = 368 번 × 10s. 8 진수로 읽혔다면 이 줄에 닿기 전에 끝났다.
+    assert "상시 승인 대기를 3680s 로 늘린다" in r.stdout
+    assert "write-standing-approval rc=0" in r.stdout
+    assert env.approval_argv.exists()
+
+
 def test_stock_one_session_per_day_and_old_worktrees_are_cleared(env: Env) -> None:
     _data_parents(env)
     assert env.daily("STOCK", CP3_DAILY_TODAY="2026-10-23").returncode == 0
@@ -1315,6 +1336,23 @@ def test_the_default_boot_offset_clears_the_kis_token_minute() -> None:
     )
     assert match is not None, "BOOT_OFFSET_S default not found — did the runner move?"
     assert int(match.group(1)) >= 60, match.group(1)
+
+
+def test_1353_a_leading_zero_boot_offset_cannot_stop_the_morning(env: Env) -> None:
+    """`$((1 * 08))` 은 «value too great for base» 이고 그 오류는 비대화형 bash 를 그
+    자리에서 끝낸다 — tenant `case` 안이라 그 아침 세션이 **아예 뜨지 않는다**.
+    """
+    _data_parents(env)
+    symbol = _STOCK_SYMBOLS[1]
+    r = env.daily(
+        f"STOCK:{symbol}",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_DAILY_BOOT_OFFSET_S="08",
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "value too great for base" not in r.stdout + r.stderr
+    assert "boot_delay=8s" in r.stdout
+    assert _stock_session(env, _OPEN_DAY, symbol=symbol).is_dir()
 
 
 def test_bare_stock_and_the_legacy_symbol_are_ONE_tenant(env: Env) -> None:
@@ -2729,6 +2767,23 @@ def test_a4_a_zero_ceiling_does_not_disable_the_checks_timeout(env: Env) -> None
     assert f"SESSION-END flat {_STOCK_LEGACY_SYMBOL}" in r.stdout
 
 
+def test_1353_a_leading_zero_ceiling_still_records_the_evening(env: Env) -> None:
+    """상한은 남은 예산을 구할 때 **빼지는** 값이다 — `08` 이면 래퍼가 점검 도중 끝나서
+    그 저녁의 기록 · 알림 · 일지 내보내기가 하나도 없다.
+    """
+    _data_parents(env)
+    r = env.daily(
+        "STOCK",
+        CP3_DAILY_TODAY=_OPEN_DAY,
+        CP3_EXPECT_ACCOUNT_FP=_FP,
+        CP3_DAILY_FLAT_CHECK_CEILING_S="08",
+        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "value too great for base" not in r.stdout + r.stderr
+    assert _end_check(env)["outcome"] == "flat"
+
+
 def test_a4_a_synthetic_futures_tenant_has_no_broker_to_ask(env: Env) -> None:
     _data_parents(env)
     r = env.daily("LONG", CP3_DAILY_TODAY=_OPEN_DAY, CP3_EXPECT_ACCOUNT_FP=_FP)
@@ -3342,6 +3397,10 @@ _READ_TENANT = f"cp3-setup-d-stock-{_STOCK_LEGACY_SYMBOL}"
 #: 잎의 evidence 를 열지 못한 tenant 가 실제로 싣는 `error` (day_report.py:1532 의 꼴).
 _UNREADABLE_LEAF = "체결을 읽지 못했다(SessionInputsError) — 이 tenant 의 손익과 깨끗한 날은 셀 수 없다"
 
+#: 보관된 이전 잎 세대가 돈 날 — `_OPEN_DAY`(2026-10-26) 보다 앞이다.
+_CARRIED_LEAF_FIRST_DAY = "2026-10-22"
+_CARRIED_LEAF_LAST_DAY = "2026-10-23"
+
 
 def _days_document(
     *,
@@ -3351,12 +3410,19 @@ def _days_document(
     error: str | None = None,
     standing_from: str | None = "",
     unresolved: int = 0,
+    carried: int | None = None,
+    carried_to: str = _CARRIED_LEAF_LAST_DAY,
 ) -> str:
     """`day_report.py --json` 문서에서 래퍼가 읽는 칸만, 실제 문서와 같은 꼴로.
 
     `standing_from` 은 그 날에 선 세대의 `from` 이다 — `None` 은 세대가 하나도 없는
     문서(잎을 못 읽었거나 잎이 아예 없는 tenant), 기본값은 그 거래일 자신이다.
     실측으로 고정한 세 경우는 아래 시험들의 주석에 있다.
+
+    `carried` 는 이전 잎 세대의 `open_quantity_end`, `carried_to` 는 그 세대의 마지막 날이다
+    (#1368). 기본값은 그 날 **앞에서** 끝난 잎 — 그 미청산은 그 날 행의 `holding_at_close`
+    에 들어 있지 않다. `carried_to=day` 는 장중 재시작의 모양이고, 그때 그 수량은 이미
+    그 날 행에 들어 있다.
     """
     generations = (
         []
@@ -3371,6 +3437,17 @@ def _days_document(
             }
         ]
     )
+    if carried is not None:
+        generations.insert(
+            0,
+            {
+                "tag": "pre-rules-20261205",
+                "from": _CARRIED_LEAF_FIRST_DAY,
+                "to": carried_to,
+                "fills": 1,
+                "open_quantity_end": carried,
+            },
+        )
     return json.dumps(
         {
             "schema": "tos-days/1",
@@ -3555,6 +3632,68 @@ def test_1359_no_unresolved_attempts_add_nothing_to_the_line(env: Env) -> None:
     )
     assert r.returncode == 0, r.stdout
     assert "미해결" not in r.stdout.split("notify-body", 1)[1]
+
+
+def test_1368_a_previous_leafs_open_quantity_is_named_too(env: Env) -> None:
+    """잎을 바꾼 날 끊긴 세션 — 새 잎의 「보유 0주」 가 이전 잎의 미청산을 덮지 않는다.
+
+    실측(실제 `day_report.build_document`, 합성 state, `test_cp3_day_report.py::
+    test_holding_and_fifo_do_not_cross_a_generation_boundary` 의 세대 교체):
+    `generations=[{to 2026-12-04, open_quantity_end 1}, {live from 2026-12-07}]` ·
+    2026-12-07 행 `holding_at_close` 0. 그 1 은 그 날 행에도 새 잎 장부에도 없다.
+    """
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        FAKE_DAYS_READ_STDOUT=_days_document(day=_OPEN_DAY, holding=0, carried=1),
+    )
+    assert r.returncode == 0, r.stdout
+    assert (
+        f"{_STOCK_LEGACY_SYMBOL} 마지막으로 아는 보유 0주 · 이전 잎 미청산 1주"
+        " (세션이 끊기기 전 기록 · 브로커 조회가 아니다)" in r.stdout
+    )
+
+
+def test_1368_an_intraday_restarts_leftover_is_not_counted_twice(env: Env) -> None:
+    """같은 날 재시작이면 이전 세대의 미청산은 **이미** 그 날 행에 들어 있다.
+
+    `day_report._holding` 은 그 날 기록을 가진 세대를 모두 더한다(`_attributed`).
+    실측(같은 리더, 한 날 두 세대): `generations=[{from·to 2026-12-03, 1},
+    {live from·to 2026-12-03, 1}]` · 2026-12-03 행 `holding_at_close` 2 — 여기에
+    1 을 더해 말하면 원장에 없는 수량을 운영자가 찾으러 간다.
+    """
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        FAKE_DAYS_READ_STDOUT=_days_document(
+            day=_OPEN_DAY, holding=2, carried=1, carried_to=_OPEN_DAY
+        ),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "마지막으로 아는 보유 2주" in r.stdout
+    assert "이전 잎 미청산" not in r.stdout.split("notify-body", 1)[1]
+
+
+def test_1368_a_day_after_the_swap_does_not_repeat_the_leftover(env: Env) -> None:
+    """잎을 바꾼 **그 날** 의 줄이다 — 보관된 옛 세대의 미청산이 그 뒤로 끊긴 날마다
+    다시 붙으면, 정작 그 날 생긴 미청산이 그 소음에 묻힌다.
+    """
+    _data_parents(env)
+    session = _cut_stock_session(env, _OPEN_DAY)
+    _session_tree(env, session)
+    r = _catchup_cut(
+        env,
+        FAKE_DAYS_READ_STDOUT=_days_document(
+            day=_OPEN_DAY, holding=0, carried=1, standing_from="2026-10-24"
+        ),
+    )
+    assert r.returncode == 0, r.stdout
+    assert "마지막으로 아는 보유 0주" in r.stdout
+    assert "이전 잎 미청산" not in r.stdout.split("notify-body", 1)[1]
 
 
 def test_1359_a_holding_it_could_not_read_is_said_out_loud(env: Env) -> None:
