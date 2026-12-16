@@ -226,7 +226,7 @@ python -m tools.tos_cp3.replay --golden check
 | M0 | 2026-12-10 승격 뒤 | 코드 변경 없음 |
 | M1 | M0의 분류 뒤. 구간 2 중 `main`에 머지하고 다음 구간 경계에서 승격한다 | 등급 B |
 | M2 | 동결 대상. 계좌 위험 2단계(세션 적용) 설계가 승인된 뒤 | 그 설계가 위험 결선의 어느 자리를 쓰는지 정해진 뒤에 나눈다 |
-| M4 | 동결 대상. R2 완료(Gate 2 + UX Gate)와, 주식 P-5 측정 뒤 [예약 해제 개정](2026-12-04-tos-reservation-release-amendment.md) §6의 런타임 변경(3번 — `posttrade/unsent_release.py` 증거 행에 조리법 식별자·읽기 시각·페이지 수)이 착지한 뒤 | 등급 A. 같은 `posttrade` 파일이다. 그 표의 2번 `uncertain_send_settle_ms`는 tenant `fill_observer.yaml` 설정이라 이것만으로는 조건이 차지 않는다 |
+| M4 | 동결 대상. R2 완료(Gate 2 + UX Gate)와, [예약 해제 개정](2026-12-04-tos-reservation-release-amendment.md) §6의 런타임 변경(3번 — `posttrade/unsent_release.py` 증거 행에 조리법 식별자·읽기 시각·페이지 수)이 착지한 뒤 | 등급 A. 같은 `posttrade` 파일이다. 주식 P-5 측정은 2026-12-11 에 취소돼(그 문서 §8-5) 조건에서 빠졌고, 그 표의 2번도 없어졌다 |
 | M3 · M5의 4 | 동결 대상. R2 완료(Gate 2 + UX Gate)와, 같은 파일에 대기 중인 기능 변경이 착지한 뒤 | 등급 A. 구간 경계 하나에 구조 변경 하나만 올린다 |
 
 - 같은 파일에 대기 중인 기능 변경이 먼저고 분해가 나중이다. 위험 우선 순서(측정 → 청산 안전 → 계좌 위험)를 따른다.
