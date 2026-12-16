@@ -21,6 +21,9 @@ def _nonnegative_decimal(value: Any) -> Any:
         magnitude = Decimal(str(value))
     except InvalidOperation:
         raise ValueError("is not a valid decimal") from None
+    # SAFETY: a NaN compares false against every bound, so it would slip past the sign check below and be sealed as a ceiling no comparison can ever refuse — and comparing one raises decimal.InvalidOperation, which is not a ValueError and would escape this loader as something other than a config error
+    if not magnitude.is_finite():
+        raise ValueError(f"must be a finite decimal (got {value!r})")
     if magnitude < 0:
         raise ValueError(f"must be non-negative (got {magnitude})")
     return magnitude
