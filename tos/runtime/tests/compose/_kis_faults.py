@@ -64,8 +64,18 @@ def _healthy_token_body() -> dict[str, Any]:
     return {"access_token": FAKE_BEARER_TOKEN, "expires_in": 86400}
 
 
-def _healthy_facts_balance_body() -> dict[str, Any]:
-    return {"rt_cd": "0", "msg1": "-", "output1": []}
+def _holding_rows(holdings: tuple[tuple[str, Decimal], ...]) -> list[dict[str, str]]:
+    """잔고조회 ``output1`` — the one row shape both balance reads of this account answer with."""
+    return [
+        {"pdno": symbol, "hldg_qty": format(quantity, "f")}
+        for symbol, quantity in holdings
+    ]
+
+
+def _healthy_facts_balance_body(
+    holdings: tuple[tuple[str, Decimal], ...] = (),
+) -> dict[str, Any]:
+    return {"rt_cd": "0", "msg1": "-", "output1": _holding_rows(holdings)}
 
 
 def _healthy_quote_body(*, temp_stop_yn: str = "N") -> dict[str, Any]:
@@ -85,10 +95,7 @@ def order_ack_body(odno: str) -> dict[str, Any]:
 def witness_balance_body(holdings: tuple[tuple[str, Decimal], ...]) -> dict[str, Any]:
     return {
         "rt_cd": "0",
-        "output1": [
-            {"pdno": symbol, "hldg_qty": format(quantity, "f")}
-            for symbol, quantity in holdings
-        ],
+        "output1": _holding_rows(holdings),
         "output2": [{"dnca_tot_amt": "1000000"}],
     }
 
@@ -153,7 +160,9 @@ class ScriptedKisBroker:
         holdings: tuple[tuple[str, Decimal], ...],
     ) -> None:
         """What the broker holds and what its daily-ccld walk reports — the "fill" half of a send."""
+        # SAFETY: 두 잔고 GET 은 같은 계좌의 같은 TR 이다 — 한쪽만 보유를 답하게 두면 D3 의 진입 거부(#1243)를 밟는 시험이 없다
         self._set_healthy(Call.WITNESS_BALANCE, witness_balance_body(holdings))
+        self._set_healthy(Call.FACTS_BALANCE, _healthy_facts_balance_body(holdings))
         self._set_healthy(Call.DAILY_CCLD, daily_ccld_body(rows))
 
     def temporarily_halted(self, *, halted: bool) -> None:

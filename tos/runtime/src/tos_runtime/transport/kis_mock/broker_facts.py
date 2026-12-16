@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlencode
@@ -19,6 +20,8 @@ from tos_runtime.transport.kis_mock.token import (
 )
 
 __all__ = [
+    "BALANCE_HOLDS_UNLEDGERED_POSITION",
+    "BALANCE_QUANTITY_UNREADABLE",
     "BROKER_FACTS_CONFIG_NAME",
     "BROKER_FACTS_OBSERVED_KIND",
     "BrokerFactsConfig",
@@ -30,6 +33,9 @@ __all__ = [
 
 BROKER_FACTS_CONFIG_NAME = "broker_facts.yaml"
 BROKER_FACTS_OBSERVED_KIND = "BROKER_FACTS_OBSERVED"
+
+BALANCE_HOLDS_UNLEDGERED_POSITION = "balance_holds_unledgered_position"
+BALANCE_QUANTITY_UNREADABLE = "balance_quantity_unreadable"
 
 _KEYS = (
     "balance_tr_id",
@@ -118,6 +124,15 @@ def load_broker_facts_config(path: Path) -> BrokerFactsConfig:
     )
 
 
+def _holding_quantity(value: Any) -> Decimal | None:
+    """One ``output1`` row's ``hldg_qty`` as a quantity, or ``None`` when that cell is not one."""
+    try:
+        quantity = Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return None
+    return quantity if quantity.is_finite() else None
+
+
 class _GetClient(Protocol):
     def get_quote(
         self,
@@ -139,6 +154,7 @@ class BrokerFactsObservation:
     account_ok: bool
     tradable: bool | None
     reason: str
+    open_refusal: str | None = None
 
 
 class KisMockBrokerFacts:
@@ -164,9 +180,13 @@ class KisMockBrokerFacts:
         self._instrument = instrument
         self._observation: BrokerFactsObservation | None = None
 
-    def account_facts_current(self) -> bool | None:
+    def account_facts_current(self, *, opens_new_risk: bool) -> bool | None:
         observation = self._current()
-        return None if observation is None else observation.account_ok
+        if observation is None:
+            return None
+        if opens_new_risk and observation.open_refusal is not None:
+            return False
+        return observation.account_ok
 
     def tradability_facts_current(self) -> bool | None:
         observation = self._current()
@@ -195,10 +215,11 @@ class KisMockBrokerFacts:
         """Two GETs now; replaces the held observation and writes one evidence row."""
         as_of_ms = self._monotonic.now_ms()
         account_ok, tradable, reason = False, None, "ok"
+        open_refusal: str | None = None
         fault: dict[str, str] = {}
         try:
             token = self._session.ensure_token_string()
-            account_ok, reason, fault = self._read_account(token)
+            account_ok, reason, open_refusal, fault = self._read_account(token)
             tradable, quote_reason = self._read_tradability(token)
             if reason == "ok":
                 reason = quote_reason
@@ -206,7 +227,11 @@ class KisMockBrokerFacts:
             account_ok, tradable = False, None
             reason = type(exc).__name__
         observation = BrokerFactsObservation(
-            as_of_ms=as_of_ms, account_ok=account_ok, tradable=tradable, reason=reason
+            as_of_ms=as_of_ms,
+            account_ok=account_ok,
+            tradable=tradable,
+            reason=reason,
+            open_refusal=open_refusal,
         )
         self._observation = observation
         self._evidence(
@@ -216,6 +241,7 @@ class KisMockBrokerFacts:
                 "account_ok": account_ok,
                 "tradable": tradable,
                 "reason": reason,
+                "open_refusal": open_refusal,
                 "balance_tr_id": self._config.balance_tr_id,
                 "quote_tr_id": self._config.quote_tr_id,
                 "as_of_ms": as_of_ms,
@@ -236,11 +262,11 @@ class KisMockBrokerFacts:
             )
         return response.json
 
-    def _read_account(self, token: str) -> tuple[bool, str, dict[str, str]]:
+    def _read_account(self, token: str) -> tuple[bool, str, str | None, dict[str, str]]:
         try:
             account = split_kis_account(self._account)
         except KisAccountError:
-            return False, "account_not_kis_8_2", {}
+            return False, "account_not_kis_8_2", None, {}
         body = self._get(
             token,
             self._config.balance_tr_id,
@@ -252,15 +278,32 @@ class KisMockBrokerFacts:
             },
         )
         if not isinstance(body, dict):
-            return False, "balance_malformed", {}
+            return False, "balance_malformed", None, {}
         if body.get("rt_cd") != "0":
             # SAFETY: 코드 없이는 EGW00201(호출 한도)과 다른 거절을 증거로 가를 수 없다 — 11-23 09:16:08 005930 의 SEND_REFUSED_BEFORE_TRANSPORT 가 그 경우다 (#1161)
             return (
                 False,
                 "balance_rt_cd_not_ok",
+                None,
                 kis_fault_fields(body, prefix="balance_"),
             )
-        return True, "ok", {}
+        return True, "ok", self._open_refusal(body), {}
+
+    def _open_refusal(self, body: dict[str, Any]) -> str | None:
+        """Why an OPEN may not be sent against this 잔고조회 body, or ``None``."""
+        # SAFETY: 원장이 모르는 보유 위에 새 위험을 더하면 청산할 수 없는 노출이 쌓인다 — 11-17~11-19 005930 세대에서 브로커 보유가 원장 진입 수량을 넘었고 그 잎은 교체됐다 (#1243)
+        rows = body.get("output1")
+        for row in rows if isinstance(rows, list) else ():
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("pdno") or "").strip() != self._instrument:
+                continue
+            quantity = _holding_quantity(row.get("hldg_qty"))
+            if quantity is None:
+                return BALANCE_QUANTITY_UNREADABLE
+            if quantity > 0:
+                return BALANCE_HOLDS_UNLEDGERED_POSITION
+        return None
 
     def _read_tradability(self, token: str) -> tuple[bool | None, str]:
         body = self._get(
