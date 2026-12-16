@@ -76,9 +76,14 @@ from shared.indicators.fields.evaluator import (
     evaluate_bars,
 )
 from shared.indicators.fields.scaling import (
+    GRID_NAMES,
     ROUNDING_MODES,
+    SNAP_DIRECTIONS,
+    VENUE_TICK_LADDER,
+    PriceGrid,
     scaled_int_half_up,
     scaled_int_toward_zero,
+    snap_floor,
 )
 from shared.indicators.fields.schema import (
     SCHEMA_VERSION,
@@ -87,6 +92,7 @@ from shared.indicators.fields.schema import (
     PublishSpec,
     ScaleSpec,
     SeedSpec,
+    SnapSpec,
     load_fields_file,
     parse_fields_document,
 )
@@ -103,8 +109,11 @@ from shared.indicators.fields.stateful import (
 __all__ = [
     "CATALOG",
     "CATALOG_VERSION",
+    "GRID_NAMES",
     "ROUNDING_MODES",
     "SCHEMA_VERSION",
+    "SNAP_DIRECTIONS",
+    "VENUE_TICK_LADDER",
     "WARMUP_MISSING_OPS",
     "AtrWindow",
     "EvaluatedBar",
@@ -123,10 +132,12 @@ __all__ = [
     "GatedWindowOp",
     "NonePolicy",
     "OpSpec",
+    "PriceGrid",
     "PublishSpec",
     "PublishedValue",
     "ScaleSpec",
     "SeedSpec",
+    "SnapSpec",
     "SessionVwapTypical",
     "ValueKind",
     "WilderRsi",
@@ -139,4 +150,5 @@ __all__ = [
     "parse_fields_document",
     "scaled_int_half_up",
     "scaled_int_toward_zero",
+    "snap_floor",
 ]

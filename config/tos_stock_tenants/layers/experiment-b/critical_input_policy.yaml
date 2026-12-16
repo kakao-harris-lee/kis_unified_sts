@@ -84,7 +84,8 @@ intended_use: "entry-decision"
 # 필드는 신선도 한도 없이 스냅샷에 닿고, 공개되지 않은 필드는 커널이 매분 폴 전체를 거부한다.
 # 실험 B(RSI / Williams %R 되돌림, 운영자 결정 2026-11-19 §8-②)로 바뀌면서 Setup D 의 다섯
 # 필드(`z_x1000` · `hi_vol` · `stall_ok` · `reversal_ok` · `vwap_reverted`)가 빠지고 셋
-# (`rsi_oversold` · `wr_oversold` · `rsi_recovered`)이 들어와 열다섯에서 **열셋**이 됐다.
+# (`rsi_oversold` · `wr_oversold` · `rsi_recovered`)이 들어와 열다섯에서 **열셋**이 됐고,
+# 호가 맞춤 칸 `close_tick_x100`(#1390) 이 더해져 **열넷**이다.
 # `close_x100` 은 전략과 무관하게 남는다 — `construction.yaml::price_field_key` 가 그것이다.
 fields:
   - field_key: "open_x100"
@@ -106,6 +107,13 @@ fields:
     sign: "unsigned"
     max_age_ms: 800
   - field_key: "close_x100"
+    unit: "index_point"
+    scale: "hundredths"
+    multiplier: "100"
+    sign: "unsigned"
+    max_age_ms: 800
+  # SAFETY: 이 칸은 종가를 호가 사다리로 내린 값이고, 사다리 밖 가격인 봉에서는 생산자가 칸 자체를 쓰지 않는다 — 그 봉에서 이 칸은 `absent_from_payload` 로 UNKNOWN 이 되고(`tos_runtime/marketfeed/snapshot.py::_derive_field_state`) 이 칸을 읽는 규칙만 거짓이 된다. 빈 값·0 으로 채우면 그것이 가격으로 전송된다.
+  - field_key: "close_tick_x100"
     unit: "index_point"
     scale: "hundredths"
     multiplier: "100"

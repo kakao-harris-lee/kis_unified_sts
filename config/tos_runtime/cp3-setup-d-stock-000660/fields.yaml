@@ -99,6 +99,8 @@ publish:
   - {field: entry_window, as: entry_window}
   - {field: vwap_reverted, as: vwap_reverted}
   - {field: eod, as: eod}
+  # SAFETY: `snap` 의 표는 이 트리 `venue_constraint_policy.yaml::_model_view.shape_constraints.price_band_ticks` 하나뿐이다 — 여기에 사다리를 다시 적으면 정본이 둘이 되고, 거래소 허용 판정이 쓰는 표와 발행 값이 조용히 갈라진다. 표 밖 가격이면 이 칸은 값 없음이고, 그것을 읽는 쪽은 가격 없는 주문을 거부한다(fail-closed).
+  - {field: close, as: close_tick_x100, scale: {mult: 100, round: half_up}, snap: {grid: venue_tick_ladder, to: floor}}
 
 # 시드 요구 — 세션을 시작하기 전에 시드가 담아야 할 표본 수. 780 은 `vol_ref` 의 창과 같은
 # 값이고(진입창 안 봉으로 약 2 KOSPI 세션), 첫 세션은 생산자가 결정 없이 «웜업만» 하므로

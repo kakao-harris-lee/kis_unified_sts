@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import pandas as pd
 
 from shared.indicators.fields import (
@@ -9,6 +11,7 @@ from shared.indicators.fields import (
     FieldEvalError,
     FieldEvaluator,
     FieldsDocument,
+    PriceGrid,
 )
 from tools.tos_cp3.produce_fields import ProduceFieldsError, replay_admission_offset
 
@@ -25,7 +28,12 @@ def frame(rows: list[tuple]) -> pd.DataFrame:
     )
 
 
-def seed_capacity(df: pd.DataFrame, document: FieldsDocument) -> int:
+def seed_capacity(
+    df: pd.DataFrame,
+    document: FieldsDocument,
+    *,
+    grids: Mapping[str, PriceGrid] | None = None,
+) -> int:
     """How many seed samples *df* holds, counted the way the windows take them.
 
     Runs *document* over the frame exactly as
@@ -38,6 +46,9 @@ def seed_capacity(df: pd.DataFrame, document: FieldsDocument) -> int:
     Args:
         df: Chronological bar frame with this module's :data:`COLUMNS`.
         document: The tenant declaration, which must carry a ``seed`` block.
+        grids: The price grids the declaration's publish entries snap to —
+            counting samples still publishes each bar, so a declaration that
+            snaps needs its table here too.
 
     Returns:
         The number of samples the frame holds.
@@ -53,7 +64,7 @@ def seed_capacity(df: pd.DataFrame, document: FieldsDocument) -> int:
         )
     if df.empty:
         return 0
-    evaluator = FieldEvaluator(document)
+    evaluator = FieldEvaluator(document, grids=grids)
     admitted_from = replay_admission_offset(df)
     samples = 0
     # By NAME, because callers hand in both frame shapes this package produces:

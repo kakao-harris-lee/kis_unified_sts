@@ -119,7 +119,8 @@ def _declaration() -> tuple[Any, dict[str, Any]]:
         first_session=SESSIONS[0],
         last_session=SESSIONS[-1],
     )
-    return rp.load_declaration(facts.tree_dir, anchor=anchor)
+    document, _grids, record = rp.load_declaration(facts.tree_dir, anchor=anchor)
+    return document, record
 
 
 # ---------------------------------------------------------------------------

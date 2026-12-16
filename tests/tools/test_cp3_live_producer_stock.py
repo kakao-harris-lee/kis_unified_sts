@@ -645,7 +645,10 @@ def test_a_stock_session_publishes_b1a_equal_lines_under_the_stock_layout(
             parse_ohlcv(SYMBOL, day.strftime("%Y%m%d"), {"output2": market.rows(day)})
         )
     reference = produce_bars_declarative(
-        bars_to_frame(bars), symbol=SYMBOL, document=producer.document
+        bars_to_frame(bars),
+        symbol=SYMBOL,
+        document=producer.document,
+        grids=producer.grids,
     )
     expected = {r.raw_event_id: r.fields for r in reference.records}
     live = {row["raw_event_id"]: row["fields"] for row in rows}

@@ -1539,7 +1539,9 @@ def test_the_declaration_is_read_once_and_the_digest_is_those_bytes(
         return real_read_bytes(self)
 
     monkeypatch.setattr(Path, "read_bytes", _counting)
-    _document, record = declaration_mod.load_declaration(TENANT_TREE, anchor=anchor)
+    _document, _grids, record = declaration_mod.load_declaration(
+        TENANT_TREE, anchor=anchor
+    )
 
     assert reads == [str(TENANT_TREE / "fields.yaml")]
     monkeypatch.undo()

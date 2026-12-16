@@ -782,6 +782,53 @@ class TestPublish:
             "a scale is meaningless",
         )
 
+    def test_a_bool_must_not_carry_a_snap(self) -> None:
+        _refuse(
+            document(
+                [_CLOSE, _POSITIVE],
+                [
+                    {
+                        "field": "positive",
+                        "snap": {"grid": "venue_tick_ladder", "to": "floor"},
+                    }
+                ],
+            ),
+            "a snap is meaningless",
+        )
+
+    def test_unknown_snap_grid(self) -> None:
+        """A grid name the caller will never be asked for is a silent no-op."""
+        _refuse(
+            document(
+                [_CLOSE, _POSITIVE],
+                [
+                    {
+                        "field": "close",
+                        "as": "close_tick_x100",
+                        "scale": {"mult": 100, "round": "half_up"},
+                        "snap": {"grid": "krx_ticks", "to": "floor"},
+                    }
+                ],
+            ),
+            "snap grid='krx_ticks' is unknown",
+        )
+
+    def test_unknown_snap_direction(self) -> None:
+        _refuse(
+            document(
+                [_CLOSE, _POSITIVE],
+                [
+                    {
+                        "field": "close",
+                        "as": "close_tick_x100",
+                        "scale": {"mult": 100, "round": "half_up"},
+                        "snap": {"grid": "venue_tick_ladder", "to": "nearest"},
+                    }
+                ],
+            ),
+            "snap to='nearest' is unknown",
+        )
+
     def test_unknown_rounding_mode(self) -> None:
         _refuse(
             document(
