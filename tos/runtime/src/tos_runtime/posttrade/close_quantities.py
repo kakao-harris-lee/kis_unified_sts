@@ -17,10 +17,13 @@ __all__ = [
     "final_cancelled_partial_quantity",
     "final_full_fill_quantity",
     "final_non_execution_zero",
+    "proven_close_quantity",
 ]
 
-# SAFETY: `EXPIRED` 하나뿐이다 — `CANCEL_ACK`(해소 설계 D1)을 여기 더하면 설정 키에 갇히지 않은 채로 «취소 정리된 청산 뒤 재전송» 이 바로 켜진다. D1 은 두 상위 설계가 정한 D3 → D1 → D2 순서를 따라 D3 뒤 별도 PR 로 간다 (운영자 결정 2026-12-16)
-_ZERO_CLOSE_KINDS = frozenset((EgressResultKind.EXPIRED.value,))
+# SAFETY: 체결 0 이 관측으로 증명된 종결만 담는다 — 거부(`REJECT`)처럼 아무도 모양을 재지 않은 종결을 여기 더하면 이력이 그 시도를 근거 없이 0 으로 읽는다 (DR-0007 E4 · 해소 설계 D1)
+_ZERO_CLOSE_KINDS = frozenset(
+    (EgressResultKind.EXPIRED.value, EgressResultKind.CANCEL_ACK.value)
+)
 
 
 @dataclass(frozen=True)
@@ -147,3 +150,31 @@ def final_non_execution_zero(
         return False
     # SAFETY: «수량 0» 은 영수증의 침묵이 아니라 비체결 ORDER_FQP 증명 행이 적은 0 이다 — 증명 없이 넘기면 근거 없는 청산을 이력이 통과시킨다
     return terminal.non_execution_proof_recorded
+
+
+def proven_close_quantity(
+    rows: tuple[ReceiptObservation, ...],
+    *,
+    attempt_id: str,
+    account: str,
+    instrument: str,
+    release_proven: bool,
+    on_late_candidate_watch: bool,
+) -> tuple[Decimal | None, bool]:
+    """``(closed quantity, executed nothing)`` for one close candidate, or ``(None, False)``."""
+    quantity = final_full_fill_quantity(
+        rows, attempt_id=attempt_id, account=account, instrument=instrument
+    )
+    if quantity is not None:
+        return quantity, False
+    # SAFETY: 해제가 증명된 체결 0 청산만 0 으로 넘긴다 — 해제가 증명되지 않은 후보까지 넘기면 아직 체결될 수 있는 청산을 «없었다» 로 읽고 그 보유를 이력이 잃는다 (DR-0007 E4 · 해소 설계 D1)
+    # SAFETY: «뒤늦은 후보»(#1164)에 오른 시도는 그 전송의 것일 수 있는 브로커 행이 뒤늦게 보인 시도다 — 0 으로 넘기면 그 주문이 아직 들고 있을지 모르는 포지션 위로 다음 청산이 나간다 (해소 설계 D1 조건 4)
+    if (
+        release_proven
+        and not on_late_candidate_watch
+        and final_non_execution_zero(
+            rows, attempt_id=attempt_id, account=account, instrument=instrument
+        )
+    ):
+        return Decimal(0), True
+    return None, False

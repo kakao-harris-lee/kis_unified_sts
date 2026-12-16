@@ -28,15 +28,14 @@ from .test_r2_exit_blocked_while_unresolved import (
     _exit_attempt,
     _exit_event,
 )
+from .test_r2_scenario_restart_while_unresolved import _reboot
 
 pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
 
 _CONSUMED_KIND = "EGRESS_RESULT_CONSUMED"
 _PROOF_ACCEPTED = "PROOF_ACCEPTED"
-_QUANTITY_UNKNOWN = "QUANTITY_UNKNOWN"
-# 전송이 떠 있는 동안의 거부 사유와, 그것이 해제된 뒤에도 남는 거부 사유.
+# 전송이 떠 있는 동안의 거부 사유.
 _NOT_SOLE_CONSUMED = "ENTRY_NOT_SOLE_CONSUMED_POSITION"
-_FILL_UNPROVEN = "FILL_UNPROVEN"
 
 _OVERDUE_AFTER_MS = 500
 
@@ -198,7 +197,7 @@ def _broker_settles_the_cancel(
 
 
 @pytest.mark.parametrize("cancel_shape", _CANCEL_SHAPES)
-def test_an_acked_exit_limit_that_never_fills_is_neither_cancelled_nor_resent(
+def test_an_acked_exit_limit_is_not_cancelled_and_resends_once_the_cancel_settles(
     cancel_shape: str,
     config_dir_with_risk_state: Path,
     data_dir: Path,
@@ -206,7 +205,7 @@ def test_an_acked_exit_limit_that_never_fills_is_neither_cancelled_nor_resent(
     monkeypatch: pytest.MonkeyPatch,
     server: FakeKisServer,
 ) -> None:
-    """지금의 동작을 고정한다 — 바꾸려면 등급 A: 접수된 청산이 미체결이면 취소도 재전송도 없다."""
+    """떠 있는 동안은 취소도 재전송도 없고(D4 는 이 설계 밖), 체결 0 으로 취소 정리되면 다음 봉에 나간다 — 재부팅을 하나 끼워 그 잎이 새 코드로 재도출되는 것까지 본다(#1242 · D1)."""
     _make_the_wait_visible(monkeypatch)
     tenant = faults._boot_tenant(
         config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch
@@ -279,33 +278,27 @@ def test_an_acked_exit_limit_that_never_fills_is_neither_cancelled_nor_resent(
         )
         assert tenant.order_posts() == posts, "the cancel handling sent an order"
 
+        # SAFETY: 이 잎의 증거 행은 D1 앞에서 쓰인 것과 같다 — 재도출이 깨지면 그 잎은 영구히 차단되므로, 읽는 쪽만 바꾼 변경이 부팅을 거부시키지 않는지 여기서 본다
+        tenant = _reboot(tenant, data_dir)
+        assert tenant.order_posts() == posts, "the reboot re-sent the cancelled exit"
+
         tenant.next_bar()
-        publishes = len(tenant.published)
-        still_blocked = _exit_attempt(tenant, seq=7, held=opened)
-        # SAFETY: 취소 뒤에는 보유 FETCH 가 다시 돌지만 증명이 되지 않는다 — 그 진입의 이력에 증명되지 않은 청산이 남아 있는 동안 청산은 나가지 못한다
-        assert len(tenant.published) > publishes, faults._diagnose(tenant)
-        _assert_exit_stopped_at_the_risk_stage(
-            tenant,
-            still_blocked,
-            posts_before=posts,
-            entry_bound_refusal=_FILL_UNPROVEN,
-        )
-        assert _outstanding_states(tenant) == Counter(
-            {CapacityState.POSITION_CONSUMED: 1}
-        ), _outstanding_states(tenant)
-        assert _non_token_posts(tenant) == [ORDER_PATH, ORDER_PATH]
+        # SAFETY: 체결 0 으로 취소 정리된 청산은 이력에서 «닫은 수량 0» 으로 세고 넘어간다 — 세지 않으면 그 진입의 청산이 영구히 거부된다 (#1242)
+        assert tenant.close_fills(seq=7, held=opened) == quantity
+        assert _outstanding_states(tenant) == Counter(), _outstanding_states(tenant)
+        assert _non_token_posts(tenant) == [ORDER_PATH, ORDER_PATH, ORDER_PATH]
     finally:
         _close(tenant.runtime)
 
 
-def test_a_cancel_the_broker_stops_reporting_still_leaves_the_exit_refused(
+def test_a_cancel_the_broker_stops_reporting_lets_the_next_exit_send(
     config_dir_with_risk_state: Path,
     data_dir: Path,
     custody_root: Path,
     monkeypatch: pytest.MonkeyPatch,
     server: FakeKisServer,
 ) -> None:
-    """지금의 동작을 고정한다 — 바꾸려면 등급 A: 증명은 생겨도 청산은 QUANTITY_UNKNOWN 으로 멎는다(날짜를 넘긴 것이 아니라 그 행을 조회 응답에서 지워 다음 거래일의 모양을 근사했다)."""
+    """취소 정리된 청산의 행이 조회에서 사라져도 이력은 그 청산을 0 으로 세고 다음 청산이 나간다(날짜를 넘긴 것이 아니라 그 행을 조회 응답에서 지워 다음 거래일의 모양을 근사했다 — #1242 · D1)."""
     _make_the_wait_visible(monkeypatch)
     tenant = faults._boot_tenant(
         config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch
@@ -316,7 +309,6 @@ def test_a_cancel_the_broker_stops_reporting_still_leaves_the_exit_refused(
         quantity, exit_odno, ord_tmd = _exit_that_is_acked_but_never_fills(
             tenant, seq=2, held=opened
         )
-        posts = tenant.order_posts()
         _broker_settles_the_cancel(
             tenant,
             odno=exit_odno,
@@ -327,26 +319,18 @@ def test_a_cancel_the_broker_stops_reporting_still_leaves_the_exit_refused(
         )
         faults._poll_until(
             tenant,
-            lambda: "CANCEL_ACK" in _consumed_kinds(tenant),
-            "the settled cancel was never consumed",
+            lambda: _outstanding_states(tenant)
+            == Counter({CapacityState.POSITION_CONSUMED: 1}),
+            "the cancelled exit never gave its reservation back",
         )
 
         # 그 취소 행이 조회 응답에서 사라진다 — 보유 증명은 다시 만들어진다.
         _drop_rows_for(tenant, exit_odno)
         tenant.broker_holds(opened)
         tenant.next_bar()
-        publishes = len(tenant.published)
-        still_blocked = _exit_attempt(tenant, seq=3, held=opened)
-        assert len(tenant.published) > publishes, faults._diagnose(tenant)
-        # SAFETY: 증명이 생겨도 그 진입의 이력에 최종 체결이 증명되지 않은 청산이 남아 있으면 원장 상한이 «모름» 이 되고 청산은 나가지 못한다 — 날짜가 바뀌어도 그대로다
-        _assert_exit_stopped_at_the_risk_stage(
-            tenant,
-            still_blocked,
-            posts_before=posts,
-            proof_status=_QUANTITY_UNKNOWN,
-            entry_bound_refusal=_FILL_UNPROVEN,
-        )
-        assert _non_token_posts(tenant) == [ORDER_PATH, ORDER_PATH]
+        # SAFETY: 이력 증명은 그 청산의 영수증에서 나오지 브로커가 아직 그 행을 싣는지에서 나오지 않는다 — 행이 사라진 뒤에도 같은 0 이어야 다음 거래일의 청산이 나간다
+        assert tenant.close_fills(seq=3, held=opened) == quantity
+        assert _non_token_posts(tenant) == [ORDER_PATH, ORDER_PATH, ORDER_PATH]
     finally:
         _close(tenant.runtime)
 
