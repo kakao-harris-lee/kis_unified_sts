@@ -194,7 +194,7 @@ _STR = ValueKind.STR
 #: parameters. ``sample_when`` names a previously declared BOOL field: the
 #: current bar's value enters the window only on a bar where that field is true,
 #: which is what reproduces "the windows only advance on in-window bars with
-#: usable inputs" (``vwap_reversion.py::check`` step 3).
+#: usable inputs" — step 3 of the retired Setup D witness's ``check``.
 _GATED_WINDOW_PARAMS: Final[tuple[str, ...]] = ("window", "warmup", "sample_when")
 
 #: Every op of ``tos-field-catalog/1``, in the order of the plan's table §2.3.

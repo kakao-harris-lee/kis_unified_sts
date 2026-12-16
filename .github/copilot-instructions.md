@@ -36,9 +36,10 @@ Config files live in `config/` with this structure:
 - `tos_probes/`, `broker_probes/` — probe configs.
 - `kis/` — API authentication; `storage.yaml` / `streaming.yaml` /
   `execution.yaml` — what the surviving `shared/` reads.
-- `strategies/futures/setup_d_vwap_reversion.yaml` — the only strategy YAML
-  left; it is the legacy Setup D witness's input. The live CP-3 producer reads
-  each tenant's declarative `fields.yaml` instead (P2-c, 2026-11-18).
+- `strategies/built/` — the only thing left under `strategies/`; `shared/config/
+  loader.py` searches it for builder_v1 strategies. The legacy Setup D strategy
+  YAML retired in Y2 of `docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`;
+  every CP-3 producer reads the tenant's own declarative `fields.yaml`.
 
 ### Strategy Pattern with Registry (retired)
 

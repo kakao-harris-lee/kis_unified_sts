@@ -205,8 +205,8 @@ class GatedLag(GatedWindowOp):
     """``gated_lag`` — the last sample taken before this bar.
 
     The one-sample case: ``prev_close = self._close_window[-1] if
-    self._close_window else None`` in ``vwap_reversion.py::check``, read before
-    the same bar's close is appended.
+    self._close_window else None`` in the retired Setup D witness's ``check``,
+    read before the same bar's close is appended.
     """
 
     def __init__(self, *, field: str) -> None:
