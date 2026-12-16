@@ -94,11 +94,16 @@ flat_check:
   # 조회가 아직 보유 1 을 돌려줘 PSC_FLAT_AT_END=no · SHARES_STILL_HELD 로 끝났다
   # (1분쯤 뒤 GET 전용 mock_flat_check 는 같은 종목을 flat 으로 답했다). 체결 반영이
   # 조회보다 늦을 수 있으므로 한 번 읽고 단정하지 않는다.
-  # 창(observation.cancel_window_s)이 아니라 **횟수**인 이유: 늦은 창 시간 예산이
-  # 이 항을 정확히 세야 하고(한 번 읽기는 잔고 한 바퀴 = balance_max_pages 호출,
-  # 각 호출이 limits.pace_s 를 기다린다), 관측 창은 취소 뒤 늦은 체결을 보는 다른
-  # 질문의 길이다. 3회 × 5페이지 × 2.0s ≈ 30s 로 위 관측 지연을 덮는다.
+  # 창(observation.cancel_window_s)이 아니라 **횟수 × 간격**인 이유: 늦은 창 시간
+  # 예산이 이 항을 정확히 세야 하고, 관측 창은 취소 뒤 늦은 체결을 보는 다른
+  # 질문의 길이다.
   settle_reads: 3
+  # 재조회 사이에 기다리는 시간(초). 페이서 간격에만 기대면 관측 구간이 너무 짧다 —
+  # read_holding 은 그 종목 줄을 1쪽에서 찾으면 **호출 한 번**으로 끝나므로, 보통의
+  # 계좌에서 재조회 3회가 더하는 시간은 3 × 1 × pace_s = 6초 남짓이다
+  # (balance_max_pages 는 상한이지 보통의 호출 수가 아니다 — #1400 리뷰).
+  # SAFETY: 3회 × 20초 = 60초는 2026-12-03 관측(되팔기 접수 뒤 「약 1분」 지나 GET 전용 mock_flat_check 가 flat)에 맞춘 값이고 **측정이 아니다** — 모의의 체결 반영 지연 분포는 재지 않았다. 다음 실행의 measurements.cleanup.holding_settle_polls 가 실측을 남긴다. 모자라도 결과는 거짓 SHARES_STILL_HELD(fail-closed)이지 거짓 FLAT 이 아니다
+  settle_interval_s: 20.0
 
 trials:
   a:
