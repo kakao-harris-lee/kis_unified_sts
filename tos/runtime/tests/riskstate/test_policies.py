@@ -165,6 +165,16 @@ def test_are_negative_effective_limit_refused(tmp_path: Path) -> None:
         load_aggregate_risk_policy(path, scheme=SCHEME)
 
 
+@pytest.mark.parametrize("value", ['"NaN"', '"Infinity"'], ids=["nan", "infinity"])
+def test_are_non_finite_effective_limit_refused(tmp_path: Path, value: str) -> None:
+    """A non-finite ceiling is refused AS A CONFIG ERROR — a NaN compares false against every"""
+    path = _write(
+        tmp_path, "are.yaml", aggregate_risk_policy_yaml(effective_limit_value=value)
+    )
+    with pytest.raises(VenuePolicyConfigError, match="effective_limits"):
+        load_aggregate_risk_policy(path, scheme=SCHEME)
+
+
 def test_are_instrument_scope_not_singleton_refused(tmp_path: Path) -> None:
     path = _write(
         tmp_path, "are.yaml", aggregate_risk_policy_yaml(instrument_scope='["A", "B"]')
