@@ -191,14 +191,15 @@ class _Tenant:
         self.propose(event)
         quantity = self.quantity()
         self.broker.order_ack(odno)
-        self.broker_filled(odno, quantity)
-        self.broker_holds(quantity)
         posts_before = self.order_posts()
         result = self.transmit(event)
         assert result.flow is not None and result.flow.handed_off is True, _diagnose(
             self
         )
         assert self.order_posts() == posts_before + 1, _diagnose(self)
+        # SAFETY: 체결은 전송 뒤에 생긴다 — 전송 전에 보유를 심으면 진입이 원장 미등재 보유 위에서 거부된다(#1243), 즉 틀이 만든 노출이다
+        self.broker_filled(odno, quantity)
+        self.broker_holds(quantity)
         self.settle()
         assert any(
             row["egress_result_kind"] == "FULL_FILL"

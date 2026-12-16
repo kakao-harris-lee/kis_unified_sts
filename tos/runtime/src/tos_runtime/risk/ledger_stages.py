@@ -57,6 +57,7 @@ __all__ = [
     "CloseProofCommitFence",
     "CommitmentUnavailabilityStage",
     "LedgerVerificationStage",
+    "OPEN_EFFECT",
     "SyntheticCloseEntryFence",
     "item15_fields",
     "synthetic_close_fence_valid",
@@ -85,7 +86,7 @@ CloseProofFenceProvider = Callable[
 ]
 
 
-_OPEN_EFFECT = "OPEN"
+OPEN_EFFECT = "OPEN"
 _CLOSE_EFFECT = "CLOSE"
 
 
@@ -303,7 +304,7 @@ def verdict_for_scope(
             "unknown — an unknown effect is never admitted against the ledger "
             f"(outstanding: {held or 'none'})",
         )
-    if position_effect == _OPEN_EFFECT:
+    if position_effect == OPEN_EFFECT:
         if outstanding:
             return _deny(
                 CommitmentStep.LEDGER_VERIFICATION,
@@ -334,7 +335,7 @@ def verdict_for_scope(
     return _deny(
         CommitmentStep.LEDGER_VERIFICATION,
         f"unrecognized position effect {position_effect!r} — only "
-        f"{_OPEN_EFFECT}/{_CLOSE_EFFECT} are admitted against the ledger "
+        f"{OPEN_EFFECT}/{_CLOSE_EFFECT} are admitted against the ledger "
         f"(outstanding: {held or 'none'})",
     )
 

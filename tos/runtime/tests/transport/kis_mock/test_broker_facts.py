@@ -118,7 +118,7 @@ def _facts(
 def test_two_good_answers_make_all_three_facts_current() -> None:
     client = _Client(VTTC8434R=[_OK_BALANCE], FHKST01010100=[_quote("N")])
     facts, _, sink = _facts(client)
-    assert facts.account_facts_current() is True
+    assert facts.account_facts_current(opens_new_risk=False) is True
     assert facts.tradability_facts_current() is True
     assert facts.generation_current() is True
     assert [c["tr_id"] for c in client.calls] == ["VTTC8434R", "FHKST01010100"]
@@ -146,7 +146,7 @@ def test_a_halted_instrument_is_not_tradable() -> None:
     client = _Client(VTTC8434R=[_OK_BALANCE], FHKST01010100=[_quote("Y")])
     facts, _, _ = _facts(client)
     assert facts.tradability_facts_current() is False
-    assert facts.account_facts_current() is True
+    assert facts.account_facts_current(opens_new_risk=False) is True
 
 
 @pytest.mark.parametrize(
@@ -167,14 +167,14 @@ def test_a_failed_or_unparseable_answer_is_never_current(
 ) -> None:
     client = _Client(VTTC8434R=[balance], FHKST01010100=[quote])
     facts, _, _ = _facts(client)
-    assert facts.account_facts_current() is account
+    assert facts.account_facts_current(opens_new_risk=False) is account
     assert facts.tradability_facts_current() is tradable
     assert facts.generation_current() is generation
 
 
 def test_a_stale_token_is_no_facts_at_all() -> None:
     facts, _, sink = _facts(_Client(), session=_Session(TokenStale("cooldown")))
-    assert facts.account_facts_current() is False
+    assert facts.account_facts_current(opens_new_risk=False) is False
     assert facts.tradability_facts_current() is None
     assert facts.generation_current() is False
     assert sink.rows[0][1]["reason"] == "TokenStale"
@@ -183,7 +183,7 @@ def test_a_stale_token_is_no_facts_at_all() -> None:
 def test_an_unexpected_exception_is_no_facts_and_never_escapes() -> None:
     """#932 review LOW 3: an exception nobody listed (here from the token step) used to escape"""
     facts, _, sink = _facts(_Client(), session=_Session(RuntimeError("surprise")))
-    assert facts.account_facts_current() is False
+    assert facts.account_facts_current(opens_new_risk=False) is False
     assert facts.generation_current() is False
     assert sink.rows[0][1]["reason"] == "RuntimeError"
 
@@ -192,7 +192,7 @@ def test_a_failure_after_the_account_read_resets_the_account_fact_too() -> None:
     """The first GET succeeded, the second raised: both facts are dropped, not half kept."""
     client = _Client(VTTC8434R=[_OK_BALANCE], FHKST01010100=[ValueError("bad body")])
     facts, _, sink = _facts(client)
-    assert facts.account_facts_current() is False
+    assert facts.account_facts_current(opens_new_risk=False) is False
     assert facts.tradability_facts_current() is None
     assert sink.rows[0][1]["reason"] == "ValueError"
 
@@ -233,7 +233,7 @@ def test_reads_that_together_outlast_max_age_are_not_handed_out() -> None:
         clock.now += 16_000
 
     client.on_call = _slow
-    assert facts.account_facts_current() is None
+    assert facts.account_facts_current(opens_new_risk=False) is None
     assert [c["tr_id"] for c in client.calls] == ["VTTC8434R", "FHKST01010100"]
 
 
@@ -245,14 +245,14 @@ def test_reads_that_finish_inside_max_age_are_current() -> None:
         clock.now += 15_000
 
     client.on_call = _slow
-    assert facts.account_facts_current() is True
+    assert facts.account_facts_current(opens_new_risk=False) is True
 
 
 def test_the_balance_read_uses_the_same_account_split_as_the_order() -> None:
     """#932 Codex r1 HIGH: one parser for both — an undashed 10-digit account splits the same."""
     client = _Client(VTTC8434R=[_OK_BALANCE], FHKST01010100=[_quote("N")])
     facts, _, _ = _facts(client, account="8888888801")
-    assert facts.account_facts_current() is True
+    assert facts.account_facts_current(opens_new_risk=False) is True
     assert client.calls[0]["query"]["CANO"] == ["88888888"]
     assert client.calls[0]["query"]["ACNT_PRDT_CD"] == ["01"]
 
@@ -260,7 +260,7 @@ def test_the_balance_read_uses_the_same_account_split_as_the_order() -> None:
 def test_an_account_that_is_not_ten_digits_is_refused_without_a_balance_get() -> None:
     client = _Client(FHKST01010100=[_quote("N")])
     facts, _, _ = _facts(client, account="1234")
-    assert facts.account_facts_current() is False
+    assert facts.account_facts_current(opens_new_risk=False) is False
     assert [c["tr_id"] for c in client.calls] == ["FHKST01010100"]
 
 
@@ -270,12 +270,12 @@ def test_an_observation_past_max_age_is_refreshed_before_use() -> None:
         FHKST01010100=[_quote("N"), _quote("N")],
     )
     facts, clock, _ = _facts(client)
-    assert facts.account_facts_current() is True
+    assert facts.account_facts_current(opens_new_risk=False) is True
     clock.now += 30_000
-    assert facts.account_facts_current() is True
+    assert facts.account_facts_current(opens_new_risk=False) is True
     assert len(client.calls) == 2
     clock.now += 1
-    assert facts.account_facts_current() is False
+    assert facts.account_facts_current(opens_new_risk=False) is False
     assert len(client.calls) == 4
 
 
@@ -391,6 +391,48 @@ def test_a_long_fault_message_is_truncated_like_a_5xx_body_is() -> None:
     row = sink.rows[0][1]
     assert len(row["balance_msg_cd"]) == 200
     assert len(row["balance_msg1"]) == 200
+
+
+def _balance_holding(**row: Any) -> dict[str, Any]:
+    return {"rt_cd": "0", "msg1": "ok", "output1": [row], "output2": [{}]}
+
+
+def test_a_holding_this_ledger_does_not_know_refuses_the_open_but_not_the_close() -> (
+    None
+):
+    """#1243: 11-17~11-19 005930 — the broker held more than the ledger's entry quantity."""
+    client = _Client(
+        VTTC8434R=[_balance_holding(pdno="005930", hldg_qty="1")],
+        FHKST01010100=[_quote("N")],
+    )
+    facts, _, sink = _facts(client)
+    assert facts.account_facts_current(opens_new_risk=True) is False
+    assert facts.account_facts_current(opens_new_risk=False) is True
+    assert sink.rows[0][1]["open_refusal"] == "balance_holds_unledgered_position"
+
+
+@pytest.mark.parametrize(
+    "row", [{"pdno": "005930"}, {"pdno": "005930", "hldg_qty": ""}]
+)
+def test_a_quantity_cell_that_is_not_a_quantity_refuses_the_open(
+    row: dict[str, Any],
+) -> None:
+    client = _Client(VTTC8434R=[_balance_holding(**row)], FHKST01010100=[_quote("N")])
+    facts, _, sink = _facts(client)
+    assert facts.account_facts_current(opens_new_risk=True) is False
+    assert sink.rows[0][1]["open_refusal"] == "balance_quantity_unreadable"
+
+
+@pytest.mark.parametrize(
+    "row", [{"pdno": "000660", "hldg_qty": "7"}, {"pdno": "005930", "hldg_qty": "0"}]
+)
+def test_another_symbol_and_a_zero_row_leave_the_open_admitted(
+    row: dict[str, Any],
+) -> None:
+    client = _Client(VTTC8434R=[_balance_holding(**row)], FHKST01010100=[_quote("N")])
+    facts, _, sink = _facts(client)
+    assert facts.account_facts_current(opens_new_risk=True) is True
+    assert sink.rows[0][1]["open_refusal"] is None
 
 
 def test_an_unreadable_account_number_records_no_fault_fields() -> None:

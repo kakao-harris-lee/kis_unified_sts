@@ -17,6 +17,10 @@ from tos_runtime.posttrade.uncertain_send import (
     UNCERTAIN_SEND_RECONCILED_KIND,
 )
 from tos_runtime.posttrade.unsent_release import NEVER_ACCEPTED_CAUSE
+from tos_runtime.transport.kis_mock.broker_facts import (
+    BALANCE_HOLDS_UNLEDGERED_POSITION,
+    BROKER_FACTS_OBSERVED_KIND,
+)
 
 from ..transport.kis_mock._fake_kis_server import FakeKisServer
 from . import _fixtures as fx
@@ -147,6 +151,13 @@ def _assert_entry_blocked_at_the_ledger(
     halt = _rows(tenant.runtime, _FLOW_HALTED_KIND)[-1]
     assert halt["step"] == CommitmentStep.LEDGER_VERIFICATION.value, halt
     assert halt["halt_reason"] == HaltReason.AT_MOST_ONE_EXPOSURE_HELD.value, halt
+
+
+def _open_refusal(tenant: faults._Tenant) -> str | None:
+    """Why the last 전송 전 잔고 GET refused an OPEN, as the evidence row carries it."""
+    rows = _rows(tenant.runtime, BROKER_FACTS_OBSERVED_KIND)
+    assert rows, faults._diagnose(tenant)
+    return rows[-1]["open_refusal"]
 
 
 def _exit_event(seq: int) -> Any:
@@ -301,7 +312,7 @@ def test_a_send_closed_as_never_accepted_leaves_the_exit_without_a_proof(
     monkeypatch: pytest.MonkeyPatch,
     server: FakeKisServer,
 ) -> None:
-    """지금의 동작을 고정한다 — 바꾸려면 등급 A: 출하 settle 창이 지나면 미해결은 «받지 않았다» 로 닫힌다."""
+    """출하 settle 창이 지나면 미해결은 «받지 않았다» 로 닫힌다 — 청산은 멎고, 추가 진입은 D3 가 막는다."""
     # SAFETY: 이 테스트만 settle 창을 넓히지 않는다 — 틀의 압축된 출하 창(100ms)이 2026-11-20 실측 형태의 뒷부분(체결됐는데 «받지 않았다» 로 닫힘)을 실제로 밟게 하는 입력이다
     tenant = faults._boot_tenant(
         config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch
@@ -341,11 +352,18 @@ def test_a_send_closed_as_never_accepted_leaves_the_exit_without_a_proof(
         ] == [], faults._diagnose(tenant)
         assert tenant.order_posts() == posts, "the release sent an order"
 
-        # SAFETY: 진입은 더 이상 원장에서 막히지 않는다 — 브로커가 그 수량을 들고 있는 동안 새 위험이 나간다(전송 전 잔고 GET 은 `transport/kis_mock/broker_facts.py::_read_account` 가 rt_cd 만 보고 보유 수량을 읽지 않는다 — 운영도 같다)
+        # SAFETY: 원장에는 막을 예약이 없고 청산도 증명을 받지 못하는 구간이다 — 진입까지 나가면 팔 수 없는 노출이 쌓이므로 전송 전 잔고 GET 이 그 보유를 읽고 거부한다 (D3, #1243)
         tenant.broker.order_ack(tenant.next_odno())
-        reopened = _entry_attempt(tenant, seq=3)
-        assert reopened.flow is not None, faults._diagnose(tenant)
-        assert reopened.flow.handed_off is True, faults._diagnose(tenant)
+        refused_entry = _entry_attempt(tenant, seq=3)
+        faults._assert_refused_before_transport(
+            tenant, refused_entry, posts_before=posts
+        )
+        assert _open_refusal(tenant) == BALANCE_HOLDS_UNLEDGERED_POSITION
+
+        # SAFETY: 거부는 래치가 아니다 — 세션의 신규 위험을 잠그면 정당한 체결 뒤 잔고 반영이 몇 초 늦는 것만으로 하루치 진입이 멎는다
+        tenant.next_bar()
+        tenant.broker_holds(Decimal(0))
+        assert tenant.open_fills(seq=4) > 0
         assert tenant.order_posts() == posts + 1
     finally:
         _close(tenant.runtime)
