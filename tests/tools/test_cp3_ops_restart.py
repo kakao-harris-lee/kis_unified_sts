@@ -183,7 +183,7 @@ _STUB_RUNNER = """#!/usr/bin/env bash
 trap 'exit 143' TERM
 S=${TOS_STOCK_SESSION_ROOT:?}
 ls "${TOS_STOCK_CUSTODY_ROOT:?}/approvals" >"$S/approvals-at-start.txt" 2>&1 || true
-echo 'render ok' >>"$S/session.log"
+[ "${STUB_RUNNER_RENDER_OK:-1}" = 1 ] && echo 'render ok' >>"$S/session.log"
 sleep "${STUB_RUNNER_SLEEP_S:-8}" &
 wait
 """
@@ -608,3 +608,22 @@ def test_1214_a_leading_zero_exec_wait_cannot_abort_the_restart(
     assert "value too great for base" not in result.stdout + result.stderr
     assert "종료 점검 대기자 pid" in result.stdout
     _wait_for(stage.sessions()[0] / "session_end_check.json")
+
+
+def test_1353_a_leading_zero_approval_wait_still_ends_as_rc_4(stage: _Stage) -> None:
+    """rc 4 는 «세션은 떴고 승인이 없다 = 송신 0» 이다 — `$((08 * 10))` 의 중단은 그 rc 와
+    복구 한 줄을 셸 오류로 바꾼다. 러너는 살아 있고 승인은 없는 채로 남는다 (#1353).
+    """
+    result = stage.run(
+        STUB_RUNNER_RENDER_OK="0",
+        STUB_RUNNER_SLEEP_S="30",
+        CP3_DAILY_APPROVAL_WAIT_TRIES="08",
+        CP3_DAILY_APPROVAL_WAIT_SLEEP_S="1",
+        CP3_DAILY_END_CHECK_EXEC_WAIT_S="0",
+        CP3_DAILY_NOTIFY="0",
+    )
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert "value too great for base" not in result.stdout + result.stderr
+    # 8 진수로 읽혔다면 이 메시지를 짓다가 셸이 끝났다 — rc 는 4 가 아니고 복구 줄도 없다.
+    assert "8s 안에 'render ok' 가 없다" in result.stdout
+    assert "write-standing-approval" not in stage.py_log.read_text(encoding="utf-8")

@@ -55,6 +55,21 @@
 set -euo pipefail
 umask 077
 
+# positive_int VALUE DEFAULT — 래퍼(cp3_tenant_daily.sh)의 같은 이름·같은 뜻. 이 스크립트가
+# **산술**을 하는 손잡이만 이것으로 읽는다. 0 이 뜻을 갖는 CP3_DAILY_END_CHECK_EXEC_WAIT_S
+# 는 7b 에서 따로 읽는다(0 = 확인하지 않는다).
+#
+# SAFETY: `10#` — 선행 0 이 붙은 값(`08`)은 bash 산술에서 8진수로 읽혀 «value too great for base» 가 되고 그 오류는 이 스크립트를 중단시킨다 (#1353)
+positive_int() {
+  case $1 in '' | *[!0-9]*)
+    printf '%s\n' "$2"
+    return 0
+    ;;
+  esac
+  local value=$((10#$1))
+  if [ "$value" -gt 0 ]; then printf '%s\n' "$value"; else printf '%s\n' "$2"; fi
+}
+
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
 # 이 스크립트가 있는 트리의 루트. 워크트리에서도 그 워크트리를 가리킨다.
 REPO=$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null) ||
@@ -65,8 +80,10 @@ ST=${CP3_DAILY_STATE:-$HOME/.local/state/tos}
 PY=$MAIN/.venv/bin/python
 ENV_MOCK=${TOS_ENV_MOCK:-$MAIN/.env.mock}
 STOP_AFTER_CLOSE_MIN=${CP3_DAILY_STOP_AFTER_CLOSE_MIN:-10}
-WAIT_TRIES=${CP3_DAILY_APPROVAL_WAIT_TRIES:-120}
-WAIT_SLEEP_S=${CP3_DAILY_APPROVAL_WAIT_SLEEP_S:-10}
+# 둘은 아래 rc 4 의 메시지에서 **곱해진다** — `08` 이면 그 메시지를 짓다가 끝나서, 세션은
+# 떴고 승인은 없는데 운영자가 복구 한 줄도 받지 못한다 (#1353).
+WAIT_TRIES=$(positive_int "${CP3_DAILY_APPROVAL_WAIT_TRIES:-}" 120)
+WAIT_SLEEP_S=$(positive_int "${CP3_DAILY_APPROVAL_WAIT_SLEEP_S:-}" 10)
 
 log() { printf '%s [restart %s] %s\n' "$(TZ=Asia/Seoul date '+%F %T')" "${SYM:-?}" "$*"; }
 die() { log "FAIL rc=$1 — $2"; exit "$1"; }
@@ -149,7 +166,8 @@ WAITER_KILL_S=5
 if [ -z "$RUN_KILL_S" ] || [ -z "$PRODUCER_KILL_S" ] || [ -z "$BAND_KILL_S" ]; then
   die 2 "$SESSION_RUNNER 에서 정지 상수(SIGKILL_AFTER_S · PRODUCER_SIGKILL_AFTER_S · BAND_PROCESS_KILL_AFTER_S)를 읽지 못했다"
 fi
-STOP_WAIT_S=$((RUN_KILL_S + PRODUCER_KILL_S + BAND_KILL_S + WAITER_KILL_S))
+# SAFETY: `10#` — 러너에 선행 0 이 붙은 상수(`090`)가 적히면 이 합이 8진수로 읽혀 «value too great for base» 로 스크립트를 중단시킨다. 아직 아무것도 멈추지 않은 자리라 안전한 쪽이지만, 재시작은 왜 끝났는지 한 줄도 남기지 못한다 (#1353)
+STOP_WAIT_S=$((10#$RUN_KILL_S + 10#$PRODUCER_KILL_S + 10#$BAND_KILL_S + WAITER_KILL_S))
 STOP_POLL_S=2
 STOP_TRIES=$(((STOP_WAIT_S + STOP_POLL_S - 1) / STOP_POLL_S + 1))
 
