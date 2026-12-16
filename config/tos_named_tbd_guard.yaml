@@ -71,12 +71,6 @@ exempt_files:
       부류(문자열 자리에 조용히 승인)가 아니라 별개의 타입 불일치로 하류에서 실패한다.
       RetentionVerdict.record_class/reason 은 설정에서 읽은 값이 아니라 이 모듈이
       계산해 내보내는 출력 필드.
-  - path: tos/runtime/src/tos_runtime/riskstate/_riskstate_primitives.py
-    reason: >-
-      require_explicit_list_str 는 venue._policy_primitives.require_str_list 로
-      위임하는 얇은 래퍼 — 이 파일 자신의 문자열 필드가 없다(호출부인
-      riskstate/_action_flow_policy_loader.py·_aggregate_risk_policy_loader.py 가
-      각자 가드를 갖는다).
   - path: tos/runtime/src/tos_runtime/riskstate/policies.py
     reason: >-
       로더 로직이 없는 얇은 재노출 모듈(타입/도크스트링만) — 실제 로더는

@@ -434,6 +434,23 @@ def test_afg_account_scope_named_tbd_or_not_singleton_refused(
         load_action_flow_policy(path, scheme=SCHEME)
 
 
+def test_afg_unknown_key_refused(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path, "afg.yaml", action_flow_policy_yaml() + "action_classess: []\n"
+    )
+    with pytest.raises(VenuePolicyConfigError, match="action_classess"):
+        load_action_flow_policy(path, scheme=SCHEME)
+
+
+def test_afg_quoted_number_is_not_coerced(tmp_path: Path) -> None:
+    text = action_flow_policy_yaml().replace(
+        "action_flow_generation: 1", 'action_flow_generation: "1"'
+    )
+    path = _write(tmp_path, "afg.yaml", text)
+    with pytest.raises(VenuePolicyConfigError, match="action_flow_generation"):
+        load_action_flow_policy(path, scheme=SCHEME)
+
+
 def test_afg_account_scope_not_explicit_list_refused(tmp_path: Path) -> None:
     """A missing-but-required explicit-list scope array (never null) is refused — the venue"""
     text = action_flow_policy_yaml().replace(
