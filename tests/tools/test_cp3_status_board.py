@@ -2488,6 +2488,32 @@ def test_a_leaf_already_read_is_not_read_again_while_nothing_was_appended(
     assert sb.read_leaf_cached(leaf, leaves) is first
 
 
+def test_the_journal_path_receives_the_leaf_the_board_already_read(
+    streak_state: Path, streak_cfg: sb.BoardConfig, monkeypatch: pytest.MonkeyPatch
+):
+    """누적이 부르는 일지 경로가 판의 ``leaves`` 를 그대로 받는다.
+
+    배선(``tree_streak`` → ``journal_verdicts`` → ``tree_day_verdicts`` →
+    ``tenant_block`` → ``_generations`` → ``_read_generation``)이 한 자리라도
+    끊기면 판정은 그대로 맞고 **비용만** 돌아오므로, 값만 보는 시험은 그것을
+    알아보지 못한다(#1403 리뷰).
+    """
+    reads: list[str] = []
+    real = sb.read_leaf
+
+    def counted(data_dir: Path) -> sb.LeafFacts:
+        reads.append(str(data_dir))
+        return real(data_dir)
+
+    monkeypatch.setattr(sb, "read_leaf", counted)
+
+    long = _streak(_board(streak_cfg, D1012), "long")
+
+    # 판정이 일지에서 왔다는 전제 — 읽기 수만 보면 일지가 아예 돌지 않아도 통과한다.
+    assert (long["days"], long["met"]) == (5, True)
+    assert reads == [str(streak_state / f"{STREAK_TREE_ID}-data" / STREAK_INSTRUMENT)]
+
+
 def test_a_leaf_that_grew_since_it_was_read_is_read_again(tmp_path: Path):
     """읽어 둔 뒤에 행이 붙었으면 그 사본을 쓰지 않는다 — 라이브 잎은 읽는 동안에도 자란다."""
     leaf = _streak_leaf(tmp_path, STREAK_CLEAN_DAYS)
