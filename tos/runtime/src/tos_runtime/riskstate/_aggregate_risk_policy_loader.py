@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Literal
 
+from pydantic import Field, ValidationError, model_validator
 from tos.are import (
     AdverseScenarioKind,
     AggregateRiskPolicy,
@@ -17,26 +19,23 @@ from tos.canonical import CanonicalizationScheme
 from tos.rcl import CapacityComponent, CapacityVector
 
 from tos_runtime.riskstate._riskstate_primitives import (
-    RISK_TEMPLATE_MAPPING_KEYS,
-    require_explicit_list_str,
-    require_nonnegative_decimal,
+    NonNegativeDecimal,
+    UnreadTemplateLeaf,
 )
 from tos_runtime.venue._policy_primitives import (
-    ACCEPTED_SCHEMA_VERSION,
+    AcceptedSchemaVersion,
+    FilledStr,
+    IssuedStatus,
+    OptionalFilledStr,
+    PolicyDocumentModel,
+    SingletonScopeList,
+    TemplateMapping,
+    TemplateRuleList,
     VenuePolicyConfigError,
     check_canonical_digest,
+    enum_token,
     load_mapping,
-    optional_str,
-    require_exact_str,
-    require_filled_str,
-    require_int,
-    require_issued_status,
-    require_list,
-    require_mapping_key,
-    require_nullable_str_key_present,
-    require_str,
-    require_str_list,
-    require_template_shape,
+    render_validation_error,
 )
 
 __all__ = [
@@ -47,48 +46,13 @@ __all__ = [
 
 AGGREGATE_RISK_POLICY_CONFIG_NAME = "aggregate_risk_policy.yaml"
 
-_ARE_ARTIFACT_TYPE = "AGGREGATE_RISK_POLICY"
+AreArtifactType = Literal["AGGREGATE_RISK_POLICY"]
 
-_ARE_TEMPLATE_LIST_KEYS: tuple[str, ...] = (
-    "risk_dimensions",
-    "scope_aggregation_rules",
-    "valuation_and_uncertainty_rules",
-    "scenario_set_requirements",
-    "netting_hedge_and_correlation_rules",
-    "margin_collateral_and_liquidity_rules",
-    "numerical_safety_rules",
-    "dependency_closure_rules",
-    "compatibility_requirements",
-    "invalidation_conditions",
-    "approved_by",
-)
+RiskDimensionToken = Annotated[RiskDimensionKind, enum_token(RiskDimensionKind)]
 
-_ARE_SINGLETON_SCOPE_KEYS: tuple[str, ...] = ("instrument_scope", "account_scope")
-_ARE_LIST_SCOPE_KEYS: tuple[str, ...] = (
-    "environment_scope",
-    "safety_cell_scope",
-    "legal_portfolio_scope",
-    "strategy_scope",
-    "venue_scope",
-    "currency_scope",
-)
+RiskScopeToken = Annotated[RiskScopeKind, enum_token(RiskScopeKind)]
 
-
-def _require_singleton_scope(raw: Mapping[str, Any], key: str, path: Path) -> str:
-    """Like :data:`tos_runtime.venue._policy_primitives.SingletonScopeList`, but for a"""
-    entries = require_list(dict(raw), key, path, "policy")
-    values = require_str_list(entries, path, f"policy.{key}")
-    if len(values) != 1:
-        raise VenuePolicyConfigError(
-            f"{path}: policy.{key} must be a list of EXACTLY one string for a single live "
-            f"scope (v1, plan §2.1) — got {len(values)}"
-        )
-    if values[0] == "TBD" or not values[0].strip():
-        raise VenuePolicyConfigError(
-            f"{path}: policy.{key} is still 'TBD'/empty (named-TBD) — fill the deployment "
-            "coordinate before activation"
-        )
-    return values[0]
+AdverseScenarioToken = Annotated[AdverseScenarioKind, enum_token(AdverseScenarioKind)]
 
 
 @dataclass(frozen=True)
@@ -107,235 +71,157 @@ class LoadedAggregateRiskPolicy:
     account_scope: str
 
 
-def _parse_are_model_view(
-    raw: dict[str, Any], path: Path, *, top_level_generation: int
-) -> tuple[
-    int,
-    str,
-    tuple[RiskDimensionKind, ...],
-    tuple[RiskScopeKind, ...],
-    str | None,
-    str | None,
-    str | None,
-]:
-    mv_raw = require_mapping_key(raw, "_model_view", path)
-    generation = require_int(mv_raw, "policy_generation", path, "_model_view")
-    if generation != top_level_generation:
-        raise VenuePolicyConfigError(
-            f"{path}: _model_view.policy_generation {generation!r} != top-level "
-            f"aggregate_risk_generation {top_level_generation!r} — refusing"
-        )
-    policy_version = require_filled_str(mv_raw, "policy_version", path, "_model_view")
-    dim_entries = require_list(mv_raw, "governed_dimensions", path, "_model_view")
-    dim_tokens = require_str_list(dim_entries, path, "_model_view.governed_dimensions")
-    governed_dimensions: list[RiskDimensionKind] = []
-    for token in dim_tokens:
-        try:
-            governed_dimensions.append(RiskDimensionKind(token))
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: _model_view.governed_dimensions {token!r} is not a known "
-                "RiskDimensionKind"
-            ) from exc
-    scope_entries = require_list(mv_raw, "governed_scopes", path, "_model_view")
-    scope_tokens = require_str_list(scope_entries, path, "_model_view.governed_scopes")
-    governed_scopes: list[RiskScopeKind] = []
-    for token in scope_tokens:
-        try:
-            governed_scopes.append(RiskScopeKind(token))
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: _model_view.governed_scopes {token!r} is not a known RiskScopeKind"
-            ) from exc
-    signer_identity = optional_str(mv_raw, "signer_identity", path, "_model_view")
-    approval_identity = optional_str(mv_raw, "approval_identity", path, "_model_view")
-    evidence_package_ref = optional_str(
-        mv_raw, "evidence_package_ref", path, "_model_view"
-    )
-    return (
-        generation,
-        policy_version,
-        tuple(governed_dimensions),
-        tuple(governed_scopes),
-        signer_identity,
-        approval_identity,
-        evidence_package_ref,
-    )
+class DimensionIdRow(PolicyDocumentModel):
+    """One ``_runtime.dimension_ids`` entry — the (scope, dimension) pair its key composes."""
+
+    scope: RiskScopeToken
+    dimension: RiskDimensionToken
 
 
-def _parse_are_dimension_ids(
-    runtime_raw: dict[str, Any],
-    path: Path,
-    *,
-    governed_dimensions: tuple[RiskDimensionKind, ...],
-    governed_scopes: tuple[RiskScopeKind, ...],
-) -> dict[tuple[RiskScopeKind, RiskDimensionKind], str]:
-    ids_raw = require_mapping_key(runtime_raw, "dimension_ids", path)
-    governed_dimension_set = frozenset(governed_dimensions)
-    governed_scope_set = frozenset(governed_scopes)
-    result: dict[tuple[RiskScopeKind, RiskDimensionKind], str] = {}
-    for dimension_id, entry in ids_raw.items():
-        if not isinstance(entry, dict):
-            raise VenuePolicyConfigError(
-                f"{path}: _runtime.dimension_ids[{dimension_id!r}] must be a mapping"
-            )
-        ctx = f"_runtime.dimension_ids[{dimension_id!r}]"
-        scope_token = require_str(entry, "scope", path, ctx)
-        dimension_token = require_str(entry, "dimension", path, ctx)
-        try:
-            scope = RiskScopeKind(scope_token)
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx}.scope {scope_token!r} is not a known RiskScopeKind"
-            ) from exc
-        try:
-            dimension = RiskDimensionKind(dimension_token)
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx}.dimension {dimension_token!r} is not a known RiskDimensionKind"
-            ) from exc
-        expected_id = f"{scope_token}::{dimension_token}"
-        if dimension_id != expected_id:
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx} key {dimension_id!r} != the required "
-                f"'<scope>::<dimension>' convention {expected_id!r}"
-            )
-        if scope not in governed_scope_set:
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx}.scope {scope_token!r} is not among the policy's own "
-                f"_model_view.governed_scopes {sorted(s.value for s in governed_scope_set)!r}"
-            )
-        if dimension not in governed_dimension_set:
-            raise VenuePolicyConfigError(
-                f"{path}: {ctx}.dimension {dimension_token!r} is not among the policy's own "
-                f"_model_view.governed_dimensions "
-                f"{sorted(d.value for d in governed_dimension_set)!r}"
-            )
-        result[(scope, dimension)] = dimension_id
-    return result
+class AreModelViewBlock(PolicyDocumentModel):
+    """``_model_view`` — the kernel-issued half of the aggregate risk policy."""
+
+    policy_generation: int
+    policy_version: FilledStr
+    governed_dimensions: list[RiskDimensionToken]
+    governed_scopes: list[RiskScopeToken]
+    signer_identity: OptionalFilledStr
+    approval_identity: OptionalFilledStr
+    evidence_package_ref: OptionalFilledStr
 
 
-def _parse_are_effective_limits(
-    runtime_raw: dict[str, Any],
-    path: Path,
-    *,
-    dimension_ids: dict[tuple[RiskScopeKind, RiskDimensionKind], str],
-    unit: str,
-) -> CapacityVector:
-    limits_raw = require_mapping_key(runtime_raw, "effective_limits", path)
-    known_ids = frozenset(dimension_ids.values())
-    components: list[CapacityComponent] = []
-    for dimension_id, value in limits_raw.items():
-        if dimension_id not in known_ids:
-            raise VenuePolicyConfigError(
-                f"{path}: _runtime.effective_limits key {dimension_id!r} is not among "
-                f"_runtime.dimension_ids' own values {sorted(known_ids)!r}"
+class AreRuntimeBlock(PolicyDocumentModel):
+    """``_runtime`` — the dimension ids, their limits, and the required token sets."""
+
+    unit: FilledStr
+    dimension_ids: dict[str, DimensionIdRow]
+    effective_limits: dict[str, NonNegativeDecimal]
+    envelope_max: dict[str, NonNegativeDecimal]
+    required_scenario_kinds: list[AdverseScenarioToken]
+    required_scopes: list[RiskScopeToken]
+    applicable_risk_scopes: list[RiskScopeToken]
+
+    @model_validator(mode="after")
+    def _dimension_id_keys_compose_their_own_pair(self) -> AreRuntimeBlock:
+        # SAFETY: the composed '<scope>::<dimension>' id is what RCL looks capacity up by, so a key that does not spell its own pair would bind a limit to a dimension nobody governs
+        for dimension_id, row in self.dimension_ids.items():
+            expected_id = f"{row.scope.value}::{row.dimension.value}"
+            if dimension_id != expected_id:
+                raise ValueError(
+                    f"_runtime.dimension_ids[{dimension_id!r}] key != the required "
+                    f"'<scope>::<dimension>' convention {expected_id!r}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _limits_name_only_governed_dimension_ids(self) -> AreRuntimeBlock:
+        known_ids = frozenset(self.dimension_ids)
+        # SAFETY: a limit keyed on an id no dimension declares is a ceiling nothing reads — the dimension it was meant to bound would run unbounded
+        for block_name, block in (
+            ("effective_limits", self.effective_limits),
+            ("envelope_max", self.envelope_max),
+        ):
+            for dimension_id in block:
+                if dimension_id not in known_ids:
+                    raise ValueError(
+                        f"_runtime.{block_name} key {dimension_id!r} is not among "
+                        f"_runtime.dimension_ids' own values {sorted(known_ids)!r}"
+                    )
+        # SAFETY: every ARE-governed dimension must have a real envelope ceiling, or step 6 compares a proposal against a bound that was never declared
+        missing = sorted(known_ids - frozenset(self.envelope_max))
+        if missing:
+            raise ValueError(
+                f"_runtime.envelope_max declares no ceiling for governed dimension "
+                f"id(s) {missing!r} — every ARE-governed dimension must have a real "
+                "envelope ceiling"
             )
-        magnitude = require_nonnegative_decimal(
-            value, path, f"_runtime.effective_limits[{dimension_id!r}]"
-        )
-        components.append(
+        return self
+
+
+class AggregateRiskPolicyDocument(PolicyDocumentModel):
+    """The whole ``aggregate_risk_policy.yaml`` INSTANCE document."""
+
+    artifact_type: AreArtifactType
+    schema_version: AcceptedSchemaVersion
+    policy_id: FilledStr
+    policy_version: UnreadTemplateLeaf = None
+    aggregate_risk_generation: int
+    canonical_digest: str
+    # SAFETY: a DRAFT (or any other non-ISSUED) policy records a risk allocation still under review — activating one would size positions against limits nobody approved
+    status: IssuedStatus
+    environment_scope: list[str]
+    safety_cell_scope: list[str]
+    legal_portfolio_scope: list[str]
+    account_scope: SingletonScopeList
+    strategy_scope: list[str]
+    venue_scope: list[str]
+    instrument_scope: SingletonScopeList
+    currency_scope: list[str]
+    global_scope_included: bool
+    hard_safety_envelope: TemplateMapping
+    runtime_safety_profile: TemplateMapping
+    risk_dimensions: TemplateRuleList
+    scope_aggregation_rules: TemplateRuleList
+    valuation_and_uncertainty_rules: TemplateRuleList
+    scenario_set_requirements: TemplateRuleList
+    netting_hedge_and_correlation_rules: TemplateRuleList
+    margin_collateral_and_liquidity_rules: TemplateRuleList
+    numerical_safety_rules: TemplateRuleList
+    dependency_closure_rules: TemplateRuleList
+    materiality_default: UnreadTemplateLeaf = None
+    unknown_disposition: UnreadTemplateLeaf = None
+    compatibility_requirements: TemplateRuleList
+    invalidation_conditions: TemplateRuleList
+    approved_by: TemplateRuleList
+    effective_from: str | None
+    review_due: str | None
+    authority: TemplateMapping
+    evidence: TemplateMapping
+    model_view: AreModelViewBlock = Field(alias="_model_view")
+    runtime: AreRuntimeBlock = Field(alias="_runtime")
+
+    @model_validator(mode="after")
+    def _generations_agree(self) -> AggregateRiskPolicyDocument:
+        # SAFETY: two disagreeing generation numbers in one document leave which one the evidence records undecided, so a leaf could be bound to a generation nobody issued
+        if self.model_view.policy_generation != self.aggregate_risk_generation:
+            raise ValueError(
+                f"_model_view.policy_generation {self.model_view.policy_generation!r} "
+                f"!= top-level aggregate_risk_generation "
+                f"{self.aggregate_risk_generation!r} — refusing"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _dimension_ids_stay_inside_the_governed_sets(
+        self,
+    ) -> AggregateRiskPolicyDocument:
+        governed_scopes = frozenset(self.model_view.governed_scopes)
+        governed_dimensions = frozenset(self.model_view.governed_dimensions)
+        for dimension_id, row in self.runtime.dimension_ids.items():
+            ctx = f"_runtime.dimension_ids[{dimension_id!r}]"
+            # SAFETY: a dimension id outside the policy's own governed sets would carry a limit the kernel never aggregates, so that scope's exposure would accumulate unchecked
+            if row.scope not in governed_scopes:
+                raise ValueError(
+                    f"{ctx}.scope {row.scope.value!r} is not among the policy's own "
+                    f"_model_view.governed_scopes "
+                    f"{sorted(s.value for s in governed_scopes)!r}"
+                )
+            if row.dimension not in governed_dimensions:
+                raise ValueError(
+                    f"{ctx}.dimension {row.dimension.value!r} is not among the policy's "
+                    f"own _model_view.governed_dimensions "
+                    f"{sorted(d.value for d in governed_dimensions)!r}"
+                )
+        return self
+
+
+def _capacity_vector(magnitudes: Mapping[str, Decimal], *, unit: str) -> CapacityVector:
+    return CapacityVector(
+        components=tuple(
             CapacityComponent(dimension_id=dimension_id, magnitude=magnitude, unit=unit)
+            for dimension_id, magnitude in magnitudes.items()
         )
-    return CapacityVector(components=tuple(components))
-
-
-def _parse_are_envelope_max(
-    runtime_raw: dict[str, Any],
-    path: Path,
-    *,
-    dimension_ids: dict[tuple[RiskScopeKind, RiskDimensionKind], str],
-    unit: str,
-) -> CapacityVector:
-    """``_runtime.envelope_max`` — step 6's ``injected_envelope_max`` ceiling (module"""
-    envelope_raw = require_mapping_key(runtime_raw, "envelope_max", path)
-    known_ids = frozenset(dimension_ids.values())
-    components: list[CapacityComponent] = []
-    for dimension_id, value in envelope_raw.items():
-        if dimension_id not in known_ids:
-            raise VenuePolicyConfigError(
-                f"{path}: _runtime.envelope_max key {dimension_id!r} is not among "
-                f"_runtime.dimension_ids' own values {sorted(known_ids)!r}"
-            )
-        magnitude = require_nonnegative_decimal(
-            value, path, f"_runtime.envelope_max[{dimension_id!r}]"
-        )
-        components.append(
-            CapacityComponent(dimension_id=dimension_id, magnitude=magnitude, unit=unit)
-        )
-    missing = sorted(known_ids - frozenset(envelope_raw))
-    if missing:
-        raise VenuePolicyConfigError(
-            f"{path}: _runtime.envelope_max declares no ceiling for governed dimension "
-            f"id(s) {missing!r} — every ARE-governed dimension must have a real envelope "
-            "ceiling"
-        )
-    return CapacityVector(components=tuple(components))
-
-
-def _parse_are_runtime_sets(
-    runtime_raw: dict[str, Any], path: Path
-) -> tuple[frozenset[AdverseScenarioKind], frozenset[RiskScopeKind], tuple[str, ...]]:
-    """The three ``_runtime`` token-set fields ``required_scenario_kinds``/"""
-    scenario_entries = require_list(
-        runtime_raw, "required_scenario_kinds", path, "_runtime"
     )
-    scenario_tokens = require_str_list(
-        scenario_entries, path, "_runtime.required_scenario_kinds"
-    )
-    required_scenario_kinds: set[AdverseScenarioKind] = set()
-    for token in scenario_tokens:
-        try:
-            required_scenario_kinds.add(AdverseScenarioKind(token))
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: _runtime.required_scenario_kinds {token!r} is not a known "
-                "AdverseScenarioKind"
-            ) from exc
-    scope_entries = require_list(runtime_raw, "required_scopes", path, "_runtime")
-    scope_tokens = require_str_list(scope_entries, path, "_runtime.required_scopes")
-    required_scopes: set[RiskScopeKind] = set()
-    for token in scope_tokens:
-        try:
-            required_scopes.add(RiskScopeKind(token))
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: _runtime.required_scopes {token!r} is not a known RiskScopeKind"
-            ) from exc
-    applicable_entries = require_list(
-        runtime_raw, "applicable_risk_scopes", path, "_runtime"
-    )
-    applicable_tokens = require_str_list(
-        applicable_entries, path, "_runtime.applicable_risk_scopes"
-    )
-    for token in applicable_tokens:
-        try:
-            RiskScopeKind(token)
-        except ValueError as exc:
-            raise VenuePolicyConfigError(
-                f"{path}: _runtime.applicable_risk_scopes {token!r} is not a known "
-                "RiskScopeKind"
-            ) from exc
-    return (
-        frozenset(required_scenario_kinds),
-        frozenset(required_scopes),
-        tuple(applicable_tokens),
-    )
-
-
-def _parse_are_top_level_scopes(raw: dict[str, Any], path: Path) -> dict[str, str]:
-    """The two singleton scope strings + the list-scope/``global_scope_included`` presence"""
-    singleton_scopes = {
-        key: _require_singleton_scope(raw, key, path)
-        for key in _ARE_SINGLETON_SCOPE_KEYS
-    }
-    for key in _ARE_LIST_SCOPE_KEYS:
-        require_explicit_list_str(raw, key, path, "policy")
-    if not isinstance(raw.get("global_scope_included"), bool):
-        raise VenuePolicyConfigError(
-            f"{path}: policy.global_scope_included must be a bool"
-        )
-    return singleton_scopes
 
 
 def load_aggregate_risk_policy(
@@ -343,74 +229,45 @@ def load_aggregate_risk_policy(
 ) -> LoadedAggregateRiskPolicy:
     """Load, fail-closed-validate, and kernel-issue an Aggregate Risk Policy INSTANCE document"""
     raw = load_mapping(path, "aggregate risk policy")
-    require_exact_str(raw, "artifact_type", _ARE_ARTIFACT_TYPE, path, "policy")
-    require_exact_str(raw, "schema_version", ACCEPTED_SCHEMA_VERSION, path, "policy")
-    require_issued_status(raw, path)
-    policy_id = require_filled_str(raw, "policy_id", path, "policy")
-    top_level_generation = require_int(raw, "aggregate_risk_generation", path, "policy")
-    require_nullable_str_key_present(raw, "effective_from", path, "policy")
-    require_nullable_str_key_present(raw, "review_due", path, "policy")
+    try:
+        document = AggregateRiskPolicyDocument.model_validate(raw)
+    except ValidationError as exc:
+        raise VenuePolicyConfigError(
+            render_validation_error(exc, path, "aggregate risk policy")
+        ) from exc
 
-    singleton_scopes = _parse_are_top_level_scopes(raw, path)
-
-    (
-        model_view_generation,
-        policy_version,
-        governed_dimensions,
-        governed_scopes,
-        signer_identity,
-        approval_identity,
-        evidence_package_ref,
-    ) = _parse_are_model_view(raw, path, top_level_generation=top_level_generation)
-
-    runtime_raw = require_mapping_key(raw, "_runtime", path)
-    unit = require_filled_str(runtime_raw, "unit", path, "_runtime")
-    dimension_ids = _parse_are_dimension_ids(
-        runtime_raw,
-        path,
-        governed_dimensions=governed_dimensions,
-        governed_scopes=governed_scopes,
-    )
-    effective_limits = _parse_are_effective_limits(
-        runtime_raw, path, dimension_ids=dimension_ids, unit=unit
-    )
-    envelope_max = _parse_are_envelope_max(
-        runtime_raw, path, dimension_ids=dimension_ids, unit=unit
-    )
-    required_scenario_kinds, required_scopes, applicable_tokens = (
-        _parse_are_runtime_sets(runtime_raw, path)
-    )
-
-    require_template_shape(
-        raw,
-        path,
-        list_keys=_ARE_TEMPLATE_LIST_KEYS,
-        mapping_keys=RISK_TEMPLATE_MAPPING_KEYS,
-    )
-
+    model_view = document.model_view
+    runtime = document.runtime
     policy = AggregateRiskPolicy.issue(
         scheme=scheme,
-        policy_id=policy_id,
-        policy_generation=model_view_generation,
-        policy_version=policy_version,
-        governed_dimensions=governed_dimensions,
-        governed_scopes=governed_scopes,
-        signer_identity=signer_identity,
-        approval_identity=approval_identity,
-        evidence_package_ref=evidence_package_ref,
+        policy_id=document.policy_id,
+        policy_generation=model_view.policy_generation,
+        policy_version=model_view.policy_version,
+        governed_dimensions=tuple(model_view.governed_dimensions),
+        governed_scopes=tuple(model_view.governed_scopes),
+        signer_identity=model_view.signer_identity,
+        approval_identity=model_view.approval_identity,
+        evidence_package_ref=model_view.evidence_package_ref,
     )
     assert isinstance(policy, AggregateRiskPolicy)
     check_canonical_digest(raw, path, policy.canonical_digest, "policy")
 
     return LoadedAggregateRiskPolicy(
         policy=policy,
-        dimension_ids=dimension_ids,
-        effective_limits=effective_limits,
-        envelope_max=envelope_max,
-        required_scenario_kinds=required_scenario_kinds,
-        required_scopes=required_scopes,
-        applicable_risk_scopes=applicable_tokens,
-        unit=unit,
-        instrument_scope=singleton_scopes["instrument_scope"],
-        account_scope=singleton_scopes["account_scope"],
+        dimension_ids={
+            (row.scope, row.dimension): dimension_id
+            for dimension_id, row in runtime.dimension_ids.items()
+        },
+        effective_limits=_capacity_vector(
+            dict(runtime.effective_limits), unit=runtime.unit
+        ),
+        envelope_max=_capacity_vector(dict(runtime.envelope_max), unit=runtime.unit),
+        required_scenario_kinds=frozenset(runtime.required_scenario_kinds),
+        required_scopes=frozenset(runtime.required_scopes),
+        applicable_risk_scopes=tuple(
+            scope.value for scope in runtime.applicable_risk_scopes
+        ),
+        unit=runtime.unit,
+        instrument_scope=document.instrument_scope[0],
+        account_scope=document.account_scope[0],
     )

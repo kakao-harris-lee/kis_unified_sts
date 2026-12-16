@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import BeforeValidator
 
 from tos_runtime.venue._policy_primitives import (
     TEMPLATE_MAPPING_KEYS,
@@ -16,6 +18,8 @@ from tos_runtime.venue._policy_primitives import (
 
 __all__ = [
     "RISK_TEMPLATE_MAPPING_KEYS",
+    "NonNegativeDecimal",
+    "UnreadTemplateLeaf",
     "require_explicit_list_str",
     "require_nonnegative_decimal",
 ]
@@ -25,6 +29,24 @@ RISK_TEMPLATE_MAPPING_KEYS: tuple[str, ...] = (
     "hard_safety_envelope",
     "runtime_safety_profile",
 )
+
+
+def _nonnegative_decimal(value: Any) -> Any:
+    # SAFETY: a magnitude is authored as a decimal-shaped string or int so no float rounding ever reaches a risk limit, and a negative ceiling would admit every proposal instead of bounding it
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError("must be a decimal-shaped string or int")
+    try:
+        magnitude = Decimal(str(value))
+    except InvalidOperation:
+        raise ValueError("is not a valid decimal") from None
+    if magnitude < 0:
+        raise ValueError(f"must be non-negative (got {magnitude})")
+    return magnitude
+
+
+NonNegativeDecimal = Annotated[Decimal, BeforeValidator(_nonnegative_decimal)]
+
+UnreadTemplateLeaf = Any
 
 
 def require_explicit_list_str(
