@@ -6,13 +6,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 from tos.brokercap import mock_order_without_position_or_cash
+from tos.egressgw import OrderConstructionStage
 
 from tos_runtime.brokercap import BrokerScopesConfig
+from tos_runtime.compose._attempt_arm import attempt_position_effect
 from tos_runtime.compose._kis_credential_wiring import (
     KisCredentialSessionsCell,
     kis_mock_credential_session,
     kis_transport_pacing,
 )
+from tos_runtime.risk.ledger_stages import OPEN_EFFECT
 from tos_runtime.time.sources import MonotonicSource
 from tos_runtime.transport.kis_mock.broker_facts import (
     BROKER_FACTS_CONFIG_NAME,
@@ -49,8 +52,19 @@ class BrokerFactsWiring:
     def tradability(self, own: FlagReader) -> FlagReader:
         return self._pick(own, lambda facts: facts.tradability_facts_current())
 
-    def account(self, own: FlagReader) -> FlagReader:
-        return self._pick(own, lambda facts: facts.account_facts_current())
+    def account(
+        self, own: FlagReader, *, construction_stage: OrderConstructionStage
+    ) -> FlagReader:
+        """``account_facts_current``, where an OPEN also needs a balance free of this symbol."""
+        # SAFETY: 진입 여부는 이 자리에서만 알 수 있다 — 청산에도 거부를 걸면 원장이 아는 보유조차 팔 수 없다
+        return self._pick(
+            own,
+            lambda facts: facts.account_facts_current(
+                opens_new_risk=(
+                    attempt_position_effect(construction_stage) == OPEN_EFFECT
+                )
+            ),
+        )
 
     def generation(self) -> bool | None:
         """``broker_constraint_generation_current``'s mock-class source; ``None`` otherwise"""

@@ -16,8 +16,9 @@ from tos_runtime.posttrade.close_quantities import (
     ReceiptObservation,
     final_cancelled_partial_quantity,
     final_full_fill_quantity,
-    final_non_execution_zero,
+    proven_close_quantity,
 )
+from tos_runtime.posttrade.uncertain_send import late_candidate_attempt_ids
 from tos_runtime.posttrade.unsent_release import NEVER_SENT_RELEASE_CAUSES
 from tos_runtime.rcl.log import (
     ReservationTransitionHistory,
@@ -639,6 +640,7 @@ def _prove_candidates(
     receipt_rows: tuple[ReceiptObservation, ...],
     release_evidence: tuple[_ReleaseEvidence, ...],
     never_sent_ids: frozenset[str],
+    late_candidate_ids: frozenset[str],
 ) -> tuple[Decimal, Decimal | None] | CloseHistoryRefusal:
     """Prove each later reservation and sum only the distinct final close quantities."""
     seen_attempts = {entry_attempt_id}
@@ -669,12 +671,6 @@ def _prove_candidates(
             and attempt_id != current_attempt_id
         ):
             return CloseHistoryRefusal.CURRENT_ATTEMPT_UNPROVEN
-        quantity = final_full_fill_quantity(
-            receipt_rows,
-            attempt_id=attempt_id,
-            account=account,
-            instrument=instrument,
-        )
         reservation_transitions = tuple(
             row for row in transitions if row.reservation_id == reservation_id
         )
@@ -686,19 +682,14 @@ def _prove_candidates(
             account=account,
             instrument=instrument,
         )
-        executed_nothing = (
-            quantity is None
-            and release_proven
-            and final_non_execution_zero(
-                receipt_rows,
-                attempt_id=attempt_id,
-                account=account,
-                instrument=instrument,
-            )
+        quantity, executed_nothing = proven_close_quantity(
+            receipt_rows,
+            attempt_id=attempt_id,
+            account=account,
+            instrument=instrument,
+            release_proven=release_proven,
+            on_late_candidate_watch=attempt_id in late_candidate_ids,
         )
-        if executed_nothing:
-            # SAFETY: 해제가 증명된 체결 0 청산만 0 으로 넘긴다 — 해제가 증명되지 않은 후보까지 넘기면 아직 체결될 수 있는 청산을 «없었다» 로 읽고 그 보유를 이력이 잃는다 (DR-0007 E4 · 해소 설계 D1)
-            quantity = Decimal(0)
         if quantity is None:
             return CloseHistoryRefusal.FILL_UNPROVEN
         if not release_proven:
@@ -881,6 +872,7 @@ def durable_close_history(
     try:
         release_evidence = _release_evidence(evidence_store)
         never_sent_ids = _never_sent_release_ids(evidence_store)
+        late_candidate_ids = late_candidate_attempt_ids(evidence_store)
     except Exception:  # noqa: BLE001 - malformed/unreadable release proof must hold
         return _refused(
             CloseHistoryRefusal.RELEASE_UNPROVEN, entry_attempt_id=entry_attempt_id
@@ -898,6 +890,7 @@ def durable_close_history(
         receipt_rows=receipt_rows,
         release_evidence=release_evidence,
         never_sent_ids=never_sent_ids,
+        late_candidate_ids=late_candidate_ids,
     )
     if isinstance(totals, CloseHistoryRefusal):
         return _refused(totals, entry_attempt_id=entry_attempt_id)
