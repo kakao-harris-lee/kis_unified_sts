@@ -1,9 +1,10 @@
-"""DR-0007 E4 — a close that EXPIRED having executed nothing counts as zero (#1348 · #1242)."""
+"""A close that finished having executed nothing counts as zero (DR-0007 E4 · D1; #1242)."""
 
 from __future__ import annotations
 
 from decimal import Decimal
 
+import pytest
 from tos.engine.records import EgressResultPayload
 from tos.engine.vocabulary import EgressResultKind
 from tos.rcl import CapacityState
@@ -15,6 +16,7 @@ from tos_runtime.posttrade.close_quantities import (
     ReceiptObservation,
     final_non_execution_zero,
 )
+from tos_runtime.posttrade.uncertain_send import UNCERTAIN_SEND_LATE_CANDIDATE_KIND
 from tos_runtime.recon.ports import (
     WitnessOrder,
     WitnessOrderState,
@@ -127,14 +129,19 @@ def _history(rig: Rig):
     )
 
 
+@pytest.mark.parametrize(
+    ("kind", "witness_state"),
+    [
+        (EgressResultKind.EXPIRED, WitnessOrderState.EXPIRED),
+        (EgressResultKind.CANCEL_ACK, WitnessOrderState.CANCELLED),
+    ],
+)
 def test_a_close_that_executed_nothing_leaves_the_whole_entry_to_close(
-    rig: Rig,
+    rig: Rig, kind: EgressResultKind, witness_state: WitnessOrderState
 ) -> None:
     """Without this the released close stays ``FILL_UNPROVEN`` and the next CLOSE is refused"""
-    payload = _arrange_non_execution_close(rig, EgressResultKind.EXPIRED)
-    consumer = cycle._cycle_consumer(
-        rig, witness=_ZeroCloseWitness(WitnessOrderState.EXPIRED)
-    )
+    payload = _arrange_non_execution_close(rig, kind)
+    consumer = cycle._cycle_consumer(rig, witness=_ZeroCloseWitness(witness_state))
 
     assert consumer.consume(payload).released is True
     history = _history(rig)
@@ -147,14 +154,30 @@ def test_a_close_that_executed_nothing_leaves_the_whole_entry_to_close(
     )
 
 
-def test_a_cancel_settled_close_is_still_refused(rig: Rig) -> None:
-    """Everything E4 needs except an ``EXPIRED`` receipt — the key-off shape, and D1's"""
-    payload = _arrange_non_execution_close(rig, EgressResultKind.CANCEL_ACK)
+def test_a_rejected_close_is_still_refused(rig: Rig) -> None:
+    """A terminal kind no measurement admitted: the proven set, not «nothing filled», decides."""
+    payload = _arrange_non_execution_close(rig, EgressResultKind.REJECT)
     consumer = cycle._cycle_consumer(
         rig, witness=_ZeroCloseWitness(WitnessOrderState.CANCELLED)
     )
 
     assert consumer.consume(payload).released is True
+    assert _history(rig).refusal is CloseHistoryRefusal.FILL_UNPROVEN
+
+
+def test_a_close_the_late_candidate_watch_named_is_still_refused(rig: Rig) -> None:
+    """A broker row the released send could own: its zero is not the scope's zero (#1164)."""
+    payload = _arrange_non_execution_close(rig, EgressResultKind.CANCEL_ACK)
+    consumer = cycle._cycle_consumer(
+        rig, witness=_ZeroCloseWitness(WitnessOrderState.CANCELLED)
+    )
+    assert consumer.consume(payload).released is True
+    rig.evidence_store.append(
+        {"attempt_id": cycle._CLOSE_ATTEMPT},
+        kind=UNCERTAIN_SEND_LATE_CANDIDATE_KIND,
+        record_class=UNCERTAIN_SEND_LATE_CANDIDATE_KIND,
+    )
+
     assert _history(rig).refusal is CloseHistoryRefusal.FILL_UNPROVEN
 
 
