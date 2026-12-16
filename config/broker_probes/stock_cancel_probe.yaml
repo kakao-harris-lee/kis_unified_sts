@@ -89,6 +89,16 @@ flat_check:
   # 값에 닿으면 페이지가 잘렸을 수 있으므로 「미결 주문 없음」을 주장하지 않고
   # 거부한다(fail-closed).
   ccld_page_row_cap: 15
+  # 정리의 되팔기가 접수(rt_cd=0)된 뒤 잔고를 **추가로** 몇 번 더 읽고 판정하는가.
+  # 2026-12-03 시행 S: 되팔기는 접수됐고 살아 있는 주문은 0 이었는데 직후의 잔고
+  # 조회가 아직 보유 1 을 돌려줘 PSC_FLAT_AT_END=no · SHARES_STILL_HELD 로 끝났다
+  # (1분쯤 뒤 GET 전용 mock_flat_check 는 같은 종목을 flat 으로 답했다). 체결 반영이
+  # 조회보다 늦을 수 있으므로 한 번 읽고 단정하지 않는다.
+  # 창(observation.cancel_window_s)이 아니라 **횟수**인 이유: 늦은 창 시간 예산이
+  # 이 항을 정확히 세야 하고(한 번 읽기는 잔고 한 바퀴 = balance_max_pages 호출,
+  # 각 호출이 limits.pace_s 를 기다린다), 관측 창은 취소 뒤 늦은 체결을 보는 다른
+  # 질문의 길이다. 3회 × 5페이지 × 2.0s ≈ 30s 로 위 관측 지연을 덮는다.
+  settle_reads: 3
 
 trials:
   a:

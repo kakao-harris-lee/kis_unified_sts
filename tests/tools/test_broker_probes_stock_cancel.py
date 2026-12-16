@@ -94,6 +94,7 @@ class _Broker:
         org_no: str = _ORG_NO,
         drop_aspr_unit_after: int | None = None,
         fill_qty_override: int | None = None,
+        sell_settle_reads: int = 0,
     ) -> None:
         self.cancel_shape = cancel_shape
         self.fills = fills
@@ -110,6 +111,10 @@ class _Broker:
         self.org_no = org_no
         self.drop_aspr_unit_after = drop_aspr_unit_after
         self.fill_qty_override = fill_qty_override
+        # How many balance reads after a sell still answer the PRE-sell quantity.
+        self.sell_settle_reads = sell_settle_reads
+        self._stale_reads_left = 0
+        self._unreflected_sell = 0
         self.quotes_served = 0
         self.rows: list[dict[str, Any]] = []
         self.calls: list[dict[str, Any]] = []
@@ -161,7 +166,11 @@ class _Broker:
         side = "BUY" if tr_id.endswith("0802U") else "SELL"
         price = body["ORD_UNPR"]
         if side == "SELL":
-            self.holding = max(0, self.holding - qty)
+            if self.sell_settle_reads:
+                self._unreflected_sell += qty
+                self._stale_reads_left = self.sell_settle_reads
+            else:
+                self.holding = max(0, self.holding - qty)
             filled = qty
         elif self.partial_fill is not None:
             filled = min(self.partial_fill, qty)
@@ -256,6 +265,12 @@ class _Broker:
             }
         page = int(params.get("CTX_AREA_NK100") or 0)
         last_page = page >= self.balance_pages - 1
+        if last_page and self._unreflected_sell:
+            if self._stale_reads_left > 0:
+                self._stale_reads_left -= 1
+            else:
+                self.holding = max(0, self.holding - self._unreflected_sell)
+                self._unreflected_sell = 0
         rows = (
             [{"pdno": _SYMBOL, "hldg_qty": str(self.holding)}]
             if last_page and self.holding >= 0
@@ -400,7 +415,11 @@ def _config_file(tmp_path: Path, **overrides: Any) -> Path:
             "cleanup": {"cancel_attempts": 2, "retry_s": 0.001},
         },
         "observation": {"cancel_window_s": 0.01, "poll_interval_s": 0.005},
-        "flat_check": {"balance_max_pages": 5, "ccld_page_row_cap": 15},
+        "flat_check": {
+            "balance_max_pages": 5,
+            "ccld_page_row_cap": 15,
+            "settle_reads": 3,
+        },
         "trials": {
             "a": {"quantity": 1, "price_offset_pct": 25.0},
             "b": {"enabled": True, "quantity": 2, "price_offset_pct": 5.0},
@@ -1074,6 +1093,52 @@ def test_the_account_ends_flat_after_a_full_fill(
     assert sells[0]["body"]["ORD_DVSN"] == "01", "시장가, so the flatten does not rest"
 
 
+def test_a_sell_back_the_balance_has_not_reflected_yet_is_read_again(
+    mock_env: None, install: Any, tmp_path: Path
+) -> None:
+    """2026-12-03's failing input: accepted sell-back, balance still answers 1.
+
+    The sell-back is accepted and no order is left live, but the first balance
+    read after it still carries the pre-sell quantity. One read made that
+    ``SHARES_STILL_HELD`` and sent the operator to the account by hand.
+    """
+    broker = install(_Broker(cancel_shape="flag", fills=True, sell_settle_reads=1))
+    run = probe_psc(_args(_config_file(tmp_path), tmp_path, trial="b"))
+    cleanup = run.measurements["cleanup"]
+    assert cleanup["status"] == _CLEAN_FLAT
+    assert broker.holding == 0
+    polls = cleanup["holding_settle_polls"]
+    assert [p["qty"] for p in polls] == [2, 0], "held once, then flat — both recorded"
+    assert cleanup["holding_final"] is polls[-1], "the verdict reads the LAST poll"
+
+
+def test_a_holding_that_never_settles_is_still_reported_held(
+    mock_env: None, install: Any, tmp_path: Path
+) -> None:
+    """Fail-closed: re-reading is bounded, and exhausting it does not claim flat."""
+    install(_Broker(cancel_shape="flag", fills=True, sell_settle_reads=99))
+    run = probe_psc(
+        _args(
+            _config_file(tmp_path, **{"flat_check.settle_reads": 2}),
+            tmp_path,
+            trial="b",
+        )
+    )
+    cleanup = run.measurements["cleanup"]
+    assert cleanup["status"] == probes_stock_cancel._CLEAN_STILL_HELD
+    assert len(cleanup["holding_settle_polls"]) == 3, "the first read plus two more"
+
+
+def test_the_late_window_budget_counts_the_settle_re_reads(tmp_path: Path) -> None:
+    """Each re-read is a balance WALK, so the gate must pay for all of its pages."""
+    base = load_config(_config_file(tmp_path, **{"flat_check.settle_reads": 1}))
+    more = load_config(_config_file(tmp_path, **{"flat_check.settle_reads": 3}))
+    assert more.paced_calls("a") - base.paced_calls("a") == (
+        2 * base.flat_check.balance_max_pages
+    )
+    assert more.run_duration_s("a") > base.run_duration_s("a")
+
+
 def test_a_partial_fill_is_reported_when_the_broker_produces_one(
     mock_env: None, install: Any, tmp_path: Path
 ) -> None:
@@ -1263,6 +1328,7 @@ def test_the_shipped_config_loads() -> None:
         "observation.cancel_window_s",
         "observation.poll_interval_s",
         "flat_check.balance_max_pages",
+        "flat_check.settle_reads",
         "trials.a.quantity",
         "trials.b.enabled",
         "trials.s.enabled",
@@ -1283,6 +1349,8 @@ def test_a_missing_limit_is_refused_not_defaulted(tmp_path: Path, key: str) -> N
         ({"limits.pace_s": 0.0005}, "below limits.pace_s_floor"),
         ({"trials.b.quantity": 99}, "exceeds"),
         ({"session.window.end": "09:00"}, "not before end"),
+        # 0 re-reads is the single read that mis-reported held on 2026-12-03.
+        ({"flat_check.settle_reads": 0}, "must be >= 1"),
     ],
 )
 def test_an_out_of_bound_value_is_refused(
