@@ -38,7 +38,7 @@ def _by_name(document: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("tree", TREES)
-class TestDeclarationMatchesTheStrategyYaml:
+class TestTheShippedDeclarationsLoadAndPublishWhatTheyMust:
     def test_it_loads(self, tree: str) -> None:
         document = load_fields_file(_fields_yaml(tree))
         assert document.fields
