@@ -101,30 +101,26 @@ def test_reopening_a_store_at_the_current_version_passes_silently(
     store2.close()
 
 
-def test_a_behind_user_version_refuses_boot(tmp_path: Path) -> None:
-    """(M3) If the ``user_version`` check were removed, a file stamped at a version BEHIND the"""
+@pytest.mark.parametrize(
+    ("stamped", "expected"),
+    [
+        # (M3) If the ``user_version`` check were removed, a file stamped at a version BEHIND the
+        pytest.param(0, "BEHIND", id="behind"),
+        pytest.param(EVIDENCE_SCHEMA_VERSION + 1, "AHEAD", id="ahead"),
+    ],
+)
+def test_a_disagreeing_user_version_refuses_boot(
+    tmp_path: Path, stamped: int, expected: str
+) -> None:
     path = tmp_path / "evidence.sqlite3"
     store = SqliteEvidenceStore(path, key_provider=FixedKeyProvider())
     store.close()
 
     conn = sqlite3.connect(str(path))
-    conn.execute("PRAGMA user_version = 0")
+    conn.execute(f"PRAGMA user_version = {stamped}")
     conn.close()
 
-    with pytest.raises(SchemaVersionRefused, match="BEHIND"):
-        SqliteEvidenceStore(path, key_provider=FixedKeyProvider())
-
-
-def test_an_ahead_user_version_also_refuses_boot(tmp_path: Path) -> None:
-    path = tmp_path / "evidence.sqlite3"
-    store = SqliteEvidenceStore(path, key_provider=FixedKeyProvider())
-    store.close()
-
-    conn = sqlite3.connect(str(path))
-    conn.execute(f"PRAGMA user_version = {EVIDENCE_SCHEMA_VERSION + 1}")
-    conn.close()
-
-    with pytest.raises(SchemaVersionRefused, match="AHEAD"):
+    with pytest.raises(SchemaVersionRefused, match=expected):
         SqliteEvidenceStore(path, key_provider=FixedKeyProvider())
 
 
