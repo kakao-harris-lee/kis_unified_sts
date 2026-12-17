@@ -617,6 +617,9 @@ class LeafFacts:
     code_digest_by_seq: dict[int, str | None] = field(default_factory=dict)
     boot_seqs: list[int] = field(default_factory=list)
     error: str | None = None
+    #: 이 읽기가 시작될 때 저장소의 가장 큰 ``seq``. 그 뒤 행이 하나도 붙지 않았는지
+    #: 보는 열쇠다(:func:`read_leaf_cached`). 저장소를 열지 못했으면 ``None``.
+    max_seq: int | None = None
 
 
 def _kind_rows(
@@ -846,12 +849,55 @@ def authority_summary(
     }
 
 
+def max_evidence_seq(data_dir: Path) -> int | None:
+    """그 잎 evidence 저장소의 가장 큰 ``seq``. 열지 못했거나 행이 없으면 ``None``."""
+    try:
+        conn = si._connect_ro(
+            data_dir / si.EVIDENCE_FILE_NAME,
+            label="evidence",
+            pinned_version=si.PINNED_EVIDENCE_SCHEMA_VERSION,
+        )
+    except (si.SessionInputsError, OSError, ValueError):
+        return None
+    try:
+        (value,) = conn.execute("SELECT MAX(seq) FROM entries").fetchone()
+    except Exception:  # noqa: BLE001 — sqlite3.Error 등. 비교할 수 없으면 다시 읽는다
+        return None
+    finally:
+        conn.close()
+    return None if value is None else int(value)
+
+
+def read_leaf_cached(data_dir: Path, leaves: dict[str, LeafFacts] | None) -> LeafFacts:
+    """이미 읽어 둔 그 잎, 또는 새로 읽은 것. ``leaves`` 는 읽은 것을 받아 둔다.
+
+    한 프로세스가 같은 잎을 두 번 읽는 자리가 있다(상태판의 세션 읽기와 일지의 세대
+    읽기). 잎은 날마다 길어지므로 그 두 번째 읽기가 거래일마다 는다(#1333).
+    """
+    if leaves is None:
+        return read_leaf(data_dir)
+    key = str(data_dir)
+    cached = leaves.get(key)
+    # SAFETY: 행이 하나라도 붙었으면 다시 읽는다 — 라이브 잎에서 먼저 읽어 둔 결정 기록을 나중에 읽은 체결과 함께 쓰면 그 체결의 봉이 한 봉 앞으로 잡힌다(#1333)
+    if (
+        cached is not None
+        and cached.error is None
+        and cached.max_seq is not None
+        and cached.max_seq == max_evidence_seq(data_dir)
+    ):
+        return cached
+    leaves[key] = facts = read_leaf(data_dir)
+    return facts
+
+
 def read_leaf(data_dir: Path) -> LeafFacts:
     """``session_inputs`` 의 리더로 잎을 읽는다. 거부는 문자열로 돌려준다(상태판은 죽지 않는다)."""
     facts = LeafFacts()
+    # SAFETY: 읽기 **앞**에서 잰다 — 읽는 중에 붙은 행은 뒤에서 재면 이 사실에 없는데도 같은 수가 되어, 그 행을 못 본 사본이 다시 쓰인다
+    facts.max_seq = max_evidence_seq(data_dir)
     try:
-        facts.records = si.live_decision_records(data_dir)
-        facts.snapshots = si.read_snapshots(data_dir)
+        # SAFETY: 결정 기록과 스냅숏은 **같은 한 번의 읽기**에서 온다 — 따로 읽으면 라이브 잎에서 뒤의 읽기만 가진 봉이 생겨, 기록 없는 스냅숏이 그 날의 봉 수에 선다
+        facts.records, facts.snapshots = si.live_decisions(data_dir)
         conn = si._connect_ro(
             data_dir / si.EVIDENCE_FILE_NAME,
             label="evidence",
@@ -1873,6 +1919,7 @@ def journal_verdicts(
     sessions: Mapping[str, TenantSession],
     days: Sequence[_dt.date],
     today: _dt.date,
+    leaves: dict[str, LeafFacts] | None = None,
 ) -> dict[str, DayVerdict]:
     """일지(``sts tos day``)의 날짜 행 판정을 날짜별로 — 깨끗한 하루의 규칙은 거기 있다.
 
@@ -1885,7 +1932,12 @@ def journal_verdicts(
 
     return dict(
         day_report.tree_day_verdicts(
-            cfg=cfg, tree=tree, sessions=sessions, days=days, today=today
+            cfg=cfg,
+            tree=tree,
+            sessions=sessions,
+            days=days,
+            today=today,
+            leaves=leaves,
         )
     )
 
@@ -1906,6 +1958,7 @@ def tree_streak(
     day: _dt.date,
     today: _dt.date,
     cfg: BoardConfig,
+    leaves: dict[str, LeafFacts] | None = None,
 ) -> dict[str, Any]:
     """한 트리의 «창 안에서 깨끗한 거래일이 몇 날인가» — **누적**.
 
@@ -1945,6 +1998,7 @@ def tree_streak(
             sessions={key[0]: s for key, s in sessions.items() if key[1] == tree.label},
             days=trading,
             today=today,
+            leaves=leaves,
         )
     # SAFETY: 일지를 읽지 못한 트리를 옛 규칙으로 되돌려 세면 그 날 판이 조용히 더 큰 수를 말한다 — 읽지 못한 것은 수가 아니라 오류다
     except Exception as exc:  # noqa: BLE001 — 사유는 그대로 판에 싣는다
@@ -2188,7 +2242,7 @@ def build_board(
             p, leaves=leaves, cfg=cfg, proc_root=None, with_store=False
         )
     streak = [
-        tree_streak(tree, sessions=by_key, day=day, today=today, cfg=cfg)
+        tree_streak(tree, sessions=by_key, day=day, today=today, cfg=cfg, leaves=leaves)
         for tree in scfg.trees
     ]
     issues: list[tuple[str, str, str]] = []
