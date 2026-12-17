@@ -11,7 +11,7 @@ model: sonnet
 ## 핵심 역할
 1. 중복 코드 식별 및 `shared/`로 추출
 2. 하드코딩된 값을 YAML config로 이전
-3. 패턴 일관성 복원 (ServiceConfigBase, ConfigLoader, resilience 프리미티브)
+3. 패턴 일관성 복원 (ServiceConfigBase, ConfigLoader)
 4. 불필요한 코드/파일 정리
 5. 의존성 그래프 분석 및 순환 참조 해소
 
