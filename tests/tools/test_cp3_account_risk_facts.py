@@ -1,21 +1,4 @@
-"""``tools/tos_cp3/account_risk_facts.py`` — 계좌 하나의 사실 수집(A3).
-
-설계 ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.2 · §4.5, 작업 지시
-``docs/plans/2026-12-05-tos-r2-3-briefs.md`` §3 · §4 · §5, 그리고 PR #1329 1차 리뷰의
-네 HIGH · 세 MEDIUM 재현 장면.
-
-입력은 전부 **합성**이다 — tmp_path 에 손으로 쓴 잎(세 저장소) · 세션 로그 · 내보낸 봉
-문서 · 지어낸 트리 선언 · 합성 비용 설정이다. 잎 · 트리 · 세션 · 봉 문서를 쓰는 것은
-:mod:`tests.tools.test_cp3_day_report` 의 builder 를 그대로 쓴다(한 저장소 모양을 두
-벌로 두지 않는다). 종목 코드 · 가격 · 수량은 실제 시세와 무관한 둥근 값이고, 실 상태
-디렉터리는 읽지 않는다.
-
-봉 문서는 **세션 이름으로만** 그 tenant 것이 된다(:func:`write_day`) — 세션 없이 문서만
-두는 모양은 실제 저장소에 없다.
-
-재현(지시 §5): ``PYTHONPATH=.:tos/src:tos/runtime/src python -m pytest
-tests/tools/test_cp3_account_risk_facts.py -q``
-"""
+"""``tools/tos_cp3/account_risk_facts.py`` — 계좌 하나의 사실 수집(A3)."""
 
 from __future__ import annotations
 
@@ -73,15 +56,12 @@ DAY4, DAY7, DAY8, DAY9 = (
     dt.date(2026, 12, 8),
     dt.date(2026, 12, 9),
 )
-#: 12-09 14:00 KST — 10:00 봉은 닫혔고 13:59 봉은 방금 닫혔다(마감 14:00:00).
-#: 그 날의 세션은 15:50 에 끝나므로 **아직 끝나지 않았다**.
 EVALUATED = dt.datetime(2026, 12, 9, 14, 0)
 
 ENTRY_KRW = 100_000
 EXIT_KRW = 101_000
 LOSS_KRW = 99_000
 
-#: 종료 점검 기록 — 평탄(보유 0) · 안 평탄(보유 n) · 기록 없음.
 FLAT = (dr.END_CHECK_FLAT, 0)
 NO_RECORD: tuple[str, int | None] | None = None
 
@@ -90,9 +70,6 @@ def HOLDING(quantity: int = 1) -> tuple[str, int | None]:
     return (dr.END_CHECK_NOT_FLAT, quantity)
 
 
-#: 합성 비용 설정. 율이 0 이면 «미설정» 이 아니라 «뺄 비용이 없다» 다 — 손으로 센
-#: 손익이 비용 전과 같아서 다른 시험이 읽기 쉬워진다. 비용이 실제로 빠지는지는
-#: :func:`test_the_closing_orders_costs_are_subtracted` 가 율을 주고 본다.
 EXECUTION_YAML = """\
 stock_contract_spec:
   synthetic_stock:
@@ -259,11 +236,7 @@ def write_day(
     tag: str | None = None,
     end_check: tuple[str, int | None] | None = FLAT,
 ) -> str:
-    """그 날 끝난 세션 하나 — 이름을 돌려준다(그 세션이 내보낸 봉 문서의 이름이다).
-
-    실제 저장소에서 봉 문서는 세션이 낸다. 그래서 시험도 세션을 먼저 만든다 — 그러지
-    않으면 리더가 그 문서를 남의 것으로 보고 읽지 않는다(1차 리뷰 HIGH-2).
-    """
+    """그 날 끝난 세션 하나 — 이름을 돌려준다(그 세션이 내보낸 봉 문서의 이름이다)."""
     resolved = spec or spec_of()
     session = write_session(
         world.sessions,
@@ -311,12 +284,7 @@ def write_decision_marks(
     entries: list[tuple[str, str | None, int | None]],
     instrument: str = FUTURES_INSTRUMENT,
 ) -> Path:
-    """결정 종류까지 적은 봉 문서 — 가상 손익(``hypothetical_pnl``)이 읽는 모양.
-
-    ``write_bars_document`` 는 ``decision_kind`` · ``counted`` · ``time_kst`` 를 적지
-    않는다(일지는 그 키를 쓰지 않는다). 가상 손익은 그 셋으로 진입·청산을 가르므로
-    여기서만 그 모양을 쓴다.
-    """
+    """결정 종류까지 적은 봉 문서 — 가상 손익(``hypothetical_pnl``)이 읽는 모양."""
     path = export_bars.document_path(world.bars_dir, session)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -396,10 +364,6 @@ def codes(verdict: ar.AccountVerdict) -> list[str]:
 def reasons(found: ar.AccountFacts) -> set[tuple[str, dt.date | None]]:
     return {(flag.reason, flag.trading_date) for flag in found.incompleteness}
 
-
-# --------------------------------------------------------------------------- #
-# 기준 장면 — 12-08 은 거래 없이 봉만, 12-09 에 왕복 하나
-# --------------------------------------------------------------------------- #
 
 QUIET_BARS = [Bar(D8, "0900"), Bar(D8, "1500")]
 ROUND_TRIP_BARS = [
@@ -634,7 +598,6 @@ def test_the_closing_orders_costs_are_subtracted(world: World) -> None:
     write_execution(world, commission="0.001", tax="0.002")
     found = facts(round_trip_world(world))
 
-    # 수수료 (100,000 + 101,000) × 0.001 = 201 · 거래세 101,000 × 0.002 = 202
     assert found.closed_trades[0].pnl_after_costs == Decimal(1_000 - 201 - 202)
 
 
@@ -730,15 +693,10 @@ def test_the_same_unresolved_send_in_an_archived_leaf_is_acknowledgeable(
 
 
 def never_accepted_world(world: World, **retraction: Any) -> World:
-    """불명이었다가 «브로커가 받지 않았다» 로 닫힌 전송 하나 — 체결은 없다.
-
-    ``retraction`` 은 런타임 포지션 리더가 그 판정을 **거두는** 자리다
-    (:func:`perf._never_sent_retraction` 가 보는 것과 같다).
-    """
+    """불명이었다가 «브로커가 받지 않았다» 로 닫힌 전송 하나 — 체결은 없다."""
     fields: dict[str, Any] = {
         "send": ("a-never", "BUY", ENTRY_KRW),
         "ack": "1",
-        # 주문번호 없이 돌아온 전송 — 재조회 판정이 근거로 삼은 그 결과다.
         "egress_kind": "UNKNOWN",
         "reconciled": "never_accepted",
         **retraction,
@@ -774,9 +732,6 @@ def test_a_never_accepted_send_that_stands_is_not_an_incompleteness(
     assert verdict.state == ar.OPEN_ALLOWED
 
 
-#: 런타임이 «브로커가 받지 않았다» 판정을 **거두는** 네 자리 — 뒤늦은 접수 · 늦은 후보
-#: 행 · DUPLICATE 가 아닌 ``RESULT_UNMATCHED`` 행 · 관측된 부분 체결. ``perf`` 와 일지는
-#: #1347 부터 이 넷을 미해결로 읽는다.
 RETRACTING: dict[str, dict[str, Any]] = {
     "late_ack": {"egress_kind": "ACK"},
     "late_candidate": {"late_candidate": True},
@@ -789,17 +744,11 @@ RETRACTING: dict[str, dict[str, Any]] = {
 def test_a_never_accepted_verdict_the_runtime_retracted_is_unknown(
     world: World, shape: str
 ) -> None:
-    """거둬진 판정은 «닫힌 주문» 이 아니다 — 원장은 평탄인데 브로커는 체결했을 수 있다.
-
-    설계 §4.2 가 빼라고 적은 것은 **서 있는** 미접수 판정이다. 런타임 자신이 그것을
-    거둔 주문까지 빼면, `perf` 와 일지가 미해결로 읽는 수량을 계좌 위험만 «정해졌다»
-    로 읽어 그 계좌가 `UNKNOWN` 으로 서지 않는다.
-    """
+    """거둬진 판정은 «닫힌 주문» 이 아니다 — 원장은 평탄인데 브로커는 체결했을 수 있다."""
     verdict = ar.verdict(facts(never_accepted_world(world, **RETRACTING[shape])))
 
     assert arf.LIVE_LEAF_UNRESOLVED in codes(verdict)
     assert verdict.state == ar.UNKNOWN
-    # 1단계는 표시 전용이다 — 어느 상태에서도 청산을 막지 않는다(설계 §4.1).
     assert verdict.exit_allowed is True
 
 
@@ -856,10 +805,7 @@ def test_a_held_lot_is_marked_to_every_closed_bar(world: World) -> None:
 
 
 def test_a_bar_without_a_price_today_is_unknown(world: World) -> None:
-    """든 종목의 오늘 봉에 종가가 없으면 미실현을 낼 수 없다 — 그 계좌는 UNKNOWN 이다.
-
-    09:00 종가는 ``mark_max_age_s``(120초)보다 훨씬 낡아 13:59 봉으로 끌고 올 수 없다.
-    """
+    """든 종목의 오늘 봉에 종가가 없으면 미실현을 낼 수 없다 — 그 계좌는 UNKNOWN 이다."""
     verdict = ar.verdict(facts(held_world(world, today_prices={"0900": ENTRY_KRW})))
 
     assert verdict.state == ar.UNKNOWN
@@ -888,7 +834,6 @@ def test_a_minute_without_a_price_carries_the_last_close_forward(world: World) -
         session=write_day(world, day=D9),
         day=D9,
         bars=bars,
-        # 13:59 봉은 문서에 있는데 종가가 없다 — 13:58 의 100,500 을 끌고 온다.
         prices={"1358": 100_500},
     )
     write_account_config(world)
@@ -915,7 +860,6 @@ def test_a_bar_without_a_price_on_a_past_day_is_a_gap_not_a_refusal(
     ]
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    # 12-08 11:30 봉은 문서에 있는데 종가가 없고, 09:00 종가는 끌고 올 만큼 가깝지 않다.
     write_marks(
         world,
         session=write_day(world, day=D8, end_check=HOLDING()),
@@ -1065,8 +1009,6 @@ def test_nothing_after_the_evaluated_moment_is_read(
     bars = (
         QUIET_BARS
         + ROUND_TRIP_BARS
-        # 판정 시각 뒤의 체결과 봉. 읽으면 짝 없는 매도가 사유를 만들고(14:00 에는 닫을
-        # lot 이 없다) 뒤이은 매수가 미결 lot 과 봉을 하나씩 늘린다.
         + [
             Bar(
                 D9,
@@ -1161,7 +1103,6 @@ def test_data_before_the_effective_date_only_seeds_open_lots(world: World) -> No
     found = facts(world)
 
     assert found.closed_trades == ()
-    # 12-04 봉은 시작일 직전 거래일이라 U₀ 용으로 남지만(지시 5b) 누적 실현은 0 이다.
     assert {bar.trading_date for bar in found.bars} == {DAY4, DAY8, DAY9}
     assert {bar.cumulative_realized for bar in found.bars} == {Decimal(0)}
     assert found.open_lots == (
@@ -1265,11 +1206,7 @@ def test_a_sell_with_no_lot_to_close_is_unknown(world: World) -> None:
 
 
 def test_an_order_whose_decision_bar_is_unknown_is_unknown(world: World) -> None:
-    """체결 행에는 시각이 없다 — 결정 기록을 잃으면 그 주문을 시간 위에 세울 수 없다.
-
-    봉 시각을 모르는 오늘의 청산은 측정 경로에서 빠지고 그 포지션은 보유로 남는다
-    (:data:`arf.DECISION_BAR_UNKNOWN` 의 보수적 읽기).
-    """
+    """체결 행에는 시각이 없다 — 결정 기록을 잃으면 그 주문을 시간 위에 세울 수 없다."""
     round_trip_world(world)
     (
         leaf_path(world, tenant=TENANT, instrument=SYMBOL, tag=None)
@@ -1368,11 +1305,7 @@ def test_a_config_that_cannot_be_read_makes_the_account_unknown(world: World) ->
 def futures_world(
     world: World, *, tenants: list[str], documents: list[str], **config: Any
 ) -> World:
-    """선물 가상 손익 장면 — LONG · SHORT 가 같은 월물을 다룬다.
-
-    *documents* 에 적은 tenant 만 자기 봉 문서를 낸다(문서가 없는 tenant 의 날은
-    측정되지 않은 날이다).
-    """
+    """선물 가상 손익 장면 — LONG · SHORT 가 같은 월물을 다룬다."""
     bars = [Bar(D8, "0900"), Bar(D8, "1500"), Bar(D9, "0900"), Bar(D9, "1000")]
     exit_kind = sorted(hypothetical_pnl.EXIT_KINDS)[0]
     plan = {
@@ -1424,7 +1357,6 @@ def test_a_hypothetical_futures_account_counts_the_simulated_round_trip(
     )
     verdict = ar.verdict(found)
 
-    # SHORT 가 400 에 들어가 402 에 닫았다 — 2 포인트 × 50,000원/포인트 손실, 비용률 0.
     assert found.closed_trades == (
         ar.ClosedTrade(DAY9, dt.time(10, 0), Decimal(-100_000)),
     )
@@ -1433,11 +1365,7 @@ def test_a_hypothetical_futures_account_counts_the_simulated_round_trip(
 
 
 def test_each_tenant_reads_only_its_own_bar_documents(world: World) -> None:
-    """같은 월물을 다루는 LONG · SHORT 가 서로의 문서를 읽지 않는다(1차 리뷰 HIGH-2).
-
-    문서를 종목만으로 고르면 SHORT 의 −100,000 이 LONG 의 +100,000 과 지워져 손실이
-    사라지거나(두 문서가 다 있을 때) 없던 이익이 생긴다(SHORT 문서만 있을 때).
-    """
+    """같은 월물을 다루는 LONG · SHORT 가 서로의 문서를 읽지 않는다(1차 리뷰 HIGH-2)."""
     found = facts(
         futures_world(
             world,
@@ -1509,18 +1437,8 @@ def test_two_documents_of_one_tenant_that_disagree_are_flagged(world: World) -> 
     assert ar.verdict(found).state == ar.UNKNOWN
 
 
-# --------------------------------------------------------------------------- #
-# 1차 리뷰 — 네 HIGH 의 재현 장면
-# --------------------------------------------------------------------------- #
-
-
 def test_u_zero_comes_only_from_the_previous_trading_day(world: World) -> None:
-    """U₀ 는 **직전 거래일** 봉에서만 나온다(1차 리뷰 HIGH-1).
-
-    12-07 에 산 1 주를 들고 있고 12-08 은 세션이 돌았는데 봉 문서가 없다. 더 앞(12-07)
-    봉의 미실현을 U₀ 로 쓰면 그 사이 움직인 평가손익이 그날의 손실에서 빠진다 —
-    기준 자본 20,000(한도 2,000)에서 실제 일 손실 3,000 이 1,000 으로 보였다.
-    """
+    """U₀ 는 **직전 거래일** 봉에서만 나온다(1차 리뷰 HIGH-1)."""
     bars = [
         Bar(D7, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
         Bar(D7, "1500"),
@@ -1538,7 +1456,6 @@ def test_u_zero_comes_only_from_the_previous_trading_day(world: World) -> None:
         bars=bars,
         prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
     )
-    # 12-08 은 세션만 있고 봉 문서가 없다 — 그 날의 종가(103,000)를 볼 길이 없다.
     write_day(world, day=D8, end_check=HOLDING())
     write_marks(
         world,
@@ -1559,11 +1476,7 @@ def test_u_zero_comes_only_from_the_previous_trading_day(world: World) -> None:
 
 
 def test_every_ended_session_of_the_last_day_needs_a_record(world: World) -> None:
-    """장중 재시작한 날은 **끝난 세션 모두**에 종료 점검이 있어야 한다(1차 리뷰 HIGH-3).
-
-    하나만 보면 이름 순서가 어느 세션을 볼지 정하고, 기록 없는 재시작 세션이 조용히
-    지나간다.
-    """
+    """장중 재시작한 날은 **끝난 세션 모두**에 종료 점검이 있어야 한다(1차 리뷰 HIGH-3)."""
     bars = QUIET_BARS + ROUND_TRIP_BARS
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
@@ -1605,7 +1518,6 @@ def test_the_end_check_is_read_even_without_an_injected_board_config(
     ]
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    # 원장은 1 주를 들고 있는데 기록은 «평탄» 이라고 말한다.
     write_marks(
         world,
         session=write_day(world, day=D8, end_check=FLAT),
@@ -1742,16 +1654,8 @@ def test_a_malformed_bar_id_does_not_escape_as_an_exception(world: World) -> Non
     assert verdict.state == ar.OPEN_ALLOWED
 
 
-# --------------------------------------------------------------------------- #
-# 1차 리뷰 — MEDIUM 셋
-# --------------------------------------------------------------------------- #
-
-
 def test_a_dated_flag_before_the_effective_date_becomes_a_gap(world: World) -> None:
-    """세는 구간 앞의 날에 묶인 사유는 측정 공백이다(지시 5a).
-
-    승인 기록으로 지울 수 없는 사유가 그 날에 묶이면 그 계좌는 영원히 UNKNOWN 이 된다.
-    """
+    """세는 구간 앞의 날에 묶인 사유는 측정 공백이다(지시 5a)."""
     archived = [
         Bar(D4, "0900", send=("p-1", "BUY", ENTRY_KRW), ack="1", qty=2, partial_qty="1")
     ]
@@ -1871,7 +1775,6 @@ def test_a_lot_carried_into_the_first_counted_day_still_has_a_basis(
     found = facts(world)
     verdict = ar.verdict(found)
 
-    # 12-08 의 왕복(+1,000)은 시작일 앞이라 세지 않지만, 그 날 마지막 봉의 미실현은 U₀ 다.
     assert found.closed_trades == ()
     assert found.unrealized_at_day_start == Decimal(500)
     assert {bar.cumulative_realized for bar in found.bars} == {Decimal(0)}
@@ -1890,24 +1793,13 @@ def test_the_stock_unit_value_comes_from_the_execution_config(world: World) -> N
     assert arf.UNIT_VALUE_UNSET in codes(verdict)
 
 
-# --------------------------------------------------------------------------- #
-# 2차 리뷰 — 세션마다의 봉 문서(Q1) · 원장 밖 청산(Q9)
-# --------------------------------------------------------------------------- #
-
-#: 12-09 16:00 KST — 그 날 세션이 15:50 에 끝난 뒤다(``day_closed``).
 AFTER_CLOSE = dt.datetime(2026, 12, 9, 16, 0)
 
-#: 원장 밖 청산 장면의 12-09 종가 — 들고 있으면 1 주당 5,000 의 평가 손실이다.
 FLATTEN_CLOSE_KRW = 95_000
 
 
 def restart_world(world: World) -> str:
-    """12-08 에 장중 재시작한 장면 — 먼저 돈 세션만 자기 봉 문서를 냈다.
-
-    12-07 에 산 1 주를 들고 있고, ``stock-r1`` 은 12-08 09:00 봉(100,000)까지만 내보내고
-    끝났다. 재시작한 ``stock-r2`` 가 본 15:00 종가는 103,000 이었지만 그 문서는 없다 —
-    그 값을 볼 길이 어디에도 없다. 재시작 세션의 이름을 돌려준다.
-    """
+    """12-08 에 장중 재시작한 장면 — 먼저 돈 세션만 자기 봉 문서를 냈다."""
     bars = [
         Bar(D7, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
         Bar(D7, "1500"),
@@ -1945,12 +1837,7 @@ def restart_world(world: World) -> str:
 
 
 def test_a_restart_session_without_its_own_document_is_unmeasured(world: World) -> None:
-    """봉 문서는 **세션마다** 센다 — 먼저 돈 세션의 문서가 뒤 세션을 가리지 않는다(2차 Q1).
-
-    날로 세면 12-08 은 r1 의 문서가 있어 «쟀다» 가 된다. 그러면 U₀ 가 0 으로 읽혀
-    일 손실이 1,000 으로 보이고, 기준 자본 20,000(한도 2,000)에서 허용이 났다 —
-    r2 의 15:00 종가 103,000 을 알았다면 U₀ 는 3,000, 일 손실은 4,000 으로 한도를 넘는다.
-    """
+    """봉 문서는 **세션마다** 센다 — 먼저 돈 세션의 문서가 뒤 세션을 가리지 않는다(2차 Q1)."""
     restart = restart_world(world)
 
     found = facts(world)
@@ -1961,7 +1848,6 @@ def test_a_restart_session_without_its_own_document_is_unmeasured(world: World) 
     ]
     assert [flag.trading_date for flag in missing] == [DAY8]
     assert restart in missing[0].detail
-    # 코드가 낼 수 있는 값은 여전히 1,000 이다 — 그래서 «허용» 이 아니라 UNKNOWN 이어야 한다.
     assert found.unrealized_at_day_start == Decimal(0)
     assert verdict.numbers.daily_loss_path_max == Decimal(1_000)
     assert verdict.limit_reasons == ()
@@ -1991,11 +1877,7 @@ def test_a_session_document_that_cannot_be_read_names_that_session(
 def test_a_document_with_no_bars_of_this_tenant_is_not_a_measured_session(
     world: World,
 ) -> None:
-    """그 tenant 의 종목이 한 봉도 없는 문서는 그 세션을 재지 못했다(2차 Q1).
-
-    트리 선언을 읽지 못해 종목을 모르는 날과 같은 자리다 — 문서 파일이 있다는 것만으로
-    «쟀다» 로 세면 그 세션이 본 종가가 어디에도 없는데 그 날이 열린다.
-    """
+    """그 tenant 의 종목이 한 봉도 없는 문서는 그 세션을 재지 못했다(2차 Q1)."""
     restart = restart_world(world)
     write_marks(
         world,
@@ -2020,15 +1902,7 @@ def flatten(
     instrument: str = SYMBOL,
     realized_krw: Decimal | None = Decimal(0),
 ) -> ar.OffLedgerClose:
-    """운영자가 쓴 «원장 밖 청산» 기록 하나(모의 계좌 평탄화).
-
-    *bar_time* 은 그 청산의 순간이고 기본은 12-08 의 마지막 봉 15:00 이다 — lot 은 그
-    봉 **뒤**부터 측정 재고에서 사라진다(#1331 HIGH). 12-09 날짜의 기록은 그 날의
-    마지막 봉 13:59 를 준다.
-
-    실현 손익은 0 원이 기본이다 — 재고가 어떻게 바뀌는지만 보는 시험의 누적 실현을
-    흔들지 않는다. 금액이 하는 일은 A2 의 시험이 손으로 센다.
-    """
+    """운영자가 쓴 «원장 밖 청산» 기록 하나(모의 계좌 평탄화)."""
     return ar.OffLedgerClose(
         account_alias=ALIAS,
         trading_date=trading_date,
@@ -2042,12 +1916,7 @@ def flatten(
 
 
 def off_ledger_world(world: World, *, quantity: int = 1) -> World:
-    """브로커는 평탄인데 원장에 lot 이 남은 장면 — 12-08 에 산 주식을 12-09 까지 든다.
-
-    두 날의 종료 점검은 «평탄» 이다(평탄화 · 초기화로 포지션이 원장 밖에서 사라졌다).
-    12-08 마지막 봉은 +500, 12-09 종가는 1 주당 −5,000 이라 lot 을 그대로 세면 기준 자본
-    20,000 의 일 손실 한도 2,000 을 넘는다.
-    """
+    """브로커는 평탄인데 원장에 lot 이 남은 장면 — 12-08 에 산 주식을 12-09 까지 든다."""
     bars = [
         Bar(
             D8,
@@ -2082,23 +1951,7 @@ def off_ledger_world(world: World, *, quantity: int = 1) -> World:
 
 
 def test_a_correct_off_ledger_close_releases_the_account(world: World) -> None:
-    """수량까지 이름 붙은 «원장 밖 청산» 은 그 lot 을 계좌 판정에서 지운다(설계 §4.4).
-
-    기록이 없으면 원장 1 주 vs 브로커 평탄으로 갈리고(UNKNOWN), 유령 포지션의 평가
-    손실 5,500 이 한도 2,000 을 넘긴다. 기록이 있으면 그 lot 은 기록 날짜부터 측정
-    재고에서 없다 — 미실현 · 원장 수량 · 낡은 봉 어디에도 남지 않는다. ``open_lots``
-    에는 **원장 그대로** 남고(#1330) 보유를 가르는 것은 A2 한 자리다.
-
-    **손익은 지어내지 않는다.** 설계 §4.4 는 그 기록이 그 lot 을 «계좌 판정에서
-    닫는다» 고만 말하고, 초기화의 누적 손익 · 고점 재기준은 §9-4 가 ``EPOCH_RESET`` 에
-    둔다 — 그래서 닫힌 거래도, 그 날의 ``PNL_UNKNOWN_DAY`` 도 생기지 않는다(그 사유를
-    붙이면 §4.4 가 약속한 해제가 영원히 오지 않는다).
-
-    기록의 순간은 12-08 15:00 이므로 **그 봉은 평가 이익 500 을 그대로 지닌다**
-    (#1331 HIGH). 그래서 12-09 의 일 손실은 0 이 아니라 500 이다: 그 종이 이익이 원장
-    밖에서 사라졌고 이 시험의 기록은 금액을 0 으로 적었다. 실제 절차는 그 자리에서
-    실현 손익을 함께 적어(런북 §7.12) 그 몫이 상쇄된다.
-    """
+    """수량까지 이름 붙은 «원장 밖 청산» 은 그 lot 을 계좌 판정에서 지운다(설계 §4.4)."""
     off_ledger_world(world)
 
     without = ar.verdict(facts(world, evaluated_at=AFTER_CLOSE, day_closed=True))
@@ -2126,12 +1979,7 @@ def test_a_correct_off_ledger_close_releases_the_account(world: World) -> None:
 
 
 def test_an_off_ledger_close_starts_after_its_own_bar(world: World) -> None:
-    """기록의 **순간 앞**의 봉은 그 lot 을 그대로 든다 — 그 뒤부터 없다(#1331 HIGH).
-
-    12-09 09:00 에 평탄화한 기록이다. 그 봉까지는 브로커가 정말 들고 있었으므로 1 주당
-    −5,000 이 남고, 13:59 봉에만 포지션이 없다. 날짜만 가지던 때는 09:00 봉의 평가 손실도
-    사라져 그 날의 일 손실 잠금이 해제 없이 풀렸다.
-    """
+    """기록의 **순간 앞**의 봉은 그 lot 을 그대로 든다 — 그 뒤부터 없다(#1331 HIGH)."""
     off_ledger_world(world)
 
     found = facts(
@@ -2153,7 +2001,6 @@ def test_an_off_ledger_close_starts_after_its_own_bar(world: World) -> None:
     )
     verdict = ar.verdict(found)
     assert verdict.numbers.oldest_open_lot_holding_days is None
-    # 09:00 봉의 평가 손실은 남으므로 그 날의 잠금 둘이 그대로 남는다.
     assert verdict.numbers.daily_loss_path_max == Decimal(5_500)
     assert verdict.numbers.drawdown_path_max == Decimal(5_000)
     assert [reason.code for reason in verdict.limit_reasons] == [
@@ -2164,12 +2011,7 @@ def test_an_off_ledger_close_starts_after_its_own_bar(world: World) -> None:
 
 
 def test_the_day_start_unrealized_equals_the_reference_bars_mark(world: World) -> None:
-    """청산 기록이 없으면 ``U₀`` 는 기준 봉의 표지와 **같다** — 두 층이 어긋날 자리가 없다.
-
-    12-08 15:00 봉 **직후**의 재고는 그 봉의 재고와 같다(그 키에서 닫힌 lot 이 없다).
-    그래서 12-09 의 일 손실은 그 봉의 (누적 + 미실현)에서 떨어진 만큼이다: 0 + 500 에서
-    0 + (−5,000) 으로 5,500 (#1331).
-    """
+    """청산 기록이 없으면 ``U₀`` 는 기준 봉의 표지와 **같다** — 두 층이 어긋날 자리가 없다."""
     off_ledger_world(world)
 
     found = facts(world, evaluated_at=AFTER_CLOSE, day_closed=True)
@@ -2183,15 +2025,7 @@ def test_the_day_start_unrealized_equals_the_reference_bars_mark(world: World) -
 def test_the_day_start_unrealized_drops_a_lot_closed_at_that_bar(
     world: World,
 ) -> None:
-    """``U₀`` 는 직전 거래일 마지막 봉 **직후**의 재고로 잰다(#1331 셋째 HIGH).
-
-    12-08 15:00 봉의 미실현은 +500 이다(그 봉까지는 정말 들고 있었다). 그 봉의 키에
-    청산을 적으면 12-09 의 **시작** 재고에는 그 lot 이 없으므로 ``U₀`` 는 0 이다. 그
-    유령을 지니고 오면 그 다음 날의 일 손실이 ±500 만큼 틀린다.
-
-    12-09 의 일 손실은 기준 봉(12-08 15:00)의 누적 + 미실현에서 센다: 금액 +500 은
-    그 봉의 표지와 같으므로 0 이고, 금액 0 이면 500 이다.
-    """
+    """``U₀`` 는 직전 거래일 마지막 봉 **직후**의 재고로 잰다(#1331 셋째 HIGH)."""
     off_ledger_world(world)
     at_the_bar = flatten(trading_date=DAY8, bar_time=dt.time(15, 0))
 
@@ -2215,12 +2049,7 @@ def test_the_day_start_unrealized_drops_a_lot_closed_at_that_bar(
 
 
 def test_a_reset_after_a_day_before_close_starts_from_zero(world: World) -> None:
-    """초기화 날은 0 · 0 · 0 이다 — 앞 구간의 금액도 표지도 넘어오지 않는다(#1331).
-
-    12-08 15:00(그 날 마지막 봉, 미실현 **+500**)에 −1,000 으로 닫고 12-09 를 초기화
-    날짜로 적었다. 금액은 구간 잘림으로, 표지는 ``U₀`` 에서 빠지므로 12-09 는 아무것도
-    지니고 오지 않는다. 유령이 남으면 이익 표지가 없던 500 손실로 읽혔다.
-    """
+    """초기화 날은 0 · 0 · 0 이다 — 앞 구간의 금액도 표지도 넘어오지 않는다(#1331)."""
     off_ledger_world(world)
 
     found = facts(
@@ -2300,11 +2129,7 @@ def test_an_off_ledger_close_that_covers_part_of_a_lot_closes_nothing(
 
 
 def two_lot_world(world: World) -> World:
-    """12-04 에 1 주씩 **두 번** 사고 팔지 않았다 — 브로커는 평탄화로 1 주만 남겼다.
-
-    보유 상한은 2 거래일이고 12-09 에 판정한다 — 12-04 · 07 · 08 · 09 네 거래일이다.
-    12-09 종가는 진입가보다 1,000 낮아, 재고에 몇 주가 남았는지가 미실현에 드러난다.
-    """
+    """12-04 에 1 주씩 **두 번** 사고 팔지 않았다 — 브로커는 평탄화로 1 주만 남겼다."""
     bars = [
         Bar(D4, "0900", send=("a-1", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
         Bar(D4, "0930", send=("a-2", "BUY", ENTRY_KRW), ack="2", fill_krw=ENTRY_KRW),
@@ -2333,13 +2158,7 @@ def two_lot_world(world: World) -> World:
 def test_an_off_ledger_close_of_one_of_two_identical_lots_is_applied_once(
     world: World,
 ) -> None:
-    """#1330 — 두 층이 각자 적용하면 서로 다른 lot 을 닫아 보유 기한이 사라졌다.
-
-    (종목, 진입일) 이 같은 lot 이 둘인데 기록은 1 주만 이름 붙였다. 사실 쪽은 자기
-    측정 재고에서 한 주를 닫고(09:00 에 평탄화했으므로 마지막 봉의 미실현이 2,000 이
-    아니라 1,000), ``open_lots`` 는 원장 그대로 둘을 넘긴다. A2 가 그 기록을 **한 번**
-    적용해 한 주가 남고, 그 주의 보유 기한 4 거래일이 상한 2 를 넘는다.
-    """
+    """#1330 — 두 층이 각자 적용하면 서로 다른 lot 을 닫아 보유 기한이 사라졌다."""
     two_lot_world(world)
 
     found = facts(
@@ -2365,14 +2184,7 @@ def test_an_off_ledger_close_of_one_of_two_identical_lots_is_applied_once(
 def test_a_close_after_the_evaluated_moment_is_cut_in_both_layers(
     world: World,
 ) -> None:
-    """판정 시각보다 뒤의 청산은 두 층이 **같은 키**로 자른다(#1331 LOW-c).
-
-    (종목, 진입일) 이 같은 lot 이 둘이고 각 lot 을 닫는 기록이 12-08 15:00 과 12-09
-    13:59 에 있다. 12-09 09:01 의 판정에서는 앞의 하나만 일어났다 — 측정 재고는 1 주라
-    마지막 봉의 미실현이 −1,000 이고, A2 도 열린 lot 하나로 보유 기한 4 거래일을 센다.
-    사실 쪽이 기록 전부를 보면 lot 이 닫히는 순간을 **나중 기록의 것**으로 잡아
-    (한 lot 을 여럿이 나눠 덮는 규칙) 재고가 2 주로 남고, A2 의 1 주와 갈린다.
-    """
+    """판정 시각보다 뒤의 청산은 두 층이 **같은 키**로 자른다(#1331 LOW-c)."""
     two_lot_world(world)
     records = (
         flatten(trading_date=DAY8, bar_time=dt.time(15, 0), lots=((DAY4, 1),)),
@@ -2444,11 +2256,6 @@ def test_a_dated_session_override_shifts_the_liquidation_deadline(world: World) 
     assert ar.verdict(found).state == ar.OPEN_ALLOWED
 
 
-# --------------------------------------------------------------------------- #
-# 읽는 횟수 — 수집 한 번은 같은 자리를 두 번 읽지 않는다(#1333)
-# --------------------------------------------------------------------------- #
-
-
 def _counting(module: Any, name: str, seen: list[str]) -> Any:
     """그 리더가 어느 경로로 불렸는지 적는 감시자 — 읽기 자체는 그대로 한다."""
     original = getattr(module, name)
@@ -2463,12 +2270,7 @@ def _counting(module: Any, name: str, seen: list[str]) -> Any:
 def test_one_collection_reads_each_session_dir_and_each_leaf_once(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """수집 한 번에 세션 디렉터리도 잎의 시세 저장소도 **한 번씩**이다(#1333).
-
-    tenant 마다 세션 뿌리를 다시 훑고 잎마다 저장소를 세 번 열면 비용이 (거래일 수 ×
-    tenant 수) 로 늘어, 세션 종료 내보내기가 제 제한시간에 잘린다 — 잘리면 낡은 문서가
-    자기 ``evaluated_at`` 을 단 채 남아 운영자에게 지금의 판정으로 보인다.
-    """
+    """수집 한 번에 세션 디렉터리도 잎의 시세 저장소도 **한 번씩**이다(#1333)."""
     canary = spec_of(CANARY_TENANT, symbol=OTHER_SYMBOL)
     round_trip_world(world, tenants=[TENANT, CANARY_TENANT])
     write_tenant_tree(world, spec=canary)
@@ -2508,20 +2310,10 @@ def test_one_collection_reads_each_session_dir_and_each_leaf_once(
     assert sorted(records) == sorted(leaves)
 
 
-# --------------------------------------------------------------------------- #
-# 읽는 순서 — 살아 있는 잎은 읽는 동안에도 자란다(#1334 리뷰)
-# --------------------------------------------------------------------------- #
-
-
 def _grow_on_first_read(
     monkeypatch: pytest.MonkeyPatch, world: World, *, index: int
 ) -> None:
-    """세 리더 가운데 **맨 먼저** 도는 것이 끝나자마자 결정 하나를 덧붙인다.
-
-    실제 잎에서 리더 사이에 난 결정 하나를 그대로 재현한다. 결정 · 틱 · 스냅숏 차례로
-    읽으면 나중 것이 앞 것의 상위집합이라 아무 일도 없고, 스냅숏을 먼저 읽으면 그 사이
-    admit 된 틱이 가진 스냅숏이 없어 그 잎이 통째로 «결정 0건» 이 된다.
-    """
+    """세 리더 가운데 **맨 먼저** 도는 것이 끝나자마자 결정 하나를 덧붙인다."""
     leaf = leaf_path(world, tenant=TENANT, instrument=SYMBOL, tag=None)
     grown = {"done": False}
 
@@ -2548,13 +2340,7 @@ def _grow_on_first_read(
 def test_a_decision_landing_between_the_leaf_readers_does_not_blank_the_leaf(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """리더 사이에 난 결정 하나가 그 잎의 기록을 통째로 지우지 않는다(#1334 리뷰 ①).
-
-    런타임은 스냅숏을 쓰고 그 다음 그 틱을 admit 한다. 그래서 결정 · 틱 · 스냅숏 차례로
-    읽어야 스냅숏이 모든 틱의 상위집합이다. 거꾸로 읽으면 그 사이의 틱이 가리키는
-    스냅숏이 없어 리더가 거부하고, 삼켜진 그 거부가 모든 체결을 `DECISION_BAR_UNKNOWN`
-    으로 만들어 계좌가 UNKNOWN 이 된다.
-    """
+    """리더 사이에 난 결정 하나가 그 잎의 기록을 통째로 지우지 않는다(#1334 리뷰 ①)."""
     quiet = facts(round_trip_world(world))
     _grow_on_first_read(monkeypatch, world, index=len(QUIET_BARS + ROUND_TRIP_BARS) + 1)
 
@@ -2570,11 +2356,7 @@ def test_a_decision_landing_between_the_leaf_readers_does_not_blank_the_leaf(
 def test_the_fills_are_read_before_the_decision_records(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """잎마다 체결이 **먼저**, 결정 기록이 그 다음이다(#1334 리뷰 ②).
-
-    거꾸로면 그 사이 난 체결의 ``order_seq`` 가 기록의 끝을 넘어
-    ``_bar_at_or_before`` 가 조용히 한 칸 앞 결정의 봉을 돌려준다.
-    """
+    """잎마다 체결이 **먼저**, 결정 기록이 그 다음이다(#1334 리뷰 ②)."""
     round_trip_world(world)
     order: list[str] = []
     read_fills, read_records = arf.perf.read_leaf, arf.si.live_decisions
@@ -2598,11 +2380,7 @@ def test_the_fills_are_read_before_the_decision_records(
 def test_an_account_with_no_tenants_does_not_open_the_sessions_root(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """읽을 tenant 가 없는 계좌는 세션 뿌리를 아예 열지 않는다(#1334 리뷰 ③).
-
-    열면 그 뿌리의 읽기 실패 하나가, tenant 를 하나도 읽지 않은 계좌를
-    ``COLLECT_FAILED`` 로 만든다 — 전에는 그 읽기가 tenant 마다 안에 있었다.
-    """
+    """읽을 tenant 가 없는 계좌는 세션 뿌리를 아예 열지 않는다(#1334 리뷰 ③)."""
     round_trip_world(world)
     load = arc.load(world.config, tenant_config_dir=world.trees)
     empty = replace(load.accounts[ALIAS], tenants=())

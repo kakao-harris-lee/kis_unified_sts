@@ -826,10 +826,6 @@ class KisMockFillObserver:
         cancelled = [r for r in ours if r.cancelled]
         if any(r.pdno == self.instrument for r in derived):
             # SAFETY: the one derived shape this runtime reads is the measured one — ONE
-            # original row, itself cncl_yn=N, whose 취소확인수량 covers everything it did not
-            # execute, named as 원주문 by a cancel row of the same read (#1169). Any other
-            # derived row (a 정정, a partial fill, an original row that also says cncl_yn=Y)
-            # is a shape nobody has measured, and is held rather than read as an outcome.
             if len(ours) != 1 or cancelled:
                 return "derived_order_row"
             if not ours[0].unfilled_cancel_settled(cancel_parents):
@@ -958,19 +954,11 @@ def _fill_state(
             return EgressResultKind.UNKNOWN, None, None, "cancelled_after_fill"
         if not row.cancel_withdrew_remainder:
             # SAFETY: cncl_yn=Y is the cancel ACCEPTED, not the remainder withdrawn, and a
-            # zeroed rmn_qty may be that acceptance rather than the exchange's confirmation
-            # (unmeasured) — releasing on either would free the capacity of an order that can
-            # still fill (#1158 리뷰 · #948 리뷰 MEDIUM 2 · same rule as
-            # mock_flat_check.row_has_working_quantity).
             return EgressResultKind.UNKNOWN, None, None, "cancel_remainder_working"
         # SAFETY: this reads the RE-QUERIED order row, never the cancel POST's own ack — the
-        # cancel is its own order with its own ODNO and proves nothing about the original's
-        # final quantity (Q-CXL-1, prohibited basis CANCEL_ACKNOWLEDGEMENT).
         return EgressResultKind.CANCEL_ACK, None, None, "cancelled_unfilled"
     if row.unfilled_cancel_settled(cancel_parents):
         # SAFETY: same RE-QUERIED-row basis as above, one row over — on the 모의 account the
-        # cancel is its own row and the original keeps cncl_yn=N, so without this the
-        # measured shape falls through to `quantity_inconsistent` and never releases (#1169).
         return EgressResultKind.CANCEL_ACK, None, None, "cancelled_unfilled_derived_row"
     if filled < 0 or remaining < 0 or filled + remaining != ordered:
         return EgressResultKind.UNKNOWN, None, None, "quantity_inconsistent"

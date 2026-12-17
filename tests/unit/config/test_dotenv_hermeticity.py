@@ -27,11 +27,6 @@ CHECKOUT_PORT = "5999"
 _COPIED = (
     "shared/config/dotenv_guard.py",
     # SAFETY: the probe must read the loaded values back through a config
-    # reader that real code uses, not through os.environ alone — an
-    # os.environ-only probe still passes if the loader stops feeding the
-    # readers. shared/config/tls.py is that reader (shared/streaming/client.py
-    # calls build_redis_tls_params) and it is self-contained stdlib, so the
-    # minimal checkout below can hold it.
     "shared/config/tls.py",
 )
 _PACKAGE_MARKERS = (

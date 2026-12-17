@@ -444,11 +444,6 @@ def test_latest_ignores_a_leftover_temp_file(
     assert body["session"] == SESSION
 
 
-# ---------------------------------------------------------------------------
-# GET /api/tos/sessions — the listing the panel's picker reads.
-# ---------------------------------------------------------------------------
-
-
 def _list(client: TestClient) -> dict[str, Any]:
     response = client.get("/api/tos/sessions")
     assert response.status_code == 200
@@ -505,8 +500,6 @@ def test_the_listing_names_every_exported_session_newest_day_first(
             },
         ),
         (
-            # The tenant whose name predates the per-symbol convention: the
-            # name carries no instrument, so neither does the entry.
             "stock-r1-20261125",
             {
                 "date": "2026-11-25",
@@ -527,8 +520,6 @@ def test_the_listing_names_every_exported_session_newest_day_first(
             },
         ),
         (
-            # An operator restart is run 2, and the picker must be able to tell
-            # it from cron's run on the same day.
             "stock-005380-r2-20261123",
             {
                 "date": "2026-11-23",
@@ -539,8 +530,6 @@ def test_the_listing_names_every_exported_session_newest_day_first(
             },
         ),
         (
-            # A name this route will not claim to recognise is still listed:
-            # the reader opens it fine.
             "experiment_a-20261125",
             {
                 "date": "2026-11-25",
@@ -551,7 +540,6 @@ def test_the_listing_names_every_exported_session_newest_day_first(
             },
         ),
         (
-            # Eight digits that are not a date. Listed, grouped as undated.
             "long-20261345",
             {
                 "date": None,
@@ -562,7 +550,6 @@ def test_the_listing_names_every_exported_session_newest_day_first(
             },
         ),
         (
-            # No trailing day at all.
             "scratch",
             {
                 "date": None,
@@ -578,7 +565,6 @@ def test_the_listing_derives_each_entry_from_the_name_alone(
     client: TestClient, bars_dir: Path, session: str, expected: dict[str, object]
 ) -> None:
     """Kind, date, side, symbol and run come from the file name, never the file."""
-    # The document says 005930 on every one of them; nothing may read it.
     _write(bars_dir, session, _VALID_DOCUMENT)
     body = _list(client)
     assert len(body["sessions"]) == 1
@@ -605,12 +591,7 @@ def test_an_undated_session_sorts_after_every_dated_one(
 def test_the_listing_opens_no_document(
     client: TestClient, bars_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A megabyte apiece, per page load, for one string each — so: never.
-
-    Pinned by making every open from this module raise: the listing must still
-    answer. A regression that started reading documents to recover the
-    instrument would fail here instead of being discovered as a slow page.
-    """
+    """A megabyte apiece, per page load, for one string each — so: never."""
     _write(bars_dir, "stock-r1-20261125", _VALID_DOCUMENT)
     _write(bars_dir, "long-20261125", "{not json at all")
 
@@ -629,11 +610,7 @@ def test_the_listing_opens_no_document(
 def test_an_invalid_document_is_still_listed(
     client: TestClient, bars_dir: Path
 ) -> None:
-    """The picker offers it; the reader then says WHY it cannot be rendered.
-
-    Hiding it would leave an operator unable to tell "never exported" from
-    "exported broken" — the second is the one worth looking at.
-    """
+    """The picker offers it; the reader then says WHY it cannot be rendered."""
     _write(bars_dir, "stock-r1-20261125", "{not json")
     body = _list(client)
     assert [item["session"] for item in body["sessions"]] == ["stock-r1-20261125"]
@@ -676,11 +653,7 @@ def test_a_cap_that_is_not_a_positive_integer_falls_back_loudly(
 def test_an_empty_cap_is_no_opinion_rather_than_a_bad_one(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str
 ) -> None:
-    """Compose passes the knob through as ``${VAR:-}``, so empty is the norm.
-
-    Warning on it would put a line in the container's stderr on every page
-    load of a stack that is configured exactly as shipped.
-    """
+    """Compose passes the knob through as ``${VAR:-}``, so empty is the norm."""
     monkeypatch.setenv("TOS_BARS_SESSION_LIST_MAX", raw)
     with caplog.at_level(logging.INFO, logger=tos_bars.logger.name):
         assert tos_bars._session_list_max() == tos_bars._DEFAULT_SESSION_LIST_MAX
@@ -705,11 +678,7 @@ def test_the_cap_default_is_not_a_literal_in_a_branch() -> None:
 def test_the_listing_never_offers_the_latest_sentinel_as_a_session(
     client: TestClient, bars_dir: Path
 ) -> None:
-    """A file literally named ``latest.json`` is not an id the picker may hand back.
-
-    It would otherwise be a second option carrying the sentinel's own value,
-    and selecting it would resolve by mtime rather than to that file.
-    """
+    """A file literally named ``latest.json`` is not an id the picker may hand back."""
     _write(bars_dir, tos_bars.LATEST, _VALID_DOCUMENT)
     _write(bars_dir, "stock-r1-20261125", _VALID_DOCUMENT)
     body = _list(client)
@@ -719,10 +688,10 @@ def test_the_listing_never_offers_the_latest_sentinel_as_a_session(
 @pytest.mark.parametrize(
     "name",
     [
-        ".stock-r1-20261125.json.abc123.tmp",  # a SIGKILLed export's leftover
+        ".stock-r1-20261125.json.abc123.tmp",
         "stock-r1-20261125.json.bak",
         "notes.txt",
-        ".hidden.json",  # stem ".hidden" — leading dot, outside the pattern
+        ".hidden.json",
         "has space.json",
         "..json",
     ],
@@ -829,14 +798,6 @@ def test_the_sentinel_still_reads_through_the_reader(
     assert _get(client, tos_bars.LATEST)["session"] == "stock-r1-20261125"
 
 
-# --------------------------------------------------------------------------- #
-# The explanation blocks — legibility plan §6 P2, items four and five
-# --------------------------------------------------------------------------- #
-
-#: The two blocks ``tools/tos_cp3/export_bars.py`` adds, as measured on the host
-#: on 2026-11-25 against ``long-20261125`` (the single R1 entry at 09:14 and its
-#: R2 exit at 09:50, +2.94 points on the mini contract). The exporter's own
-#: tests build the same shape, so neither side can drift alone.
 _EXPLAIN: dict[str, Any] = {
     "schema": "tos-bars-explain/1",
     "probe_basis": "OPERATOR_RULE_MAP",
@@ -965,7 +926,6 @@ def test_the_field_block_keeps_the_name_fields_not_fields_underscore(
         "mult": 1000,
         "round": "toward_zero",
     }
-    # A name the catalog did not define says so rather than claiming an op.
     assert explain["fields"]["ghost"]["known"] is False
     assert explain["fields"]["ghost"]["op"] is None
 
@@ -1035,12 +995,7 @@ def test_hypothetical_costs_reach_the_body(
 def test_no_hypothetical_key_is_named_like_a_realized_one(
     client: TestClient, bars_dir: Path
 ) -> None:
-    """실현 손익과 같은 키 이름이면 언젠가 합산된다 — DTO 에 그 이름이 없다.
-
-    ``symbols/today.json`` 의 실현 손익은 ``pnl_krw`` 다. 이 블록의 수는 전부
-    ``hypothetical_`` 를 달고 있어, 두 문서를 한 화면에서 합치는 코드가 이름만
-    보고 섞을 수 없다.
-    """
+    """실현 손익과 같은 키 이름이면 언젠가 합산된다 — DTO 에 그 이름이 없다."""
     assert "pnl_krw" not in tos_bars.HypotheticalTotals.model_fields
     assert "pnl_krw" not in tos_bars.HypotheticalTrade.model_fields
     _write(bars_dir, SESSION, _explained())
@@ -1079,12 +1034,7 @@ def test_a_document_that_could_not_be_explained_says_why(
 def test_a_null_or_list_field_parameter_never_takes_the_bars_down(
     client: TestClient, bars_dir: Path
 ) -> None:
-    """``fields.yaml`` 은 저작 콘텐츠다 — 새 파라미터 모양이 설명만 상하게 해야 한다.
-
-    좁게 타이핑하면 ``when_missing: null`` 하나로 **문서 전체**가 검증에 실패하고,
-    페이지는 설명이 아니라 **바**를 잃는다. 그건 패널이 없어도 되는 것과 없으면
-    안 되는 것을 맞바꾸는 일이다.
-    """
+    """``fields.yaml`` 은 저작 콘텐츠다 — 새 파라미터 모양이 설명만 상하게 해야 한다."""
     payload = _explained()
     payload["explain"] = {
         **_EXPLAIN,
@@ -1179,13 +1129,8 @@ def test_the_explanation_blocks_never_carry_a_path(
     _write(bars_dir, SESSION, polluted)
     body = json.dumps(_get(client), ensure_ascii=False)
     assert "/home/deploy/secret.yaml" not in body
-    # The document's own pre-existing host paths stay dropped too.
     assert _VALID_DOCUMENT["data_dir"] not in body
 
-
-# --------------------------------------------------------------------------- #
-# The per-bar position and the declared stop/target — K2
-# --------------------------------------------------------------------------- #
 
 _POSITIONED_BARS: list[dict[str, Any]] = [
     {
@@ -1266,7 +1211,6 @@ def test_the_declared_stop_and_target_reach_the_body(
     document = _get(client)["document"]
     assert document["bindings"]["stop_loss_bp"] == -100
     assert document["bindings"]["take_profit_bp"] == 150
-    # The binding values themselves are untouched beside the head keys.
     assert document["bindings"]["values"] == {
         "stop_loss_bp": -100,
         "take_profit_bp": 150,
@@ -1289,11 +1233,7 @@ def test_a_document_without_positions_still_reads(
 def test_a_state_nobody_declared_degrades_instead_of_failing(
     client: TestClient, bars_dir: Path
 ) -> None:
-    """납병내기가 나중에 네 번째 state 를 더하더라도 문서 전체가 죽지 않는다.
-
-    ``state`` 를 Literal 로 좁히면 그날 페이지는 포지션 구역이 아니라 **바**를
-    잃는다 — ``BarsExplainField.params`` 를 ``Any`` 로 둔 것과 같은 이유다.
-    """
+    """납병내기가 나중에 네 번째 state 를 더하더라도 문서 전체가 죽지 않는다."""
     payload = _positioned()
     payload["bars"] = [
         {**_POSITIONED_BARS[0], "position": {"state": "liquidating", "side": "LONG"}}

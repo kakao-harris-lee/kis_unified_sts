@@ -188,11 +188,6 @@ def build_seed(
             )
         )
         # SAFETY: a day the calendar calls a trading day but that answers with no
-        # rows is SKIPPED here, never a refusal — the calendar lists only the
-        # holidays we know, so this is the one thing that tells an unlisted closed
-        # day from a trading day. Refusing instead would stop every session whose
-        # seed window touches one forgotten holiday. The skip is not silent: the
-        # day, its row counts and SEED_DROP_NO_RAW_ROWS go into the seed log.
         if not density_pass:
             continue
         kept.append(SeedDay(day=day, contract=contract, bars=tuple(parsed)))

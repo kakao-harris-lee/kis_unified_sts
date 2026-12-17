@@ -416,9 +416,7 @@ def test_setup_passes_pace_s_to_the_client(
 
 
 def test_the_transport_excerpt_never_carries_the_request_query_string() -> None:
-    """Moved from the retired P-8 transient battery (that file carried the only
-    coverage of this guard; ``requests`` renders the failed URL in full and that
-    URL carries CANO)."""
+    """Moved from the retired P-8 transient battery (that file carried the only"""
     import requests
 
     exc = requests.exceptions.ConnectionError(

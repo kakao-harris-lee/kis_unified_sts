@@ -12,8 +12,6 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-#: The real CLI folds the ``.py`` bytes under both installed package roots; this stub
-#: folds the same bytes, so a source change moves the digest the way it really does.
 STUB_COMPOSE_CLI = '''"""Test stub of tos_runtime.compose.cli."""
 
 import hashlib
@@ -52,13 +50,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def _seed_digest_world(root: Path, *, trees: tuple[str, ...]) -> None:
-    """Everything ``tools/tos_redigest.py`` measures and pins, in a scratch tree.
-
-    The two measured source roots, a ``print-digests`` that folds their bytes, the
-    real re-derivation tool, and one ``release.yaml`` per tree — pins current.
-    """
-    # Measuring imports the two packages, so the interpreter drops bytecode beside
-    # them; the real repo ignores it and the fold skips it.
+    """Everything ``tools/tos_redigest.py`` measures and pins, in a scratch tree."""
     _write(root / ".gitignore", "__pycache__/\n")
     for rel in _SOURCE_PACKAGES:
         _write(root / rel, "")

@@ -11,13 +11,7 @@ DEFAULT_LIFE_S = 86400.0
 
 
 class StubAuth:
-    """``KISAuthManager`` stand-in that yields headers without a token round-trip.
-
-    It keeps the one piece of state its callers read: when the token it handed
-    out expires. ``get_auth_headers`` issues a new one whenever the current one
-    is inside the refresh buffer, exactly as the real manager does, and counts
-    the issues so a test can see one happen.
-    """
+    """``KISAuthManager`` stand-in that yields headers without a token round-trip."""
 
     def __init__(self, *, life_s: float = DEFAULT_LIFE_S) -> None:
         self.config = SimpleNamespace(token_expiry_buffer_seconds=600)

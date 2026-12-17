@@ -432,11 +432,7 @@ def _zero_remainder_row(**overrides: str) -> dict[str, Any]:
 
 
 def test_a_zero_remainder_with_an_unexplained_shortfall_stays_open() -> None:
-    """#948 리뷰 MEDIUM 1: 1 ordered, 0 filled, 0 remaining and nothing saying where the
-
-    other share went. Reading that as closed is reading a quantity nobody can account for
-    as «flat», so it stays open until this read explains the shortfall.
-    """
+    """#948 리뷰 MEDIUM 1: 1 ordered, 0 filled, 0 remaining and nothing saying where the"""
     assert flat.row_is_open(_zero_remainder_row(), _SYMBOL) is True
 
 
@@ -460,19 +456,10 @@ def test_a_zero_remainder_with_an_unexplained_shortfall_stays_open() -> None:
 def test_a_zero_remainder_closes_once_the_shortfall_is_accounted_for(
     row: dict[str, Any], parents: frozenset[str]
 ) -> None:
-    """The three explanations, plus the shape with no shortfall at all. Under the separate-row
-
-    cancel shape the withdrawal is not on this row, so the parent set of the SAME read is
-    what tells that apart from an unaccounted quantity.
-    """
+    """The three explanations, plus the shape with no shortfall at all. Under the separate-row"""
     assert flat.row_is_open(row, _SYMBOL, cancel_parents=parents) is False
 
 
-# P-SC-20261124T005122Z 시행 A, snapshot t+2290 ms and the 12 polls after it (#1169):
-# NAVER, 1 share, bought at 095130 and cancelled at 095134 on the 모의 account. The ORIGINAL
-# row never says `cncl_yn=Y` — it states the cancel as `cncl_cfrm_qty` only — and the cancel
-# is a row of its own. Both rows are verbatim off the wire except for the fields neither
-# tool reads.
 _MEASURED_ORIGINAL: dict[str, Any] = {
     "ord_dt": "20261124",
     "odno": "0000011558",
@@ -509,12 +496,7 @@ _MEASURED_CANCEL: dict[str, Any] = {
 
 
 def test_the_measured_cancel_leaves_neither_row_working() -> None:
-    """#1169, the whole read: 035420 is flat after the cancel, by BOTH rows at once.
-
-    The original is accounted for only by the cancel row of the same read (its own
-    ``cncl_yn`` is N), and the cancel row is accounted for by being the 취소 order itself.
-    Either one read as working leaves ``mock_flat_check`` reporting a flat symbol as held.
-    """
+    """#1169, the whole read: 035420 is flat after the cancel, by BOTH rows at once."""
     rows = [_MEASURED_CANCEL, _MEASURED_ORIGINAL]
     parents = flat.cancel_parent_odnos(rows)
     assert parents == frozenset({"11558"})

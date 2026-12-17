@@ -65,8 +65,6 @@ ORDER_PARAMS: dict[str, str] = {
 
 MAX_PAGES = 5
 
-# The MEASURED spelling first (2026-11-23, #948: the 모의 VTTC0081R row carries
-# `cncl_cfrm_qty`; `cnc_cfrm_qty` is the published example's and was not seen on the wire).
 CANCEL_CONFIRMED_QTY_KEYS = ("cncl_cfrm_qty", "cnc_cfrm_qty")
 
 TR_CONT_REQUEST_NEXT = "N"
@@ -359,12 +357,7 @@ def odno_key(value: Any) -> str:
 
 
 def cancel_parent_odnos(rows: Sequence[dict[str, Any]]) -> frozenset[str]:
-    """Every ODNO that ANOTHER row in the same read names as its 원주문 (``orgn_odno``).
-
-    A row whose quantity left it under the separate-row cancel shape can only be told
-    apart from a row with a quantity nobody can account for by looking at the rest of the
-    read, so this is computed once per query and handed to :func:`row_is_open` (#948).
-    """
+    """Every ODNO that ANOTHER row in the same read names as its 원주문 (``orgn_odno``)."""
     parents = {odno_key(row.get("orgn_odno")) for row in rows}
     return frozenset(key for key in parents if key)
 
@@ -385,14 +378,7 @@ def row_is_open(
 def row_has_working_quantity(
     row: dict[str, Any], *, cancel_parents: frozenset[str] = frozenset()
 ) -> bool:
-    """Does this 주문체결 row still have quantity that can fill? The ONE reading of that
-
-    question for every tool on this account — ``mock_flatten``, ``mock_flat_check`` and the
-    P-SC cancel probe — so a cancel cannot be «closed» by one and «live» by another (#948).
-    The TOS release path asks a STRICTER question and answers it separately
-    (``KisOrderRow.cancel_withdrew_remainder``): «can this still fill» may be settled by the
-    cancel flag, «may capacity be freed» needs the broker's 취소확인수량.
-    """
+    """Does this 주문체결 row still have quantity that can fill? The ONE reading of that"""
     ordered = int_or_none(row.get("ord_qty"))
     filled = int_or_none(row.get("tot_ccld_qty"))
     remaining = int_or_none(row.get("rmn_qty"))
@@ -401,7 +387,6 @@ def row_has_working_quantity(
         remaining = ordered - filled
     if remaining is None or remaining < 0:
         # SAFETY: a 잔량 this row does not state, or states as negative, is NOT zero —
-        # reading it as closed archives a leaf over an order that can still fill.
         return True
     if remaining == 0:
         return not _zero_remainder_is_accounted_for(
@@ -413,7 +398,6 @@ def row_has_working_quantity(
         )
     if cancelled:
         # SAFETY: cncl_yn=Y is the cancel ACCEPTED, not the remainder withdrawn — a
-        # row with quantity left can still fill, so only 취소확인수량 closes it.
         confirmed = cancel_confirmed_qty(row)
         return confirmed is None or confirmed < remaining
     return True
@@ -429,9 +413,6 @@ def _zero_remainder_is_accounted_for(
 ) -> bool:
     """Whether a ``rmn_qty=0`` row's quantities add up, or the shortfall has an explanation."""
     if ordered is None or filled is None:
-        # A row that does not state 주문수량/총체결수량 shows no shortfall to explain, so its
-        # own `rmn_qty=0` stands. The TOS release path is stricter and judges the same row
-        # again (``KisOrderRow.cancel_withdrew_remainder``).
         return True
     gap = ordered - filled
     if gap == 0:
@@ -440,18 +421,10 @@ def _zero_remainder_is_accounted_for(
         # SAFETY: filled MORE than ordered is an unreadable row, not a closed one.
         return False
     # SAFETY: a shortfall between 주문수량 and 총체결수량 is only «accounted for» when this
-    # read says where it went — the cancel flag on the row, a rejected quantity that covers
-    # it, or another row of the same read naming this one as its 원주문 (the separate-row
-    # cancel shape, whose withdrawal is not on this row at all). An unexplained shortfall
-    # stays OPEN: it is the shape of an order whose quantity nobody can account for (#948
-    # 리뷰 MEDIUM 1).
     if cancelled:
         return True
     if odno_key(row.get("orgn_odno")):
         # SAFETY: this row IS the 취소/정정 order — its 주문수량 is the quantity it withdrew
-        # from the order it names, not quantity of its own waiting to fill. Without this the
-        # separate-row shape reports the CHILD row as working for ever, which is the same
-        # rc 3 trap one row over (#948).
         return True
     rejected = int_or_none(row.get("rjct_qty"))
     if rejected is not None and rejected >= gap:

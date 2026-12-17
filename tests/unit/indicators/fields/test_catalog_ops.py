@@ -536,18 +536,8 @@ class TestConst:
 
 
 class TestRiskUnitField:
-    """``tos-field-catalog/1`` already expresses ``max(k * ATR, floor)`` (TOS P4 S5).
+    """``tos-field-catalog/1`` already expresses ``max(k * ATR, floor)`` (TOS P4 S5)."""
 
-    The kernel's sizing can read its per-unit risk from one admitted integer field
-    (``order_construction_policy.yaml::_runtime.construction.sizing
-    .per_unit_risk_field_key``), and plan §2 D6 puts the floor on that unit in the
-    catalog rather than clamping the derived quantity in the kernel. No op was added
-    for it: ``max(a, f) == (a + f + abs(a - f)) / 2`` is three ``ratio_z``, one
-    ``abs`` and four ``const``, and the integer price scale is the ``publish`` scale.
-    """
-
-    #: k = 2, floor = 0.30 price units. ``inv_k`` is 1/k because ``ratio_z``
-    #: divides: ``(atr - 0) / (1/k) == k * atr``.
     _FIELDS: list[dict[str, Any]] = [
         {"name": "atr", "op": "atr", "params": {"period": 14}},
         {"name": "zero", "op": "const", "params": {"value": 0.0}},

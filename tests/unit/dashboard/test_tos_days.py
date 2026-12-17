@@ -21,11 +21,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_days.py"
 _REASONS_FIXTURE = _REPO_ROOT / "tests" / "fixtures" / "tos" / "days-reasons.json"
 
-#: The exporter stamps ``generated_at`` in KST (``status_board.KST``); restated
-#: here, because this suite must not import the host-side exporter for a zone.
 _KST = timezone(timedelta(hours=9))
 
-#: A quiet evening: the broker read agrees with TOS's own ledger (note ⑰).
 _FLAT_CHECK: dict[str, Any] = {
     "outcome": "flat",
     "holding_qty": 0,
@@ -33,7 +30,6 @@ _FLAT_CHECK: dict[str, Any] = {
     "reason": None,
 }
 
-#: No proposal reached an order stage, because none was made (note ②).
 _NO_DECISIONS: dict[str, Any] = {"proposals": 0, "sends": 0, "halt": None}
 
 
@@ -133,23 +129,6 @@ def _generation(tag: str, start: str, end: str, **overrides: Any) -> dict[str, A
     }
 
 
-#: The ``tos-days/1`` shape of the UX briefs K1 block — including its 2nd and
-#: 3rd revisions (``clean``, ``running``, ``end_check``, ``generation_state`` /
-#: ``taints``) — with invented values (round numbers near 100,000 — this is a
-#: public repository, so no real fill, price or PnL may appear here). Two
-#: strategy tenants on DIFFERENT transports (the page must never sum across
-#: them), one canary and two signal-only tenants; five trading days; 12-08
-#: carries the unresolved attempt and 12-09 the refused boot.
-#:
-#: Two shapes are pinned deliberately, because the first cut of this reader
-#: assumed the opposite of each.
-#:
-#: * A refused boot's counts are the exporter's own ZEROS and `clean: False`
-#:   is what makes the day a finding (note ①): the runner recorded «잎을 열지
-#:   않았다», and that record is what the 0 rests on.
-#: * ``exits_by_rule`` holds only the rules that FIRED — the exporter builds it
-#:   from a ``Counter`` — so a day with no exported bars document carries ``{}``
-#:   and its exits are «규칙 미상» (note ④).
 _VALID_DOCUMENT: dict[str, Any] = {
     "schema": "tos-days/1",
     "generated_at": "2026-12-09T16:05:00+09:00",
@@ -194,9 +173,6 @@ _VALID_DOCUMENT: dict[str, Any] = {
                     decisions={"proposals": 2, "sends": 2, "halt": None},
                 ),
                 _clean_day("2026-12-07"),
-                # The dirty day: an order out, one share still held, two bars
-                # whose position value the kernel could not read — and the
-                # evening's broker read agreeing the account is not flat.
                 _clean_day(
                     "2026-12-08",
                     entries=1,
@@ -281,8 +257,6 @@ _VALID_DOCUMENT: dict[str, Any] = {
                     round_trips=1,
                     wins=1,
                     pnl_krw=1500,
-                    # No bars document that day, so the rule that closed it is
-                    # unknown — never «손절 0 · 목표 0».
                     exits_by_rule={},
                     decisions={"proposals": 2, "sends": 2, "halt": None},
                 ),
@@ -306,10 +280,6 @@ _VALID_DOCUMENT: dict[str, Any] = {
             },
         },
         {
-            # The canary carries the 2nd revision's real case: two unresolved
-            # orders from an ARCHIVED leaf. They are on the list and they
-            # dirty NO day in this window (`taints: false`) — treating them as
-            # live is what pinned this tenant's clean days at zero for ever.
             "tenant": "cp3-order-path-canary",
             "symbol": "005930",
             "label": "주문 경로 카나리아",
@@ -418,8 +388,6 @@ _VALID_DOCUMENT: dict[str, Any] = {
             "unmatched_sell_fills": [],
             "days": [
                 _signal_day("2026-12-03", 1),
-                # A day the tenant never ran — distinct from a day it ran and
-                # traded nothing.
                 _not_run_day("2026-12-04"),
                 _signal_day("2026-12-07", 0),
                 _signal_day("2026-12-08", 0),
@@ -445,9 +413,6 @@ def document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("TOS_OPERATOR_PROJECTION_PATH", str(projection))
     directory = projection.parent / "days"
     directory.mkdir()
-    # The exporter's own name — `tools/tos_cp3/day_report.py::DOCUMENT_NAME`.
-    # It is a WINDOW of trading days, not one day, and a reader that opened
-    # `days.json` found nothing on every evening the export had succeeded.
     return directory / "window.json"
 
 
@@ -507,7 +472,6 @@ def test_a_valid_document_is_served_with_every_tenant(
     tenant = served["tenants"][0]
     assert served["cost_assumptions"] is None
     assert tenant["source"] == "real"
-    # An optional key this fixture omits reads as «모름», never as a fact.
     assert tenant["cost_contract"] is None
     assert tenant["generations"][0]["risk"] is None
     day = tenant["days"][0]
@@ -525,14 +489,9 @@ def test_a_valid_document_is_served_with_every_tenant(
         "broker_flat_release_refusals",
     ):
         assert day[key] is None
-    # The age is the document's own `generated_at`, not the file's mtime
-    # (#1358) — this fixture was stamped on 12-09, so a file written just now
-    # is not «방금 내보냄».
     assert body["age_seconds"] is not None and body["age_seconds"] >= 0
 
 
-# Reuse the exporter's synthetic sessions, including real serialization of its
-# fractional costs, price paths and stop firings.
 report_world = exporter_cases.world
 
 
@@ -562,7 +521,6 @@ def test_exported_document_survives_the_route(
     _write(document, exported)
     body = _get(client)
     assert body["available"] is True
-    # JSON distinguishes the exporter's integer, fractional and string forms.
     assert json.dumps(body["document"], sort_keys=True) == json.dumps(
         exported, sort_keys=True
     )
@@ -575,17 +533,7 @@ def test_a_window_whose_identifiers_collide_with_the_redaction_rules_is_served(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The exporter's output for the collision Codex found still reaches the page.
-
-    Input: an account value equal to the tenant's symbol — so the symbol is
-    masked inside the tenant name AND inside its cost-contract name — and a pin
-    path equal to the account placeholder's own word. The summary line's
-    contract list used to be masked a second time (``..._<<경로>>``), this tier
-    then refused the whole document, and the page said «아직 거래 일지가
-    없습니다» on a window that had exported fine. ``redacted`` stays false:
-    there is nothing left for this tier to strip, because the exporter masked
-    every one of those values exactly once.
-    """
+    """The exporter's output for the collision Codex found still reaches the page."""
     exported = exporter_cases.redaction_case(
         report_world,
         tmp_path,
@@ -656,8 +604,6 @@ def test_a_traded_day_keeps_its_counts_rules_and_fallback_flag(
     assert day["pnl_has_limit_price_fallback"] is False
     assert day["exits_by_rule"]["R6-EXIT-TAKE-PROFIT"] == 1
     assert day["holding_at_close"] == 0
-    # The judgement is the exporter's own, and the page uses it rather than
-    # inferring «깨끗» from a holding of zero (note ⑫).
     assert day["clean"] is True
     assert day["leaf_generation"] == "live"
     assert day["leaf_generation_note"] is None
@@ -686,13 +632,7 @@ def test_the_unresolved_day_keeps_its_attempt_and_absent_positions(
 def test_the_days_judgement_and_its_evening_broker_read_reach_the_body(
     client: TestClient, document: Path
 ) -> None:
-    """``clean`` 과 ``end_check`` 는 버려지면 안 된다 — 그 날이 조용해진다.
-
-    실패 입력은 리뷰의 것이다: ``end_check: {"outcome": "not_flat",
-    "holding_qty": 1}`` · ``holding_at_close: 0`` · ``clean: false`` 인 날.
-    두 키를 DTO 에서 지우면 화면은 «보유 0 · 미해결 없음 · 경고색 없음» 으로
-    그 저녁을 조용히 넘긴다.
-    """
+    """``clean`` 과 ``end_check`` 는 버려지면 안 된다 — 그 날이 조용해진다."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     split = payload["tenants"][0]["days"][2]
     split["holding_at_close"] = 0
@@ -713,8 +653,6 @@ def test_the_days_judgement_and_its_evening_broker_read_reach_the_body(
         "open_order_count": 0,
         "reason": None,
     }
-    # A quiet evening keeps its own record, and a day before this check has
-    # none at all — `None` is «기록이 없다», not «평탄».
     assert _get(client)["document"]["tenants"][0]["days"][0]["end_check"] == {
         "outcome": "flat",
         "holding_qty": 0,
@@ -764,11 +702,7 @@ def test_a_running_day_is_served_as_running_and_unjudged(
 def test_a_refused_boot_serves_the_exporters_own_zeros(
     client: TestClient, document: Path
 ) -> None:
-    """부팅 거부일의 0 은 0 이다 — 러너가 «잎을 열지 않았다» 를 적었고 그것이 근거다.
-
-    그 날이 발견인 것은 수가 아니라 ``clean: false`` 다(계약 주석 ①). 전에는
-    고정본이 이 날을 전부 ``null`` 로 적어 내보내기의 실제 모양과 달랐다.
-    """
+    """부팅 거부일의 0 은 0 이다 — 러너가 «잎을 열지 않았다» 를 적었고 그것이 근거다."""
     _write(document, _VALID_DOCUMENT)
     day = _get(client)["document"]["tenants"][0]["days"][4]
     assert day["boot"] == "refused"
@@ -799,11 +733,7 @@ def test_a_day_the_tenant_never_ran_keeps_its_nulls(
 def test_a_fractional_figure_does_not_fail_the_whole_document(
     client: TestClient, document: Path
 ) -> None:
-    """한 자리의 소수 하나가 문서 전체를 schema mismatch 로 떨구면 안 된다.
-
-    내보내기는 이 수들을 ``_num`` 으로 적고, Decimal 에 소수부가 있으면 그대로
-    남는다. ``int`` 만 받는 필드는 그 하루 때문에 구간 전체를 빈 화면으로 만든다.
-    """
+    """한 자리의 소수 하나가 문서 전체를 schema mismatch 로 떨구면 안 된다."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     payload["tenants"][0]["days"][0]["pnl_krw"] = 1500.5
     payload["tenants"][0]["days"][3]["unresolved"][0]["qty"] = 1.5
@@ -823,11 +753,7 @@ def test_a_fractional_figure_does_not_fail_the_whole_document(
 def test_the_items_outside_the_day_rows_reach_the_body(
     client: TestClient, document: Path
 ) -> None:
-    """날짜 행에 설 수 없는 미해결·집계 밖 체결·세대는 버려지면 안 된다(⑬⑮⑯).
-
-    실패 입력: ``unresolved_outside_days`` 에 ``taints: true`` 항목이 있는
-    tenant. 그 목록을 DTO 에서 지우면 구간 전부가 «미해결 0» 으로 읽힌다.
-    """
+    """날짜 행에 설 수 없는 미해결·집계 밖 체결·세대는 버려지면 안 된다(⑬⑮⑯)."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     tenant = payload["tenants"][0]
     tenant["unresolved_outside_days"] = [
@@ -875,8 +801,6 @@ def test_the_items_outside_the_day_rows_reach_the_body(
     assert unattributed["date"] is None and unattributed["taints"] is True
     (unmatched,) = served["unmatched_sell_fills"]
     assert unmatched["date"] == "2026-12-04"
-    # …and the archived-generation items the canary carries stay FALSE, which
-    # is what keeps its clean days from being pinned at zero (2차 개정).
     canary = _get(client)["document"]["tenants"][2]
     assert [item["taints"] for item in canary["unresolved_outside_days"]] == [
         False,
@@ -894,11 +818,7 @@ def test_the_items_outside_the_day_rows_reach_the_body(
 def test_the_broker_flat_releases_reach_the_body(
     client: TestClient, document: Path
 ) -> None:
-    """잔고 평탄 해제는 버려지면 안 된다(DR-0006 §4-2 · §6-4).
-
-    원장의 전이 원인은 체결로 증명된 해제와 **같은 값**(``FINAL_QUANTITY_PROOF``)
-    이므로, 이 목록을 DTO 에서 지우면 화면에 그 해제를 가릴 것이 하나도 남지 않는다.
-    """
+    """잔고 평탄 해제는 버려지면 안 된다(DR-0006 §4-2 · §6-4)."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     payload["tenants"][0]["days"][0]["broker_flat_releases"] = [
         {
@@ -910,9 +830,6 @@ def test_the_broker_flat_releases_reach_the_body(
             "balance_reads_gap_ms": 600,
         }
     ]
-    # A day the exporter read and found nothing on is an empty list — the
-    # neighbouring lists' «none» value. Only a document from before this key
-    # serves ``None``, which is what the row above the fixture shows.
     payload["tenants"][0]["days"][1]["broker_flat_releases"] = []
     _write(document, payload)
 
@@ -933,10 +850,7 @@ def test_the_broker_flat_releases_reach_the_body(
 def test_a_refused_flat_release_reaches_the_body_as_its_own_list(
     client: TestClient, document: Path
 ) -> None:
-    """원장이 거부한 해제는 해제 목록이 아니다 — 한도를 문 예약이고 사유가 붙는다.
-
-    둘을 한 목록에 섞으면 `len()` 이 해제 건수가 아니게 되고, 화면이 다시 세야 한다.
-    """
+    """원장이 거부한 해제는 해제 목록이 아니다 — 한도를 문 예약이고 사유가 붙는다."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     payload["tenants"][0]["days"][0]["broker_flat_releases"] = []
     payload["tenants"][0]["days"][0]["broker_flat_release_refusals"] = [
@@ -963,12 +877,7 @@ def test_a_refused_flat_release_reaches_the_body_as_its_own_list(
 def test_a_day_with_a_refused_flat_release_is_served_as_the_dirty_day_it_is(
     client: TestClient, document: Path
 ) -> None:
-    """거부가 있는 날은 내보내는 쪽이 ``clean: false`` 로 적는다(6차 개정 · 이슈 #1317).
-
-    이 리더는 판정을 **다시 계산하지 않는다** — 그 값을 그대로 싣고, 요약이 그런 날을
-    깨끗하다고 세면 문서를 통째로 거부한다. 거부 목록만 싣고 판정을 흘리면 화면이
-    그 날을 «무사고» 로 그린다.
-    """
+    """거부가 있는 날은 내보내는 쪽이 ``clean: false`` 로 적는다(6차 개정 · 이슈 #1317)."""
     refusals = [
         {
             "reservation_id": "resv-<계좌>-005930-p1",
@@ -985,7 +894,6 @@ def test_a_day_with_a_refused_flat_release_is_served_as_the_dirty_day_it_is(
     assert day["clean"] is False
     assert len(day["broker_flat_release_refusals"]) == 1
 
-    # 같은 날을 깨끗하다고 세는 요약은 받지 않는다.
     payload = _one_dirty_day_document({"clean": 1, "total": 1, "pending": 0})
     payload["tenants"][0]["days"][0]["broker_flat_release_refusals"] = refusals
     _write(document, payload)
@@ -1027,8 +935,6 @@ def test_the_tenant_totals_reach_the_body(client: TestClient, document: Path) ->
     """합계는 납품업체가 계산한 값을 그대로 옮긴다 — 이 계층은 다시 세지 않는다."""
     _write(document, _VALID_DOCUMENT)
     tenants = _get(client)["document"]["tenants"]
-    # This fixture is a document written before the window cells existed: the
-    # four of them read «모름», and the page shows «—» rather than counting.
     assert tenants[0]["totals"] == {
         "entries": None,
         "exits": None,
@@ -1044,15 +950,10 @@ def test_the_tenant_totals_reach_the_body(client: TestClient, document: Path) ->
         "pnl_after_costs_krw": None,
         "days": None,
     }
-    # A signal-only tenant has no round trip to sum — null, never zero.
     assert tenants[3]["totals"]["round_trips"] is None
     assert tenants[3]["totals"]["pnl_krw"] is None
 
 
-#: The window cells ``_VALID_DOCUMENT``'s first tenant's rows actually add up
-#: to: 12-03 and 12-04 entered and exited once each, 12-08 entered once and left
-#: one attempt unresolved, and the LAST day (12-09, a refused boot) closed on
-#: zero — not 12-08's one share.
 _WINDOW_CELLS: dict[str, Any] = {
     "entries": 3,
     "exits": 2,
@@ -1092,7 +993,6 @@ def test_the_window_cells_reach_the_body(client: TestClient, document: Path) -> 
         ("entries", 4),
         ("exits", 1),
         ("unresolved_count", 0),
-        # 12-08 의 보유 1 주를 적은 문서 — 마감 보유는 **마지막** 날짜 행의 값이다.
         ("holding_at_close", 1),
     ],
 )
@@ -1152,8 +1052,6 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
                 "cost_contracts": [None],
                 "days": {"clean": 3, "total": 5, "pending": 0},
             },
-            # A tenant whose transport could not be read: «모름» is a key of its
-            # own, never folded into a named transport's line.
             {
                 "transport": None,
                 "source": None,
@@ -1186,14 +1084,7 @@ def test_the_strategy_summary_and_the_tenant_day_counts_reach_the_body(
 
 
 def _whole_summary() -> dict[str, Any]:
-    """The summary the exporter writes for ``_VALID_DOCUMENT``'s two strategy
-    tenants — one line per transport, each counting only its own tenant's rows.
-
-    The KIS_MOCK tenant's 12-08 and 12-09 are dirty, the SYNTHETIC one's five
-    days are clean, and the window as a whole is «3 / 5». Every cost cell is
-    unknown because neither tenant's totals carry one, and every ``cost_contract``
-    is ``None`` because neither tenant names one.
-    """
+    """The summary the exporter writes for ``_VALID_DOCUMENT``'s two strategy"""
     return {
         "days": {"clean": 3, "total": 5, "pending": 0},
         "transports": [
@@ -1332,8 +1223,6 @@ def _one_dirty_day_document(summary_days: dict[str, int]) -> dict[str, Any]:
             {
                 **_whole_summary()["transports"][0],
                 "tenants": 1,
-                # This tenant carries no totals at all, so the line's own sums
-                # are unknown and the day counts are the only claim left.
                 "pnl_krw": None,
                 "days": dict(summary_days),
             }
@@ -1436,8 +1325,6 @@ def test_a_summary_that_contradicts_the_tenant_rows_is_refused_whole(
     _refused(client)
 
 
-#: One trading day, judged clean — the counts the exporter writes for a window
-#: whose every row is that one day.
 _ONE_DAY: dict[str, int] = {"clean": 1, "total": 1, "pending": 0}
 
 
@@ -1462,11 +1349,7 @@ def _transport_line(
 
 
 def _one_day_tenant(name: str, transport: str, pnl_krw: int) -> dict[str, Any]:
-    """A strategy tenant whose whole window is one clean day (invented figures).
-
-    ``source`` follows the transport, as the exporter's own ``source_of`` does:
-    the summary line's source is its members' source, never a name of its own.
-    """
+    """A strategy tenant whose whole window is one clean day (invented figures)."""
     mock = _VALID_DOCUMENT["tenants"][0]
     return {
         **mock,
@@ -1485,11 +1368,7 @@ def _one_day_tenant(name: str, transport: str, pnl_krw: int) -> dict[str, Any]:
 
 
 def _running_day_document(counts: dict[str, int]) -> dict[str, Any]:
-    """One strategy tenant, one day, still running — so the day is PENDING.
-
-    Its PnL is unknown rather than zero, as the exporter's own total is while
-    one of the window's days has no figure yet.
-    """
+    """One strategy tenant, one day, still running — so the day is PENDING."""
     tenant = {
         **_VALID_DOCUMENT["tenants"][0],
         "days": [_clean_day("2026-12-09", clean=None, end_check=None, pnl_krw=None)],
@@ -1747,8 +1626,6 @@ _PRODUCED_SHAPES: dict[str, Any] = {
         t("b", [True, True, True, True, None], transport="SYNTHETIC"),
         t("d", [False] * 5, transport="SYNTHETIC"),
     ],
-    # The exporter's own «출처 모름» shapes: alone its one tenant's amounts are
-    # that tenant's, in pairs they are not summed at all.
     "one_tenant_of_an_unknown_source": lambda t: [
         t("u", [True] * 5, transport=None, pnl_krw=100)
     ],
@@ -1760,8 +1637,6 @@ _PRODUCED_SHAPES: dict[str, Any] = {
         t("a", [True] * 5, pnl_krw=None),
         t("b", [True] * 5, pnl_krw=250),
     ],
-    # Fractional costs: the line is the exporter's exact Decimal sum, and this
-    # tier must read it back as such rather than as its own float arithmetic.
     "fractional_costs_on_one_transport": lambda t: [
         t("a", [True] * 5, commission_krw=100.005),
         t("b", [True] * 5, commission_krw=100.02),
@@ -1792,11 +1667,7 @@ def _stamped(generated_at: object) -> dict[str, Any]:
 def test_the_age_follows_the_documents_stamp_and_not_the_files_time(
     client: TestClient, document: Path
 ) -> None:
-    """#1358: 오래된 export 를 복사하면 파일 시각은 새로워지지만 문서는 그대로다.
-
-    두 방향을 함께 본다 — 방금 쓴 파일의 옛 문서는 «6일 전» 이고, 옛 파일의 방금
-    문서는 «방금» 이다. 파일 수정 시각을 보던 동안 앞의 것이 «0초 전 내보냄» 이었다.
-    """
+    """#1358: 오래된 export 를 복사하면 파일 시각은 새로워지지만 문서는 그대로다."""
     old = datetime.now(_KST) - timedelta(days=6)
     _write(document, _stamped(old.isoformat(timespec="seconds")))
     assert _get(client)["age_seconds"] == pytest.approx(6 * 86400, abs=600)
@@ -1945,11 +1816,7 @@ def test_an_unknown_extra_key_is_ignored_not_rejected(
 def test_an_account_shaped_value_in_a_free_text_field_is_redacted(
     client: TestClient, document: Path
 ) -> None:
-    """``boot_reason`` 과 미해결 ``reason`` 은 런타임이 쓴 **자유 텍스트**다.
-
-    언제든 계좌·경로를 물고 올 수 있으므로(#1179 에서 자매 라우트가 그렇게 샜다)
-    읽는 쪽이 한 번 더 가린다.
-    """
+    """``boot_reason`` 과 미해결 ``reason`` 은 런타임이 쓴 **자유 텍스트**다."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     payload["tenants"][0]["days"][4][
         "boot_reason"
@@ -1964,7 +1831,6 @@ def test_an_account_shaped_value_in_a_free_text_field_is_redacted(
     rendered = json.dumps(body, ensure_ascii=False)
     for needle in ("/home", "state/tos", "12345678", "1234567890"):
         assert needle not in rendered, needle
-    # 사유의 뼈대는 남는다.
     assert "부팅 거부" in rendered
     assert "접수 불명" in rendered
 
@@ -1972,11 +1838,7 @@ def test_an_account_shaped_value_in_a_free_text_field_is_redacted(
 def test_a_pinned_sha_with_a_ten_digit_run_reaches_the_body_whole(
     client: TestClient, document: Path
 ) -> None:
-    """#1217: 16진 sha 안의 10자리 숫자열이 계좌로 읽혀 ``a<계좌>bcdef…`` 가 됐다.
-
-    그 구간에서 머리 줄의 고정 리비전 표기가 깨지고, 문서는 멀쩡한데
-    ``redacted=true`` 경고가 떠 운영자가 그 신호를 읽지 않게 된다.
-    """
+    """#1217: 16진 sha 안의 10자리 숫자열이 계좌로 읽혀 ``a<계좌>bcdef…`` 가 됐다."""
     sha = "a1234567890bcdef0123456789abcdef01234567"
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     payload["revision"] = {"sha": sha, "pinned": True, "unreadable_sessions": 0}
@@ -1990,11 +1852,7 @@ def test_a_pinned_sha_with_a_ten_digit_run_reaches_the_body_whole(
 def test_an_account_shaped_revision_sha_is_still_masked(
     client: TestClient, document: Path
 ) -> None:
-    """면제는 키 이름이 아니라 **값이 sha 모양일 때**다.
-
-    ``revision.sha`` 는 고정 리비전 파일과 러너 로그에서 그대로 읽은 값이다. 키만
-    보고 면제하면 그 자리에 든 것이 공개 표면으로 나간다.
-    """
+    """면제는 키 이름이 아니라 **값이 sha 모양일 때**다."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     payload["revision"] = {
         "sha": "5020591501",
@@ -2091,16 +1949,7 @@ def test_the_document_lives_beside_the_symbols_export(
 
 
 def test_the_document_name_is_the_one_the_exporter_writes() -> None:
-    """이 이름이 어긋나면 **정상 종료한 저녁**에 일지가 영원히 비고 정상으로 보인다.
-
-    실패 입력: ``sts tos export-days`` 가 끝까지 돈 저녁. 내보내기는
-    ``<projection>/days/window.json`` 을 쓰는데 이 라우트가
-    ``days.json`` 을 열면 ``available: false`` 를 돌려주고, 화면은 «아직 거래
-    일지가 없습니다» 로 그린다 — 유일하게 정상 상태와 똑같이 보이는 고장이다.
-
-    내보내기 도구는 컨테이너에 없으므로 **문자열로** 대조한다. `tools/` 의
-    상수를 import 하면 이 계층이 그 트리에 의존하게 된다.
-    """
+    """이 이름이 어긋나면 **정상 종료한 저녁**에 일지가 영원히 비고 정상으로 보인다."""
     exporter = (_REPO_ROOT / "tools" / "tos_cp3" / "day_report.py").read_text(
         encoding="utf-8"
     )

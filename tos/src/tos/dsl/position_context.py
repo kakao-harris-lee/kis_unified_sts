@@ -81,8 +81,6 @@ def _coerced_slot_error(name: str, value: Any, declared: str) -> ArtifactIntegri
 def _unrealized_bp(unrealized: int, entry_price: int) -> int:
     """The bp figure of one unrealized move over its entry price (plan P4 §2 D4)."""
     # SAFETY: the bp figure truncates toward zero on both signs — Python's // floors toward
-    # -inf, so a direct unrealized * 10_000 // entry_price would overstate every loss by up
-    # to one bp and trip a declared stop-loss a bar early.
     magnitude = abs(unrealized) * _BP_PER_UNIT // entry_price
     return -magnitude if unrealized < 0 else magnitude
 
@@ -122,14 +120,11 @@ class PositionContext(FrozenModel):
         for name in _INT_FIELDS:
             value = data.get(name, _ABSENT)
             # SAFETY: an int slot is checked before validation, not after — pydantic coerces
-            # True to 1 and "30000" to 30000, so held_qty=True or an inbox row's quoted
-            # entry_price would read back as a proven magnitude nobody projected.
             if _slot_is_concrete(name, value) and type(value) is not int:
                 raise _coerced_slot_error(name, value, "int")
         for name in _STR_FIELDS:
             value = data.get(name, _ABSENT)
             # SAFETY: a str slot too — pydantic decodes b"ORDER" to "ORDER", so an entry
-            # basis a tenant gates on could arrive as bytes and pass as a named basis.
             if _slot_is_concrete(name, value) and not isinstance(value, str):
                 raise _coerced_slot_error(name, value, "str")
         return data
@@ -206,8 +201,6 @@ class PositionContext(FrozenModel):
     def _digest_binds_its_own_content(self) -> None:
         """Refuse a digest that is not the digest of this record's own covered content."""
         # SAFETY: the record recomputes its own digest instead of trusting the stored field —
-        # the next stage rebuilds this record from an inbox row, where an unverified digest
-        # would let a tampered holding gate a real exit as if the kernel had projected it.
         expected = position_context_digest(
             side=self.side,
             held_qty=self.held_qty,
@@ -233,8 +226,6 @@ class PositionContext(FrozenModel):
         if entry_price is None or unrealized is None:
             return
         # SAFETY: the bp figure is recomputed, not trusted — it is the one field a declared
-        # stop-loss compares against, so an inbox row claiming -5 bp on a -50 bp move would
-        # hold a losing position through its own bound.
         expected = _unrealized_bp(unrealized, entry_price)
         if self.unrealized_bp != expected:
             raise ArtifactIntegrityError(
@@ -247,8 +238,6 @@ class PositionContext(FrozenModel):
     def as_environment_mapping(self) -> dict[str, ScalarValue]:
         """Project the DSL-visible fields onto the flat mapping the DSL walks."""
         # SAFETY: the plain ``.value``, never the enum member — eval_compare's EQ/NE demand
-        # type(left) is type(right), so a PositionSide member would make every authored
-        # ``side EQ FLAT`` comparison false and let an entry rule fire while holding.
         mapping: dict[str, ScalarValue] = {
             "side": self.side.value,
             "held_qty": self.held_qty,
@@ -256,8 +245,6 @@ class PositionContext(FrozenModel):
         for name in _ENTRY_FIELDS:
             value: ScalarValue | None = getattr(self, name)
             # SAFETY: an absent field is left out, never defaulted — a 0 here would make
-            # ``unrealized_bp LE config.stop_loss_bp`` fire on a position whose entry price
-            # was never proven; an absent key stays UNKNOWN and narrows to False instead.
             if value is not None:
                 mapping[name] = value
         return mapping

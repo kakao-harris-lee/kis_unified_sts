@@ -1,8 +1,4 @@
-"""P3 정답 — 출하 트리 다섯을 고정 구간에서 리플레이해 커밋된 결정과 대조한다.
-
-이 파일만 CI 잡 ``tos-replay-golden`` 이 돌린다(.github/workflows/tos-firewall.yml).
-고정본은 합성 분봉이다(공개 저장소 — 계획 §4.3).
-"""
+"""P3 정답 — 출하 트리 다섯을 고정 구간에서 리플레이해 커밋된 결정과 대조한다."""
 
 from __future__ import annotations
 
@@ -23,12 +19,8 @@ GOLDEN_RUNS = rp.load_golden_config()
 GOLDEN_TREES = tuple(spec.tree for spec in GOLDEN_RUNS)
 BARS_DIR = GOLDEN_RUNS[0].bars_path.parent
 
-#: 정답 표가 트리마다 반드시 담아야 하는 최소 — 진입도 청산도 없는 고정본은 규칙을
-#: 하나도 지나지 않으므로, 그 정답은 「바뀌지 않았다」를 말할 힘이 없다.
 MIN_SESSIONS_WITH = 3
 
-#: 정답을 가져야 하는 트리의 정의 — 리플레이가 돌릴 수 있는 출하 트리 전부.
-#: 트리를 하나 더하고 정답을 잊은 PR 을 이 핀이 잡는다.
 REPLAYABLE_JOURNAL_MODE = rp.EXTERNAL_JOURNAL_MODE
 
 
@@ -50,9 +42,6 @@ def test_every_replayable_shipped_tree_has_a_golden() -> None:
     assert len(GOLDEN_TREES) == 5
 
 
-#: 저널 모드만 바꿔 끼우는 최소 매니페스트 — 슬롯 하나와 그 대상 파일이 있어야
-#: ``load_manifest`` 가 통과한다. 방향은 ``substitute`` 라 리플레이가 **저널 모드와
-#: 무관한 사유**로 거부한다.
 _TMP_MANIFEST = """tree_id: "{tree_id}"
 direction:
   mode: "substitute"
@@ -104,11 +93,6 @@ def test_every_golden_file_is_committed() -> None:
     for spec in GOLDEN_RUNS:
         assert spec.golden_path.is_file(), f"{spec.tree}: 정답 파일이 없다"
         assert spec.bars_path.is_file(), f"{spec.tree}: 고정본이 없다"
-
-
-# ---------------------------------------------------------------------------
-# 고정본은 합성이다 — 이 저장소는 공개돼 있다
-# ---------------------------------------------------------------------------
 
 
 def test_every_committed_bar_file_is_byte_equal_to_the_generator_output(
@@ -215,11 +199,6 @@ def test_no_golden_carries_a_real_account_or_a_host_path() -> None:
         assert "/home/" not in text
 
 
-# ---------------------------------------------------------------------------
-# 고정본이 규칙을 실제로 지나는가
-# ---------------------------------------------------------------------------
-
-
 def _runs_of(tree: str) -> list[list[str]]:
     specs = {spec.tree: spec for spec in GOLDEN_RUNS}
     lines = specs[tree].golden_path.read_text(encoding="utf-8").splitlines()
@@ -229,12 +208,7 @@ def _runs_of(tree: str) -> list[list[str]]:
 
 @pytest.mark.parametrize("tree", GOLDEN_TREES)
 def test_the_golden_carries_entry_and_exit_runs_on_several_sessions(tree: str) -> None:
-    """진입도 청산도 없는 정답은 「결정이 안 바뀌었다」를 증명하지 못한다.
-
-    한 트리의 고정본이 어느 규칙도 지나지 않게 되면(가격이 너무 조용하면) 그 정답은
-    기본 결정 한 줄로 남고, tenant YAML 을 바꿔도 바뀌지 않는다 — 조용히 아무것도
-    지키지 않는 정답이다. 이 검사가 그것을 거부한다.
-    """
+    """진입도 청산도 없는 정답은 「결정이 안 바뀌었다」를 증명하지 못한다."""
     rows = _runs_of(tree)
     kinds = collections.Counter(row[3] for row in rows)
     assert kinds["ACTION"] > 0, f"{tree}: 진입(ACTION) 구간이 하나도 없다"
@@ -251,11 +225,7 @@ def test_the_golden_carries_entry_and_exit_runs_on_several_sessions(tree: str) -
 def test_the_fired_rules_are_the_tenants_own_and_cover_entry_exit_eod(
     tree: str,
 ) -> None:
-    """고정본에서 첫 일치가 된 규칙은 그 트리가 선언한 것들이고, 넷 이상이다.
-
-    넷: 기본(R0) · 진입 · 되돌림/회복 청산 · EOD 청산. 그 아래로 떨어지면 고정본이
-    규칙의 일부만 지나는 것이고, 지나지 않은 규칙의 변경은 정답이 못 잡는다.
-    """
+    """고정본에서 첫 일치가 된 규칙은 그 트리가 선언한 것들이고, 넷 이상이다."""
     declared = _declared_rule_ids(tree)
     fired = {row[4] for row in _runs_of(tree)}
     assert fired <= declared, f"{tree}: 선언에 없는 규칙 {sorted(fired - declared)}"
@@ -276,10 +246,6 @@ def _declared_rule_ids(tree: str) -> set[str]:
     found.add(bars_explain.rule_id_of((policy.get("default") or {}).get("rationale")))
     return {rule_id for rule_id in found if rule_id}
 
-
-# ---------------------------------------------------------------------------
-# 리플레이가 읽는 값 ↔ 라이브 생산자 설정 (#1186 리뷰 LOW)
-# ---------------------------------------------------------------------------
 
 PRODUCER_DIR = REPO_ROOT / "config" / "tos_probes"
 # SAFETY: 선물 생산자(cp3-live-producer.yaml)는 `open_anchor: auto` 로 시대 규칙을 가리키므로 앵커 핀의 글롭에서 일부러 빠진다 — 이 글롭을 PRODUCER_GLOB 으로 넓히면 "auto" 를 HH:MM 으로 파싱하려다 깨진다(그 값의 핀은 test_cp3_replay.py 의 시대 규칙 테스트다)

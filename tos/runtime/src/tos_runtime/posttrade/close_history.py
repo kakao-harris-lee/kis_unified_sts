@@ -188,7 +188,6 @@ def _partial_fill_obligation_quantities(
                 quantities[attempt_id] = None
                 continue
             # SAFETY: two partial-fill obligations disagreeing on this attempt's quantity is
-            # not a quantity — recording None denies the CLOSE rather than picking one.
             if attempt_id not in quantities:
                 quantities[attempt_id] = quantity
             elif quantities[attempt_id] != quantity:

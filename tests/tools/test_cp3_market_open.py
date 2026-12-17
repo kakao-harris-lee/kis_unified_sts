@@ -15,7 +15,7 @@ from tools.tos_cp3.ops import market_open as mo
 _HOLIDAY = "2026-12-25"
 _OPEN_DAY = "2026-11-20"
 _SATURDAY = "2026-11-21"
-_NEXT_YEAR = "2027-01-04"  # a Monday in a year the calendars do not list
+_NEXT_YEAR = "2027-01-04"
 
 _CALENDAR = f"""calendar_version: "t"
 holidays:
@@ -85,9 +85,6 @@ def _no_call() -> _Fetch:
     return _Fetch(AssertionError("the broker was called"))
 
 
-# ---------------------------------------------------------------- the verdict --
-
-
 def test_the_tr_and_path_are_the_official_holiday_enquiry() -> None:
     """A typo here would send the real key at another endpoint."""
     assert mo.HOLIDAY_TR == "CTCA0903R"
@@ -139,8 +136,6 @@ def test_opnd_yn_n_skips_the_day(
 ) -> None:
     """An unlisted KRX closure — the day the old year-coverage refusal could not see."""
     fetch = _Fetch("N")
-    # 11, not 10: the wrapper tells a broker-named closure from a calendar one by the
-    # exit code, and only the first gets the informational telegram.
     assert _run(monkeypatch, tmp_path, _OPEN_DAY, fetch) == mo.EXIT_CLOSED_UNLISTED
     assert mo.EXIT_CLOSED_UNLISTED != mo.EXIT_CLOSED
     assert "opnd_yn=N" in capsys.readouterr().out
@@ -189,9 +184,6 @@ def test_an_unreadable_calendar_is_an_error_not_a_skip(
     argv = _argv(tmp_path, _OPEN_DAY)
     argv[argv.index("--calendar") + 1] = str(tmp_path / broken)
     assert mo.main(argv) == mo.EXIT_ERROR
-
-
-# ------------------------------------------------------------------ the cache --
 
 
 def test_the_days_answer_is_cached_so_the_next_tenant_calls_nobody(
@@ -248,14 +240,9 @@ def test_cache_only_never_asks_the_broker(
     monkeypatch.setattr(mo, "fetch_opnd_yn", _Fetch("N"))
     assert mo.main(_argv(tmp_path, _OPEN_DAY)) == mo.EXIT_CLOSED_UNLISTED
     capsys.readouterr()
-    # A cached broker N keeps its own exit code, so `--preflight` reports CLOSED for
-    # the same reason the morning run did.
     rc = mo.main(_argv(tmp_path, _OPEN_DAY, "--cache-only"))
     assert rc == mo.EXIT_CLOSED_UNLISTED
     assert "(cached)" in capsys.readouterr().out
-
-
-# ------------------------------------------------------------------- the body --
 
 
 @pytest.mark.parametrize("answer", ["Y", "N"])
@@ -294,9 +281,6 @@ def test_anything_but_a_y_or_n_for_this_date_is_unreadable(
         mo.opnd_yn_of(body, date(2026, 11, 20), status=status)
 
 
-# ------------------------------------------------------------- the real call --
-
-
 class _Auth:
     def __init__(self, config: Any, use_singleton: bool = True) -> None:
         self.config = config
@@ -313,9 +297,6 @@ def test_fetch_issues_one_get_of_the_holiday_tr(
     from shared.kis import auth as kis_auth
     from tools.broker_probes import common
 
-    # The credentials come from the parsed file below and from nowhere else — this
-    # test exports none, so a future read of `os.environ` fails here rather than
-    # silently picking up whatever the caller's process happens to carry.
     monkeypatch.setattr(
         dotenv_guard,
         "read_explicit_dotenv",
@@ -360,14 +341,7 @@ def test_fetch_issues_one_get_of_the_holiday_tr(
 def test_fetch_leaves_the_process_environment_untouched(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The REAL key reaches the request and NOTHING else (#1151 review MEDIUM).
-
-    This function is called in-process by `probes_stock_cancel`'s day gate, and
-    that probe then sends 모의투자 ORDERS with whatever the environment names. A
-    REAL app key written to `os.environ` here would therefore become an ORDER
-    credential — the one thing that path must never carry. So: byte-identical
-    environment before and after, with the real transport boundary stubbed.
-    """
+    """The REAL key reaches the request and NOTHING else (#1151 review MEDIUM)."""
     from shared.config import dotenv_guard
     from shared.kis import auth as kis_auth
     from tools.broker_probes import common
@@ -408,8 +382,6 @@ def test_fetch_leaves_the_process_environment_untouched(
         token_cache_dir=tmp_path / "token",
     )
     assert answer == "Y"
-    # The key DID reach the request — otherwise «environment unchanged» would be
-    # true of a call that simply never used the credential.
     assert sent[0]["appkey"] == f"REAL-{mo.APP_KEY_KEY}"
     assert sent[0]["appsecret"] == f"REAL-{mo.APP_SECRET_KEY}"
     assert dict(os.environ) == before

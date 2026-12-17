@@ -62,29 +62,19 @@ OUTCOME_EXIT = {
     OUTCOME_UNMEASURED: EXIT_UNMEASURED,
 }
 
-# Three independent public sources, so one of them being unreachable still leaves a
-# median. The wrapper carries the operating set ($CP3_DAILY_CLOCK_CHECK_SERVERS).
 DEFAULT_SERVERS = ("time.google.com", "time.cloudflare.com", "pool.ntp.org")
 DEFAULT_TIMEOUT_S = 2.0
 DEFAULT_CEILING_S = 15.0
 # SAFETY: 1000ms — 2026-12-08 조치 뒤 이 호스트는 수십 ms 안에 있고 Windows 시간 서비스가 약 4.6시간마다 다시 맞춘다(하루 약 2s 흐름이면 동기화 사이 0.4s 안쪽), 반면 #1341 의 사고는 9100ms 였다: 더 좁히면 정상 동기화의 흔들림이 매일 아침 알림이 되고, 더 넓히면 봉을 버리기 시작하는 구간을 놓친다
 DEFAULT_WARN_ABS_OFFSET_MS = 1000
 
-# A reason goes into the record and into a telegram line, so it is a short phrase —
-# server names and exception TYPES, never a message that could run to a page.
 REASON_MAX_CHARS = 200
 
-# How much longer than its own timeout a query is waited for, so that a query which
-# bounds ITSELF reports the real reason rather than «did not finish». Never added to
-# the ceiling: the wait is always capped by what is left of it.
 JOIN_GRACE_S = 0.25
 
 NTP_PORT = 123
-# Seconds between 1900-01-01 and 1970-01-01: NTP timestamps count from 1900.
 NTP_EPOCH_DELTA = 2_208_988_800
 NTP_PACKET_BYTES = 48
-# LI=0 · VN=4 · Mode=3 (client). One byte is the whole query; the rest is zeros
-# except the transmit timestamp the server has to echo back.
 NTP_CLIENT_FIRST_BYTE = 0x23
 NTP_TRANSMIT_OFFSET = 40
 NTP_TIMESTAMPS_OFFSET = 24
@@ -113,12 +103,7 @@ def from_ntp(raw: int) -> float:
 
 
 def offset_of(reply: bytes, *, sent_raw: int, t1: float, t4: float) -> float:
-    """The reply's offset in seconds, after every check that says it IS our answer.
-
-    ``((t1 - t2) + (t4 - t3)) / 2`` is the NTP offset with the sign turned round, so
-    the number means «local clock minus server» — positive is this host AHEAD, which
-    is the direction #1341 ran in.
-    """
+    """The reply's offset in seconds, after every check that says it IS our answer."""
     if len(reply) != NTP_PACKET_BYTES:
         raise ClockUnreadable(f"reply is {len(reply)} bytes, not {NTP_PACKET_BYTES}")
     first = reply[0]
@@ -128,7 +113,6 @@ def offset_of(reply: bytes, *, sent_raw: int, t1: float, t4: float) -> float:
         raise ClockUnreadable(f"mode {first & 0x07} is not a server reply")
     stratum = reply[1]
     if stratum == 0 or stratum > NTP_MAX_STRATUM:
-        # Stratum 0 is a kiss-of-death (RATE, DENY): a refusal, not a timestamp.
         raise ClockUnreadable(f"stratum {stratum} carries no usable time")
     originate, receive, transmit = struct.unpack_from(
         "!3Q", reply, NTP_TIMESTAMPS_OFFSET
@@ -142,13 +126,7 @@ def offset_of(reply: bytes, *, sent_raw: int, t1: float, t4: float) -> float:
 
 
 def sntp_offset_s(server: Server, *, timeout_s: float) -> float:
-    """Local clock minus *server*, in seconds — one datagram, one reply.
-
-    ``connect`` so the kernel drops a datagram from any other address, and so the
-    name is resolved before the send. ``getaddrinfo`` takes no timeout of its own
-    and ``settimeout`` does not reach it, which is why :func:`ask_bounded` runs
-    this in a thread it can abandon rather than relying on the socket's timeout.
-    """
+    """Local clock minus *server*, in seconds — one datagram, one reply."""
     host, port = server
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout_s)
@@ -159,8 +137,6 @@ def sntp_offset_s(server: Server, *, timeout_s: float) -> float:
         sent_raw = to_ntp(t1)
         struct.pack_into("!Q", request, NTP_TRANSMIT_OFFSET, sent_raw)
         sock.send(bytes(request))
-        # One byte more than a packet, so a too-LONG reply is seen as too long
-        # instead of being silently truncated to 48 readable-looking bytes.
         reply = sock.recv(NTP_PACKET_BYTES + 1)
         t4 = time.time()
     return offset_of(reply, sent_raw=sent_raw, t1=t1, t4=t4)
@@ -181,25 +157,8 @@ def parse_servers(text: str) -> list[Server]:
 def ask_bounded(
     server: Server, *, timeout_s: float, wait_s: float, query: Callable[..., float]
 ) -> tuple[float | None, str | None]:
-    """``(offset_s, error)`` — one server, never blocking longer than *wait_s*.
-
-    *timeout_s* is what the query is TOLD; *wait_s* is how long this waits for it.
-    They differ by :data:`JOIN_GRACE_S` so a query that bounds itself (the socket's
-    own ``settimeout`` firing) gets to report its real reason — ``TimeoutError``,
-    ``ConnectionRefusedError`` — instead of this function's bare «did not finish».
-
-    ``(None, None)`` means it did not finish in time; the caller decides whether
-    that was this server's timeout or the whole check's ceiling.
-
-    The work runs in a DAEMON thread that is ABANDONED rather than waited for.
-    ``socket.settimeout`` bounds the receive but NOT ``getaddrinfo``, and no timer
-    can rescue that either — Python runs signal handlers between bytecodes and a
-    blocking C resolver call is not between bytecodes. An unreachable DNS server
-    makes glibc retry for ~5-10 s per name, so without this the check would sail
-    past its own ceiling and the wrapper's `timeout` would kill it before it could
-    write «unmeasured», leaving the status board with no record at all.
+    """``(offset_s, error)`` — one server, never blocking longer than *wait_s*."""
     # SAFETY: 버려진 스레드는 이 함수 안에서만 쓰는 holder 에만 적는다 — 그 뒤에 늦게 끝나도 두 번째 기록을 쓰거나 이미 쓴 기록을 덮을 자리가 없다(기록은 main 스레드만 쓴다)
-    """
     holder: list[tuple[float | None, str | None]] = []
 
     def work() -> None:
@@ -212,8 +171,6 @@ def ask_bounded(
     worker = threading.Thread(target=work, daemon=True, name=f"clock-check-{server[0]}")
     worker.start()
     worker.join(wait_s)
-    # `is_alive()` first: a thread that finished has already appended (join orders
-    # that write before this read), and one still running must never be read.
     if worker.is_alive() or not holder:
         return None, None
     return holder[0]
@@ -226,17 +183,7 @@ def measure(
     ceiling_s: float,
     query: Callable[..., float] | None = None,
 ) -> tuple[int | None, int, str | None]:
-    """``(offset_ms, servers_answered, reason)`` — the median of what answered.
-
-    ``offset_ms`` is ``None`` with a reason when nothing did. The servers are asked
-    one after another and the ceiling covers the whole walk, not each query: the
-    per-server timeouts can never add up past it, and neither can a query that
-    never returns (see :func:`ask_bounded`). So this returns inside *ceiling_s*
-    whatever the network does, which is what lets the caller always write a record.
-    """
-    # Resolved here, not as a default argument: a default binds at definition time,
-    # which would make this seam unreachable to a caller that replaces the module's
-    # own `sntp_offset_s` (and silently send a test to the real network).
+    """``(offset_ms, servers_answered, reason)`` — the median of what answered."""
     asker = query if query is not None else sntp_offset_s
     deadline = time.monotonic() + ceiling_s
     offsets: list[float] = []
@@ -255,7 +202,6 @@ def measure(
         elif error is not None:
             failed.append(f"{server[0]}: {error}")
         elif wait_s < timeout_s + JOIN_GRACE_S:
-            # The ceiling, not this server's timeout, is what cut the wait short.
             failed.append(f"{server[0]}: ceiling {ceiling_s:g}s passed")
         else:
             failed.append(f"{server[0]}: no answer within {timeout_s:g}s")
@@ -279,11 +225,7 @@ def _private(path: str, flags: int) -> int:
 
 
 def write_record(session_dir: Path, body: dict[str, Any]) -> str | None:
-    """The record, atomically and 0600, in *session_dir*. Why it failed, or ``None``.
-
-    ``os.replace`` because the status board reads this file without a lock — a
-    half-written document must never be a readable verdict.
-    """
+    """The record, atomically and 0600, in *session_dir*. Why it failed, or ``None``."""
     staging = session_dir / f".{RECORD_NAME}.tmp"
     try:
         with open(staging, "w", encoding="utf-8", opener=_private) as handle:

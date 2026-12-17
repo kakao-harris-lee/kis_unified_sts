@@ -347,14 +347,11 @@ def snapshot_usage_within_limit(
     for component in effective_limit.components:
         dimension = component.dimension_id
         # SAFETY: this judges the limit's own dimensions; a usage dimension the decision
-        # declares no limit for is an ungoverned effect dimension, which the policies'
-        # authoring check must refuse — do not read this skip as that check existing.
         if dimension is None or not usage_vector.declares(dimension):
             continue
         usage = usage_vector.magnitude(dimension)
         limit = component.magnitude
         # SAFETY: an UNKNOWN usage or an UNKNOWN limit is not headroom — reading either as
-        # zero here would GRANT a scope whose consumption nobody can state.
         if usage is None or limit is None:
             return None
         if usage > limit:
@@ -385,9 +382,7 @@ def _decide_result(
     if not envelope_not_enlarged:
         return RiskDecisionResult.DENY
     # SAFETY: the snapshot's committed usage is the second, RCL-derived witness of what is
-    # already consumed; leaving it out of this verdict is what made it evidence-only (#984 ①).
     # SAFETY: both arms sit BELOW the two DENYs above — an unreadable usage must not soften an
-    # already-earned DENY into UNKNOWN, which reads as "retry once it is readable".
     if snapshot_usage_within is None:
         return RiskDecisionResult.UNKNOWN
     if snapshot_usage_within is False:

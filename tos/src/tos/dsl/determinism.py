@@ -70,7 +70,6 @@ def build_environment(
         capsule_view[VALUE_NAMESPACE] = resolved_context.as_environment_mapping()
     if position_context is not None:
         # SAFETY: refuse rather than overwrite — a Capsule that grows a top-level `position`
-        # key would otherwise have its covered content silently replaced by order-path state.
         if POSITION_NAMESPACE in capsule_view:
             raise ArtifactIntegrityError(
                 f"the position namespace {POSITION_NAMESPACE!r} collides with a Decision "

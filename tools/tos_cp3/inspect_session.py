@@ -37,7 +37,6 @@ CHILD_PYTHONPATH_PARTS: tuple[str, ...] = ("tos/src", "tos/runtime/src", "tos/ru
 TENANT_DATA_PARENT_SUFFIX = "-data"
 
 # SAFETY: both names, because cp3_tenant_daily.sh renders stock into `render/`
-# and futures into `config/` — one name alone refuses every futures session.
 RENDER_DIRNAMES: tuple[str, ...] = ("render", "config")
 STRATEGIES_DIRNAME = "strategies"
 STRATEGY_BINDINGS_FILE_NAME = "strategy_bindings.yaml"
@@ -104,7 +103,6 @@ def _render_dir(session_dir: Path) -> Path:
         session_dir / name for name in RENDER_DIRNAMES if (session_dir / name).is_dir()
     ]
     # SAFETY: the manifest the render writes identifies the tree, not the name —
-    # a directory that merely exists is not the policy the session ran.
     rendered = [path for path in present if (path / RENDERED_MANIFEST_NAME).is_file()]
     if len(rendered) > 1:
         raise InspectRefusal(
@@ -115,7 +113,6 @@ def _render_dir(session_dir: Path) -> Path:
     if rendered:
         return rendered[0]
     if len(present) == 1:
-        # One candidate and no manifest: _read_manifest names the missing file.
         return present[0]
     raise InspectRefusal(
         f"{session_dir}: the session kept no rendered tenant tree under any of "

@@ -126,8 +126,6 @@ class DecisionTickPayload(FrozenModel):
     reference: OrderingEvent = OrderingEvent()
     value_view: ContextValueView | None = None
     # SAFETY: ``exclude_if`` keeps an unset position out of every dump — a tick that carries
-    # no position must digest exactly as it did before this field existed, or boot replay
-    # re-derives a different event identity and the leaf halts for good.
     position_context: PositionContext | None = Field(
         default=None, exclude_if=_omit_when_none
     )

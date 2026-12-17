@@ -380,7 +380,6 @@ class FinalityReleaseConsumer:
         )
         if quantity is None:
             # SAFETY: something filled but the receipts do not prove how much — holding keeps
-            # the unknown quantity out of the ledger, where a CLOSE could discharge it.
             return self._hold(
                 payload, reservation_id, ReleaseHoldReason.FILLED_QUANTITY_STILL_HELD
             )
@@ -392,7 +391,6 @@ class FinalityReleaseConsumer:
         )
         if others:
             # SAFETY: this is a partially filled CLOSE, not an entry — consuming it as a second
-            # position would leave the scope holding two, and let the entry be closed twice.
             return self._hold(
                 payload,
                 reservation_id,

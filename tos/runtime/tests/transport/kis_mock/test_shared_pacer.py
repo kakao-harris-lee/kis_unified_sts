@@ -74,11 +74,7 @@ def test_three_tenants_never_land_inside_one_interval(tmp_path: Path) -> None:
 
 
 def test_no_second_ever_holds_more_than_max_rps_requests(tmp_path: Path) -> None:
-    """#1155's failing input: a backlog of sends/reads spanning more than one second.
-
-    Spacing alone (1/max_rps) still lets three grants share one second at 2.0 rps —
-    t, t+0.5, t+1.0 — which is what KIS answered with EGW00201 on 2026-11-23.
-    """
+    """#1155's failing input: a backlog of sends/reads spanning more than one second."""
     clock, path = _Clock(), tmp_path / "stock-mock.pace"
     cap = _gate(path, clock).window_grants
     grants = _grant_burst(path, clock, count=12)
@@ -90,11 +86,7 @@ def test_no_second_ever_holds_more_than_max_rps_requests(tmp_path: Path) -> None
 
 
 def test_the_window_margin_is_the_configured_one(tmp_path: Path) -> None:
-    """#1155 MEDIUM-1: the grant is stamped before the request leaves, KIS counts arrivals.
-
-    A 3-process burst measured a 3-grant span of 1.043 s at the old 0.05 s margin, so the
-    margin has to be settable — and big enough to cover cold-vs-warm TLS jitter.
-    """
+    """#1155 MEDIUM-1: the grant is stamped before the request leaves, KIS counts arrivals."""
     clock, path = _Clock(), tmp_path / "stock-mock.pace"
     grants: list[float] = []
     for _ in range(3):
@@ -237,8 +229,6 @@ class TestTheInProcessPacerSpendsTheSameBudget:
             holder.join(5.0)
 
 
-# ── the cross-implementation pin (issue #1161) ────────────────────────────
-#
 # SAFETY: 이 픽스처는 tools/tos_cp3/ops/shared_pace.py 와 공유하는 유일한 계약이다 — 방화벽 때문에 그쪽은 이 코드를 import 할 수 없으므로, 한쪽 형식만 바꾸면 여기와 tests/tools/test_cp3_ops_shared_pace.py 중 하나가 깨져야 한다 (#1166 리뷰 LOW 3)
 
 _GRANTS_FIXTURE = (

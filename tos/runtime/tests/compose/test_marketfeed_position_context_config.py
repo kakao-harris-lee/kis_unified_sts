@@ -173,10 +173,6 @@ def test_an_enabled_tree_with_no_construction_price_field_key_refuses_the_boot(
         )
 
 
-#: The shipped trees that turn the namespace on — the two stock EXPERIMENT tenants, and
-#: only those (plan §3: 000660 first in S4, then 005380 on its own RSI/%R strategy). The
-#: canary and the two futures trees stay off, which is what keeps THEIR payload, environment
-#: and signature byte-identical to the pre-P4 path (plan completion 3).
 _TREES_WITH_POSITION_CONTEXT: frozenset[str] = frozenset(
     {"cp3-setup-d-stock-000660", "cp3-setup-d-stock-005380"}
 )
@@ -198,8 +194,6 @@ def test_exactly_the_declared_shipped_trees_turn_the_namespace_on(
         if declared is None:
             continue
         # SAFETY: a tree that merely CARRIES the block is counted here, enabled or not — a
-        # `position_context: {enabled: false}` landing unlisted is the next switch-on
-        # arriving without anyone saying out loud that the leaf must be re-genesis'd.
         carrying.add(path.parent.name)
         assert declared.enabled is True, path
         assert declared.bar_interval_ms == 60_000, path

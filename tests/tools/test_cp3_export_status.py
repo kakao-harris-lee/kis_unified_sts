@@ -1,12 +1,4 @@
-"""``tools/tos_cp3/export_status.py`` — 상태 띠의 호스트 측 내보내기.
-
-계획 ``docs/plans/2026-11-25-tos-operator-page-legibility-plan.md`` §4 ① «상태 띠».
-
-입력은 ``test_cp3_status_board`` 와 **같은 녹화 픽스처**다. 상태판이 실제로 내는
-문서에서 무엇이 실리고 무엇이 떨어지는지를 고정하는 것이 이 파일의 일이므로,
-판정 자체를 흉내 낸 손 문서로 보면 아무 것도 증명하지 못한다. 실 상태 디렉터리
-(``~/.local/state/tos``)는 읽지 않는다.
-"""
+"""``tools/tos_cp3/export_status.py`` — 상태 띠의 호스트 측 내보내기."""
 
 from __future__ import annotations
 
@@ -111,13 +103,7 @@ def test_the_document_says_what_ran_and_how_it_ended(board: dict[str, Any]) -> N
 
 
 def test_a_session_that_never_booted_reports_null_not_the_clis_dash() -> None:
-    """뜨지 못한 세션의 시각은 ``null`` 이다 — «—» 는 화면이 그릴 글자다.
-
-    ``status_board._hhmmss`` 는 표 렌더러라 없는 값을 «—» 로 적는다. 그 글자가
-    문서에 실리면 페이지가 그것을 시각 **문자열**로 받고, `boot_at == null` 을
-    보는 분기는 영영 서지 않는다. 세션이 뜨지 못한 날 — 운영자가 가장 봐야 하는
-    날 — 이 정확히 이 경우다(계획 §7: 「없음을 '이상 없음'으로 그리지 않는다」).
-    """
+    """뜨지 못한 세션의 시각은 ``null`` 이다 — «—» 는 화면이 그릴 글자다."""
     row = ex._tenant_row(
         {
             "name": "stock-r1-20261125",
@@ -133,7 +119,6 @@ def test_a_session_that_never_booted_reports_null_not_the_clis_dash() -> None:
     assert row["ticks"] is None
     assert row["issues"] == []
     assert row["status"] == "NOT-BOOTED"
-    # …and a stamp that IS there still becomes the clock the board renders.
     assert ex._clock("2026-11-25 08:46:08") == "08:46:08"
 
 
@@ -150,7 +135,6 @@ def test_the_issue_list_is_the_boards_own_with_its_levels(
     assert document["checks"] == sum(
         1 for issue in board["issues"] if issue["level"] == sb.WARN
     )
-    # 두 수의 합이 목록 길이다 — 레벨이 셋이 되는 날 조용히 어긋나지 않게.
     assert document["blocked"] + document["checks"] == len(document["issues"])
 
 
@@ -207,12 +191,7 @@ def test_the_paper_report_drops_the_worktree_commit(board: dict[str, Any]) -> No
 def test_no_host_path_or_digest_reaches_the_document(
     board: dict[str, Any], state: Path
 ) -> None:
-    """문서 전체에 상태 디렉터리 경로도, 릴리스 digest 도 한 번 나오지 않는다.
-
-    ``/tos`` 는 Cloudflare Access 뒤에서 인터넷에 열려 있고 앱 자체 인증이 없다.
-    상태판 JSON 은 둘 다 들고 있으므로, 고르기가 아니라 **지우기**로 짰다면 키
-    하나가 늘어난 날 조용히 샌다.
-    """
+    """문서 전체에 상태 디렉터리 경로도, 릴리스 digest 도 한 번 나오지 않는다."""
     rendered = json.dumps(ex.build_document(board), ensure_ascii=False)
     assert str(state) not in rendered
     assert "state_dir" not in rendered
@@ -223,13 +202,6 @@ def test_no_host_path_or_digest_reaches_the_document(
                 assert value not in rendered, key
 
 
-# --------------------------------------------------------------------------- #
-# 자유 텍스트로 새는 경로 — #1179 리뷰의 차단 지적
-# --------------------------------------------------------------------------- #
-
-#: 러너가 실제로 쓰는 `die` 모양 그대로 — 스탬프 접두까지(``parse_runner_log`` 는
-#: ``YYYY-MM-DD HH:MM:SS`` 가 붙은 줄만 읽는다. 접두 없이 쓰면 이 테스트가 조용히
-#: 아무 것도 검사하지 않는다 — 처음에 실제로 그렇게 썼다가 잡혔다).
 _ABORT_LINES = (
     "2026-10-22 08:38:06 ABORT: cannot create data leaf"
     " /home/deploy/.local/state/tos/cp3-setup-d-long-data/20261126-A05612",
@@ -247,7 +219,6 @@ def _with_abort_lines(state: Path) -> list[str]:
         log.read_text(encoding="utf-8") + "\n".join(_ABORT_LINES) + "\n",
         encoding="utf-8",
     )
-    # 러너 로그 파서는 스탬프와 `ABORT: ` 접두를 떼고 사유만 담는다.
     return [line.split("ABORT: ", 1)[1] for line in _ABORT_LINES]
 
 
@@ -263,17 +234,11 @@ def _leaks(rendered: str, state: Path) -> list[str]:
 def test_an_abort_line_carrying_a_path_never_reaches_the_document(
     cfg: sb.BoardConfig, state: Path
 ) -> None:
-    """#1179 재현: 세션 로그 한 줄의 절대 경로가 문서에 세 번 실렸다.
-
-    사유는 남고 경로만 자리 표시가 된다 — 운영자가 봐야 하는 것은 「무엇이
-    막혔나」 이고, 경로는 호스트의 로그에 이미 있다.
-    """
+    """#1179 재현: 세션 로그 한 줄의 절대 경로가 문서에 세 번 실렸다."""
     expected = _with_abort_lines(state)
     board = sb.build_board(
         cfg, day=D1022, today=dt.date(2026, 12, 31), proc_root=Path("/nonexistent")
     )
-    # 전제 확인: 상태판 **자신의 이슈 문장**이 경로를 들고 있다. 이것을 보지 않으면
-    # 아래 검사가 「애초에 아무 것도 없었다」 로 공허하게 통과한다.
     assert board["tenant_sessions"][0]["aborts"] == expected
     board_issues = json.dumps(board["issues"], ensure_ascii=False)
     assert board_issues.count("/home/deploy") == 3
@@ -398,11 +363,7 @@ def test_the_document_lands_where_the_dashboard_reads_with_narrow_modes(
 def test_what_the_exporter_writes_is_what_the_route_accepts(
     board: dict[str, Any],
 ) -> None:
-    """두 쪽은 파일로만 만난다 — 그래서 그 파일이 저쪽 DTO 를 통과하는지 여기서 본다.
-
-    이것이 없으면 내보내기 쪽 키 하나를 고쳐도 아무것도 빨개지지 않고, 화면만
-    조용히 빈다.
-    """
+    """두 쪽은 파일로만 만난다 — 그래서 그 파일이 저쪽 DTO 를 통과하는지 여기서 본다."""
     from services.dashboard.routes.tos_status import TosStatusDocument
 
     document = TosStatusDocument.model_validate(ex.build_document(board))
@@ -417,11 +378,7 @@ def test_what_the_exporter_writes_is_what_the_route_accepts(
 def test_the_exporters_exit_code_is_not_the_boards_verdict(
     cfg: sb.BoardConfig, tmp_path: Path
 ) -> None:
-    """막힘이 있어도 rc 는 0 이다 — 세션 훅의 rc 와 판정이 섞이면 안 된다.
-
-    ``sts tos status`` 는 막힘 하나에 1 로 끝난다. 그 규칙을 이리로 옮기면 러너
-    로그의 «END STATUS EXPORT rc=1» 이 «쓰기 실패» 로 읽힌다.
-    """
+    """막힘이 있어도 rc 는 0 이다 — 세션 훅의 rc 와 판정이 섞이면 안 된다."""
     rc = ex.main(
         [
             "--out-dir",
@@ -438,7 +395,6 @@ def test_the_exporters_exit_code_is_not_the_boards_verdict(
             encoding="utf-8"
         )
     )
-    # 판정은 문서 안에 있다.
     assert isinstance(document["blocked"], int)
 
 

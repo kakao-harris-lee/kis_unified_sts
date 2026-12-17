@@ -208,12 +208,7 @@ def _cancel_of(
 
 
 def test_the_cancel_row_of_our_own_order_does_not_withhold_its_release(fresh) -> None:
-    """#1169: KIS writes a cancel as a row of its own, four seconds AFTER the order it
-
-    cancels. Counted as an unexplained orphan it fails `_placed_before_our_first_order`
-    and withholds the very release the cancel earned — the reservation of every cancelled
-    order would be held for ever, which is #1167's "safe but useless" one layer down.
-    """
+    """#1169: KIS writes a cancel as a row of its own, four seconds AFTER the order it"""
     report = _reconcile(fresh, orders=(_cancel_of(OUR_ODNO),))
 
     assert report.permits_capacity_release is True
@@ -245,11 +240,7 @@ def test_the_cancel_row_of_our_own_order_does_not_withhold_its_release(fresh) ->
 def test_a_cancel_row_that_does_not_settle_one_of_ours_still_withholds(
     fresh, order: WitnessOrder, why: str
 ) -> None:
-    """#1172 리뷰 MEDIUM: the witness demands 체결 0 of a cancel row before it will let that
-
-    row corroborate anything (``confirmed_cancel_parents``); the orphan gate must demand the
-    same 0, or a cancel row that DID execute would quietly stop withholding a release here.
-    """
+    """#1172 리뷰 MEDIUM: the witness demands 체결 0 of a cancel row before it will let that"""
     report = _reconcile(fresh, orders=(order,))
     assert report.permits_capacity_release is False, why
 

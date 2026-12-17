@@ -1,11 +1,4 @@
-"""P6-d (§8-2): live-producer ↔ backtest-replay MarketContext field parity.
-
-The three Setup-D-shaped guards this file also carried (the AST scan of which
-``ctx.<field>`` the setup read, and that it never aliased ``ctx``) retired with
-the witness in Y2 of
-``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md``: there is no
-longer a Python setup to scan. The replay ↔ builder parity below is unchanged.
-"""
+"""P6-d (§8-2): live-producer ↔ backtest-replay MarketContext field parity."""
 
 from __future__ import annotations
 
@@ -31,10 +24,6 @@ from shared.execution.contract_spec import ContractSpec
 KST = ZoneInfo("Asia/Seoul")
 SYMBOL = "A05603"
 
-#: The value-bearing fields the builder and the replay must agree on bar by bar.
-#: Until Y2 this list was ALSO checked against an AST scan of Setup D's own
-#: ``ctx.<field>`` reads; with the Python setup retired there is no source left to
-#: scan, so it stands on its own as what this parity covers.
 _PARITY_COMPARED_FIELDS: frozenset[str] = frozenset(
     {
         "now",

@@ -396,10 +396,6 @@ def test_the_pattern_admits_the_names_the_runner_really_writes(
         assert path.name == f"{name}.json"
 
 
-# --------------------------------------------------------------------------- #
-# The explanation blocks — legibility plan §6 P2, items four and five
-# --------------------------------------------------------------------------- #
-
 _STRATEGY_YAML = """
 policy:
   rules:
@@ -473,7 +469,6 @@ def test_each_rules_own_sentence_rides_along_with_the_bars(
     assert explain["rules"][0]["rationale"].endswith("the entry window is open.")
     assert explain["rules"][0]["fields"] == ["entry_window"]
     assert explain["default"]["rule_id"] == "R0-DEFAULT-NO-ACTION"
-    # The field the rule reads, and the one THAT field stands on.
     assert explain["fields"]["entry_window"]["op"] == "between"
     assert explain["fields"]["mso"]["op"] == "session.minutes_since_open"
 
@@ -481,11 +476,7 @@ def test_each_rules_own_sentence_rides_along_with_the_bars(
 def test_a_tenant_tree_it_cannot_read_costs_the_explanation_not_the_bars(
     tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """설명이 없어도 바 문서는 나간다 — 페이지가 못 하는 건 바가 없을 때다.
-
-    ``session_tree`` 는 ``fields.yaml`` 을 갖고 있지 않다(기본 상태). 그래도
-    문서는 쓰이고, 왜 설명이 없는지를 문서가 스스로 말한다.
-    """
+    """설명이 없어도 바 문서는 나간다 — 페이지가 못 하는 건 바가 없을 때다."""
     path = _export(tmp_path, session_tree, monkeypatch)
     document = _exported(path)
     assert document["bars"] == _DOCUMENT["bars"]
@@ -595,18 +586,13 @@ def test_a_contract_the_registry_does_not_know_is_named_not_guessed(
     )
     assert document["hypothetical_pnl"] is None
     assert document["hypothetical_pnl_error"] == "ValueError"
-    # …and the explanation, which does not need the contract, is still there.
     assert document["explain"]["rules"]
 
 
 def test_a_probe_rule_the_explanation_marks_is_the_one_the_total_skips(
     tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """화면이 «시험 진입» 이라 그린 규칙과 합계가 뺀 규칙이 **같아야** 한다.
-
-    둘이 갈라지면 운영자가 보는 표시와 숫자가 서로 다른 말을 한다. 그래서 설명
-    블록이 이미 낸 `probe` 플래그를 그대로 필터로 쓴다.
-    """
+    """화면이 «시험 진입» 이라 그린 규칙과 합계가 뺀 규칙이 **같아야** 한다."""
     _tenant_content(session_tree, market="futures")
     render = session_tree / "cp3-sessions" / SESSION / "render"
     probing = _STRATEGY_YAML.replace(
@@ -650,12 +636,7 @@ def test_a_probe_rule_the_explanation_marks_is_the_one_the_total_skips(
 def test_a_contract_spec_file_that_cannot_be_loaded_degrades_the_block(
     tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``ContractSpecRegistry.from_yaml`` 의 ``TypeError`` 가 수출을 죽이면 안 된다.
-
-    그 생성자는 YAML 매핑을 ``**fields`` 로 펼치므로, `config/execution.yaml` 에
-    키 하나가 늘거나 이름이 바뀌면 ``TypeError`` 다. 설명 블록 때문에 바를 잃는
-    것은 이 설계가 명시적으로 피한 것이다.
-    """
+    """``ContractSpecRegistry.from_yaml`` 의 ``TypeError`` 가 수출을 죽이면 안 된다."""
     _tenant_content(session_tree, market="futures")
     spec = tmp_path / "execution.yaml"
     spec.write_text(
@@ -686,11 +667,7 @@ def test_a_contract_spec_file_that_cannot_be_loaded_degrades_the_block(
 def test_a_publish_scale_that_is_not_a_positive_int_refuses_the_number(
     tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """배수를 모를 때 1 로 떨어지면 가상 손익이 **100배**가 된다.
-
-    그리고 그것은 틀려 보이지 않는다 — 아주 좋은 날처럼 보인다. 그래서 떨어지지
-    않고 거부하고, 수 대신 사유를 낸다.
-    """
+    """배수를 모를 때 1 로 떨어지면 가상 손익이 **100배**가 된다."""
     _tenant_content(session_tree, market="futures")
     render = session_tree / "cp3-sessions" / SESSION / "render"
     (render / "fields.yaml").write_text(
@@ -782,7 +759,6 @@ def test_a_late_intraday_tick_cannot_replace_the_session_end_document(
     path = _export(tmp_path, session_tree, monkeypatch)
     assert json.loads(path.read_text(encoding="utf-8"))["final"] is True
 
-    # 뒤늦게 도착한 장중 틱: 종료 증거가 사라진 것처럼 보여도 거부한다.
     run_rc.unlink()
     with pytest.raises(eb.ExportRefusal, match="final document"):
         _export(tmp_path, session_tree, monkeypatch)
@@ -806,11 +782,6 @@ def test_an_unreadable_session_directory_is_not_called_ended(tmp_path: Path) -> 
     assert eb.session_ended(None) is False
     assert eb.session_ended(tmp_path / "nope") is False
 
-
-# --------------------------------------------------------------------------- #
-# 봉마다의 포지션 · price_scale · 선언된 손절/목표 — K2 의 «내보내기 쪽»
-# (docs/plans/2026-11-29-kimi-ux-briefs.md K2 절의 계약)
-# --------------------------------------------------------------------------- #
 
 _HELD_VALUES: dict[str, Any] = {
     "side": "LONG",
@@ -931,11 +902,7 @@ def test_a_bar_whose_position_could_not_be_read_at_all_carries_no_key(
 def test_a_tenant_with_position_context_off_carries_no_position_key(
     tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``position_context.enabled`` 가 아닌 트리는 구역을 그리지 않게 한다.
-
-    그 트리에서 검사는 ``position_source`` 를 아예 내지 않는다(``position_mode``
-    가 ``None``). «보유 없음» 이라고 지어내면 문서가 말하지 않은 사실이 된다.
-    """
+    """``position_context.enabled`` 가 아닌 트리는 구역을 그리지 않게 한다."""
     _tenant_content(session_tree, market="stock")
     document = _exported(_export(tmp_path, session_tree, monkeypatch))
     assert _positions_of(document) == [...]
@@ -1010,7 +977,6 @@ def test_the_declared_stop_and_target_are_lifted_to_the_bindings_head(
     bindings = document["bindings"]
     assert bindings["stop_loss_bp"] == -100
     assert bindings["take_profit_bp"] == 150
-    # 머리의 두 키는 사본이지 두 번째 진실이 아니다.
     assert bindings["values"]["stop_loss_bp"] == -100
     assert bindings["values"]["take_profit_bp"] == 150
 

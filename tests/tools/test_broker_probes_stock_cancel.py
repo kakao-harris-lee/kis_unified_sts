@@ -111,7 +111,6 @@ class _Broker:
         self.org_no = org_no
         self.drop_aspr_unit_after = drop_aspr_unit_after
         self.fill_qty_override = fill_qty_override
-        # How many balance reads after a sell still answer the PRE-sell quantity.
         self.sell_settle_reads = sell_settle_reads
         self._stale_reads_left = 0
         self._unreflected_sell = 0
@@ -348,13 +347,7 @@ def _client(run: ProbeRun) -> Any:
 
 
 class _KisOpen:
-    """Stands in for the day gate's ONE KIS 개장일여부 call, and counts it.
-
-    ``market_open.fetch_opnd_yn`` is the seam on purpose: everything between it
-    and ``assert_session_window`` — the cache, the lock, the fallback, the
-    environment restore — is then the real code under test, and no test can
-    reach the broker.
-    """
+    """Stands in for the day gate's ONE KIS 개장일여부 call, and counts it."""
 
     def __init__(self, answer: str | Exception = "Y") -> None:
         self.answer = answer
@@ -363,10 +356,6 @@ class _KisOpen:
 
     def __call__(self, day: date, **_kwargs: Any) -> str:
         self.days.append(day)
-        # A transport that leaks the REAL stock credential pair into this
-        # process's environment. `market_open.fetch_opnd_yn` does NOT do this
-        # (#1151 review removed its `os.environ.update`); this stub plays the
-        # future one that might, which is what the gate's restore is for.
         os.environ.update(self.exports)
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -375,11 +364,7 @@ class _KisOpen:
 
 @pytest.fixture(autouse=True)
 def kis_open(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _KisOpen:
-    """No test reaches KIS, and the day's answer is cached under ``tmp_path``.
-
-    The default answer is «unreadable», so every test that does not ask for one
-    exercises the calendar fallback — the behaviour P-SC had before #1149.
-    """
+    """No test reaches KIS, and the day's answer is cached under ``tmp_path``."""
     stub = _KisOpen(market_open.MarketOpenUnreadable("stubbed: no test calls KIS"))
     monkeypatch.setattr(market_open, "fetch_opnd_yn", stub)
     monkeypatch.setenv("CP3_DAILY_MARKET_OPEN_CACHE", str(tmp_path / "market-open"))
@@ -623,27 +608,14 @@ def test_refuses_a_declared_holiday(tmp_path: Path) -> None:
 def test_a_weekday_in_a_year_without_listed_holidays_is_admitted(
     tmp_path: Path,
 ) -> None:
-    """The 2027 cliff, gone (operator directive 2026-11-20).
-
-    Before this change the probe refused every date whose year the config did
-    not declare, and the tenant calendar listed 2026 holidays only — so from
-    2027-01-01 P-SC could not run at all. The calendar is known-holidays-only
-    now: an unlisted weekday is a trading day whatever its year. 2026-11-28
-    filled 2027, but the rule is what is asserted, not the coverage — this day
-    is a 2027 weekday the list does not name.
-    """
-    later = datetime(2027, 11, 2, 10, 0, tzinfo=probes_stock_cancel.KST)  # Tuesday
+    """The 2027 cliff, gone (operator directive 2026-11-20)."""
+    later = datetime(2027, 11, 2, 10, 0, tzinfo=probes_stock_cancel.KST)
     record = assert_session_window(load_config(_config_file(tmp_path)), later)
     assert record["trading_day"] is True
 
 
 def test_a_listed_holiday_in_a_later_year_is_still_refused(tmp_path: Path) -> None:
-    """What still blocks an order: a weekend, and a day the calendar lists closed.
-
-    The refusal is the probe's precondition for sending MOCK orders, so it is
-    checked against a calendar that DOES list the day — 2027-11-19 written into
-    a copy of the tenant file — not only against 2026 dates.
-    """
+    """What still blocks an order: a weekend, and a day the calendar lists closed."""
     calendar = tmp_path / "calendar.yaml"
     source = probes_stock_cancel._REPO_ROOT / "config/tos_runtime/paper/calendar.yaml"
     calendar.write_text(
@@ -655,7 +627,7 @@ def test_a_listed_holiday_in_a_later_year_is_still_refused(tmp_path: Path) -> No
     cfg = load_config(
         _config_file(tmp_path, **{"session.calendar_path": str(calendar)})
     )
-    listed = datetime(2027, 11, 19, 10, 0, tzinfo=probes_stock_cancel.KST)  # Friday
+    listed = datetime(2027, 11, 19, 10, 0, tzinfo=probes_stock_cancel.KST)
     with pytest.raises(ProbeError, match="not a KRX trading day"):
         assert_session_window(cfg, listed)
     saturday = datetime(2027, 11, 20, 10, 0, tzinfo=probes_stock_cancel.KST)
@@ -664,14 +636,7 @@ def test_a_listed_holiday_in_a_later_year_is_still_refused(tmp_path: Path) -> No
 
 
 def test_refuses_a_day_kis_says_is_closed(tmp_path: Path, kis_open: _KisOpen) -> None:
-    """#1149's failing input: an unlisted holiday — the calendar admits, KIS does not.
-
-    2027-01-07 (a Thursday) is in no tenant calendar, so without this gate the
-    probe would POST MOCK orders into a market that may be closed anyway — an
-    임시공휴일 nobody has added. The original example was 2027-01-01 (신정);
-    2026-11-28 filled 2027 from the 월력요항, so that day is now LISTED and the
-    calendar check refuses it before KIS is ever asked.
-    """
+    """#1149's failing input: an unlisted holiday — the calendar admits, KIS does not."""
     kis_open.answer = "N"
     unlisted = datetime(2027, 1, 7, 10, 0, tzinfo=probes_stock_cancel.KST)
     with pytest.raises(ProbeError, match="opnd_yn=N"):
@@ -720,9 +685,9 @@ def test_a_refused_day_never_asks_kis(tmp_path: Path, kis_open: _KisOpen) -> Non
     """A weekend, a listed holiday and the wrong hour cost no credential."""
     cfg = load_config(_config_file(tmp_path))
     for when in (
-        datetime(2026, 11, 7, 10, 0, tzinfo=probes_stock_cancel.KST),  # Saturday
-        datetime(2026, 12, 25, 10, 0, tzinfo=probes_stock_cancel.KST),  # listed
-        datetime(2026, 11, 2, 16, 0, tzinfo=probes_stock_cancel.KST),  # after close
+        datetime(2026, 11, 7, 10, 0, tzinfo=probes_stock_cancel.KST),
+        datetime(2026, 12, 25, 10, 0, tzinfo=probes_stock_cancel.KST),
+        datetime(2026, 11, 2, 16, 0, tzinfo=probes_stock_cancel.KST),
     ):
         with pytest.raises(ProbeError):
             assert_session_window(cfg, when)
@@ -732,16 +697,7 @@ def test_a_refused_day_never_asks_kis(tmp_path: Path, kis_open: _KisOpen) -> Non
 def test_the_kis_gate_leaves_the_environment_as_it_found_it(
     mock_env: None, tmp_path: Path, kis_open: _KisOpen
 ) -> None:
-    """The REAL key the day gate resolves must not become the ORDER key.
-
-    ``market_open.fetch_opnd_yn`` reads ``KIS_STOCK_APP_KEY`` /
-    ``KIS_STOCK_APP_SECRET`` out of the producer's ``env_file`` and keeps them in
-    a credential object (``test_fetch_leaves_the_process_environment_untouched``
-    pins that). This test is the second lock: the stub plays a transport that
-    does leak them into ``os.environ``, because P-SC then sends 모의투자 orders
-    with whatever the environment names — a leak on this path would put a REAL
-    credential on an order-emitting one.
-    """
+    """The REAL key the day gate resolves must not become the ORDER key."""
     kis_open.answer = "Y"
     kis_open.exports = {
         "KIS_STOCK_APP_KEY": "REAL-key-from-env_file",
@@ -760,12 +716,7 @@ def test_a_day_kis_says_is_closed_sends_no_order(
     tmp_path: Path,
     kis_open: _KisOpen,
 ) -> None:
-    """The refusal reaches the run that would place orders, not just the gate.
-
-    2027-01-07 is an unlisted weekday — the calendar admits it, so the refusal
-    can only come from KIS. (2027-01-01 would now be refused by the calendar
-    itself, since 2026-11-28 filled 2027, which would not exercise this path.)
-    """
+    """The refusal reaches the run that would place orders, not just the gate."""
     broker = install(
         _Broker(), now=datetime(2027, 1, 7, 10, 0, tzinfo=probes_stock_cancel.KST)
     )
@@ -962,17 +913,12 @@ def _confirmed(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def test_cancel_confirmation_reads_the_shared_working_quantity_rule(
     row: dict[str, Any], confirmed: bool
 ) -> None:
-    """#1158 리뷰: ``cncl_yn=Y`` alone never closes a row with a remainder — the probe and
-
-    ``mock_flat_check`` now answer that through one reader, so a row cannot be «confirmed»
-    here and «held» there.
-    """
+    """#1158 리뷰: ``cncl_yn=Y`` alone never closes a row with a remainder — the probe and"""
     verdict = _confirmed([row])
     assert verdict["confirmed"] is confirmed
     assert probes_stock_cancel._row_is_live(row) is not confirmed
 
 
-# P-SC-20261124T005122Z 시행 A, snapshot t+2290 ms and every poll after it (#1169).
 _MEASURED_ORIGINAL: dict[str, Any] = {
     "ord_dt": "20261124",
     "odno": "0000011558",
@@ -1097,12 +1043,7 @@ def test_the_account_ends_flat_after_a_full_fill(
 def test_a_sell_back_the_balance_has_not_reflected_yet_is_read_again(
     mock_env: None, install: Any, tmp_path: Path
 ) -> None:
-    """2026-12-03's failing input: accepted sell-back, balance still answers 1.
-
-    The sell-back is accepted and no order is left live, but the first balance
-    read after it still carries the pre-sell quantity. One read made that
-    ``SHARES_STILL_HELD`` and sent the operator to the account by hand.
-    """
+    """2026-12-03's failing input: accepted sell-back, balance still answers 1."""
     broker = install(_Broker(cancel_shape="flag", fills=True, sell_settle_reads=1))
     run = probe_psc(_args(_config_file(tmp_path), tmp_path, trial="b"))
     cleanup = run.measurements["cleanup"]
@@ -1116,10 +1057,7 @@ def test_a_sell_back_the_balance_has_not_reflected_yet_is_read_again(
 def test_the_settle_re_reads_wait_the_configured_interval_between_them(
     mock_env: None, install: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Pacing alone leaves ~6s; the interval is what makes the window cover 12-03.
-
-    The clock is faked, not the probe: nothing sleeps for real here.
-    """
+    """Pacing alone leaves ~6s; the interval is what makes the window cover 12-03."""
     install(_Broker(cancel_shape="flag", fills=True, sell_settle_reads=1))
     slept: list[float] = []
     monkeypatch.setattr(probes_stock_cancel.time, "sleep", slept.append)
@@ -1404,9 +1342,7 @@ def test_a_missing_limit_is_refused_not_defaulted(tmp_path: Path, key: str) -> N
         ({"limits.pace_s": 0.0005}, "below limits.pace_s_floor"),
         ({"trials.b.quantity": 99}, "exceeds"),
         ({"session.window.end": "09:00"}, "not before end"),
-        # 0 re-reads is the single read that mis-reported held on 2026-12-03.
         ({"flat_check.settle_reads": 0}, "must be >= 1"),
-        # No wait between re-reads is the pacer-only window the reads outran.
         ({"flat_check.settle_interval_s": 0}, "must be positive"),
         ({"flat_check.settle_interval_s": -5.0}, "must be positive"),
     ],
@@ -1821,14 +1757,6 @@ def test_the_flatten_reserve_survives_a_starved_cancel_budget(
     assert run.measurements["order_call_budget"]["reserve_used"] >= 1
 
 
-# --- the KIS mock app key's shared window (#1169) ---------------------------
-#
-# The arithmetic of the window is tests/tools/test_cp3_ops_shared_pace.py's.
-# What is asserted here is the WIRING: that this probe's calls go through it,
-# that unreadable terms refuse before the first socket, and that a slot lost
-# mid-run sends nothing more.
-
-
 def _transport_yaml(tmp_path: Path, **overrides: Any) -> Path:
     """A tenant transport file whose rate is wound up so no test waits on it."""
     data: dict[str, Any] = {
@@ -1876,9 +1804,6 @@ def test_every_broker_call_takes_a_shared_slot(
     )
 
     assert len(broker.calls) > 5, "the run really did send the whole series"
-    # The leading 0 is the slot taken for the token header pull, which the auth
-    # manager issues through its own socket rather than this client's; after it,
-    # the k-th slot was taken when exactly k calls had been sent.
     assert acquired_at == [0, *range(len(broker.calls))]
     record = run.measurements["shared_app_key_pace"]
     assert record["shared"] is True
@@ -2065,7 +1990,6 @@ def test_a_slot_lost_in_cleanup_only_skips_that_attempt(
         krx_fwdg_ord_orgno=_ORG_NO,
     )
     budget = OrderBudget(10, reserved_for_flatten=2)
-    # wait 1 is attempt 0's order read; wait 2 would be its cancel POST.
     client.pacer = _SlotLostOnce(client.pacer, fail_at=2)
 
     record = probes_stock_cancel._cleanup(
@@ -2109,7 +2033,7 @@ def test_a_token_too_short_for_the_run_is_reissued_inside_a_slot(
     """An aging cached token is replaced BEFORE the first call, holding a slot."""
     broker = install(_Broker(cancel_shape="flag"))
     auth = install_stub_auth(monkeypatch)
-    auth._expires_at = time.time() + 1000.0  # a token that would die mid-run
+    auth._expires_at = time.time() + 1000.0
     acquired_at: list[int] = []
     real_acquire = shared_pace.SharedAppKeyPace.acquire
 
@@ -2128,10 +2052,8 @@ def test_a_token_too_short_for_the_run_is_reissued_inside_a_slot(
     )
 
     assert auth.issues == 1, "the re-issue happened, and only once"
-    # Two slots before the first call: the look, then the forced issue.
     assert acquired_at == [0, 0, *range(len(broker.calls))]
     # SAFETY: 이 키 이름에 "token" 이 들어가면 common.redact 가 블록째 지운다 — 2026-11-24
-    # 측정이 그렇게 ***REDACTED*** 로 남았다 (#1169).
     life = run.measurements["shared_app_key_pace"]["credential_life"]
     assert life["reissued_in_slot"] is True
     assert life["remaining_life_s"] > life["required_life_s"]
@@ -2441,7 +2363,6 @@ def test_cleanup_holds_back_the_share_already_committed_to_a_sell(
                 raise Timeout("fixture lost the sell acknowledgement")
             if sell_state == "filled":
                 row.update(tot_ccld_qty="1", rmn_qty="0")
-            # The balance still shows one share after the limit sell.
             assert broker.holding == 1
         return ack
 
@@ -2502,17 +2423,10 @@ def test_cleanup_holds_back_the_share_already_committed_to_a_sell(
                 assert forbidden not in str(response)
 
 
-# --- the default selection, trial S is opt-in -------------------------------
-
-
 def test_the_bare_command_line_never_posts_trial_ss_market_buy(
     mock_env: None, install: Any, tmp_path: Path
 ) -> None:
-    """The DEFAULT is A+B. Trial S buys a share, so it can only be asked for.
-
-    The selection comes from the real parser's own default, not from a literal
-    typed here: that is the thing under test.
-    """
+    """The DEFAULT is A+B. Trial S buys a share, so it can only be asked for."""
     parser = argparse.ArgumentParser()
     probes_stock_cancel.add_stock_cancel_args(parser)
     defaults = parser.parse_args([])
@@ -2541,17 +2455,10 @@ def test_the_bare_command_line_never_posts_trial_ss_market_buy(
     )
 
 
-# --- the resting sell price lands on the tick of the band it falls in -------
-
-
 def test_the_sell_price_snaps_to_the_tick_of_the_band_it_lands_in(
     mock_env: None, install: Any, tmp_path: Path
 ) -> None:
-    """170,100원 (tick 100원) +25% is 212,625원 — a 500원 grid, not a 100원 one.
-
-    Snapping with the tick the broker reports for the CURRENT price would send
-    212,700원, which the venue rejects, and the trial would measure nothing.
-    """
+    """170,100원 (tick 100원) +25% is 212,625원 — a 500원 grid, not a 100원 one."""
     broker = install(_SellTrialBroker(last="170100", aspr_unit="100", upper="221000"))
     run = probe_psc(_args(_sell_config(tmp_path), tmp_path, trial="s"))
     sent = [c for c in broker.order_posts() if c["body"]["ORD_DVSN"] == "00"]
@@ -2565,14 +2472,7 @@ def test_the_sell_price_snaps_to_the_tick_of_the_band_it_lands_in(
 def test_the_buy_price_snaps_to_the_tick_of_the_band_it_lands_in(
     mock_env: None, install: Any, tmp_path: Path
 ) -> None:
-    """195,100원 (tick 100원) +5% is 204,855원 — a 500원 grid, not a 100원 one.
-
-    Trial B's limit crosses the touch on purpose, so its offset can carry it into
-    a coarser band. Snapping with the tick the broker reports for the CURRENT
-    price sends 204,900원, which is not on that band's grid: the venue rejects it
-    and the trial measures nothing (#1269). Trial A's own price is 25% BELOW the
-    touch and stays in its band, so it must not move.
-    """
+    """195,100원 (tick 100원) +5% is 204,855원 — a 500원 grid, not a 100원 one."""
     broker = install(_Broker(last="195100", aspr_unit="100"))
     run = probe_psc(_args(_config_file(tmp_path), tmp_path, trial="both"))
     assert [c["body"]["ORD_UNPR"] for c in broker.order_posts()] == [
@@ -2633,13 +2533,7 @@ def test_no_sell_is_sent_when_no_tick_valid_price_is_above_the_last_price(
 
 
 def test_the_probes_tick_ladder_is_the_one_the_runtime_enforces() -> None:
-    """One ladder, two readers: the rows must not drift apart.
-
-    The probe reads the tenant venue policy itself rather than importing
-    ``band_line``, whose package pulls the frozen Setup D witness (pandas,
-    talib) into an order-emitting probe's import closure. This is what keeps
-    the two readings the same table.
-    """
+    """One ladder, two readers: the rows must not drift apart."""
     from tools.tos_cp3.live_producer import band_line
 
     path = probes_stock_cancel._REPO_ROOT / _TICK_LADDER_POLICY
@@ -2674,11 +2568,6 @@ def test_an_unreadable_tick_ladder_refuses_before_anything_is_sent(
         load_config(_config_file(tmp_path, **{"trials.s.tick_ladder_policy": str(bad)}))
 
 
-# --- the late window needs room for the run, and admits trial A only -------
-
-
-# The shipped limits, with trials B and S off: ONE 60s observation window and
-# 3 × 2.0s of cleanup retries is the 66s the gate used to ask for (#1269).
 _LIVE_LIKE: dict[str, Any] = {
     "limits.pace_s": 2.0,
     "limits.pace_s_floor": 2.0,
@@ -2707,14 +2596,7 @@ def test_the_late_window_budget_counts_only_the_trials_the_run_selects(
 def test_the_late_window_budget_counts_the_paced_calls_before_the_cancel(
     tmp_path: Path,
 ) -> None:
-    """A run started with exactly the windows-and-sleeps room still overruns.
-
-    Every call this probe makes waits ``limits.pace_s``: the flat-check walk, the
-    quote, the pre-cancel read, the submit, the cancel, and the cleanup's own
-    reads and cancels. At 2.0s apart they are most of a trial-A run's wall time,
-    and leaving them out admitted a run 66s before ``late_end`` that was still
-    cancelling and selling back after the close (#1269).
-    """
+    """A run started with exactly the windows-and-sleeps room still overruns."""
     cfg = load_config(_config_file(tmp_path, **_LIVE_LIKE), late_window=True)
     windows_and_sleeps = 60.0 + 3 * 2.0
     assert cfg.run_duration_s("a") == pytest.approx(
@@ -2756,7 +2638,6 @@ def test_the_late_window_refuses_a_run_that_cannot_finish_before_late_end(
     with pytest.raises(ProbeError, match="needs up to"):
         probe_psc(args)
     assert broker.calls == [], "the refusal came before the first socket"
-    # Same gate, same instant: a configuration whose run DOES fit is admitted.
     fits = load_config(_sell_config(tmp_path), late_window=True)
     record = probes_stock_cancel.assert_late_window(
         fits, "a", _IN_WINDOW.replace(hour=15, minute=29)
@@ -2766,9 +2647,6 @@ def test_the_late_window_refuses_a_run_that_cannot_finish_before_late_end(
     assert record["room_s"] > record["run_duration_s"]
 
 
-# --- trial B's own fill skips trial S, it does not break the run ------------
-
-
 def test_a_trial_b_fill_skips_trial_s_with_a_reason_not_a_probe_error(
     mock_env: None,
     install: Any,
@@ -2776,12 +2654,7 @@ def test_a_trial_b_fill_skips_trial_s_with_a_reason_not_a_probe_error(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The account is not flat, so NO trial S order is placed — and that is a skip.
-
-    Trial S buys a share and rests a sell on top of whatever is there; the one
-    thing this probe must not do. Before this it ended as probe_error, which
-    reads as «the run broke» rather than «S was not run».
-    """
+    """The account is not flat, so NO trial S order is placed — and that is a skip."""
     broker = install(_SellTrialBroker())
     submit = broker._submit
 
@@ -2816,12 +2689,7 @@ def test_a_flat_check_that_could_not_ask_is_its_own_skip_reason(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A read that did not answer still skips trial S — under its own reason code.
-
-    Nothing filled here: trial B's limit rests and is cancelled like trial A's,
-    and the account is as flat as it was. Only the balance read is refused, so
-    «not flat» would be a claim the run never established (#1269).
-    """
+    """A read that did not answer still skips trial S — under its own reason code."""
     broker = install(_SellTrialBroker())
     balance = broker._balance
     reads = 0
@@ -2855,9 +2723,6 @@ def test_a_flat_check_that_could_not_ask_is_its_own_skip_reason(
     ], "trial A's and trial B's limit orders, and no trial S funding buy"
 
 
-# --- what the cleanup does with trial S's own sell --------------------------
-
-
 def test_a_rejected_sell_sells_the_funding_share_back_exactly_once(
     mock_env: None,
     install: Any,
@@ -2870,7 +2735,6 @@ def test_a_rejected_sell_sells_the_funding_share_back_exactly_once(
     submit = broker._submit
 
     def reject_the_sell(body: dict[str, Any], tr_id: str) -> dict[str, Any]:
-        # The RESTING sell only — the cleanup's 시장가 sell-back must still work.
         if not tr_id.endswith("0802U") and body["ORD_DVSN"] == "00":
             return {"rt_cd": "1", "msg_cd": "FIXTURE_NO_SELL", "msg1": "fixture"}
         return submit(body, tr_id)
@@ -2901,11 +2765,7 @@ def test_an_accepted_sell_without_an_orgno_is_left_live_and_not_sold_back(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """No 거래소코드 → no cancel can be BUILT, so the share stays committed.
-
-    Selling it back on top of a live sell this harness cannot cancel would
-    double-sell one share. The run reports the order as still live instead.
-    """
+    """No 거래소코드 → no cancel can be BUILT, so the share stays committed."""
     broker = install(_SellTrialBroker())
     submit = broker._submit
 
@@ -2934,18 +2794,10 @@ def test_an_accepted_sell_without_an_orgno_is_left_live_and_not_sold_back(
     assert "PSC_FLAT_AT_END=no" in lines
 
 
-# --- a refusal's verbatim evidence ------------------------------------------
-
-
 def test_a_refused_read_keeps_the_brokers_own_body_excerpt(
     mock_env: None, install: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When a read is refused, the raw body is the ONLY verbatim evidence there is.
-
-    ``rt_cd``/``msg_cd``/``msg1`` are already recorded as fields; a body that is
-    not JSON at all (a gateway page) leaves nothing else, so ``call_evidence``
-    must keep its truncated excerpt instead of a blank.
-    """
+    """When a read is refused, the raw body is the ONLY verbatim evidence there is."""
     broker = install(_Broker(balance_rt_cd="1"))
     body = "BROKER_BODY_VERBATIM " + "x" * 500
 
@@ -2960,7 +2812,6 @@ def test_a_refused_read_keeps_the_brokers_own_body_excerpt(
     excerpt = record["evidence"]["body_excerpt"]
     assert excerpt.startswith("BROKER_BODY_VERBATIM ")
     assert len(excerpt) == 300, "truncated, not blank"
-    # And the refusal the flat-start gate raises carries it to the operator.
     with pytest.raises(ProbeError, match="BROKER_BODY_VERBATIM"):
         probe_psc(_args(_config_file(tmp_path), tmp_path, trial="a"))
     assert broker.order_posts() == [], "nothing was sent"
@@ -2984,13 +2835,7 @@ def test_a_long_digit_run_is_masked_in_place(text: str, expected: str) -> None:
 def test_the_evidences_broker_text_masks_digit_runs_redact_cannot_see(
     mock_env: None, install: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``redact`` masks by KEY, and this record holds TWO strings of broker text.
-
-    The same message arrives twice — parsed as ``msg1`` and unparsed inside the
-    body — and no key rule covers either. No surface this probe reads has been
-    observed echoing an account number back, so this is a defence on both
-    fields, applied where the record is produced (#1269).
-    """
+    """``redact`` masks by KEY, and this record holds TWO strings of broker text."""
     broker = install(_Broker(balance_rt_cd="1"))
     msg1 = "계좌 0987654321 조회 실패"
     body = f'{{"rt_cd":"1","msg_cd":"APBK0919","msg1":"{msg1}","ord_tmd":"103000"}}'
@@ -3011,8 +2856,6 @@ def test_the_evidences_broker_text_masks_digit_runs_redact_cannot_see(
     assert evidence["msg_cd"] == "APBK0919", "a msg_cd is not masked"
     assert len(excerpt) == len(body), "masking keeps the length, so the cap is unmoved"
     assert redact(record)["evidence"] == evidence
-    # The flat-start refusal embeds the whole record, so the text the operator
-    # reads — and the error the artifact keeps — must not carry it either.
     with pytest.raises(ProbeError) as refusal:
         probe_psc(_args(_config_file(tmp_path), tmp_path, trial="a"))
     assert "0987654321" not in str(refusal.value)

@@ -49,14 +49,8 @@ _FORBIDDEN_CALLS = frozenset(
 
 
 def test_the_authority_block_names_exactly_the_shall_not_flags() -> None:
-    """(§4.3) The named SHALL NOT list and the model's fields are one set, with no duplicates.
-
-    The flag NAMES are pinned, not their number: dropping one from the tuple drops it
-    from ``AllFalseCoordinatorAuthority`` too, so the set equality below stays true and
-    the Coordinator silently gains the authority that flag denied it.
-    """
+    """(§4.3) The named SHALL NOT list and the model's fields are one set, with no duplicates."""
     # SAFETY: each name is a thing the Execution Coordinator must never do; a name
-    # that disappears from this set is an authority nobody is forcing to false.
     assert set(COORDINATOR_SHALL_NOT_FLAGS) == {
         "originates_approves_or_widens_authority",
         "mutates_risk_capacity_ledger",

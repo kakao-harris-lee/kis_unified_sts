@@ -119,57 +119,29 @@ STANDING_APPROVAL_KINDS: Mapping[str, str] = {
 }
 SEND_SEALED_KIND = "SEND_SEALED"
 HANDLING_STARTED_KIND = "EVENT_HANDLING_STARTED"
-#: 드라이버가 처리한 사건마다 남기는 영수증과, 그 영수증이 「신규 위험 정지 래치에 걸려
-#: 거부됐다」고 적는 ``halt_reason``
-#: (``tos_runtime/engine/driver.py`` · ``engine/orthostate_projection.py`` — 방화벽상 그
-#: 모듈을 import 할 수 없어 여기 다시 적는다). 그 영수증의 결정 틱은 결정 행을 아예
-#: 남기지 않으므로, 세지 않으면 판에는 「틱이 적다」로만 보인다(#1412).
 EVENT_CONSUMED_KIND = "EVENT_CONSUMED"
 NEW_RISK_HALT_REASON = "NEW_RISK_HALTED_BY_COUPLING_VIOLATION"
-#: 래치를 건 증거 행 — 둘 중 하나가 ``inbox.record_new_risk_halt`` 를 부른다.
 NEW_RISK_LATCH_KINDS: tuple[str, ...] = (
     "COUPLING_VIOLATION",
     "ORTHOSTATE_OWNERSHIP_VIOLATION",
 )
 NEW_RISK_HALT_ISSUE = "신규 위험 정지 래치가 결정 틱을 거부"
-#: 래치를 건 행을 날짜로 자르지 않고 찾았는데도 못 찾았을 때. 래치는 재부팅을 넘어
-#: 살아남으므로 「없었다」가 아니라 「이 잎에 그 행이 없다」다.
 NEW_RISK_LATCH_NOT_IN_LEAF = "래치를 건 행이 이 잎에 없다"
-#: 포지션 이름공간을 켠 tenant 가 포지션을 싣지 못한 **사유 변화**마다 남기는 행
-#: (``tos_runtime/marketfeed/scheduler.py::POSITION_CONTEXT_ABSENT_KIND`` — 방화벽상 그
-#: 모듈을 import 할 수 없어 여기 다시 적는다). 켜지 않은 트리에는 이 행이 아예 없다.
 POSITION_CONTEXT_ABSENT_KIND = "POSITION_CONTEXT_ABSENT"
 POSITION_PRESENT_REASON = "PRESENT"
 QUEUED_UNTIL_RECOVERY_KIND = "MARKETFEED_QUEUED_UNTIL_RECOVERY"
-#: 청산이 보유 증명 없이 멎는 단계 (``tos/src/tos/engine/vocabulary.py`` 의 단계 이름).
-#: 그 봉은 ``STAGE_UNKNOWN`` 만 보이고 **왜** 는 아래 행에 따로 있다.
 AGGREGATE_RISK_STEP = "AGGREGATE_RISK_DECISION"
-#: 보유 증명 상태를 적는 행과 그 키 — ``tos_runtime/riskstate/service.py::_OBSERVED_KIND``
-#: 와 ``riskstate/close_effect.py::close_effect_audit`` 의 ``proof_status``. 방화벽상 그
-#: 모듈을 import 할 수 없어 여기 다시 적는다. CLOSE 가 아닌 봉의 행에는 이 블록이 없다.
 RISK_STATE_OBSERVED_KIND = "RISK_STATE_OBSERVED"
 CLOSE_EFFECT_KEY = "close_effect"
 PROOF_STATUS_KEY = "proof_status"
-#: 찾을 자리를 찾아봤는데 값이 없을 때 쓰는 칸. 「증명이 없었다」와 「증거가 그 봉을
-#: 적지 않았다」를 한 칸으로 그리면 둘 다 거짓이 된다.
 NOT_IN_EVIDENCE = "증거에 없음"
 EXIT_EVAL_LABEL = "청산 평가"
-#: 잔고 평탄 해제 줄의 이름표. 수는 **그 세션 날짜**의 것이고, 세션이 아직 돌고 있으면
-#: 뒤 폴이 다시 시도해 같은 날에 풀 수 있으므로 «지금까지» 다(결정 기록 DR-0006).
 FLAT_RELEASE_LABEL = "잔고 평탄 예약 해제(이 세션 날짜 · 지금까지)"
-#: 거부 행에 ``detail`` 이 없을 때 세는 자리 — 「사유가 없었다」가 아니라 「그 행이 적지
-#: 않았다」다. 일지의 같은 자리와 같은 낱말을 쓴다.
 FLAT_RELEASE_NO_DETAIL = "사유 모름"
-#: 생산자 요약의 두 수 — 발행한 봉과, 기다림 한도를 넘겨 **발행되지 않은** 봉
-#: (프레임에는 들어간다). 버려진 분에는 tenant 가 틱을 아예 받지 못한다(#1341).
 PUBLISHED_COUNTER = "published"
 LATE_COMPLETED_COUNTER = "late_completed"
 PRODUCER_DELAY_ISSUE = "생산자 봉 도착 지연 p50"
 PRODUCER_LATE_ISSUE = "발행되지 않은 늦게 완료된 봉(late_completed)"
-#: 세션 래퍼가 부팅 전에 세션 디렉터리에 적는 시계 점검. ``offset_ms`` 는 로컬 − 서버라
-#: **양수면 호스트 시계가 앞선다**. 스키마를 모르거나 파일이 없으면 판은 아무것도 보이지
-#: 않는다 — 래퍼가 이 파일을 쓰기 전의 날(과 상주 paper 세션)에 없던 사실을 만들지 않기
-#: 위해서다.
 CLOCK_CHECK_FILE = "clock_check.json"
 CLOCK_CHECK_SCHEMA = "tos-cp3-clock-check/1"
 CLOCK_OK = "ok"
@@ -178,36 +150,19 @@ CLOCK_UNMEASURED = "unmeasured"
 CLOCK_OUTCOMES: tuple[str, ...] = (CLOCK_OK, CLOCK_SKEWED, CLOCK_UNMEASURED)
 CLOCK_LABEL = "부팅 전 시계 점검"
 CLOCK_SKEWED_ISSUE = "부팅 전 시계가 어긋난 채 세션이 떴다"
-#: 점검을 돌렸는데 오프셋 칸이 비었다 — 「0 이었다」가 아니라 「그 파일이 적지 않았다」다.
 CLOCK_OFFSET_NOT_MEASURED = "오프셋 모름"
 
-#: 거부로 끝난 해제 시도의 확인 줄 머리. 일지는 이미 그 날을 깨끗한 날에서 빼는데
-#: (2026-12-06 운영자 결정 D2), 판에 줄이 없으면 운영자가 그 예약을 찾아 읽을 이유가
-#: 생기지 않는다. **확인이지 막힘이 아니다** — 그 세션의 실행은 믿을 수 있다.
 FLAT_RELEASE_REFUSED_ISSUE = "잔고 평탄 해제를 시도했으나 원장이 거부"
 
-#: 걸어간 거래일에 일지의 행이 없다. 있을 수 없는 자리지만, 없을 때 **세지는 않는다**
-#: — 행이 없는 날을 깨끗한 날로 넘기면 판이 일지보다 큰 수를 말한다.
 STREAK_ROW_MISSING = "일지에 그 날의 행이 없다"
-#: 일지가 깨끗한 날이 아니라고 했는데 사유 한 줄이 비었을 때. 수는 일지의 것이다.
 STREAK_NOT_CLEAN = "일지가 깨끗한 날로 세지 않았다"
 
-#: 계좌 위험 블록의 이름표와 그 아래 한 줄(설계 §4.6-2 — 「상태판 맨 위에 사유와
-#: 수치를 보인다」). 1단계는 **표시 전용**이다: 이 판정은 세션에 아무것도 적용하지
-#: 않고(2단계가 별도 승인을 받는다), 어느 상태에서도 청산을 막지 않는다(설계 §4.1).
 ACCOUNT_RISK_LABEL = "계좌 위험"
 ACCOUNT_RISK_STAGE_NOTE = (
     "1단계 · 표시 전용 — 세션에 적용하지 않는다 · 청산은 어느 상태에서도 막지 않는다"
 )
-#: 설정에 그 tenant 의 계좌 항목이 없다 — 설계 §4.1 의 ``NOT_CONFIGURED`` 이고
-#: 「숨은 우회가 아니라 보이는 스위치」 다. 화면도 같은 낱말을 쓴다.
 ACCOUNT_RISK_NOT_CONFIGURED = "계좌 위험 미설정"
-#: 한 줄에 적는 불완전 사유의 수. 나머지는 수로만 센다 — 사유마다 자유 텍스트
-#: ``detail`` 이 붙어 전부 적으면 한 줄이 화면을 덮는다. 전문은 ``verdict`` 명령과
-#: ``/tos`` 의 패널이 그대로 보인다.
 ACCOUNT_RISK_REASON_HEAD = 2
-#: 아무 것도 재지 못한 줄의 수치 칸. «없음»(재서 없다) · 0(재 보니 그만큼이다)과
-#: 셋 다 다른 사실이고, 화면도 같은 낱말을 쓴다.
 ACCOUNT_RISK_NOT_MEASURED = "알 수 없음"
 AUTHORITY_KINDS: tuple[str, ...] = (
     AUTHORITY_WITNESS_LOST_KIND,
@@ -425,12 +380,7 @@ def pid_alive(pid: int | None, needle: str, *, proc_root: Path = Path("/proc")) 
 
 
 def _read_json(path: Path) -> Any | None:
-    """읽지 못한 파일은 **없는 파일과 같다**(세 부르는 자리가 모두 그렇게 쓴다).
-
-    ``ValueError`` 가 ``json.JSONDecodeError`` 보다 넓은 것은 UTF-8 이 아닌 바이트다 —
-    ``read_text`` 의 ``UnicodeDecodeError`` 도 ``ValueError`` 이고, 그것까지 여기서
-    받지 않으면 판 전체가 그 파일 하나에 멈춘다.
-    """
+    """읽지 못한 파일은 **없는 파일과 같다**(세 부르는 자리가 모두 그렇게 쓴다)."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -567,11 +517,7 @@ def expected_code_digest(config_dir: Path) -> str | None:
 
 
 def clock_check(session_dir: Path) -> dict[str, Any] | None:
-    """부팅 전 시계 점검(``clock_check.json``). 파일이 없거나 모르는 모양이면 ``None``.
-
-    계약은 :data:`CLOCK_CHECK_SCHEMA` 이고 판정도 한도도 **그 파일의 것**이다 — 판은
-    옮겨 적기만 한다. 판이 그리는 칸만 골라 담는다.
-    """
+    """부팅 전 시계 점검(``clock_check.json``). 파일이 없거나 모르는 모양이면 ``None``."""
     raw = _read_json(session_dir / CLOCK_CHECK_FILE)
     if not isinstance(raw, Mapping) or raw.get("schema") != CLOCK_CHECK_SCHEMA:
         return None
@@ -613,8 +559,6 @@ def producer_facts(session_dir: Path, percentiles: Sequence[int]) -> dict[str, A
     counters = summary.get("counters") if isinstance(summary, dict) else None
     return {
         "journal_rows": rows,
-        # ``median`` 은 판정이 쓰는 수고, ``p…`` 는 **보여 줄** 백분위다. 둘을 한 칸으로
-        # 쓰면 `latency_percentiles` 를 고치는 것만으로 #1341 의 판정이 꺼진다.
         "latency_ms": {f"p{p}": percentile(latencies, p) for p in percentiles}
         | {
             "median": percentile(latencies, 50),
@@ -636,11 +580,8 @@ class LeafFacts:
     extra_rows: list[tuple[int, str, dict[str, Any]]] = field(default_factory=list)
     code_digest_by_seq: dict[int, str | None] = field(default_factory=dict)
     boot_seqs: list[int] = field(default_factory=list)
-    #: 신규 위험 정지 래치에 걸려 거부된 결정 틱의 영수증 ``seq``, 오름차순.
     new_risk_halted_seqs: list[int] = field(default_factory=list)
     error: str | None = None
-    #: 이 읽기가 시작될 때 저장소의 가장 큰 ``seq``. 그 뒤 행이 하나도 붙지 않았는지
-    #: 보는 열쇠다(:func:`read_leaf_cached`). 저장소를 열지 못했으면 ``None``.
     max_seq: int | None = None
 
 
@@ -759,7 +700,6 @@ def _exit_evaluability(
         "possible": possible,
         "impossible": impossible,
         "impossible_by_reason": dict(sorted(by_reason.items())),
-        # 포지션을 실을 때까지 부팅 행도 사유 행도 없는 봉.
         "unrecorded": unrecorded,
     }
 
@@ -820,7 +760,6 @@ def _risk_stage_proof(
     return {
         "bars": len(halted),
         "by_proof_status": dict(sorted(counts.items())),
-        # 창 안에 행은 있는데 ``close_effect`` 가 없는 봉 — 청산이 아니라 진입의 정지다.
         "without_close_effect": without_close,
     }
 
@@ -875,13 +814,7 @@ def new_risk_halt(
     halted_seqs: Sequence[int],
     latch_rows: Iterable[tuple[int, str, Mapping[str, Any]]],
 ) -> dict[str, Any] | None:
-    """이 구간에서 신규 위험 정지 래치에 거부된 결정 틱 수와, 래치를 건 증거 행.
-
-    세는 것은 **거부된 틱**이지 위반 행이 아니다. 래치는 재부팅을 넘어 살아남으므로
-    앞날에 걸린 잎은 오늘 위반 행이 하나도 없으면서 하루 종일 거부된다 — 래치를 건
-    행은 거부된 첫 틱 **앞**의 가장 가까운 위반 행을 날짜로 자르지 않고 찾는다.
-    거부된 틱이 없으면 ``None``: 위반 행만 있고 거부가 없으면 이미 풀린 래치다.
-    """
+    """이 구간에서 신규 위험 정지 래치에 거부된 결정 틱 수와, 래치를 건 증거 행."""
     if not halted_seqs:
         return None
     first = min(halted_seqs)
@@ -921,11 +854,7 @@ def max_evidence_seq(data_dir: Path) -> int | None:
 
 
 def read_leaf_cached(data_dir: Path, leaves: dict[str, LeafFacts] | None) -> LeafFacts:
-    """이미 읽어 둔 그 잎, 또는 새로 읽은 것. ``leaves`` 는 읽은 것을 받아 둔다.
-
-    한 프로세스가 같은 잎을 두 번 읽는 자리가 있다(상태판의 세션 읽기와 일지의 세대
-    읽기). 잎은 날마다 길어지므로 그 두 번째 읽기가 거래일마다 는다(#1333).
-    """
+    """이미 읽어 둔 그 잎, 또는 새로 읽은 것. ``leaves`` 는 읽은 것을 받아 둔다."""
     if leaves is None:
         return read_leaf(data_dir)
     key = str(data_dir)
@@ -1263,12 +1192,9 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
         "band_observed": band_rows,
         "pass_overrun": pass_overrun,
         "position_context": position_context,
-        # 사유 행이 한 줄이라도 있는 날에만 값이 있다. 0 줄은 «이름공간을 끔» 과
-        # «켰는데 내내 PRESENT» 둘 다여서 가를 수 없으므로 ``null`` 이다.
         "exit_evaluability": exit_eval,
         "risk_stage_proof": risk_proof,
         "broker_flat_release": _flat_release_day(leaf.extra_rows, day),
-        # 래치에 거부된 결정 틱이 한 틱이라도 있는 세션에만 값이 있다.
         "new_risk_halt": halt_latch,
         "authority": authority,
         "seq_range": list(seq_range) if seq_range else None,
@@ -1279,21 +1205,7 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
 def _flat_release_day(
     rows: Sequence[tuple[int, str, Mapping[str, Any]]], day: str
 ) -> dict[str, Any] | None:
-    """그 거래일의 잔고 평탄 해제 결과 — 풀린 예약 수와, 아직 풀리지 않은 시도의 사유.
-
-    가르기는 :func:`flat_release.outcomes` 하나다(일지와 같은 수를 말해야 한다). 날은
-    그 해제 행이 적은 ``trading_date`` 로 고르는데, 거부 행에는 그 칸이 없어 **같은
-    명령의 앞 해제 행**이 날을 말한다. 그래서 날로 자르기 **전에** 잎의 모든 행을
-    가르기에 넣는다 — 날로 먼저 자르면 거부가 짝을 잃는다.
-
-    세션이 아직 돌고 있으면 뒤 폴이 같은 날에 다시 시도해 풀 수 있다. 그래서 이것은
-    결과가 아니라 «지금까지» 다(:data:`FLAT_RELEASE_LABEL`).
-
-    ``trading_date`` 가 없는 항목은 세지 않는다 — 어느 날의 것인지 말할 근거가 없다.
-    일지(``day_report``)가 그 항목을 날짜 없는 묶음으로 따로 싣는다.
-
-    해제도 거부도 없으면 ``None`` — 줄을 내지 않는다.
-    """
+    """그 거래일의 잔고 평탄 해제 결과 — 풀린 예약 수와, 아직 풀리지 않은 시도의 사유."""
     releases, refusals = flat_release.outcomes(
         [
             (kind, dict(record))
@@ -1463,12 +1375,7 @@ def _position_context_issues(
 
 
 def _flat_release_issues(block: Mapping[str, Any] | None) -> list[tuple[str, str]]:
-    """원장의 거부로 끝난 해제 시도가 있으면 한 줄 — 수와 사유를 그대로.
-
-    가르기도 사유 문장도 :func:`flat_release.outcomes` 의 것이다(판의 해제 줄과 같은
-    수). 계좌 번호는 거기서 이미 지워졌다. 푼 예약만 있는 날은 줄을 내지 않는다 —
-    그것은 사고가 아니라 그 날의 수다.
-    """
+    """원장의 거부로 끝난 해제 시도가 있으면 한 줄 — 수와 사유를 그대로."""
     if not block or not block["refused"]:
         return []
     reasons = " · ".join(
@@ -1486,16 +1393,7 @@ def _flat_release_issues(block: Mapping[str, Any] | None) -> list[tuple[str, str
 def _producer_issues(
     producer: Mapping[str, Any], pcfg: ProducerConfig
 ) -> list[tuple[str, str]]:
-    """봉이 늦게 오거나 버려지고 있으면 «확인» — 돌고 있는 세션에서도 올라온다(#1341).
-
-    지연은 journal 로 재므로 세션이 돌고 있는 동안에도 있다(생산자 요약은 끝난 뒤에만
-    있다 — 버린 봉은 그래서 끝난 세션에서만 센다). 표본이
-    ``delay_min_samples`` 보다 적으면 판정하지 않는다. 둘 다 확인이지 막힘이 아니다 —
-    그 세션의 실행은 믿을 수 있고, 운영자가 봐야 하는 것은 「그 분의 틱이 없었다」다.
-
-    판정하는 수는 ``latency_ms["median"]`` 이다 — 설정의 ``latency_percentiles`` 가
-    무엇을 **보여 주든** 같은 수를 본다.
-    """
+    """봉이 늦게 오거나 버려지고 있으면 «확인» — 돌고 있는 세션에서도 올라온다(#1341)."""
     issues: list[tuple[str, str]] = []
     lat = producer["latency_ms"]
     median = lat["median"]
@@ -1527,12 +1425,7 @@ def _producer_issues(
 
 
 def _clock_check_issues(clock: Mapping[str, Any] | None) -> list[tuple[str, str]]:
-    """부팅 전 시계가 어긋난 채 떴으면 «확인» 한 줄 — 판정과 한도는 그 파일의 것이다.
-
-    ``ok`` · ``unmeasured`` 는 줄을 내지 않는다(tenant 줄에는 그대로 보인다) — 못 쟀다는
-    것은 시계가 틀렸다는 뜻이 아니고, 그것을 확인으로 올리면 서버에 닿지 않는 날마다
-    다섯 줄이 선다.
-    """
+    """부팅 전 시계가 어긋난 채 떴으면 «확인» 한 줄 — 판정과 한도는 그 파일의 것이다."""
     if not clock or clock["outcome"] != CLOCK_SKEWED:
         return []
     return [
@@ -1558,11 +1451,7 @@ def _overrun_issues(overrun: Mapping[str, Any] | None) -> list[tuple[str, str]]:
 
 
 def _new_risk_halt_issues(block: Mapping[str, Any] | None) -> list[tuple[str, str]]:
-    """래치에 거부된 결정 틱이 있으면 «막힘» — :func:`new_risk_halt`.
-
-    틱은 계속 돌지만 그 세션은 새 위험을 하나도 열지 못한다. 거부된 틱은 결정 행을
-    남기지 않으므로 판의 다른 줄에는 「틱이 적다」로만 보인다(#1412 의 12-17 사고).
-    """
+    """래치에 거부된 결정 틱이 있으면 «막힘» — :func:`new_risk_halt`."""
     if not block:
         return []
     return [(BLOCK, f"{NEW_RISK_HALT_ISSUE} — {_fmt_new_risk_halt(block)}")]
@@ -1987,13 +1876,7 @@ def load_tree_calendar(path: Path) -> TreeCalendar:
 
 
 def day_clean(session: TenantSession | None, scfg: StreakConfig) -> str:
-    """그 세션이 깨끗하게 돌았나 — 깨끗하면 ``""``, 아니면 **왜 아닌지** 한 줄.
-
-    **깨끗한 거래일의 판정 전부가 아니다.** 이것은 러너 로그가 말하는 것(세션 상태와
-    런타임 종료 rc)뿐이고, 누적이 세는 «깨끗한 하루» 는 일지의 날짜 행이 정한다
-    (:func:`tools.tos_cp3.day_report.tree_day_verdicts`). 일지는 이 함수를
-    :func:`day_report.boot_result` 로 부르므로 그 판정은 늘 이것을 **포함한다**.
-    """
+    """그 세션이 깨끗하게 돌았나 — 깨끗하면 ``""``, 아니면 **왜 아닌지** 한 줄."""
     if session is None:
         return "세션 디렉터리 없음"
     r = session.runner
@@ -2023,13 +1906,7 @@ def journal_verdicts(
     today: _dt.date,
     leaves: dict[str, LeafFacts] | None = None,
 ) -> dict[str, DayVerdict]:
-    """일지(``sts tos day``)의 날짜 행 판정을 날짜별로 — 깨끗한 하루의 규칙은 거기 있다.
-
-    import 를 함수 안에서 하는 이유는 방향 하나다: ``day_report`` 가 이 모듈을 import
-    하므로 머리에서 가져오면 두 모듈이 서로를 import 한다(``flat_release`` 를 따로
-    뗀 것과 같은 이유). 여기서는 함께 쓰는 것이 판정 하나뿐이라 모듈을 더 쪼개지 않고
-    부르는 자리에서 가져온다.
-    """
+    """일지(``sts tos day``)의 날짜 행 판정을 날짜별로 — 깨끗한 하루의 규칙은 거기 있다."""
     from tools.tos_cp3 import day_report
 
     return dict(
@@ -2062,13 +1939,7 @@ def tree_streak(
     cfg: BoardConfig,
     leaves: dict[str, LeafFacts] | None = None,
 ) -> dict[str, Any]:
-    """한 트리의 «창 안에서 깨끗한 거래일이 몇 날인가» — **누적**.
-
-    깨끗한 하루의 조건을 이 함수가 다시 적지 않는다. 창 안의 거래일을 한 번에
-    :func:`journal_verdicts` 에 넘겨 일지의 판정을 받고, 여기서는 그것을 **세기만**
-    한다(2026-12-06 운영자 결정 — 판과 일지가 한 날을 다르게 말하지 않게). 일지를
-    읽지 못하면 수를 내지 않고 ``error`` 한 줄을 남긴다.
-    """
+    """한 트리의 «창 안에서 깨끗한 거래일이 몇 날인가» — **누적**."""
     scfg = cfg.clean_streak
     out: dict[str, Any] = {
         "label": tree.label,
@@ -2111,9 +1982,6 @@ def tree_streak(
     walked: _dt.date | None = None
     cursor = day
     # SAFETY: 연도 커버리지 거부는 2026-11-20 에 없어졌다(운영자 지시 — 「캘린더 관리가
-    # 리스크가 안 되어도 돼」 · #1147 이 생산자에서 먼저 걷었다). 달력은 아는 휴장일만
-    # 담고, 적히지 않은 평일은 어느 해든 거래일이므로 이 walk 은 해를 넘어가도 멈추지
-    # 않는다. 그 전에는 2027-01-01 부터 누적 절이 오류만 찍었다.
     for _ in range(scfg.window_days):
         walked = cursor
         if sd.is_trading_day(cursor, calendar.holidays):
@@ -2169,13 +2037,7 @@ def cron_lines(cfg: BoardConfig, date_iso: str) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class AccountRiskPaths:
-    """계좌 위험 판정이 읽을 네 자리. ``None`` 은 **그 모듈의 기본값**이다.
-
-    상태판은 경로를 스스로 고르지 않는다 — 네 자리 모두 ``sts tos account-risk
-    verdict`` 와 같은 규약으로 풀리고(설정 · tenant 트리 · 봉 뿌리 · 계약 규격),
-    봉 뿌리는 거기서도 ``$TOS_OPERATOR_PROJECTION_DIR`` 이다. 상태 뿌리만 여기
-    없다: 그것은 상태판 설정(``BoardConfig.state_dir``)이 이미 말한다.
-    """
+    """계좌 위험 판정이 읽을 네 자리. ``None`` 은 **그 모듈의 기본값**이다."""
 
     config_path: Path | None = None
     config_dir: Path | None = None
@@ -2190,23 +2052,7 @@ def account_risk_block(
     now: _dt.datetime,
     tenants: Iterable[str | None] = (),
 ) -> dict[str, Any]:
-    """계좌마다의 지금 판정 — ``account-risk verdict --json`` 의 문서를 **그대로**.
-
-    상태판은 계좌 위험을 스스로 세지 않는다. 설정에서 별칭을 읽고 계좌마다
-    :func:`tools.tos_cp3.account_risk_records.evaluate` 를 한 번 부른 뒤 그
-    ``verdict_document`` 를 싣는다 — CLI · 내보내기 · API · 화면의 수가 한 자리에서
-    나오게(지시 §5). ``tenants`` 는 그 날 돈 tenant 들이고, 어느 계좌도 자기 목록에
-    담지 않은 것이 «계좌 위험 미설정» 이다.
-
-    **판정 시각은 늘 지금**이다(``--at`` 없는 ``verdict`` 와 같다). 그래서 지난 날짜의
-    상태판에도 오늘의 판정이 실리고, 어느 날의 판정인지는 줄마다의 ``evaluated_day`` ·
-    ``evaluated_at`` 이 말한다 — 지난 날을 그 날의 봉으로 다시 내는 길은 ``verdict
-    --at`` 하나뿐이다.
-
-    수입을 함수 안에서 늦게 한다: 계좌 위험 쪽 모듈이 모두 이 모듈을 import 하므로
-    (``BoardConfig`` · ``KST``) 위에서 가져오면 순환한다. ``evaluate`` 자신이 사실
-    수집 모듈을 같은 이유로 늦게 가져온다.
-    """
+    """계좌마다의 지금 판정 — ``account-risk verdict --json`` 의 문서를 **그대로**."""
     from tools.tos_cp3 import account_risk_config as arc
 
     config_dir = (
@@ -2292,13 +2138,7 @@ def build_board(
     account_risk: AccountRiskPaths | None = None,
     now: _dt.datetime | None = None,
 ) -> dict[str, Any]:
-    """상태판 문서. pid 생존은 ``day == today`` 일 때만 본다 — 지난 날짜의 pid 는 의미가 없다.
-
-    ``account_risk`` 를 주지 않으면 계좌 위험을 **재지 않는다**(그 칸이 ``null``) —
-    계좌마다 그 tenant 의 잎을 다시 읽는 일이므로, 그것을 부르는 자리(``run`` ·
-    ``export-status``)가 경로를 쥐고 들어온다. ``now`` 는 ``day`` · ``today`` 와 같은
-    손잡이다: 계좌 판정은 **지금**의 것이라 날짜가 아니라 시각까지 필요하다.
-    """
+    """상태판 문서. pid 생존은 ``day == today`` 일 때만 본다 — 지난 날짜의 pid 는 의미가 없다."""
     now = _dt.datetime.now(KST) if now is None else now
     live_root: Path | None = proc_root if day == today else None
     day_key = day.strftime("%Y%m%d")
@@ -2369,8 +2209,6 @@ def build_board(
         "tenant_sessions": [_session_json(s) for s in on_day],
         "cron": cron_lines(cfg, date_iso),
         "paper": paper,
-        # 계좌마다의 지금 판정, 또는 재지 않았으면 ``null``. 그 날 돈 tenant 를 함께
-        # 넘긴다 — 어느 계좌도 담지 않은 tenant 가 «계좌 위험 미설정» 이다.
         "account_risk": (
             None
             if account_risk is None
@@ -2524,11 +2362,7 @@ def _fmt_risk_proof(block: Mapping[str, Any]) -> str:
 
 
 def _fmt_flat_release(block: Mapping[str, Any]) -> str:
-    """그 세션 날짜의 잔고 평탄 해제 한 줄 — 해제는 체결 증명이 아니라는 말을 달고.
-
-    사유별 수는 :func:`_fmt_counts` 로 적지 않는다. 이 사유는 코드가 아니라 원장이
-    쓴 문장이고, 그 문장이 수로 끝나면(«… at seq 42») 붙인 수가 문장의 일부로 읽힌다.
-    """
+    """그 세션 날짜의 잔고 평탄 해제 한 줄 — 해제는 체결 증명이 아니라는 말을 달고."""
     parts = [f"해제 {block['released']}건"]
     if block["refused"]:
         reasons = " · ".join(
@@ -2541,12 +2375,7 @@ def _fmt_flat_release(block: Mapping[str, Any]) -> str:
 
 
 def _fmt_account_reason(reason: Mapping[str, Any]) -> str:
-    """사유 하나 — 코드와, 있으면 측정값·한도. ``detail`` 은 적지 않는다.
-
-    불완전 사유의 ``detail`` 은 잎 경로 · 예외 메시지 같은 자유 텍스트라 한 줄에
-    전부 적으면 상태판이 그 문장들로 덮인다. 전문은 ``sts tos account-risk verdict``
-    와 ``/tos`` 의 패널에 그대로 있다.
-    """
+    """사유 하나 — 코드와, 있으면 측정값·한도. ``detail`` 은 적지 않는다."""
     parts = [str(reason.get("code"))]
     if reason.get("measured") is not None:
         parts.append(f"측정 {reason['measured']}")
@@ -2556,12 +2385,7 @@ def _fmt_account_reason(reason: Mapping[str, Any]) -> str:
 
 
 def _fmt_account_risk(row: Mapping[str, Any]) -> str:
-    """계좌 하나를 한 줄로 — 판정 · 기준 · 사유 · 수치 · 기록.
-
-    수를 하나도 새로 세지 않는다: 전부 ``verdict_document`` 가 낸 값 그대로다.
-    ``COLLECT_FAILED`` 가 있으면 **아무 것도 재지 못한 줄**이라 수치 칸은 전부
-    «알 수 없음» 이다 — 그 줄의 ``null`` 은 «열린 lot 이 없다» 와 다른 사실이다.
-    """
+    """계좌 하나를 한 줄로 — 판정 · 기준 · 사유 · 수치 · 기록."""
     from tools.tos_cp3 import account_risk as ar
 
     numbers = row.get("numbers") or {}
@@ -2597,12 +2421,7 @@ def _fmt_account_risk(row: Mapping[str, Any]) -> str:
 
 
 def _fmt_cell(value: Any, unmeasured: bool, *, unit: str = "") -> str:
-    """수치 칸 하나 — 세 가지가 다 다르다: 0 · «없음» · «알 수 없음».
-
-    재지 못한 줄(``COLLECT_FAILED``)은 «알 수 없음» 이고, 재서 없는 값(열린 lot 이
-    없다 · 봉이 없어 금액을 못 낸다)은 «없음» 이다. 둘 중 어느 것도 0 으로 적지
-    않는다 — 0 은 «재 보니 그만큼이다» 라는 뜻이고 화면에서 «한도 안» 으로 읽힌다.
-    """
+    """수치 칸 하나 — 세 가지가 다 다르다: 0 · «없음» · «알 수 없음»."""
     if unmeasured:
         return ACCOUNT_RISK_NOT_MEASURED
     return "없음" if value is None else f"{value}{unit}"
@@ -2626,8 +2445,6 @@ def render_text(board: Mapping[str, Any]) -> str:
     if account_risk is not None:
         add("")
         add(f"■ {ACCOUNT_RISK_LABEL} ({ACCOUNT_RISK_STAGE_NOTE})")
-        # 판정은 늘 **지금**의 것이다. 지난 날짜를 그리는 판에서는 그 날의 판정으로
-        # 읽히므로(그 날 «허용» 이었다는 뜻이 된다) 어느 순간의 것인지 적는다.
         judged = sorted(
             {
                 str(row["evaluated_day"])
@@ -2642,7 +2459,6 @@ def render_text(board: Mapping[str, Any]) -> str:
                 f"이 판이 그리는 {board['date']} 의 것이 아니다"
             )
         if account_risk["error"]:
-            # 별칭은 설정이 말한다 — 그것을 읽지 못했으면 어느 계좌를 적을 수도 없다.
             add(
                 f"  설정을 읽지 못해 모든 계좌가 UNKNOWN 이다 — {account_risk['error']}"
             )
@@ -2863,17 +2679,7 @@ def run(
     as_json: bool = False,
     proc_root: Path = Path("/proc"),
 ) -> tuple[str, int]:
-    """(출력, 종료코드). 막힘이 있으면 1, 없으면 0.
-
-    **계좌 위험은 이 종료 코드를 움직이지 않는다.** 이 판의 «막힘» 은 「그 세션의
-    실행을 믿을 수 없다」 는 뜻이다(:func:`tenant_issues` — ABORT · 부팅 실패 · 사라진
-    런타임 · 비정상 rc · 읽지 못한 저장소 · digest 불일치). ``NEW_RISK_DENIED`` 는 그
-    종류가 아니다: 1단계는 세션에 아무것도 적용하지 않으므로 그 계좌의 세션들은 그대로
-    돌고 있고, 그것을 막힘으로 세면 판정 줄과 띠의 색 · 내보내기의 ``blocked`` 수가
-    「돌지 못했다」 를 가리킨다. 계좌 하나의 판정을 종료 코드로 받아야 하는 자리에는
-    ``sts tos account-risk verdict`` 가 있다(그쪽은 ``NEW_RISK_DENIED`` · ``UNKNOWN``
-    을 1 로 낸다 — :data:`account_risk_records.VERDICT_EXIT_CODES`).
-    """
+    """(출력, 종료코드). 막힘이 있으면 1, 없으면 0."""
     cfg = load_config(config_path)
     if state_dir is not None:
         cfg = BoardConfig(**{**cfg.__dict__, "state_dir": expand_path(state_dir)})

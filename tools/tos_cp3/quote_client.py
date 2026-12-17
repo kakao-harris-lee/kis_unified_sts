@@ -245,7 +245,6 @@ class Quotes:
             record["http_status"] = response.status_code
             raw = response.content
             # SAFETY: the digest must cover the SAME bytes the band line is parsed from —
-            # a digest over anything else lets a mismatched band pass the runtime reader.
             digest = hashlib.sha256(raw).hexdigest()
             record["raw_payload_digest"] = digest
             payload = _band_payload_or_none(raw)

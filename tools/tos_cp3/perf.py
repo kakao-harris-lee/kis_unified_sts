@@ -65,11 +65,7 @@ __all__ = [
 
 SEND_SEALED_KIND = "SEND_SEALED"
 FILL_OBSERVED_KIND = "FILL_OBSERVED"
-#: KIS_MOCK 전송 어댑터만 적는 행 — SYNTHETIC 잎에는 아예 없다
-#: (``tos/runtime/src/tos_runtime/transport/kis_mock/adapter.py`` ``_finish``).
 TRANSPORT_SEND_KIND = "TRANSPORT_SEND"
-#: 체결 관측이 늦은 attempt 한 건당 한 줄
-#: (``tos/runtime/src/tos_runtime/posttrade/fill_observer.py`` ``_check_overdue``).
 FILL_OBSERVER_OVERDUE_KIND = "FILL_OBSERVER_OVERDUE"
 ACK_UNTRACKABLE_KIND = "FILL_OBSERVER_ACK_UNTRACKABLE"
 ENGINE_RESERVATION_ABSENT_KIND = "FILL_OBSERVER_ENGINE_RESERVATION_ABSENT"
@@ -81,21 +77,14 @@ RESERVATION_DISCARDED_UNSENT_KIND = "RESERVATION_DISCARDED_UNSENT"
 UNCERTAIN_SEND_LATE_CANDIDATE_KIND = "UNCERTAIN_SEND_LATE_CANDIDATE"
 RESULT_UNMATCHED_KIND = "RESULT_UNMATCHED"
 
-#: 이 모듈이 읽는 잔고 평탄 해제의 두 종류. 종류 이름과 그 가르기는
-#: :mod:`tools.tos_cp3.flat_release` 에 있다 — 상태판도 **같은 수**를 말해야 하는데
-#: ``perf`` 가 설정 로더 때문에 ``status_board`` 를 import 하므로 상태판이 여기서
-#: 가져올 수 없다. 읽는 자리에서 이름을 그대로 쓰기 위해서만 다시 적는다.
 BROKER_FLAT_RELEASE_KIND = flat_release.BROKER_FLAT_RELEASE_KIND
 BROKER_FLAT_RELEASE_HELD_KIND = flat_release.BROKER_FLAT_RELEASE_HELD_KIND
 
 RECONCILED_BOUND = "bound"
 RECONCILED_NEVER_ACCEPTED = "never_accepted"
 
-#: 이미 적용한 결과의 재전달로 처분된 ``RESULT_UNMATCHED`` — attempt 를 다시 열지 않는다.
 DUPLICATE_DISPOSITION = "DUPLICATE"
 
-#: 「주문을 가리키지 못한 응답」 — 런타임의 재조회 판정이 판단 근거로 삼은 그 결과들.
-#: 뒤에 이것이 아닌 결과가 오면 그 판정은 더 이상 지금의 사실이 아니다.
 UNCERTAIN_RESULT_KINDS = frozenset({"TIMEOUT", "UNKNOWN"})
 
 FULL_FILL = "FULL_FILL"
@@ -105,17 +94,10 @@ NON_FILL_TERMINAL_KINDS = frozenset({"CANCEL_ACK", "EXPIRED", "REJECT"})
 
 BUY, SELL = "BUY", "SELL"
 
-#: 모든 CP-3 tenant 트리 — 주식 셋과 선물 둘. 주식만 훑으면 선물 두 트리의 잎이
-#: 보고서에 아예 없고, «체결이 없다» 와 «읽지도 않았다» 가 구분되지 않는다
-#: (계획 2026-11-29-tos-full-loop-trial-plan.md §4 A3). 체결이 없는 잎은
-#: :data:`SIGNALS_ONLY_NOTE` 로 표시하고 손익을 지어내지 않는다.
 TENANT_TREE_GLOB = "cp3-setup-d-*"
 ARCHIVE_DIRNAME = "archive"
 UNKNOWN_SYMBOL = "종목 모름"
 
-#: 읽었지만 체결이 한 건도 없는 잎. 선물 두 트리가 늘 이 줄이고(진입이 독립 승인
-#: 단계에서 멈춘다 — 운영자 결정 2026-11-05), 규칙을 바꿔 새로 연 주식 잎도 체결 전까지
-#: 이 줄이다. 손익은 적지 않는다.
 SIGNALS_ONLY_NOTE = "신호만(체결 없음)"
 
 PRICE_BASIS = "EXECUTION_PRICE_WITH_SEALED_FALLBACK"
@@ -175,11 +157,6 @@ class Fill:
     quantity: Decimal
     order_price: Decimal | None
     execution_price: Decimal | None = None
-    #: 이 체결을 낳은 ``SEND_SEALED`` 의 evidence seq, 또는 그 행이 없으면 ``None``.
-    #: 증거에는 브로커 체결 **시각**이 없으므로(``FILL_OBSERVED`` 는 ``trading_date``
-    #: 만 적는다), 주문을 낸 결정 봉을 찾으려면 체결의 seq 가 아니라 **주문의** seq 가
-    #: 필요하다 — 체결은 몇 봉 뒤에 관측될 수 있다. ``export_symbols`` 가 이 값으로
-    #: 그 봉의 시각을 적는다. 집계에는 쓰이지 않고 ``--json`` 출력에도 나가지 않는다.
     order_seq: int | None = None
 
     @property
@@ -206,12 +183,7 @@ class LeafReport:
     fills: list[Fill] = field(default_factory=list)
     attempts: list[dict[str, Any]] = field(default_factory=list)
     unattributed_fills: list[dict[str, Any]] = field(default_factory=list)
-    #: 잔고 평탄으로 **풀린** 예약, 거래일·예약 하나당 한 줄
-    #: (:func:`flat_release.outcomes`). attempt 가 아니라 예약의 사실이므로 집계에도
-    #: ``--json`` 출력에도 들어가지 않는다 — 일지(``day_report``)가 날짜 행에 싣는다.
     broker_flat_releases: list[dict[str, Any]] = field(default_factory=list)
-    #: 그 거래일의 마지막 시도가 **원장의 거부로 끝난** 예약. 해제가 아니므로 따로
-    #: 센다. 그 뒤 예약이 어떻게 됐는지는 이 모듈이 말하지 않는다 — 원장을 읽지 않는다.
     broker_flat_release_refusals: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
 
@@ -238,14 +210,7 @@ class _DayRow:
 
 @dataclass(frozen=True)
 class ClosedLot:
-    """FIFO 로 닫힌 lot 조각 하나 — 그 조각의 매수·매도 체결과 금액·비용 전 손익.
-
-    :attr:`SymbolReport.days` 는 이 조각들을 **날짜로 접은** 수다. 접기 전의 조각이
-    따로 필요한 쪽이 있다 — 계좌 판정의 «거래 하나 = 청산 주문 하나» 는 한 매도가 닫은
-    조각들을 다시 모아야 하고(설계 ``2026-12-05-tos-account-risk-design.md`` §4.3),
-    왕복 비용은 조각마다의 매수·매도 **금액**에 걸린다. 가격을 모르는 조각은 손익과
-    금액이 모두 ``None`` 이다(그 날은 :attr:`_DayRow.pnl_known` 이 거짓이다).
-    """
+    """FIFO 로 닫힌 lot 조각 하나 — 그 조각의 매수·매도 체결과 금액·비용 전 손익."""
 
     buy: Fill
     sell: Fill
@@ -265,11 +230,7 @@ class SymbolReport:
     unmatched_sell_fills: list[dict[str, Any]] = field(default_factory=list)
     unresolved_attempts: list[dict[str, Any]] = field(default_factory=list)
     unattributed_fills: list[dict[str, Any]] = field(default_factory=list)
-    #: 닫힌 lot 조각 전부, 닫힌 순서대로. :attr:`open_lots` 의 문서 모양과 달리
-    #: 체결 자체를 들고 있어 그 주문의 봉·잎까지 되짚을 수 있다.
     closed_lots: list[ClosedLot] = field(default_factory=list)
-    #: 아직 열려 있는 lot 조각 — ``(매수 체결, 남은 수량)``. :attr:`open_lots` 와
-    #: 같은 조각들이고, 문서가 아니라 체결로 들고 있는 쪽이다.
     open_lot_fills: list[tuple[Fill, Decimal]] = field(default_factory=list)
 
 
@@ -628,11 +589,7 @@ def _fold_leaf(
 
 
 def _send_stamp(record: dict[str, Any]) -> tuple[str | None, int | None]:
-    """한 ``TRANSPORT_SEND`` 행의 (전송 시각, 지연).
-
-    두 값은 **같은 행에서 한 쌍으로** 나온다 — 한 attempt 에 행이 둘 이상이면 시각을
-    앞 행에서, 지연을 뒤 행에서 가져오는 섞인 쌍이 생긴다.
-    """
+    """한 ``TRANSPORT_SEND`` 행의 (전송 시각, 지연)."""
     # SAFETY: 페이서가 거절한 행(sent=False)은 아무것도 보내지 않았는데 latency_ms 가 0 에 가깝다 — 실으면 나가지 않은 전송이 «0ms 에 끝난 전송» 으로 읽힌다
     if record.get("sent") is False:
         return None, None
@@ -646,12 +603,7 @@ def _send_stamp(record: dict[str, Any]) -> tuple[str | None, int | None]:
 def _partial_fill_document(
     quantity: Decimal, record: dict[str, Any]
 ) -> dict[str, str | None]:
-    """관측된 부분 체결 한 행 — 수량만 남기지 않고 가격·금액까지.
-
-    가격은 :data:`FILL_OBSERVED_KIND` 의 ``avg_execution_price``(브로커 평균
-    체결가, 원 단위 정수 — ``price_scale`` 로 나누지 않는다), 금액은
-    ``executed_amount``(``tot_ccld_amt``)다.
-    """
+    """관측된 부분 체결 한 행 — 수량만 남기지 않고 가격·금액까지."""
     # SAFETY: 세 값은 그 행까지의 브로커 누계(tot_ccld_qty · avg_prvs · tot_ccld_amt)다 — 줄끼리 더하면 같은 체결을 두 번 센다
     price = _positive(_decimal(record.get("avg_execution_price")))
     amount = _finite(_decimal(record.get("executed_amount")))
@@ -676,13 +628,7 @@ def _never_sent(attempt: dict[str, Any]) -> bool:
 
 
 def _never_sent_retraction(attempt: dict[str, Any]) -> str | None:
-    """런타임이 «브로커가 받지 않았다» 판정을 **거둔** 근거 한 줄 — 없으면 ``None``.
-
-    런타임 포지션 리더(``tos_runtime.riskstate.position``)는 그 판정을 쓰기 전에 네
-    경우를 빼고 그 수량을 그대로 미결로 센다: 관측된 부분 체결 · 브로커 체결과 엔진
-    미보유 · 늦은 후보 행이나 다시 연 결과 행(``reopened``) · 판정이 근거로 삼은
-    불확실 결과가 아니게 된 **뒤늦은 접수**. 읽는 도구도 같은 것을 봐야 한다.
-    """
+    """런타임이 «브로커가 받지 않았다» 판정을 **거둔** 근거 한 줄 — 없으면 ``None``."""
     if attempt["partial_filled_quantity"] is not None:
         return "부분 체결 관측"
     if attempt["engine_reservation_absent"] is not None:
@@ -738,12 +684,7 @@ def _reopened_by_unmatched(
     filled: dict[str, Decimal | None],
     applied: dict[str, set[tuple[Any, ...]]],
 ) -> set[str]:
-    """``RESULT_UNMATCHED`` 가 **다시 연** attempt — 런타임 포지션 리더와 같은 규칙.
-
-    DUPLICATE 로 처분된 행은 보지 않는다. 이미 적용된 결과를 되풀이한 행(체결 수량이
-    덮이고, 적용된 결과보다 앞의 행이거나 같은 네 칸 서명)도 아니다. 그 밖의 행은
-    그 attempt 를 다시 연다 — 적용된 결과가 아예 없는 attempt 의 행도 그렇다.
-    """
+    """``RESULT_UNMATCHED`` 가 **다시 연** attempt — 런타임 포지션 리더와 같은 규칙."""
     out: set[str] = set()
     for seq, record in rows:
         if record.get("result_disposition") == DUPLICATE_DISPOSITION:
@@ -779,11 +720,7 @@ def _sole(values: Any) -> str | None:
 
 
 def match_symbols(leaves: Sequence[LeafReport]) -> dict[str, SymbolReport]:
-    """잎 보고서들을 종목별로 짝지은 결과 — :func:`build_report` 가 접기 **전**의 그것.
-
-    FIFO 는 종목마다 **잎을 넘어** 맞춘다(한 잎에서 산 lot 을 다른 잎의 매도가 닫는다).
-    그래서 잎의 순서(``leaf_order``)가 결과를 정하고, 그것은 호출자가 정한다.
-    """
+    """잎 보고서들을 종목별로 짝지은 결과 — :func:`build_report` 가 접기 **전**의 그것."""
     by_symbol: dict[str, SymbolReport] = {}
     fills_by_symbol: dict[str, list[Fill]] = {}
     for leaf in leaves:

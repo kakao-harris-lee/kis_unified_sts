@@ -1,16 +1,4 @@
-"""The committed CP-3 stock tenant trees are exactly what the declared symbol list renders.
-
-Plan: ``docs/plans/2026-11-27-tos-p4-position-fields-plan.md`` §4 row S6. The gate is
-`test_the_committed_stock_trees_are_byte_identical_to_the_render`; everything else below is
-either a named failing input for it or the proof that a FOURTH symbol is one list line.
-
-This file lives in ``tests/tools/test_tos_*`` on purpose: that battery runs in the required
-``tos-firewall`` check with NO path gating, while the legacy ``test`` workflow ignores
-``**.md`` — a hand edit to a generated tree's ``README.md`` alone would otherwise reach main
-with no check having read it. It may not import ``tos``/``tos_runtime`` (reverse firewall),
-so runtime facts are measured in a subprocess, as ``tests/unit/scripts`` already does.
-Nothing is written outside ``tmp_path`` and no real account number appears.
-"""
+"""The committed CP-3 stock tenant trees are exactly what the declared symbol list renders."""
 
 from __future__ import annotations
 
@@ -37,26 +25,17 @@ _CONFIG_ROOT = _REPO_ROOT / "config" / "tos_runtime"
 _LIST = _REPO_ROOT / rst.DEFAULT_LIST
 _RUNNER = _REPO_ROOT / "tools" / "tos_cp3" / "runners" / "cp3_tenant_daily.sh"
 
-#: The canary, which IS the base tree, and the experiment-a sibling the layer-edit and
-#: hand-edit refusals below name.
 _PRIMARY_SYMBOL = "005930"
 _EXPERIMENT_A = "000660"
 
-#: A symbol that is NOT deployed and is never written into the repository — the whole point
-#: of the fourth-symbol tests is that nothing but a list line is needed, so no tree ships.
 _FOURTH_SYMBOL = "000270"
 _FOURTH_NAME = "기아"
 
-#: Every shipped role, with the tenant a fourth tenant of that role must render like:
-#: ``(role, that tenant's symbol, its name, the strategy file the role ships, whether the
-#: role turns the position namespace on)``. One row per role is what keeps "a fourth symbol
-#: is one list line" a claim about ROLES rather than about 000660 alone.
 _FOURTH_CASES: tuple[tuple[str, str, str, str, bool], ...] = (
     ("experiment-a", _EXPERIMENT_A, "SK하이닉스", "setup_d_long.strategy.yaml", True),
     ("experiment-b", "005380", "현대차", "rsi_wr_reversion_long.strategy.yaml", True),
 )
 
-#: A well-formed, deliberately fictional account coordinate for the render-then-load proof.
 _FAKE_ACCOUNT = "8888888888"
 
 _CLI_BOOTSTRAP = (
@@ -119,8 +98,6 @@ def _tool_state_entries(root: Path) -> list[str]:
 
 def _inject_tool_state(tree: Path) -> None:
     """The ignored tool-state shapes a host checkout grows inside a tenant tree."""
-    # `exist_ok`: the copied tree ALREADY carries this directory on the host the render
-    # reported on, and a test that only runs where the problem is absent proves nothing.
     (tree / ".omc" / "state").mkdir(parents=True, exist_ok=True)
     (tree / ".omc" / "state" / "x.json").write_text("{}\n", encoding="utf-8")
     (tree / ".omc" / "a").mkdir(exist_ok=True)
@@ -130,12 +107,7 @@ def _inject_tool_state(tree: Path) -> None:
 
 
 def _leaves(node: Any, prefix: str = "") -> dict[str, Any]:
-    """A parsed YAML document as ``dotted.key.path -> value``.
-
-    The same flattening the sibling suite classifies differences with. It is re-implemented
-    here rather than imported because the two suites cannot import each other — see
-    `test_a_fourth_symbol_differs_from_the_base_exactly_where_its_role_sibling_does`.
-    """
+    """A parsed YAML document as ``dotted.key.path -> value``."""
     if isinstance(node, dict):
         out: dict[str, Any] = {}
         for key, value in node.items():
@@ -219,11 +191,6 @@ def _runtime(args: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-# ---------------------------------------------------------------------------
-# The gate
-# ---------------------------------------------------------------------------
-
-
 def test_the_committed_stock_trees_are_byte_identical_to_the_render() -> None:
     """Every shipped `cp3-setup-d-stock-*` file, byte for byte, in both directions."""
     assert rst.check(_spec(), committed_root=_CONFIG_ROOT) == []
@@ -251,11 +218,6 @@ def test_the_list_and_the_runner_symbol_list_are_the_same_set() -> None:
     )
     assert found is not None, _RUNNER
     assert set(found.group(1).split()) == {tenant.symbol for tenant in _spec().tenants}
-
-
-# ---------------------------------------------------------------------------
-# Named failing inputs for that gate
-# ---------------------------------------------------------------------------
 
 
 def test_a_hand_edit_of_a_generated_tree_is_reported(tmp_path: Path) -> None:
@@ -288,8 +250,6 @@ def test_a_layer_edit_without_a_re_render_is_reported(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     problems = _check_tmp_repo(root)
-    # Membership, not a count: a second tenant of this role would make the same one edit
-    # report two problems, and this test is not about how many trees take the role.
     assert [
         problem
         for problem in problems
@@ -317,8 +277,6 @@ def test_an_undeclared_symbol_occurrence_in_the_base_tree_is_refused(
 ) -> None:
     """A base file that starts naming the canary's symbol must be declared or refused."""
     # SAFETY: without this scan the short occurrence table would be a claim rather than a
-    # measurement, and the new occurrence would be COPIED into every sibling — a sibling
-    # policy id, or a freshness declaration, silently carrying the canary's symbol.
     root = _tmp_repo(tmp_path)
     spec = rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root)
     undeclared = root / "config/tos_runtime/cp3-setup-d-stock-005930/authority.yaml"
@@ -404,9 +362,6 @@ def test_write_leaves_an_ignored_tool_state_directory_where_it_stands(
     assert _check_tmp_repo(root) == []
 
 
-#: Unknown leaves the enumeration must still read: a plain one, a dot file at the tree root,
-#: and the one that makes the dot case load-bearing — a dot-prefixed YAML under
-#: ``strategies/``, which `Path.suffix` reports as ``.yaml`` and the runtime loader LOADS.
 _UNKNOWN_LEAVES: tuple[str, ...] = (
     "extra.yaml",
     ".tool-state.json",
@@ -422,11 +377,6 @@ def test_an_unknown_file_in_the_base_tree_is_rendered_and_reported(
 ) -> None:
     """The enumeration skips tool-state DIRECTORIES only — every leaf is rendered and red."""
     # SAFETY: `strategies/.extra.strategy.yaml` has suffix `.yaml`, so
-    # `tos_runtime.strategy.loader` loads it as a strategy and `_refuse_stray_files` lets it
-    # through (measured on the other side of the firewall, in
-    # `tos/runtime/tests/compose/test_tenant_tree_stock.py`). Skipping dot LEAVES here would
-    # leave a live strategy in a committed tree that no render check and no file-set guard
-    # ever reads.
     root = _tmp_repo(tmp_path)
     base = root / "config" / "tos_runtime" / f"cp3-setup-d-stock-{_PRIMARY_SYMBOL}"
     (base / relative).write_text("extra: true\n", encoding="utf-8")
@@ -509,8 +459,6 @@ def test_a_symlinked_dot_file_in_the_base_tree_or_a_layer_is_refused(
 ) -> None:
     """The refusal skips tool-state DIRECTORIES only, so it still reaches a dot LEAF."""
     # SAFETY: a dot leaf is READ like any other file, so a link named
-    # `.smuggled.strategy.yaml` under `strategies/` would be read through into every
-    # committed tree AND then loaded by the runtime as a strategy.
     root = _tmp_repo(tmp_path)
     outside = tmp_path / "outside.yaml"
     outside.write_text("smuggled: true\n", encoding="utf-8")
@@ -524,8 +472,6 @@ def test_a_symlink_inside_an_ignored_tool_state_directory_is_not_refused(
 ) -> None:
     """The symlink refusal reaches exactly what the render reads, and `.omc/` is not read."""
     # SAFETY: the refusal and the enumeration share one predicate on purpose — a link under a
-    # path the render never opens cannot smuggle content in, and widening one alone would
-    # either refuse every host carrying tool state or read through a link inside it.
     root = _tmp_repo(tmp_path)
     base = root / "config" / "tos_runtime" / f"cp3-setup-d-stock-{_PRIMARY_SYMBOL}"
     outside = tmp_path / "outside.yaml"
@@ -538,8 +484,6 @@ def test_a_symlink_inside_an_ignored_tool_state_directory_is_not_refused(
 def test_rendering_over_the_base_tree_itself_is_refused(tmp_path: Path) -> None:
     """Writing into the base tree would delete the source this render reads."""
     # SAFETY: `write()` stages in a temp directory and swaps; rendering straight into
-    # `config/tos_runtime` would rmtree the canary's committed tree — which IS the base —
-    # and then render the remaining tenants from the hole it left.
     root = _tmp_repo(tmp_path)
     spec = rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root)
     with pytest.raises(rst.RenderError, match="over the base tree itself"):
@@ -593,9 +537,6 @@ def test_a_tenant_name_that_would_break_a_quoted_yaml_string_is_refused(
 ) -> None:
     """A name is substituted into DOUBLE-QUOTED YAML strings, so its character set is closed."""
     # SAFETY: `layers/derived/LAYER.yaml::approved-by` carries `{{SYMBOL_NAME}}` inside a
-    # double-quoted scalar. A quote or a backslash there ends or re-escapes the string and a
-    # newline breaks the document: the render would commit an approval line that parses to
-    # something else, or a venue policy that no longer loads at all.
     line = (
         f'  - {{symbol: "{_FOURTH_SYMBOL}", '
         f"name: {json.dumps(bad, ensure_ascii=False)}, "
@@ -663,8 +604,6 @@ def test_a_symlink_in_the_base_tree_or_a_layer_is_refused(
 ) -> None:
     """A link passes `is_file()`, so without this it would be READ THROUGH."""
     # SAFETY: `_relative_files` admits a symlink as an ordinary file and every containment
-    # check sees only the link's own path, so a link in the base tree or a layer copies
-    # content from outside the checkout into a committed tenant tree.
     root = _tmp_repo(tmp_path)
     outside = tmp_path / "outside.yaml"
     outside.write_text("smuggled: true\n", encoding="utf-8")
@@ -673,26 +612,17 @@ def test_a_symlink_in_the_base_tree_or_a_layer_is_refused(
         rst.load_tenants(root / rst.DEFAULT_LIST, repo_root=root)
 
 
-# ---------------------------------------------------------------------------
-# A fourth symbol is one list line
-# ---------------------------------------------------------------------------
-
-
 class _Fourth(NamedTuple):
     """One rendered fourth tenant beside the trees it is classified against."""
 
     spec: rst.StockTenants
     tree: Path
-    #: The shipped tenant of the same ROLE, rendered from the same list.
     sibling: Path
-    #: The rendered canary — the base tree every difference is measured from.
     base: Path
     sibling_symbol: str
     sibling_name: str
     strategy_file: str
     position_context: bool
-    #: Relative paths the SIBLING's own per-tenant layers write. The one thing a new symbol
-    #: of the same role does not inherit, by construction.
     per_tenant: frozenset[str]
 
 
@@ -731,10 +661,7 @@ def fourth(request: pytest.FixtureRequest, tmp_path: Path) -> _Fourth:
 
 
 def test_a_fourth_symbol_renders_the_whole_tree_from_one_line(fourth: _Fourth) -> None:
-    """Same file set as its role sibling, and every file is that sibling's with the symbol
-    moved — except the files that sibling's OWN per-tenant layer writes, which are the one
-    thing a new symbol does not inherit. That is what "adding a symbol is one line" means.
-    """
+    """Same file set as its role sibling, and every file is that sibling's with the symbol"""
     assert _files(fourth.tree) == _files(fourth.sibling)
     for rel in _files(fourth.tree):
         want = (
@@ -754,23 +681,11 @@ def test_a_fourth_symbol_renders_the_whole_tree_from_one_line(fourth: _Fourth) -
 def test_a_fourth_symbol_differs_from_the_base_exactly_where_its_role_sibling_does(
     fourth: _Fourth,
 ) -> None:
-    """The per-file difference classification the sibling suite declares BY ROLE, re-derived.
-
-    `tos/runtime/tests/compose/test_tenant_tree_stock_siblings.py` declares, per ROLE, which
-    files may differ from the 005930 tree and in which YAML key paths. Neither suite can
-    import the other: that one imports `tos`, which this battery may not (module docstring),
-    and it may not import this renderer, which is not on the tos import firewall's allowlist.
-    So the equivalence is MEASURED here instead — a fourth tenant of a role differs from the
-    base tree in exactly the same files, and in exactly the same YAML key paths, as the
-    shipped tenant of that role. One role row therefore covers both, and the fourth symbol
-    needs no row of its own. A per-tenant layer that moved a YAML VALUE (rather than a
-    comment, which is all they do today) would land here, where it belongs: that tenant
-    would then need its own row over there.
-    """
+    """The per-file difference classification the sibling suite declares BY ROLE, re-derived."""
     assert _files(fourth.tree) == _files(fourth.sibling)
     for rel in _files(fourth.tree):
         base = fourth.base / rel
-        if not base.is_file():  # a file only this role ships
+        if not base.is_file():
             continue
         assert ((fourth.tree / rel).read_bytes() == base.read_bytes()) == (
             (fourth.sibling / rel).read_bytes() == base.read_bytes()
@@ -792,13 +707,7 @@ def test_a_fourth_symbol_changes_no_other_tree(fourth: _Fourth) -> None:
 def test_a_fourth_symbols_tree_loads_through_the_real_loaders(
     fourth: _Fourth, tmp_path: Path
 ) -> None:
-    """The generated tree, coordinate-rendered, through the deployment's own loaders.
-
-    Two reads, both in a subprocess: ``print-policy-digests`` loads the five governed policy
-    documents (so the generated policy ids, scopes and field declarations are the loaders'
-    verdict, not this test's), and the strategy/bindings/position-context path is the boot
-    check that a role's knobs and its rules agree.
-    """
+    """The generated tree, coordinate-rendered, through the deployment's own loaders."""
     filled = tmp_path / "filled"
     shutil.copytree(fourth.tree, filled)
     rpc.apply_rules(

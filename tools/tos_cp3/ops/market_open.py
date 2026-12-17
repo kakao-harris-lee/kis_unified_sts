@@ -58,11 +58,6 @@ KST = ZoneInfo("Asia/Seoul")
 HOLIDAY_PATH = "/uapi/domestic-stock/v1/quotations/chk-holiday"
 HOLIDAY_TR = "CTCA0903R"
 
-# The STOCK real key for every tenant, futures included: chk-holiday is a
-# domestic-STOCK quotation TR, and the answer is one market-wide fact. All five
-# producer configs name the same `env_file`, so this reads the same pair the stock
-# producer does — and the day's cache means only the first cron line of the day
-# resolves a credential at all.
 APP_KEY_KEY = "KIS_STOCK_APP_KEY"
 APP_SECRET_KEY = "KIS_STOCK_APP_SECRET"
 CREDENTIAL_KEYS = (APP_KEY_KEY, APP_SECRET_KEY)
@@ -75,10 +70,6 @@ DEFAULT_TIMEOUT_S = 10.0
 
 EXIT_OPEN = 0
 EXIT_CLOSED = 10
-# The BROKER closed the day, not the calendar: a weekday no tenant calendar lists
-# and KRX did not open. Still a silent SKIP for the session, but the cron wrapper
-# tells the operator once a day — an unlisted closure is the one they have no
-# record of, and the only way the calendar gets the entry is someone noticing.
 EXIT_CLOSED_UNLISTED = 11
 EXIT_ERROR = 2
 
@@ -98,7 +89,6 @@ def load_holidays(path: Path) -> frozenset[date]:
     if not isinstance(raw, list):
         raise SessionDayError(f"{path}: 'holidays' must be a list")
     # SAFETY: an empty or year-less 'holidays' is no longer a refusal (#1143) — it
-    # only means the broker, not this file, decides the unlisted weekdays.
     return holidays_of({"holidays": raw}) if raw else frozenset()
 
 
@@ -121,9 +111,6 @@ def env_file_of(producer_config: Path, *, repo_root: Path) -> Path:
         data = yaml.safe_load(producer_config.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise MarketOpenUnreadable(f"{producer_config} unreadable: {exc}") from exc
-    # One key read with yaml.safe_load, never the producer's own loader: that one
-    # validates every producer setting, so a fault in an unrelated field would be
-    # reported here as a market-open fault (run_tenant_session.sh step 5b, same rule).
     if not isinstance(data, Mapping) or not isinstance(data.get("env_file"), str):
         raise MarketOpenUnreadable(f"{producer_config} carries no 'env_file' string")
     candidate = Path(str(data["env_file"])).expanduser()
@@ -152,12 +139,11 @@ def fetch_opnd_yn(
             build_auth_config,
             http_json,
         )
-    except ImportError as exc:  # a bare checkout: the calendar answers instead
+    except ImportError as exc:
         raise MarketOpenUnreadable(f"broker transport unavailable: {exc}") from exc
 
     url = REAL_BASE_URL + HOLIDAY_PATH
     # SAFETY: outside the try — a SafetyViolation here means this gate asked for a
-    # call it may not make, which must stop the gate, never degrade to a fallback.
     assert_read_only_call(
         "GET",
         url,
@@ -170,17 +156,9 @@ def fetch_opnd_yn(
         if missing:
             raise MarketOpenUnreadable(f"{env_file} carries no {', '.join(missing)}")
         # SAFETY: the pair goes STRAIGHT from the parsed file into the credential
-        # object and is never written to `os.environ` (#1151 review). This function
-        # is also called in-process by a probe that then sends 모의투자 ORDERS with
-        # whatever the environment names (probes_stock_cancel.py::
-        # assert_session_window), so a REAL key left in the environment would
-        # become an order key. Nothing here starts a child either, so the runner's
-        # credential separation (run_tenant_session.sh step 3) stays intact.
         creds = ProbeCredentials(
             app_key=values[APP_KEY_KEY],
             app_secret=values[APP_SECRET_KEY],
-            # 개장일여부 is one market-wide fact: the TR carries no account field,
-            # and an empty account cannot be mistaken for one that may be traded.
             account_no="",
             is_real=True,
             asset="stock",
@@ -205,8 +183,6 @@ def fetch_opnd_yn(
                 session, "GET", url, headers=headers, params=params, timeout=timeout_s
             )
     # SAFETY: ImportError belongs here too — `read_explicit_dotenv` imports
-    # `python-dotenv` INSIDE the call, so a checkout without it would otherwise
-    # traceback out of this gate instead of falling back to «run» as promised.
     except (
         requests.RequestException,
         ProbeError,
@@ -283,7 +259,6 @@ def write_cache(cache_dir: Path, day: date, answer: str) -> None:
     }
     target = cache_path(cache_dir, day)
     # SAFETY: os.replace, because `--cache-only` reads this file WITHOUT the lock —
-    # a half-written file must never be a readable answer.
     staging = target.with_suffix(".json.partial")
     try:
         staging.write_text(
@@ -306,7 +281,6 @@ def broker_answer(
     """``("Y"|"N", source)``, or ``(None, why not)`` — then the calendar answers."""
     if cache_only or producer_config is None:
         # SAFETY: no lock and no mkdir on this branch — `--preflight` promises to write
-        # nothing, and a lock file under the state dir would be a write.
         cached = read_cached(cache_dir, day)
         if cached is not None:
             return cached, "cached"

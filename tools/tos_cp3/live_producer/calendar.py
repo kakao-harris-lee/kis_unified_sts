@@ -52,10 +52,6 @@ class RuntimeCalendar:
     def is_trading_day(self, day: date) -> bool:
         """A weekday the calendar does not list as closed — in any year."""
         # SAFETY: known-holidays-only, no covered-year declaration (2026-11-20
-        # operator directive). A coverage refusal here refuses EVERY session of a
-        # year nobody has listed holidays for yet — measured 2027-01-04 ->
-        # LiveProducerRefused at boot. Whether an unlisted day really traded is
-        # settled by the rows the broker returns (frame.build_seed).
         return is_trading_day(day, self.holidays)
 
     def window(

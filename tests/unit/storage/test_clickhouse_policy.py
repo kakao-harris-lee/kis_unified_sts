@@ -56,8 +56,6 @@ def test_runtime_code_does_not_import_clickhouse_clients_directly():
 
 
 # SAFETY: the deleted package's bytecode outlives it — an import from an older checkout leaves
-# `shared/db/__pycache__/` behind, so a directory-exists assertion fails on that host alone; a
-# real module reappearing under `shared/db` must still fail.
 def _real_files(package: Path) -> list[str]:
     """Every real file under ``package`` — a stale ``__pycache__`` is not one."""
     return sorted(

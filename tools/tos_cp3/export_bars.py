@@ -1,33 +1,5 @@
 #!/usr/bin/env python3
-"""Export one recorded session's per-bar inspection for the operator UI to read.
-
-Two blocks are added here rather than in the kernel-side inspection
-(``tos/runtime/cp3/inspect_session.py``), and the reason is the same for both:
-that module's output feeds nothing but this export, while its *source* is folded
-into the release pin the resident paper session aborts on. Growing it for a
-page's benefit would move a digest for a reason that has nothing to do with what
-the engine decides.
-
-* ``explain`` — each rule's own ``rationale`` sentence and the definition of
-  every field it reads, from the tenant content the session actually ran
-  (:mod:`tools.tos_cp3.bars_explain`).
-* ``hypothetical_pnl`` — for a decision-only (futures) tenant only, what the
-  session's decisions would have earned if every one of them had filled at its
-  bar's close (:mod:`tools.tos_cp3.hypothetical_pnl`). Never realized PnL; the
-  block says so in every direction it can.
-
-A third addition is a normalization, not a new source: each bar's ``position``
-is rewritten from the inspection's raw environment mapping into the three states
-the page interprets (:func:`attach_positions`), and the tenant's declared
-stop/target plus the document's ``price_scale`` ride along so the page can print
-an entry price and draw the stop→target bar. Every value is the engine's own
-recorded one; a bar with nothing proven to state carries no key at all.
-
-Neither block can fail the export. A tenant tree this exporter cannot read is a
-document without an explanation, not a missing document: the bars are the thing
-the page cannot do without, and refusing to write them because a comment could
-not be found would be the wrong trade.
-"""
+"""Export one recorded session's per-bar inspection for the operator UI to read."""
 
 from __future__ import annotations
 
@@ -89,8 +61,6 @@ DOCUMENT_MODE = 0o600
 
 SESSION_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
-#: The three states the page's position section interprets, and the inspection's
-#: own label for a value it read from the engine's recorded payload.
 POSITION_STATE_HELD = "held"
 POSITION_STATE_FLAT = "flat"
 POSITION_STATE_ABSENT = "absent"
@@ -99,10 +69,6 @@ POSITION_SOURCE_RECORDED = "recorded"
 _POSITION_SIDE_FLAT = "FLAT"
 _POSITION_SIDES_HELD = frozenset({"LONG", "SHORT"})
 
-#: A held position's fields, exactly the keys the route's ``BarsPosition``
-#: declares, split by the type it declares them as — a value of another type is
-#: left out rather than sent, because one unparseable leaf fails the WHOLE
-#: document on the reader and takes the bars down with the position.
 _POSITION_STR_KEYS: tuple[str, ...] = ("side", "entry_price_basis")
 _POSITION_INT_KEYS: tuple[str, ...] = (
     "held_qty",
@@ -111,40 +77,17 @@ _POSITION_INT_KEYS: tuple[str, ...] = (
     "bars_held",
 )
 
-#: The two declared bounds the page draws the stop→target bar from. The numbers
-#: are the tenant's own (``strategy_bindings.yaml``, already read by the
-#: inspection); these names only lift them to the bindings head so the page need
-#: not know the tenant's binding names.
 _POSITION_BOUND_KEYS: tuple[str, ...] = ("stop_loss_bp", "take_profit_bp")
 
-#: Written by the runner once its child exits (``run_tenant_session.sh``
-#: ``RECORD_CHILD_RC``) — the same end evidence ``status_board`` reads.
 RUN_RC_FILE_NAME = "session.log.run-rc"
 
-#: The markets whose tenants decide but never order (operator decision
-#: 2026-11-05). Only these get a hypothetical PnL: on a tenant that really
-#: trades, a second "PnL" beside the realized one is an invitation to read the
-#: wrong number.
 DECISION_ONLY_MARKETS = frozenset({"futures"})
 
-#: Where the contract multiplier comes from. Config, never a literal — the mini
-#: and the full KOSPI200 contract differ by a factor of five, and a hardcoded
-#: 50,000 would be silently wrong the day a tenant moves to the full contract.
 CONTRACT_SPEC_CONFIG = REPO_ROOT / "config" / "execution.yaml"
 
-#: Which published field carries the bar close, per tenant. Read from the
-#: session's own rendered ``construction.yaml`` — the same key the order
-#: construction uses, so the hypothetical fill price is the price the tenant
-#: would actually have been priced at.
 CONSTRUCTION_FILE_NAME = "construction.yaml"
 PRICE_FIELD_CONFIG_KEY = "price_field_key"
 
-#: Everything resolving the contract may raise, degraded into "no hypothetical
-#: block" rather than allowed to kill the export. ``ContractSpecRegistry`` is a
-#: plain ``**fields`` constructor over a YAML mapping, so a renamed or extra key
-#: in ``config/execution.yaml`` surfaces as ``TypeError``; the file itself can
-#: fail to parse (``yaml.YAMLError``) or to open (``OSError``);
-#: ``resolve_contract_spec`` raises ``ValueError`` for an unknown symbol.
 _CONTRACT_REFUSALS = (
     bars_explain.ExplainRefusal,
     OSError,
@@ -180,12 +123,7 @@ def document_path(out_dir: Path, session_name: str) -> Path:
 
 
 def _session_dir(session: str, *, state_dir: str | None) -> Path | None:
-    """Where this session's runner records live, or None when unresolvable.
-
-    Resolved through the same reader the inspection itself uses, so the two
-    cannot disagree about which directory a session name means. A refusal
-    yields None, and :func:`session_ended` then answers «not ended».
-    """
+    """Where this session's runner records live, or None when unresolvable."""
     try:
         config = status_board.load_config(status_board.DEFAULT_CONFIG_PATH)
         root = (
@@ -285,18 +223,7 @@ def resolve_contract(
     price_scale: int,
     config_path: Path | None = None,
 ) -> hypothetical_pnl.Contract:
-    """The contract facts for ``instrument``, all read from config.
-
-    ``shared.instruments.contract_spec`` is the repo's single definition of a
-    futures contract's multiplier, and it is pure (stdlib + pyyaml). Reading it
-    here rather than restating 50,000 is the "Configuration-driven only" rule:
-    the mini and the full KOSPI200 contract differ by five times.
-
-    ``config_path`` defaults to :data:`CONTRACT_SPEC_CONFIG` read at CALL time,
-    not bound as a default argument: a default argument is evaluated at import,
-    which would make the module constant unoverridable and the degrade path
-    untestable.
-    """
+    """The contract facts for ``instrument``, all read from config."""
     from shared.instruments.contract_spec import (
         ContractSpecRegistry,
         resolve_contract_spec,
@@ -315,19 +242,10 @@ def resolve_contract(
 
 
 def _price_field(render_dir: Path, fields_doc: dict[str, Any]) -> tuple[str, int]:
-    """``(close field's published name, its scale)`` for this tenant.
-
-    Both come from the tenant's own rendered tree: the field name from
-    ``construction.yaml``, the scale from the ``publish:`` entry that emits it.
-    A scale read wrong by a factor of 100 would not look wrong — it would look
-    like a very profitable day.
-    """
+    """``(close field's published name, its scale)`` for this tenant."""
     try:
         raw = yaml.safe_load((render_dir / CONSTRUCTION_FILE_NAME).read_text("utf-8"))
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
-        # Raised as a refusal, not let out: `attach_explanations` must never
-        # fail the export over a block the page can do without, and a bare
-        # YAMLError is not in the exception set it catches.
         raise bars_explain.ExplainRefusal(
             f"{CONSTRUCTION_FILE_NAME}: {type(exc).__name__}"
         ) from exc
@@ -426,12 +344,7 @@ def attach_explanations(
     state_dir: str | None = None,
     session_ended: bool = True,
 ) -> dict[str, Any]:
-    """Add ``explain`` and, for a decision-only tenant, ``hypothetical_pnl``.
-
-    Returns the same document. Any refusal is recorded **in** the document, as
-    ``explain_error``/``hypothetical_pnl_error``, and never raised: the bars are
-    what the page cannot do without.
-    """
+    """Add ``explain`` and, for a decision-only tenant, ``hypothetical_pnl``."""
     try:
         content = bars_explain.read_tenant_content(session, state_dir=state_dir)
         document["explain"] = bars_explain.build_explain(
@@ -448,8 +361,6 @@ def attach_explanations(
     document["decision_only"] = content.market in DECISION_ONLY_MARKETS
     price_field, price_scale, price_refusal = _price_field_or_refusal(content)
     if price_scale is not None:
-        # Every integer price in this document divides by it — the bar closes
-        # the page already drew, and now a position's own entry price.
         document["price_scale"] = price_scale
     if not document["decision_only"]:
         return document
@@ -459,9 +370,6 @@ def attach_explanations(
         hypothetical_pnl.LONG,
         hypothetical_pnl.SHORT,
     ):
-        # Direction is what makes a profit a profit here; a tenant whose
-        # manifest does not declare one gets no number rather than a LONG
-        # default, which would print every SHORT session exactly inverted.
         document["hypothetical_pnl"] = None
         document["hypothetical_pnl_error"] = "방향 또는 월물을 읽지 못했다"
         return document
@@ -484,31 +392,19 @@ def attach_explanations(
         direction=content.direction,
         contract=contract,
         instrument=instrument,
-        # The page and the number must agree about what a probe is, so the
-        # flags the explanation already published are the ones used here.
         probe_rule_ids=frozenset(
             rule["rule_id"]
             for rule in document["explain"]["rules"]
             if rule.get("probe") and rule.get("rule_id")
         ),
-        # A session still running keeps its open position OPEN; closing it at
-        # the latest bar every five minutes would report a round trip that
-        # never happened.
         session_ended=session_ended,
     )
     return document
 
 
 def session_ended(session_dir: Path | None) -> bool:
-    """Whether the runner recorded an exit for this session.
-
-    The same evidence the per-symbol row's status rests on: the runner writes
-    ``<session.log>.run-rc`` once its child exits
-    (``run_tenant_session.sh``'s ``RECORD_CHILD_RC``), and ``status_board``
-    reads the matching ``session.log`` stamp to call the session ENDED.
-
-    SAFETY: unknown is NOT ended — a session dir this cannot read leaves an open position marked rather than closed at a bar that is not the day's last
-    """
+    """Whether the runner recorded an exit for this session."""
+    # SAFETY: unknown is NOT ended — a session dir this cannot read leaves an open position marked rather than closed at a bar that is not the day's last
     if session_dir is None:
         return False
     try:
@@ -518,12 +414,7 @@ def session_ended(session_dir: Path | None) -> bool:
 
 
 def _existing_is_final(path: Path) -> bool:
-    """Whether a document already at ``path`` says it is the session's last.
-
-    A document written before this flag existed carries no ``final`` key and is
-    replaceable, which is what keeps the first intraday run from refusing on
-    every session exported yesterday.
-    """
+    """Whether a document already at ``path`` says it is the session's last."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
@@ -546,9 +437,6 @@ def export_bars(
     )
     document["schema_version"] = BARS_SCHEMA_VERSION
     ended = session_ended(session_dir)
-    # The document says for itself whether it can still change. The page reads
-    # it to decide between «끝난 세션이라 더 바뀌지 않습니다» and a bare
-    # generated time, and the guard below reads it to protect the last word.
     document["final"] = ended
     attach_positions(document)
     attach_explanations(document, session, state_dir=state_dir, session_ended=ended)

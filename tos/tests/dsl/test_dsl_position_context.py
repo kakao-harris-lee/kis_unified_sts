@@ -211,11 +211,6 @@ def _stop_loss_strategy() -> AuthoredStrategy:
 _CONFIG = EvaluationConfig(config_version="cfg-1", bindings={"stop_loss_bp": _STOP_BP})
 
 
-# --------------------------------------------------------------------------------------
-# the pure projection — a hand-computed table
-# --------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("side", "price", "unrealized", "unrealized_bp"),
     [
@@ -291,11 +286,6 @@ def test_both_named_entry_price_bases_project(basis: str) -> None:
     assert _project(entry_price_basis=basis).entry_price_basis == basis
 
 
-# --------------------------------------------------------------------------------------
-# the projection refuses rather than repairs
-# --------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -328,11 +318,6 @@ def test_the_projection_refuses_an_unattributable_source(source_ref: str) -> Non
     """(plan P4 §2 D3) A position with no single evidence pointer is a side channel."""
     with pytest.raises(ValidationError):
         _project(source_ref=source_ref)
-
-
-# --------------------------------------------------------------------------------------
-# the record refuses every inconsistent combination
-# --------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -403,11 +388,6 @@ def test_a_held_record_refuses_every_inconsistent_combination(
 def test_the_held_record_this_table_mutates_is_itself_valid() -> None:
     """(anti-phantom) The refusals above are the overrides' doing, not a broken baseline."""
     assert PositionContext(**_record(**_HELD_RECORD)).held_qty == 1  # type: ignore[arg-type]
-
-
-# --------------------------------------------------------------------------------------
-# the record verifies itself — it refuses what no constructor would ever produce
-# --------------------------------------------------------------------------------------
 
 
 def test_the_reviewed_record_that_was_accepted_is_refused() -> None:
@@ -513,11 +493,6 @@ def test_a_record_survives_the_json_round_trip_the_next_stage_does(
     assert PositionContext.model_validate_json(context.model_dump_json()) == context
 
 
-# --------------------------------------------------------------------------------------
-# the environment mapping
-# --------------------------------------------------------------------------------------
-
-
 def test_the_mapping_exposes_the_seven_declared_fields_and_no_provenance() -> None:
     """(plan P4 §2 D2) Seven values a rule may read; the evidence pointer is not one of them."""
     mapping = _project(price=_ENTRY - 300).as_environment_mapping()
@@ -568,11 +543,6 @@ def test_the_side_is_a_plain_string_so_an_authored_comparison_can_match_it() -> 
     )
 
 
-# --------------------------------------------------------------------------------------
-# the digest
-# --------------------------------------------------------------------------------------
-
-
 def test_the_record_is_digest_bound_to_its_own_content() -> None:
     """(plan P4 §2 D5) The recorded digest is the digest of the content, recomputed here."""
     position = _project(price=_ENTRY - 300)
@@ -609,11 +579,6 @@ def test_every_covered_field_moves_the_digest(overrides: dict[str, object]) -> N
         _project(**moved).canonical_digest
         != _project(price=_ENTRY - 300).canonical_digest
     )
-
-
-# --------------------------------------------------------------------------------------
-# the off path is byte-identical
-# --------------------------------------------------------------------------------------
 
 
 def test_build_environment_without_a_position_is_unchanged() -> None:
@@ -718,11 +683,6 @@ def test_the_signature_appends_the_position_digest_after_the_value_digest() -> N
         "view-7",
         position.canonical_digest,
     )
-
-
-# --------------------------------------------------------------------------------------
-# end to end: a declared stop-loss
-# --------------------------------------------------------------------------------------
 
 
 def _evaluate_stop_loss(position: PositionContext | None):

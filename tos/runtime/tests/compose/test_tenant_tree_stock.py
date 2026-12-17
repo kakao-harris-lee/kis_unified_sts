@@ -60,9 +60,6 @@ _DIFFERS_FROM_LONG: dict[str, frozenset[str] | None] = {
         {
             "fields.8.params.open_hour",
             "fields.8.params.open_minute",
-            # The tick-aligned price the stock tree publishes and the futures tree does
-            # not (#1390): the futures venue carries one `tick_size`, not a ladder table,
-            # so there is no grid for it to snap to.
             "publish.15",
         }
     ),
@@ -187,8 +184,6 @@ def test_an_ignored_tool_state_directory_is_not_counted_as_tenant_content(
     """The clause above holds unchanged on a checkout carrying `.omc/` or `__pycache__`."""
     long_copy, stock_copy = _tree_copies(tmp_path)
     clean = _files(stock_copy)
-    # `exist_ok`: the copied tree ALREADY carries this directory on the host the clause
-    # failed on, and a test that only runs where the problem is absent proves nothing.
     (stock_copy / ".omc" / "state").mkdir(parents=True, exist_ok=True)
     (stock_copy / ".omc" / "state" / "x.json").write_text("{}\n", encoding="utf-8")
     (stock_copy / ".omc" / "a").mkdir(exist_ok=True)
@@ -217,13 +212,11 @@ def test_an_unknown_file_still_fails_the_file_set_clause(
 def test_a_dot_prefixed_strategy_file_is_one_the_runtime_loads(tmp_path: Path) -> None:
     """Why the clause above must see a dot LEAF: this one is a strategy, not tool state."""
     # SAFETY: `Path(".extra.strategy.yaml").suffix == ".yaml"`, so `_iter_strategy_paths`
-    # yields it and `_refuse_stray_files` does not refuse it — a file-set guard that skipped
-    # every dot-prefixed path would hide a LIVE STRATEGY committed under `strategies/`.
     _, stock_copy = _tree_copies(tmp_path)
     planted = stock_copy / "strategies" / ".extra.strategy.yaml"
     planted.write_text("extra: true\n", encoding="utf-8")
     assert planted in set(_iter_strategy_paths(stock_copy / "strategies"))
-    _refuse_stray_files(stock_copy / "strategies")  # not a stray: it is loaded
+    _refuse_stray_files(stock_copy / "strategies")
     assert not is_host_tool_state(planted.relative_to(stock_copy))
 
 

@@ -85,12 +85,7 @@ def odno_key(raw: str | None) -> str | None:
 
 
 def _cancel_confirmed_qty(row: Mapping[str, Any]) -> Decimal | None:
-    """취소확인수량 — what the broker says this cancel withdrew, under either wire spelling.
-
-    The 모의 ``VTTC0081R`` row carries ``cncl_cfrm_qty`` (measured 2026-11-23, #948);
-    ``cnc_cfrm_qty`` is the published example's spelling. Both are read so one wire
-    rename cannot silently turn «withdrawn» into «not stated».
-    """
+    """취소확인수량 — what the broker says this cancel withdrew, under either wire spelling."""
     for key in _CANCEL_CONFIRMED_QTY_KEYS:
         if key in row:
             return _decimal_or_none(row.get(key))
@@ -276,11 +271,6 @@ class KisOrderRow:
     def unfilled_cancel_settled(self, cancel_parents: CancelParents) -> bool:
         """Whether a SEPARATE cancel row settles this unfilled order — the measured 모의 shape."""
         # SAFETY: BOTH halves are required — a 취소확인수량 on THIS row that covers everything
-        # it did not execute, AND a cancel row of the same read naming it as 원주문. Either
-        # half alone is a cancel KIS merely ACCEPTED, and releasing on it frees the capacity
-        # of an order that can still fill (measured 2026-11-24 on the 모의 account, #1169:
-        # the original row stays cncl_yn=N for ever and states the cancel only as
-        # cncl_cfrm_qty, while the cancel itself is a row with its own ODNO).
         if self.cancelled or self.tot_ccld_qty != 0 or self.rmn_qty != 0:
             return False
         if not self.cancel_confirmed_covers_outstanding:
@@ -296,19 +286,13 @@ class KisOrderRow:
         outstanding = self.rmn_qty
         if self.ord_qty is not None and self.tot_ccld_qty is not None:
             # SAFETY: `rmn_qty=0` alone is NOT the withdrawal — KIS may zero 잔량 when it
-            # ACCEPTS the cancel, before the exchange confirms it (unmeasured as of
-            # 2026-11-23). The quantity that must be proven withdrawn is therefore the
-            # larger of the stated remainder and the 주문수량 − 총체결수량 shortfall
-            # (#948 리뷰 MEDIUM 2).
             outstanding = max(outstanding, self.ord_qty - self.tot_ccld_qty)
         elif outstanding == 0:
             # SAFETY: a zero remainder whose ordered/filled quantities cannot be read proves
-            # nothing — there may be a shortfall this row does not let us compute.
             return False
         if outstanding <= 0:
             return True
         # SAFETY: cncl_yn=Y is the cancel ACCEPTED, not the remainder withdrawn — a row with
-        # quantity left can still fill, so only 취소확인수량 covering it closes the row.
         return (
             self.cancel_confirmed_qty is not None
             and self.cancel_confirmed_qty >= outstanding
@@ -724,14 +708,10 @@ class KisStockBrokerWitness:
         if row.cancelled:
             if row.cancel_withdrew_remainder:
                 # SAFETY: a remainder the broker confirmed it withdrew can never fill again,
-                # so the REMAINING EXECUTABLE quantity is zero; reading rmn_qty here instead
-                # would hold the reservation of every such cancel for ever (#948).
                 remaining_qty = Decimal("0")
             state = WitnessOrderState.CANCELLED
         elif row.unfilled_cancel_settled(cancel_parents):
             # SAFETY: the measured 모의 cancel leaves cncl_yn=N on the ORIGINAL row (#1169) —
-            # read as merely ACKED it reports an order that can never fill again as live, and
-            # the reservation behind it is held for ever.
             state = WitnessOrderState.CANCELLED
         elif filled_qty is not None and filled_qty > 0:
             state = (

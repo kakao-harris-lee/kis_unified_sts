@@ -45,8 +45,6 @@ def cancelled_partial_quantity(
 ) -> Decimal | None:
     """The cumulative filled quantity ``terminal_kind`` made final, or ``None`` if unproven."""
     # SAFETY: every `return None` below leaves the reservation where it stood, which denies
-    # both OPEN and CLOSE; returning a guessed quantity would instead let a CLOSE discharge
-    # a position size no receipt proves.
     if terminal_kind not in NON_EXECUTION_KIND_VALUES:
         return None
     quantity = Decimal(0)
@@ -60,15 +58,12 @@ def cancelled_partial_quantity(
             if result.kind in NON_EXECUTION_KIND_VALUES:
                 closed = True
             # SAFETY: only a fill receipt may move the cumulative — a non-fill receipt that
-            # states another quantity means a fill nobody recorded, so it proves nothing.
             if filled is None:
                 continue
             if not filled.is_finite() or filled != quantity:
                 return None
             continue
         # SAFETY: a fill receipt after the order was closed is a late/unmatched arrival — the
-        # proof already issued names the earlier quantity, so raising the cumulative here would
-        # let a CLOSE discharge more than any proof backs (#1160 review MEDIUM-1).
         if closed:
             return None
         if filled is None or not filled.is_finite() or filled < quantity:

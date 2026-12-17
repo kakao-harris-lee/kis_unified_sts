@@ -732,14 +732,7 @@ def _stitched_frame(
 def _stitched(
     session: StitchedSession, *, min_bars_per_day: int = 0
 ) -> tuple[Any, Any, int]:
-    """The session's cross-contract frame, read the way the producer reads it.
-
-    Until Y2 these tests went through ``load_window``, the offline dataset CLI's
-    loader. That CLI retired with the legacy Setup D dataset
-    (``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`` §7); the
-    stitched reading it wrapped is ``load_stitched_bars``, which is what the live
-    producer and the journal check use, so the tests read it directly.
-    """
+    """The session's cross-contract frame, read the way the producer reads it."""
     manifest = load_manifest(session.manifest_path)
     df, loaded, _files, stitched = b1a.load_stitched_bars(
         session.market_root,

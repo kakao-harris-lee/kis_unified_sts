@@ -1,13 +1,4 @@
-"""포지션 저장소 읽기가 실패하는 봉 — R2.2 시나리오 2 를 관측한 대로 고정한다.
-
-운영에서 그 실패가 날 수 있는 자리는 두 곳이고, 사유 코드가 서로 다르다.
-
-- RCL 투영의 ``scope_reservations`` 읽기 실패: ``DurableEntryCloseBoundReader.read`` 가
-  예외를 삼켜 ``SCOPE_READ_FAILED`` 거부로 바꾸므로, 봉의 사유는 ``BOUND_REFUSED`` 이고
-  그 거부 사유가 옆 칸에 실린다 — ``STORE_READ_FAILED`` 가 아니다.
-- 증거 저장소의 포지션 폴드(``EvidencePositionReader.observe``) 실패: 이쪽은 투영기
-  자신이 ``_UNREADABLE`` 로 잡아 ``STORE_READ_FAILED`` 로 적는다.
-"""
+"""포지션 저장소 읽기가 실패하는 봉 — R2.2 시나리오 2 를 관측한 대로 고정한다."""
 
 from __future__ import annotations
 
@@ -51,7 +42,6 @@ _LOCKED = "database is locked"
 
 _SCOPE_READ_FAILED = CloseBoundRefusal.SCOPE_READ_FAILED.value
 
-#: 주입 지점 이름 → (그 봉에 관측되는 사유, 옆 칸의 한도 거부 사유).
 _PROJECTION = "projection-scope-read"
 _EVIDENCE_FOLD = "evidence-position-fold"
 
@@ -188,7 +178,6 @@ def test_a_store_read_failure_leaves_a_held_position_with_no_exit_evaluation(
             tenant, unreadable, posts_before=posts, decisions_before=decisions
         )
 
-        # 풀리는 조건: 다음 정상 봉에서 같은 손절이 평가되고 전송된다.
         tenant.next_bar()
         assert exit_fills(tenant, seq=3, held=opened, close=_STOP_LOSS_CLOSE) == opened
         assert tenant.order_posts() == posts + 1

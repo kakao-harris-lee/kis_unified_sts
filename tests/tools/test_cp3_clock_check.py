@@ -18,7 +18,6 @@ from tools.tos_cp3.ops import clock_check
 _TENANT = "STOCK:000660"
 _DAY = "2026-12-09"
 
-#: Loopback, short: every test here measures against a thread in this process.
 _TIMEOUT_S = "0.4"
 _CEILING_S = "2"
 
@@ -50,12 +49,7 @@ def _record(session_dir: Path) -> dict[str, object]:
 
 
 class _Responder:
-    """A UDP server on loopback answering from a clock we choose.
-
-    ``ahead_s`` is how far the LOCAL clock should look ahead of this server, so
-    ``ahead_s=9.1`` is the 2026-12-08 host. ``mutate`` rewrites the reply (or
-    returns ``None`` to answer nothing at all).
-    """
+    """A UDP server on loopback answering from a clock we choose."""
 
     def __init__(
         self,
@@ -80,7 +74,6 @@ class _Responder:
     def _reply_for(self, request: bytes) -> bytes | None:
         now = time.time() - self.ahead_s
         packet = bytearray(clock_check.NTP_PACKET_BYTES)
-        # LI=0 · VN=4 · Mode=4 (server), stratum 2 — a plain good answer.
         packet[0] = 0x24
         packet[1] = 2
         echoed = int.from_bytes(request[40:48], "big")
@@ -181,7 +174,6 @@ def test_the_record_carries_exactly_the_contract_and_is_0600(tmp_path: Path) -> 
     assert doc["tenant"] == _TENANT and doc["trading_date"] == _DAY
     assert str(doc["checked_at"]).endswith("+09:00")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    # Written by rename: no staging file left for the board to trip over.
     assert [p.name for p in tmp_path.iterdir()] == [clock_check.RECORD_NAME]
 
 
@@ -399,22 +391,12 @@ def test_a_long_reason_is_cut_to_something_a_record_can_carry() -> None:
     assert len(str(clock_check.short_reason(long))) == clock_check.REASON_MAX_CHARS
 
 
-# ----------- 멈춘 해석기는 기록을 남긴다 (#1352 리뷰 MEDIUM) --
-# `socket.settimeout` 은 수신만 묶고 `getaddrinfo` 는 묶지 않으며, 블로킹 C 호출은
-# 시그널 핸들러로도 끊기지 않는다(파이썬은 바이트코드 사이에서만 핸들러를 돈다).
-# 그래서 각 서버의 일은 버릴 수 있는 데몬 스레드에서 돌고, 모듈은 네트워크가 무엇을
-# 하든 자기 상한 안에 돌아와 기록을 쓴다 — 래퍼의 timeout 은 백스톱일 뿐이다.
-
 _TINY_CEILING_S = "0.3"
 
 
 @pytest.fixture
 def forever() -> Iterator[threading.Event]:
-    """An event nothing sets while the test runs — a stall that never ends.
-
-    Set on the way out so the abandoned worker thread finishes instead of
-    lingering for the rest of the session.
-    """
+    """An event nothing sets while the test runs — a stall that never ends."""
     event = threading.Event()
     try:
         yield event
@@ -423,8 +405,7 @@ def forever() -> Iterator[threading.Event]:
 
 
 def _blocking_socket_class(event: threading.Event, *, stall: str) -> type:
-    """A socket class whose *stall* stage never returns: `connect` stands in for a
-    resolver that hangs, `recv` for a reply that never comes."""
+    """A socket class whose *stall* stage never returns: `connect` stands in for a"""
 
     class _Socket:
         def __init__(self, *_args: object, **_kwargs: object) -> None:
@@ -471,8 +452,6 @@ def test_a_stalled_socket_still_leaves_exactly_one_unmeasured_record(
     )
     elapsed = time.monotonic() - started
     assert rc == clock_check.EXIT_UNMEASURED
-    # Inside its own ceiling, with room for interpreter bookkeeping — and nowhere
-    # near the 3 × per-server timeout a blocking resolver used to cost.
     assert elapsed < 2.0, elapsed
     doc = _record(tmp_path)
     assert doc["outcome"] == "unmeasured"
@@ -480,7 +459,6 @@ def test_a_stalled_socket_still_leaves_exactly_one_unmeasured_record(
     assert doc["servers_asked"] == 3 and doc["servers_answered"] == 0
     assert "ceiling" in str(doc["reason"]), doc["reason"]
     assert f"ceiling {float(_TINY_CEILING_S):g}s" in str(doc["reason"])
-    # Exactly one record, and no staging file the board could trip over.
     assert [p.name for p in tmp_path.iterdir()] == [clock_check.RECORD_NAME]
 
 
@@ -561,11 +539,7 @@ def test_a_per_server_timeout_is_named_when_the_ceiling_is_not_the_bound(
 def test_the_abandoned_worker_writes_nowhere_the_caller_reads(
     forever: threading.Event,
 ) -> None:
-    """A late finisher must not become a second answer (or a second record).
-
-    The holder is local to `ask_bounded`, so the thread's late write has nowhere
-    to land: the same server asked again is a fresh call with a fresh holder.
-    """
+    """A late finisher must not become a second answer (or a second record)."""
     calls: list[float] = []
 
     def query(server: tuple[str, int], *, timeout_s: float) -> float:
@@ -578,8 +552,6 @@ def test_the_abandoned_worker_writes_nowhere_the_caller_reads(
     )
     assert (offset_s, error) == (None, None)
     forever.set()
-    # Let the abandoned thread run to completion, then ask again: the first
-    # call's 99.0 cannot leak into the second.
     time.sleep(0.2)
     offset_s, error = clock_check.ask_bounded(
         ("a", 123), timeout_s=0.2, wait_s=1.0, query=query

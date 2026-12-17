@@ -20,11 +20,6 @@ TREES: tuple[tuple[str, str, str, int], ...] = (
     ("cp3-setup-d-stock-000660", "setup_d_long.strategy", "z_entry_max_x1000", -1),
 )
 
-#: Shipped trees whose strategy is NOT Setup D, so they declare no VWAP-extension
-#: threshold and bind no ``z_entry_*``. ``cp3-setup-d-stock-005380`` is 실험 B
-#: (RSI / Williams %R 되돌림) — ``docs/plans/2026-11-19-tos-usage-plan.md`` §4.1, operator
-#: decision 2026-11-19 §8-②. They are listed here rather than omitted so that the coverage
-#: test below still sees every shipped tree.
 NON_SETUP_D_TREES: tuple[str, ...] = ("cp3-setup-d-stock-005380",)
 
 EXPECTED_EXTREME_ATR_MULT = 1.8

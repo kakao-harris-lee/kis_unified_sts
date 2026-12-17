@@ -85,12 +85,7 @@ def _transport_send(
     status: int | None = 200,
     sent: bool | None = None,
 ) -> dict[str, Any]:
-    """하나의 ``TRANSPORT_SEND`` — KIS_MOCK 전송 어댑터만 적는 행
-    (``tos/runtime/src/tos_runtime/transport/kis_mock/adapter.py`` ``_finish``).
-
-    ``sent`` 키는 ``_finish`` 가 적지 않는다 — 페이서가 거절한 행에만
-    ``_pacing_refused`` 의 extra 로 ``False`` 가 실린다. 그래서 기본은 «키 없음» 이다.
-    """
+    """하나의 ``TRANSPORT_SEND`` — KIS_MOCK 전송 어댑터만 적는 행"""
     row = {
         "attempt_id": attempt,
         "seal_digest": f"seal-{attempt}",
@@ -115,9 +110,7 @@ def _partial(
     avg_krw: int | None = None,
     amount_krw: int | None = None,
 ) -> dict[str, Any]:
-    """하나의 ``FILL_OBSERVED`` 부분 체결 — 수량·금액은 **그때까지의 누계**다
-    (``filled_quantity``=``tot_ccld_qty`` · ``executed_amount``=``tot_ccld_amt``).
-    """
+    """하나의 ``FILL_OBSERVED`` 부분 체결 — 수량·금액은 **그때까지의 누계**다"""
     return {
         "attempt_id": attempt,
         "broker_execution_id": odno,
@@ -132,9 +125,7 @@ def _partial(
 
 
 def _overdue(attempt: str, odno: str, date: str, waited_ms: Any) -> dict[str, Any]:
-    """하나의 ``FILL_OBSERVER_OVERDUE``
-    (``tos/runtime/src/tos_runtime/posttrade/fill_observer.py`` ``_check_overdue``).
-    """
+    """하나의 ``FILL_OBSERVER_OVERDUE``"""
     return {
         "attempt_id": attempt,
         "broker_execution_id": odno,
@@ -626,8 +617,6 @@ def test_a_send_the_broker_never_accepted_is_not_unresolved(tmp_path: Path) -> N
     assert "체결 관측 없음" not in text
 
 
-#: 런타임 포지션 리더가 «브로커가 받지 않았다» 판정을 거두는 세 자리 — 늦은 후보 행 ·
-#: 뒤늦은 접수 · 다시 연 결과 행(#1237 의 2차, :func:`day_report._still_open`).
 RETRACTING_ROWS: dict[str, list[tuple[str, dict[str, Any]]]] = {
     "late_candidate": [
         (
@@ -657,11 +646,7 @@ RETRACTING_ROWS: dict[str, list[tuple[str, dict[str, Any]]]] = {
 def test_a_never_accepted_verdict_the_runtime_retracted_is_not_terminal(
     tmp_path: Path, shape: str
 ) -> None:
-    """#1238 의 1: 거둬진 «미접수» 판정은 «비체결 종료» 가 아니라 미해결이다.
-
-    일지의 깨끗한 날 판정은 #1237 에서 이 셋을 이미 본다. perf 의 ``status`` 와 그
-    라벨만 남아 있었다 — 브로커에 살아 있을 수 있는 수량이 «전송되지 않음» 으로 읽힌다.
-    """
+    """#1238 의 1: 거둬진 «미접수» 판정은 «비체결 종료» 가 아니라 미해결이다."""
     rows = [
         _policy(),
         ("SEND_SEALED", _seal("attempt-500", "BUY", 175_800)),
@@ -677,7 +662,6 @@ def test_a_never_accepted_verdict_the_runtime_retracted_is_not_terminal(
 
     (symbol,) = document["symbols"]
     (attempt,) = symbol["unresolved_attempts"]
-    # 런타임이 적은 판정 자체는 그대로 실린다 — 지운 것이 아니라 거둬진 것이다.
     assert attempt["uncertain_send_outcome"] == perf.RECONCILED_NEVER_ACCEPTED
     assert attempt["status"] == perf.STATUS_UNRESOLVED
     assert "미해결 BUY 1주" in text
@@ -1050,11 +1034,7 @@ def test_an_unstamped_send_leaves_both_values_null(tmp_path: Path) -> None:
 
 
 def test_the_send_time_and_latency_come_from_the_same_row(tmp_path: Path) -> None:
-    """한 attempt 에 전송 행이 둘이면 두 값은 **마지막 한 행**에서 함께 온다.
-
-    시각을 앞 행(``090000``)에서, 지연을 뒤 행(800ms)에서 가져오면 있지도 않은
-    «090000 에 시작해 800ms 걸린 전송» 이 생긴다.
-    """
+    """한 attempt 에 전송 행이 둘이면 두 값은 **마지막 한 행**에서 함께 온다."""
     rows = _round_trip_rows()
     rows.insert(
         2,
@@ -1078,11 +1058,7 @@ def test_the_send_time_and_latency_come_from_the_same_row(tmp_path: Path) -> Non
 
 
 def test_a_pacer_refusal_carries_no_send_time_or_latency(tmp_path: Path) -> None:
-    """나가지 않은 전송(``sent`` 가 False)은 «0ms 에 끝난 전송» 으로 보이지 않는다.
-
-    ``_pacing_refused`` 는 ``t0`` 를 바로 직전에 찍으므로 그 행의 ``latency_ms`` 는
-    0 에 가깝다. 아무것도 보내지 않았으니 시각도 지연도 없다.
-    """
+    """나가지 않은 전송(``sent`` 가 False)은 «0ms 에 끝난 전송» 으로 보이지 않는다."""
     rows = _round_trip_rows()
     rows.insert(
         2,
@@ -1140,12 +1116,7 @@ def test_a_nonfinite_partial_fill_price_or_amount_is_null(tmp_path: Path) -> Non
 
 
 def test_a_synthetic_leaf_has_no_send_start_time(tmp_path: Path) -> None:
-    """SYNTHETIC 전송은 ``TRANSPORT_SEND`` 를 적지 않는다 — 전송 시각은 null 이다.
-
-    그 행을 적는 곳은 KIS_MOCK 어댑터 하나뿐이고, SYNTHETIC 은 ``send_once`` 가 그
-    자리에서 결과를 돌려주므로 잎에는 ``SEND_SEALED`` 와 ``EGRESS_RESULT_CONSUMED``
-    만 남는다.
-    """
+    """SYNTHETIC 전송은 ``TRANSPORT_SEND`` 를 적지 않는다 — 전송 시각은 null 이다."""
     rows = [
         _policy(),
         ("SEND_SEALED", _seal("attempt-synthetic", "BUY", 1_000)),
@@ -1169,11 +1140,7 @@ def test_a_synthetic_leaf_has_no_send_start_time(tmp_path: Path) -> None:
 
 
 def test_two_partial_fills_keep_their_prices_and_amounts(tmp_path: Path) -> None:
-    """부분 체결 두 번 뒤 전량 체결 — 두 줄이 관측 순서대로 남고 가격·금액을 버리지 않는다.
-
-    세 값은 그 행까지의 **누계**이므로 줄끼리 더하지 않는다. 줄마다 성립하는 관계는
-    평균가 × 수량 = 금액이고, 마지막 전량 체결이 그 주문의 전부다.
-    """
+    """부분 체결 두 번 뒤 전량 체결 — 두 줄이 관측 순서대로 남고 가격·금액을 버리지 않는다."""
     rows = [
         _policy(),
         ("SEND_SEALED", _seal("attempt-partial", "BUY", 1_000, quantity=3)),
@@ -1349,17 +1316,8 @@ def test_no_leaf_at_all_exits_one(tmp_path: Path) -> None:
     assert "(없음)" in text
 
 
-# --------------------------------------------------------------------------- #
-# 잔고 평탄 해제 — 결정 기록 DR-0006
-# (``docs/plans/2026-12-04-tos-reservation-release-amendment.md`` §4)
-# --------------------------------------------------------------------------- #
-
-#: 런타임이 짓는 예약 id 모양 — ``resv-{계좌}-{종목}-{permit}``
-#: (``tos/runtime/src/tos_runtime/rcl/reservation_identity.py``
-#: ``permit_reservation_id``). **계좌 번호가 식별자 안에 들어 있다.**
 RESERVATION = f"resv-{ACCOUNT}-{SYMBOL}-p1"
 COMMAND = f"broker-flat-release-{RESERVATION}"
-#: 같은 두 식별자에서 계좌만 빠진 모양 — 도구가 싣는 값.
 MASKED_RESERVATION = f"resv-{flat_release.ACCOUNT_IN_ID_PLACEHOLDER}-{SYMBOL}-p1"
 MASKED_COMMAND = f"broker-flat-release-{MASKED_RESERVATION}"
 
@@ -1371,12 +1329,7 @@ def _flat_release(
     first_ms: int = 1_000,
     confirmation_ms: int = 1_600,
 ) -> tuple[str, dict[str, Any]]:
-    """하나의 ``BROKER_FLAT_RELEASE`` — 런타임이 적는 칸 그대로.
-
-    출처는 ``tos/runtime/src/tos_runtime/posttrade/broker_flat_release.py``
-    ``_release`` 다. 수량도, 관측된 브로커 수량도 **없다** — 그 행에 그런 칸이 없다.
-    이 행은 원장 전이 **앞에** 적힌다.
-    """
+    """하나의 ``BROKER_FLAT_RELEASE`` — 런타임이 적는 칸 그대로."""
     return (
         "BROKER_FLAT_RELEASE",
         {
@@ -1397,12 +1350,7 @@ def _flat_release(
 def _rcl_refused(
     reservation: str = RESERVATION, *, detail: str = "disk I/O error"
 ) -> tuple[str, dict[str, Any]]:
-    """원장이 그 해제를 거부한 ``BROKER_FLAT_RELEASE_HELD``(``_release`` 의 실패 분기).
-
-    이 행이 있으면 앞의 ``BROKER_FLAT_RELEASE`` 는 **풀리지 않았다** — 예약은
-    ``POSITION_CONSUMED`` 로 남는다. ``__call__`` 이 ``RCL_REFUSED`` 를 ``_note`` 로
-    보내지 않으므로 거부마다 한 줄씩 난다(프로세스당 한 번이 아니다).
-    """
+    """원장이 그 해제를 거부한 ``BROKER_FLAT_RELEASE_HELD``(``_release`` 의 실패 분기)."""
     return (
         "BROKER_FLAT_RELEASE_HELD",
         {
@@ -1452,30 +1400,18 @@ def test_a_broker_flat_release_row_is_read_with_what_it_carries(
 
 
 def test_the_identifiers_drop_the_account_number_they_embed(tmp_path: Path) -> None:
-    """예약 id 는 ``resv-{계좌}-{종목}-{permit}`` 다 — 계좌를 그 행의 값으로 지운다.
-
-    redactor 의 패턴 규칙은 이름표 없는 8자리 계좌를 가리지 않고, 값 규칙은 그 과정에
-    ``*ACCOUNT*`` 환경변수가 있어야 한다. 그래서 식별자를 **읽는 자리에서** 뺀다 —
-    문서가 그 번호를 아예 담지 않게.
-    """
+    """예약 id 는 ``resv-{계좌}-{종목}-{permit}`` 다 — 계좌를 그 행의 값으로 지운다."""
     leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, [_policy(), _flat_release()])
 
     (release,) = perf.read_leaf(leaf).broker_flat_releases
 
     assert ACCOUNT not in json.dumps(release)
     assert "account" not in release
-    # permit 과 종목은 남는다 — 그것이 어느 예약인지를 말하는 부분이다.
     assert release["reservation_id"].endswith(f"-{SYMBOL}-p1")
 
 
 def test_a_release_the_ledger_refused_is_not_a_release(tmp_path: Path) -> None:
-    """증거 행은 원장 전이 **앞에** 적힌다 — 거부된 시도를 해제로 세면 안 된다.
-
-    런타임 시험
-    ``tos/runtime/tests/posttrade/test_broker_flat_release.py::test_an_rcl_error_holds_and_records_instead_of_raising``
-    가 바로 이 모양을 낸다: ``BROKER_FLAT_RELEASE`` 뒤에 ``RCL_REFUSED`` 가 오고
-    예약은 ``POSITION_CONSUMED`` 로 남는다.
-    """
+    """증거 행은 원장 전이 **앞에** 적힌다 — 거부된 시도를 해제로 세면 안 된다."""
     rows = [_policy(), _flat_release(), _rcl_refused()]
     leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
 
@@ -1519,18 +1455,13 @@ def test_a_refused_release_retried_and_taken_is_one_release(tmp_path: Path) -> N
 
     assert len(report.broker_flat_releases) == 1
     assert report.broker_flat_releases[0]["command_id"] == MASKED_COMMAND
-    # 거부는 끝난 일이다 — 뒤의 성공이 그 예약을 풀었다.
     assert report.broker_flat_release_refusals == []
 
 
 def test_a_refusal_on_one_day_is_not_erased_by_a_release_on_the_next(
     tmp_path: Path,
 ) -> None:
-    """가르는 단위는 ``(거래일, command_id)`` 다 — D 의 거부가 D+1 의 해제에 가려지면 안 된다.
-
-    명령 하나의 마지막 시도만 보면 D 는 아무 일 없던 날이 되고, 그래서 일지에서
-    «무사고» 로 세어진다. 같은 예약이 D 에 거부로 끝났고 D+1 에 풀린 것이 사실이다.
-    """
+    """가르는 단위는 ``(거래일, command_id)`` 다 — D 의 거부가 D+1 의 해제에 가려지면 안 된다."""
     rows = [
         _policy(),
         _flat_release(trading_date="20261123"),
@@ -1551,12 +1482,7 @@ def test_a_refusal_on_one_day_is_not_erased_by_a_release_on_the_next(
 
 
 def test_a_refusal_lands_on_the_day_of_the_attempt_it_follows(tmp_path: Path) -> None:
-    """거부 행에는 ``trading_date`` 가 없다 — 날은 바로 앞 해제 행이 말한다.
-
-    ``_release`` 가 두 줄을 잇따라 적으므로, 거부가 보일 때 그 명령의 마지막 해제
-    행이 곧 그 시도다. 앞선 날의 시도도 풀지 못했다 — 런타임은 풀리지 않은 예약만
-    다시 시도한다.
-    """
+    """거부 행에는 ``trading_date`` 가 없다 — 날은 바로 앞 해제 행이 말한다."""
     rows = [
         _policy(),
         _flat_release(trading_date="20261123"),
@@ -1688,10 +1614,7 @@ def test_a_release_with_one_unreadable_balance_read_leaves_the_gap_unknown(
 def test_the_other_held_verdicts_are_neither_release_nor_refusal(
     tmp_path: Path,
 ) -> None:
-    """``RCL_REFUSED`` 가 아닌 판정은 **풀 예약이 없던** 평가다 — 둘 중 어디에도 없다.
-
-    그 행들은 ``trading_date`` 칸이 없어 날짜 행에 세울 근거도 없다.
-    """
+    """``RCL_REFUSED`` 가 아닌 판정은 **풀 예약이 없던** 평가다 — 둘 중 어디에도 없다."""
     rows = [_policy(), _held("NOT_ELIGIBLE"), _held("NOT_FLAT"), _held("SETTLING")]
     leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, rows)
 
@@ -1702,11 +1625,7 @@ def test_the_other_held_verdicts_are_neither_release_nor_refusal(
 
 
 def test_a_refusal_with_no_release_row_to_pair_is_ignored(tmp_path: Path) -> None:
-    """짝지을 ``BROKER_FLAT_RELEASE`` 가 없는 거부는 날을 알 수 없다 — 세우지 않는다.
-
-    런타임은 해제 행을 먼저 적으므로(``_release``) 이 모양은 그 행이 읽은 범위 밖에
-    있을 때만 난다. 거래일은 해제 행에만 있다.
-    """
+    """짝지을 ``BROKER_FLAT_RELEASE`` 가 없는 거부는 날을 알 수 없다 — 세우지 않는다."""
     leaf = _write_leaf(tmp_path / "leaf" / SYMBOL, [_policy(), _rcl_refused()])
 
     report = perf.read_leaf(leaf)

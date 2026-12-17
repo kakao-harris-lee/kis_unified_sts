@@ -86,13 +86,7 @@ def _asserts_zero_execution(
 ) -> bool:
     """Whether this receipt states «nothing executed, nothing outstanding» by its KIND alone."""
     # SAFETY: the kernel FORBIDS a fill magnitude on a non-execution payload
-    # (EgressResultPayload._fill_shape_consistent), so reading those two quantities as
-    # «not stated» leaves both capacity-releasing fields SINGLE_SOURCE and holds every
-    # cancelled order's reservation for ever (#939 r2 HIGH 1 · #948).
-    #
     # SAFETY: `any_filled` is the attempt's OWN receipt history — a non-execution that
-    # followed a fill does not mean «nothing executed», and reading it as zero would
-    # release the capacity of a quantity the broker still reports (#980 path).
     return (
         not any_filled
         and evidence is not None
@@ -402,8 +396,6 @@ def _placed_before_our_first_order(
 def _settles_one_of_ours(order: WitnessOrder, ours: tuple[WitnessOrder, ...]) -> bool:
     """Whether ``order`` is the broker's own settled cancel row for one of OUR orders (#1169)."""
     # SAFETY: 모의 KIS 는 취소를 자기 ODNO 를 가진 «별도 행» 으로 적고 원주문을 orgn_odno 로
-    # 가리킨다 (측정 2026-11-24). 그 행을 설명되지 않은 고아로 세면 취소가 벌어 온 바로 그
-    # 해제를 스스로 막아, 취소된 주문의 예약이 영원히 풀리지 않는다.
     if (
         order.state is not WitnessOrderState.CANCELLED
         or not order_can_never_fill_again(order)
@@ -555,9 +547,6 @@ class ReconciliationService:
         proof_ok_by_field: dict[SafetyRelevantField, bool] = {}
         asserts_zero = _asserts_zero_execution(evidence, any_filled=any_filled)
         # SAFETY: a non-execution has no separate final-quantity proof artifact and never
-        # will — the producer only runs AFTER this gate — so its own zero is the proof.
-        # The witness still has to agree at zero: a disagreeing path is CONFLICTED and
-        # `capacity_ok` below stays False (#948).
         fqp_token = evidence is not None and (
             evidence.finality_proof_recorded or asserts_zero
         )

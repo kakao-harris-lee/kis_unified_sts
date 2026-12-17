@@ -390,12 +390,6 @@ def classify_answer(http_status: int, parsed: dict[str, Any], text: str) -> str 
 
 BODY_EXCERPT_MAX_CHARS = 300
 
-# A CANO is 8 digits and a full account number 10. `redact` masks by KEY, so it
-# cannot see either inside a free string, and this record carries TWO fields of
-# broker text that can hold one: `msg1`, the broker's own message, and
-# `body_excerpt`, the response body unparsed. No surface these probes read has
-# been observed echoing an account number back (#1269), so this is a defence:
-# runs this long are masked in both before the record is written.
 _EXCERPT_DIGIT_RUN_MIN = 8
 _LONG_DIGIT_RUN = re.compile(rf"\d{{{_EXCERPT_DIGIT_RUN_MIN},}}")
 
@@ -419,13 +413,7 @@ def rt_cd_of(parsed: dict[str, Any]) -> str:
 def call_evidence(
     *, status_kind: str, http_status: int, parsed: dict[str, Any], text: str
 ) -> dict[str, Any]:
-    """Verbatim broker evidence for one failed call, for the artifact.
-
-    Verbatim except for the masking above, and this builds a NEW record: the
-    `parsed` body is never mutated, so the rate-limit and ledger-throttle
-    classification — which reads `msg_cd`/`msg1` off `parsed` itself, before
-    this is called — cannot be changed by what is masked here.
-    """
+    """Verbatim broker evidence for one failed call, for the artifact."""
     rt_cd = rt_cd_of(parsed)
     carries_payload = any(bool(parsed.get(k)) for k in ("output1", "output2"))
     return {
@@ -434,9 +422,6 @@ def call_evidence(
         "rt_cd": parsed.get("rt_cd"),
         "msg_cd": parsed.get("msg_cd"),
         "msg1": _masked_message(parsed.get("msg1")),
-        # Masked BEFORE the cut: `mask_account` keeps a run's length, so the
-        # truncation is unchanged, but a run straddling the 300th character is
-        # still masked whole.
         "body_excerpt": (
             ""
             if rt_cd == "0" or carries_payload

@@ -51,16 +51,9 @@ _CONFIG_ROOT = _REPO_ROOT / "config" / "tos_runtime"
 _SCHEME = get_scheme(EV_L1_PROVISIONAL_VERSION)
 
 _PRIMARY_SYMBOL = "005930"
-#: The usage plan's role split (``docs/plans/2026-11-19-tos-usage-plan.md`` §4.1, operator
-#: decision 2026-11-19 §8-②): 005930 is the canary, these two carry an experiment each.
-_EXPERIMENT_A = "000660"  # Setup D LONG with the M2 probe binding OFF
-_EXPERIMENT_B = "005380"  # RSI / Williams %R reversion — its own strategy file
+_EXPERIMENT_A = "000660"
+_EXPERIMENT_B = "005380"
 
-#: The declared tenant list the trees are rendered from, and the two experiment ROLES in it.
-#: What a tree differs from 005930 in is decided by its ROLE, not by its symbol, so the
-#: declarations below are keyed by role and the role of each shipped tree is read off this
-#: list — a SECOND tenant of either role is then classified by the same row, which is what
-#: "adding a symbol is one list line" has to mean here as well.
 _TENANT_LIST = _REPO_ROOT / "config" / "tos_stock_tenants" / "TENANTS.yaml"
 _ROLE_A = "experiment-a"
 _ROLE_B = "experiment-b"
@@ -74,24 +67,14 @@ def _declared_roles() -> dict[str, str]:
 
 _ROLE_OF = _declared_roles()
 
-#: 실험 A's two declared position exits (P4 S4). The ids are read back off the shipped file
-#: by `test_experiment_a_rule_order_*`, so a renamed rule goes red rather than untested.
 _STOP_RULE_ID = "R5-EXIT-STOP-LOSS"
 _TARGET_RULE_ID = "R6-EXIT-TAKE-PROFIT"
 
-#: 실험 B's two — the SAME two exits on its own strategy. The numbers differ because each
-#: strategy numbers its own rules and experiment-b's had only R1-R3, so the next free pair is
-#: R4/R5. `test_experiment_b_rule_order_*` reads these back off the shipped file as well.
 _STOP_RULE_ID_B = "R4-EXIT-STOP-LOSS"
 _TARGET_RULE_ID_B = "R5-EXIT-TAKE-PROFIT"
 
-#: The roles whose trees read a position. Written down rather than derived from the configs:
-#: a third role turning the namespace on has to land here, where the contrast below is built
-#: from it, instead of quietly shrinking the set of trees asserted OFF.
 _POSITION_ROLES = frozenset({_ROLE_A, _ROLE_B})
 
-#: The DSL-visible shape of a proven-flat position, exactly as
-#: ``PositionContext.as_environment_mapping`` projects it: no entry field at all.
 _FLAT: dict[str, Any] = {"side": "FLAT", "held_qty": 0}
 
 
@@ -108,7 +91,6 @@ def _held(unrealized_bp: int, *, side: str = "LONG") -> dict[str, Any]:
     }
 
 
-#: What EVERY sibling differs in, because only the symbol moved.
 _DIFFERS: dict[str, frozenset[str] | None] = {
     "README.md": None,
     "RENDER.yaml": frozenset({"tree_id", "instrument.pattern"}),
@@ -124,20 +106,8 @@ _DIFFERS: dict[str, frozenset[str] | None] = {
     ),
 }
 
-#: What a sibling differs in because of its ROLE. An entry here REPLACES the file's
-#: :data:`_DIFFERS` row for every tenant of that role, so a role change has to be written
-#: down twice: once as the config edit and once here.
 _DIFFERS_BY_ROLE: dict[str, dict[str, frozenset[str] | None]] = {
     _ROLE_A: {
-        # P4 S4 (`docs/plans/2026-11-27-tos-p4-position-fields-plan.md` §3): this tenant is
-        # the first to declare stop-loss / take-profit exits in YAML, so four of its files
-        # move off 005930's. Each difference below is checked key-path by key-path, and the
-        # rule content itself is pinned by `test_experiment_a_*` further down this file —
-        # these entries say WHICH files may differ, not that their content is unchecked.
-        #
-        # The R4 probe rule stays in the strategy file and still cannot fire
-        # (`test_experiment_a_is_setup_d_with_the_probe_binding_off`); it now also carries
-        # the same `side EQ "FLAT"` guard as R1 so the two entry rules cannot diverge.
         "strategy_bindings.yaml": frozenset(
             {
                 "strategies.setup_d_long.strategy.bindings.m2_probe_entry_enabled",
@@ -145,17 +115,7 @@ _DIFFERS_BY_ROLE: dict[str, dict[str, frozenset[str] | None]] = {
                 "strategies.setup_d_long.strategy.bindings.take_profit_bp",
             }
         ),
-        # The position namespace is opt-in per tree and OFF by default (plan §2 D5). The two
-        # experiment roles turn it on; a strategy that reads `capsule.position.*` while it is
-        # off is a boot refusal, which
-        # `test_a_position_reading_tree_declares_the_namespace_its_rules_read` proves here.
         "marketfeed.yaml": frozenset({"position_context"}),
-        # Two new FLAT rules (R5 stop · R6 target) and the `side EQ "FLAT"` guard on both
-        # entry rules. R1 keeps rule index 0 because its target DEFINES the `&account` /
-        # `&instrument` anchors the new rules alias — a YAML alias before its anchor fails
-        # to load at all. Listing the rule indices here only says this file may differ from
-        # 005930's; the order, the rule ids and the boundary values are pinned separately by
-        # `test_experiment_a_rule_order_*` below, against the SHIPPED file.
         "strategies/setup_d_long.strategy.yaml": frozenset(
             {
                 "policy.rules.0.all_of",
@@ -166,26 +126,15 @@ _DIFFERS_BY_ROLE: dict[str, dict[str, frozenset[str] | None]] = {
                 "policy.rules.5",
             }
         ),
-        # Comment only — the static step count the budget is justified against (31 -> 51).
         "engine.yaml": frozenset(),
     },
     _ROLE_B: {
-        # A different strategy altogether, so the declaration, the field list its consumers
-        # apply freshness bounds to, and the bindings are all its own. The policy IDENTITY
-        # keys stay pinned as everywhere else — only the lists below them move.
         "fields.yaml": frozenset({"fields", "publish"}),
         "critical_input_policy.yaml": frozenset(
             {"policy_id", "issuer_principal_id", "fields"}
         ),
-        # This role's strategy carries NO key 005930's bindings do: `stop_loss_bp` and
-        # `take_profit_bp` are its only two, and the momentum thresholds stay in fields.yaml.
-        # One key path therefore covers the whole mapping, as it did when it was empty.
         "strategy_bindings.yaml": frozenset({"strategies"}),
-        # Same opt-in block experiment-a carries (plan §2 D5), because this role declares the
-        # same two position exits. The rule content is pinned by `test_experiment_b_*` below
-        # and the opt-in SET by `test_marketfeed_position_context_config.py`.
         "marketfeed.yaml": frozenset({"position_context"}),
-        # Comment only — the static step count the budget is justified against (31 -> 35).
         "engine.yaml": frozenset(),
         "RENDER.yaml": frozenset(
             {
@@ -199,7 +148,6 @@ _DIFFERS_BY_ROLE: dict[str, dict[str, frozenset[str] | None]] = {
     },
 }
 
-#: role -> (files the sibling has and 005930 does not, files 005930 has and it does not).
 _FILE_SET_DELTA_BY_ROLE: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     _ROLE_B: (
         frozenset({"strategies/rsi_wr_reversion_long.strategy.yaml"}),
@@ -259,11 +207,7 @@ def _symbols_of_role(role: str) -> tuple[str, ...]:
 
 
 def _symbols_without_a_position() -> tuple[str, ...]:
-    """Every shipped tree whose role does NOT read a position — the contrast.
-
-    Derived from :data:`_POSITION_ROLES`, so a role that starts reading a position is named
-    in one place and leaves this set, rather than this set being loosened per tree.
-    """
+    """Every shipped tree whose role does NOT read a position — the contrast."""
     found = tuple(
         symbol
         for symbol in (_PRIMARY_SYMBOL, *_SIBLINGS)
@@ -301,12 +245,7 @@ def test_three_stock_tenants_ship() -> None:
 
 
 def test_every_difference_declaration_is_keyed_by_a_declared_role() -> None:
-    """A renamed role must go red here, not silently stop classifying a tree's files.
-
-    The two tables above are keyed by role so a SECOND tenant of a role needs no new row.
-    That only holds while every key is a role the list actually declares and every shipped
-    tree has a line in it.
-    """
+    """A renamed role must go red here, not silently stop classifying a tree's files."""
     declared = set(yaml.safe_load(_TENANT_LIST.read_text(encoding="utf-8"))["roles"])
     assert {_ROLE_A, _ROLE_B} <= declared, sorted(declared)
     assert set(_DIFFERS_BY_ROLE) <= declared, sorted(set(_DIFFERS_BY_ROLE) - declared)
@@ -513,19 +452,8 @@ def test_a_sibling_tree_boots_and_a_session_attempt_sends_nothing(
     runtime.evidence_store.close()
 
 
-# ---------------------------------------------------------------------------
-# The role split: one strategy per tenant (usage plan §4.1)
-# ---------------------------------------------------------------------------
-
-
 def _loaded_strategy_source(symbol: str, tmp_path: Path) -> tuple[Any, Any]:
-    """``symbol``'s strategies + bindings through the PRODUCTION loader.
-
-    The committed tree carries the render's ``"TBD"`` coordinate slots, which the loader
-    refuses by design, so this fills them the way ``render_paper_config.py`` does and then
-    runs the real boot path — including ``_resolve_bindings_or_refuse``, the rule that
-    refuses an unused or orphan binding.
-    """
+    """``symbol``'s strategies + bindings through the PRODUCTION loader."""
     tree = _tree(symbol)
     rendered = tmp_path / symbol
     (rendered / "strategies").mkdir(parents=True)
@@ -569,7 +497,6 @@ def test_experiment_a_is_setup_d_with_the_probe_binding_off(tmp_path: Path) -> N
     assert config["z_entry_max_x1000"] == -1800
 
     strategy = entry.strategy
-    # The probe's own input: entry window open, every Setup D gate false.
     probe_shaped = {
         "entry_window": True,
         "hi_vol": False,
@@ -580,7 +507,6 @@ def test_experiment_a_is_setup_d_with_the_probe_binding_off(tmp_path: Path) -> N
         "eod": False,
     }
     assert _decide(strategy, probe_shaped, config, _FLAT).kind is DecisionKind.NO_ACTION
-    # ...while the real Setup D entry still fires.
     gates = {
         "entry_window": True,
         "hi_vol": True,
@@ -591,11 +517,6 @@ def test_experiment_a_is_setup_d_with_the_probe_binding_off(tmp_path: Path) -> N
     r1 = _decide(strategy, gates, config, _FLAT)
     assert r1.kind is DecisionKind.ACTION
     assert r1.rationale.startswith("R1-ENTRY-LONG:")
-
-
-# ---------------------------------------------------------------------------
-# 실험 A's declared stop-loss / take-profit (P4 S4)
-# ---------------------------------------------------------------------------
 
 
 def _experiment_a(tmp_path: Path) -> tuple[Any, dict[str, Any]]:
@@ -629,18 +550,12 @@ def test_a_position_reading_tree_declares_the_namespace_its_rules_read(
     tree = _tree(symbol)
     declared = load_position_context_config(tree)
     assert declared is not None and declared.enabled is True
-    # The bar period `bars_held` divides by is this tree's own 1-minute bar.
     marketfeed = yaml.safe_load((tree / "marketfeed.yaml").read_text(encoding="utf-8"))
     assert declared.bar_interval_ms == marketfeed["time_evaluate_closed_interval_ms"]
 
 
 def test_a_tree_of_no_position_role_leaves_the_namespace_off() -> None:
-    """The contrast: every tree of a role that reads no position carries no block at all.
-
-    That absence is what keeps THEIR payload, environment and signature byte-identical to
-    the pre-P4 path (plan completion 3). Resolved by role from :data:`_POSITION_ROLES`, so a
-    second tenant of any role is covered without a new line.
-    """
+    """The contrast: every tree of a role that reads no position carries no block at all."""
     for symbol in _symbols_without_a_position():
         assert load_position_context_config(_tree(symbol)) is None, symbol
 
@@ -737,12 +652,7 @@ def test_experiment_a_target_fires_at_its_bound_and_not_one_bp_below(
 def test_experiment_a_neither_exit_fires_on_a_short_projection(
     tmp_path: Path,
 ) -> None:
-    """The guard is `side EQ "LONG"`, not `NE "FLAT"`.
-
-    Both exits carry ``direction: SHORT`` / ``position_effect: CLOSE``, so firing them on a
-    projected SHORT would SEND a short-opening order. A `NE "FLAT"` guard would pass such a
-    bar; this one must not, at either bound or past it.
-    """
+    """The guard is `side EQ "LONG"`, not `NE "FLAT"`."""
     strategy, config = _experiment_a(tmp_path)
     quiet = {"entry_window": False, "vwap_reverted": False, "eod": False}
     for bound in (config["stop_loss_bp"], config["take_profit_bp"]):
@@ -750,7 +660,6 @@ def test_experiment_a_neither_exit_fires_on_a_short_projection(
             short = _decide(strategy, quiet, config, _held(bp, side="SHORT"))
             assert short.kind is DecisionKind.NO_ACTION, (bound, bp)
             assert short.target is None
-            # ...and the SAME bp on a LONG is what the two rules are for.
             assert _decide(strategy, quiet, config, _held(bp)).kind is DecisionKind.FLAT
 
 
@@ -762,7 +671,6 @@ def test_experiment_a_stop_wins_over_the_vwap_exit_when_both_hold(
     both = {"entry_window": False, "vwap_reverted": True, "eod": True}
     decision = _decide(strategy, both, config, _held(config["stop_loss_bp"]))
     assert decision.rationale.startswith(f"{_STOP_RULE_ID}:")
-    # ...and the old exits still win when the position is nowhere near either bound.
     middle = _decide(strategy, both, config, _held(0))
     assert middle.rationale.startswith("R2-EXIT-VWAP-REVERTED:")
 
@@ -778,7 +686,6 @@ def test_experiment_a_neither_entry_rule_fires_while_a_position_is_held(
     )
     assert _decide(strategy, gates, config, _held(0)).kind is DecisionKind.NO_ACTION
 
-    # R4 on its own input, with the probe binding forced ON: still guarded while held.
     probe_on = dict(config, m2_probe_entry_enabled=True)
     probe_shaped = {"entry_window": True, "vwap_reverted": False, "eod": False}
     assert _decide(strategy, probe_shaped, probe_on, _FLAT).rationale.startswith(
@@ -806,7 +713,6 @@ def test_experiment_a_decides_nothing_when_the_position_namespace_is_absent(
         _decide(strategy, {"entry_window": True}, probe_on, None).kind
         is DecisionKind.NO_ACTION
     )
-    # The pre-S4 exits are unchanged: they read `resolved_values` only, so they still fire.
     reverted = _decide(strategy, {"vwap_reverted": True}, config, None)
     assert reverted.rationale.startswith("R2-EXIT-VWAP-REVERTED:")
 
@@ -827,12 +733,7 @@ def _bound_bp_keys(symbol: str) -> dict[str, list[str]]:
 
 
 def test_exactly_the_position_roles_declare_a_bp_bound() -> None:
-    """A bound with no namespace, or a namespace with no bound, is the drift to catch.
-
-    Both directions, because either half alone is the failure: a tree that binds a width
-    without the namespace never fires the exit (every position compare is False), and a tree
-    with the namespace whose rules read a width it does not bind is refused at boot.
-    """
+    """A bound with no namespace, or a namespace with no bound, is the drift to catch."""
     for role in sorted(_POSITION_ROLES):
         for symbol in _symbols_of_role(role):
             bound = _bound_bp_keys(symbol)
@@ -855,11 +756,6 @@ def test_experiment_b_ships_one_rsi_wr_strategy_and_only_the_two_bp_bounds(
     loaded, bindings = _loaded_strategy_source(_EXPERIMENT_B, tmp_path)
     (entry,) = loaded.strategies
     assert entry.path.name == "rsi_wr_reversion_long.strategy.yaml"
-    # The momentum thresholds are NOT here: a momentum field has no value during warmup and
-    # so cannot be published as a number for the DSL to compare against, which is why they
-    # stay in fields.yaml. The two widths can be bound because their operand comes from the
-    # position namespace, not the quote. Anything beyond them would be refused as
-    # configuration drift (resolve.py rule 4), which is why 005930's two keys are absent.
     assert bindings.present is True
     (stem,) = bindings.strategies
     assert stem == "rsi_wr_reversion_long.strategy"
@@ -885,8 +781,6 @@ def _experiment_b(tmp_path: Path) -> tuple[Any, dict[str, Any]]:
     )
 
 
-#: Every momentum gate false and neither old exit true — so a NO_ACTION can only be the
-#: position guard, and a FLAT can only be one of the two declared position exits.
 _QUIET_B: dict[str, Any] = {
     "entry_window": False,
     "rsi_oversold": False,
@@ -923,8 +817,6 @@ def test_experiment_b_rules_fire_as_declared(tmp_path: Path) -> None:
             _decide(strategy, dict(oversold, **{missing: False}), config, _FLAT).kind
             is DecisionKind.NO_ACTION
         ), missing
-    # A warming-up or locked momentum window publishes `false`, never a missing key; an
-    # empty capsule is the fail-closed floor and must still decide nothing.
     assert _decide(strategy, {}, config, _FLAT).kind is DecisionKind.NO_ACTION
 
     exits = (
@@ -948,12 +840,6 @@ def test_experiment_b_rules_fire_as_declared(tmp_path: Path) -> None:
         assert flat.rationale.startswith(rule)
         assert flat.target is not None
         assert flat.target.position_effect == "CLOSE"
-
-
-# ---------------------------------------------------------------------------
-# 실험 B's declared stop-loss / take-profit — the same two exits as 실험 A,
-# on this tree's own strategy (plan §3)
-# ---------------------------------------------------------------------------
 
 
 def test_experiment_b_position_refs_resolve_only_with_the_namespace_on(
@@ -1040,18 +926,13 @@ def test_experiment_b_target_fires_at_its_bound_and_not_one_bp_below(
 
 
 def test_experiment_b_neither_exit_fires_on_a_short_projection(tmp_path: Path) -> None:
-    """The guard is `side EQ "LONG"`, not `NE "FLAT"` — same reason as 실험 A's.
-
-    Both exits carry ``direction: SHORT`` / ``position_effect: CLOSE``, so firing them on a
-    projected SHORT would SEND a short-opening order.
-    """
+    """The guard is `side EQ "LONG"`, not `NE "FLAT"` — same reason as 실험 A's."""
     strategy, config = _experiment_b(tmp_path)
     for bound in (config["stop_loss_bp"], config["take_profit_bp"]):
         for bp in (bound, bound * 2):
             short = _decide(strategy, _QUIET_B, config, _held(bp, side="SHORT"))
             assert short.kind is DecisionKind.NO_ACTION, (bound, bp)
             assert short.target is None
-            # ...and the SAME bp on a LONG is what the two rules are for.
             assert (
                 _decide(strategy, _QUIET_B, config, _held(bp)).kind is DecisionKind.FLAT
             )
@@ -1060,17 +941,11 @@ def test_experiment_b_neither_exit_fires_on_a_short_projection(tmp_path: Path) -
 def test_experiment_b_stop_wins_over_the_rsi_exit_when_both_hold(
     tmp_path: Path,
 ) -> None:
-    """R4 sits ABOVE R2, and here that matters more than it does for 실험 A.
-
-    `rsi_recovered` is a LEVEL, not a crossing, so it is true on a large share of bars. On a
-    bar that is both at the stop and RSI-recovered the recorded reason has to be the stop,
-    or the declared width's own performance cannot be read back off the journal at all.
-    """
+    """R4 sits ABOVE R2, and here that matters more than it does for 실험 A."""
     strategy, config = _experiment_b(tmp_path)
     both = dict(_QUIET_B, rsi_recovered=True, eod=True)
     decision = _decide(strategy, both, config, _held(config["stop_loss_bp"]))
     assert decision.rationale.startswith(f"{_STOP_RULE_ID_B}:")
-    # ...and the old exits still win when the position is nowhere near either bound.
     middle = _decide(strategy, both, config, _held(0))
     assert middle.rationale.startswith("R2-EXIT-RSI-RECOVERED:")
 
@@ -1095,8 +970,6 @@ def test_experiment_b_decides_nothing_when_the_position_namespace_is_absent(
     assert _decide(strategy, _QUIET_B, config, None).kind is DecisionKind.NO_ACTION
     gates = {"entry_window": True, "rsi_oversold": True, "wr_oversold": True}
     assert _decide(strategy, gates, config, None).kind is DecisionKind.NO_ACTION
-    # The pre-existing exits are unchanged: they read `resolved_values` only, so they still
-    # fire with no namespace at all.
     recovered = _decide(strategy, dict(_QUIET_B, rsi_recovered=True), config, None)
     assert recovered.rationale.startswith("R2-EXIT-RSI-RECOVERED:")
     eod = _decide(strategy, dict(_QUIET_B, eod=True), config, None)

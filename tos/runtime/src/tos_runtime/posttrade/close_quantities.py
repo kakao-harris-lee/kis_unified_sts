@@ -105,8 +105,6 @@ def final_cancelled_partial_quantity(
         return None
     terminal = matching[-1]
     # SAFETY: without the attempt's own partial-fill finality proof the quantity is an
-    # unwitnessed reading of receipts, and a CLOSE sized from it would discharge a position
-    # no proof backs.
     if terminal.partial_fill_proof_recorded is not True:
         return None
     quantity = cancelled_partial_quantity(
@@ -121,7 +119,6 @@ def final_cancelled_partial_quantity(
         terminal_kind=terminal.egress_result_kind,
     )
     # SAFETY: the receipts may have grown since the proof was issued (a late, unmatched fill) —
-    # only the quantity the recorded obligation names may size a CLOSE (#1160 review MEDIUM-1).
     if quantity is None or quantity != terminal.partial_fill_obligation_quantity:
         return None
     return quantity

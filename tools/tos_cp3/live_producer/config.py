@@ -147,14 +147,12 @@ def _assert_market(path: Path, values: dict[str, Any]) -> None:
             f"{path}: market={market!r} is not one of {sorted(MARKETS)}"
         )
     # SAFETY: a rolling market without the product seeds every past day on ONE contract,
-    # so the roll splice never fires and the frame crosses a roll unadjusted.
     if MARKETS[market].rolls and not values["front_month_product"]:
         raise LiveProducerRefused(
             f"{path}: market={market!r} rolls, so front_month_product must name "
             "the product get_front_month_code is asked for"
         )
     # SAFETY: 'auto' resolves the FUTURES era open (08:45); a stock tenant taking it
-    # shifts every minutes_since_open by 15 minutes with no other refusal.
     if values["open_anchor"] == "auto" and market != "futures":
         raise LiveProducerRefused(
             f"{path}: open_anchor 'auto' is the FUTURES era rule (08:45 after "

@@ -117,15 +117,10 @@ BAND_JOURNAL_NAME = "band.jsonl"
 EXTERNAL_JOURNAL_MODE = "external"
 
 # SAFETY: 실계좌가 아닌 열 자리 더미 — 렌더 테스트(tests/unit/scripts/test_render_*.py)가
-# 쓰는 바로 그 값이고, 이 모듈은 환경 파일도 실계좌도 읽지 않는다
 FAKE_ACCOUNT = "9999999999"
 # SAFETY: 결정 경로가 읽지 않는 자리값 — 진짜 커밋 SHA 를 넣으면 같은 봉에서 정답 파일이
-# 커밋마다 달라져 결정이 바뀐 것과 구별되지 않는다
 FAKE_REVISION = "0" * 40
 
-#: 저널 라벨의 모양. 커널 측(``tos/runtime/cp3/inspect_session.py``)과
-#: ``produce_fields.derive_raw_event_id`` 가 쓰는 같은 모양을 다시 적는다 — 방화벽상
-#: 그 모듈을 import 할 수 없다.
 BAR_KEY_SEPARATOR = ":1m:"
 BAR_KEY_STAMP_FORMAT = "%Y%m%dT%H%M%S%z"
 
@@ -135,24 +130,13 @@ BARS_CSV_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
 GOLDEN_COLUMNS = ("first_kst", "last_kst", "bars", "decision_kind", "rule_id")
 MISSING = "-"
 
-#: 점검이 증거 없이 돈 봉의 평가 출처. 정답 머리에 적어 둬서, 이 값이 바뀌면(증거가
-#: 섞이면) 정답 diff 가 먼저 말한다.
 JOURNAL_ONLY = "journal_only"
 
-#: 점검이 «리플레이에서 시뮬레이션한 포지션» 에 쓰는 토큰. 방화벽상 그 모듈
-#: (``tos/runtime/cp3/position_sim.py::POSITION_MODE_SIMULATED``)을 import 할 수 없어
-#: 여기 다시 적는다.
 SIMULATED_MODE = "simulated"
 
-#: 점검이 내는 «라이브가 재현하지 못할 수 있는 결정» 두 수의 키. 같은 이유로(방화벽상
-#: ``tos/runtime/cp3/position_sim.py`` 를 import 할 수 없어) 여기 다시 적는다.
 GAP_REENTRY_NEXT_BAR = "reentry_next_bar"
 GAP_EXIT_FIRST_VISIBLE_BAR = "exit_first_visible_bar"
 
-#: 점검이 내는 «라이브의 수량 도출이 거부해 열지 않은 진입» 두 수의 키. 같은 이유로
-#: 여기 다시 적는다. ``entry_unit_unavailable`` 은 그 봉이 리스크 단위 자체를 인정하지
-#: 못한 것(없음 · 정수 아님 · 양수 아님)이고, ``entry_size_denied`` 는 단위는 읽혔지만
-#: 그 수량을 저작된 lot 정책 · 수량 상·하한 · 명목 한도가 거부한 것이다.
 ENTRY_UNIT_UNAVAILABLE = "entry_unit_unavailable"
 ENTRY_SIZE_DENIED = "entry_size_denied"
 
@@ -164,11 +148,7 @@ NO_POSITION = (
     "포지션을 모른다 — 청산 규칙은 보유 여부와 무관하게 발화하고, 가상 손익이 "
     "진입-청산을 짝짓는다."
 )
-#: 포지션을 켠 트리에서 :data:`NO_POSITION` 자리에 들어가는 문장. 체결 모델 한 줄과
-#: «세션을 넘어 유지된다» 는 점검이 낸 문서에서 그대로 읽어 붙인다.
 SIMULATED_POSITION = "포지션을 시뮬레이션한다"
-#: 두 수가 세는 것 — 시뮬레이션에는 없고 라이브에는 있는 공백(:data:`SIMULATED_POSITION`
-#: 줄의 체결 모델 문장이 그 공백을 말한다).
 LIVE_GAP_LABEL = "라이브가 재현하지 못할 수 있는 결정"
 
 ENTRY_REFUSED_LABEL = "라이브의 수량 도출이 거부해 열지 않은 진입"
@@ -223,7 +203,6 @@ class ReplayResult:
     runs: tuple[DecisionRun, ...]
     pnl: dict[str, Any]
     # SAFETY: 분봉이 어디서 왔는지는 정답 머리에 실린다 — 합성 가격으로 뽑은 가상 손익을
-    # 시장 역사로 읽는 것을 막는 유일한 표시다
     bars_source: str = MISSING
 
     @property
@@ -309,7 +288,6 @@ class ReplayResult:
     @property
     def window(self) -> str:
         # SAFETY: 표가 덮는 구간은 결정이 난 날들이다 — 프레임의 구간을 적으면 머리의
-        # 세션 수와 아래 봉 수가 어긋나고, 리뷰어가 웜업 세션을 빠진 날로 읽는다
         decided = self.decided_sessions
         if not decided:
             return MISSING
@@ -372,7 +350,6 @@ def default_symbol(facts: TenantFacts) -> str | None:
     pattern = facts.instrument_pattern
     if pattern is None or not pattern.isalnum():
         # SAFETY: 리터럴이 아닌 패턴(월물 여럿을 받는 선물 트리)에서 종목을 지어내면
-        # 날짜와 맞지 않는 월물로 리플레이가 돌아 결정이 조용히 다른 계약의 것이 된다
         return None
     return pattern
 
@@ -386,7 +363,6 @@ def configured_open(market: str) -> tuple[int, int]:
         hour, minute = int(hour_text), int(minute_text)
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError) as exc:
         # SAFETY: 폴백 없이 거부한다 — 앵커가 15분 밀리면 모든 봉의 entry_window 가 함께
-        # 밀리고, 발행된 bool 은 자기가 밀렸다는 것을 말할 수 없다
         raise ReplayError(
             f"{MARKET_SCHEDULE_PATH}: market_schedule.{market}.regular.open 을 읽지 "
             f"못했다 ({exc})"
@@ -531,7 +507,6 @@ def write_bars_csv(frame: Any, path: Path) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.suffix == ".gz":
         # SAFETY: mtime=0 — 시각이 들어가면 같은 봉으로 만든 고정본이 매번 다른 바이트가
-        # 되어 커밋 diff 가 «데이터가 바뀌었다» 로 읽힌다
         path.write_bytes(gzip.compress(payload, mtime=0))
     else:
         path.write_bytes(payload)
@@ -625,7 +600,6 @@ def _replay_in(
     bars = bars if isinstance(bars, list) else []
     for bar in bars:
         # SAFETY: 점검의 `time_kst` 는 «HH:MM» 뿐이다 — 여러 날을 한 번에 도는 리플레이에서
-        # 날짜를 붙이지 않으면 다른 날 09:31 두 개가 한 줄로 접히고 거래도 날짜 없이 적힌다
         bar["time_kst"] = bar_label(bar)
     fills = _relabel_fills(inspected, bars)
 
@@ -701,7 +675,6 @@ def _inspect_rendered(
         raise ReplayError(f"{facts.tree_id}: 렌더가 거부했다 — {exc}") from exc
 
     # SAFETY: 증거 없이(`with_evidence=False`) 돈다 — 이 세션은 엔진이 돈 적이 없으므로
-    # 잎을 열라고 하면 거부되고, 열 수 있는 잎이 있으면 다른 날의 증거를 붙인다
     outcome = inspect_session.run(
         session=str(session_dir), as_json=True, with_evidence=False
     )
@@ -762,7 +735,6 @@ def _hypothetical(
         instrument=symbol,
         probe_rule_ids=bars_explain.load_probe_rule_ids(),
         # SAFETY: 과거 구간은 끝난 세션이다 — 닫지 않으면 진입만 있고 결과 없는 날이
-        # 조용히 좋아 보인다
         session_ended=True,
         # SAFETY: 포지션을 켠 트리는 시뮬레이션이 낸 체결을 그대로 센다 — 여기서 결정을 다시 짝지으면 체결 모델이 둘이 되고, 표가 보여 준 손절 봉과 합계의 거래가 서로 다른 것을 말한다(계획 §4 S3)
         fills=fills,
@@ -796,7 +768,6 @@ def golden_header(result: ReplayResult) -> tuple[tuple[str, str], ...]:
         ("tree", result.facts.tree_id),
         ("symbol", result.symbol),
         # SAFETY: 분봉의 출처를 머리에 적는다 — 합성 가격으로 뽑은 아래 결정과 가상 손익을
-        # 시장 역사로 읽으면 없던 성과를 읽는 것이 된다
         ("bars", result.bars_source),
         ("market", result.facts.market),
         ("direction", result.facts.direction),
@@ -1062,7 +1033,6 @@ def _per_session(result: ReplayResult) -> list[dict[str, Any]]:
                     row["fired"][label] += 1
     for trade in result.pnl.get("trades") or []:
         # SAFETY: 진입한 날에 올린다 — 날을 넘겨 청산된 거래를 청산일에 올리면 그날
-        # 포지션을 열지도 않은 세션의 줄에 손익이 서고 진입일 줄은 빈다
         day = str(trade.get("entry_time_kst") or MISSING)[:10]
         entered = rows.get(day)
         if entered is None:
@@ -1366,7 +1336,6 @@ def _frame_for(args: argparse.Namespace, facts: TenantFacts, symbol: str) -> Any
             start=args.window_from,
             end=args.window_to,
             # SAFETY: 밀도 게이트는 리플레이가 한 번만 적용한다 — 두 번 걸면 둘째 호출이
-            # 첫째가 이미 버린 날을 다시 세어 「전부 버렸다」로 거부한다
             min_bars_per_day=0,
         )
     except ProduceFieldsError as exc:
