@@ -48,21 +48,12 @@ registered through `shared/strategy/registry.py` and assembled by
 `StrategyFactory`. L6 deleted every `shared/strategy/entry/*` module, which left
 the entry roster empty, and L7 deleted the registry, the factory and the
 remaining exits and sizers — all of them outside the surviving import closure
-(`docs/plans/2026-11-07-legacy-removal-plan.md` §3). Execution authority today
-is the TOS kernel, where a strategy is Tenant Content under
-`config/tos_runtime/`. Do not reintroduce the registry here.
-
-### Key Abstractions
-
-| Interface              | Purpose                        | Location                      |
-| ---------------------- | ------------------------------ | ----------------------------- |
-| `EntrySignalGenerator` | Generates entry signals        | `shared/strategy/base.py`     |
-| `ExitSignalGenerator`  | Determines exit conditions     | `shared/strategy/base.py`     |
-| `PositionSizer`        | Calculates position sizes      | `shared/strategy/base.py`     |
-| `TradingStrategy`      | Composes entry/exit/sizing     | `shared/strategy/base.py`     |
-
-Only the base classes survive; the one concrete implementation left is the
-witness's exit (below).
+(`docs/plans/2026-11-07-legacy-removal-plan.md` §3). The base classes
+(`EntrySignalGenerator`, `ExitSignalGenerator`, `PositionSizer`,
+`TradingStrategy`) and the last exit outlived the registry in
+`shared/strategy/`, with no importer but their own tests; the package went on
+2026-12-17. Execution authority today is the TOS kernel, where a strategy is
+Tenant Content under `config/tos_runtime/`. Do not reintroduce any of it here.
 
 ### What is left of `shared/`
 
@@ -70,12 +61,11 @@ witness's exit (below).
 | --- | --- |
 | `shared/backtest/market_context_replay.py`, `shared/decision/` | the offline MarketContext replay and the context builder. The legacy Setup D witness that used to live under `shared/decision/setups/` retired in Y2 of `docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`; nothing here is byte-frozen any more. `tools/strip_prose.py` still refuses `shared/` wholesale |
 | `shared/indicators/fields/` | the **declarative field catalog** the live CP-3 producer evaluates (P2-c). This is where a strategy's indicators live now |
-| `shared/strategy/exit/setup_target_exit.py` | the witness's exit, and the only exit implementation left — L7 deleted `three_stage`, `momentum_decay`, `trix_golden_exit` and `technical_consensus_exit` with the registry |
-| `shared/{models,indicators,utils,exceptions,determinism}/` | the five packages the tos import firewall allows. Narrowing that surface is a boundary-design change: `shared/resilience/` was the sixth until 2026-12-17, when it was deleted (no importer) with a §6.1 revision-log line in the firewall design doc |
+| `shared/{models,indicators,exceptions,determinism}/` | the four packages the tos import firewall allows. Narrowing that surface is a boundary-design change: `shared/resilience/` and `shared/utils/` were the fifth and sixth until 2026-12-17, when both were deleted (no importer) with §6.1 revision-log lines in the firewall design doc |
 | `shared/instruments/` | futures contract specs the witness reads |
 | `shared/kis/auth.py` | KIS auth for the CP-3 quote client |
 | `shared/storage/{config,market_data_store}.py` | Parquet/DuckDB market-data store |
-| `shared/llm/{data_classes,market_context}.py` | the two type-hint modules `shared/strategy/base.py` still names; L7 deleted the other 35 |
+| `shared/llm/{data_classes,market_context}.py` | the two type-hint modules L7 left behind; `shared/strategy/base.py` was their last namer and went on 2026-12-17 |
 | `shared/execution/{tr_ids,contract_spec}.py` | the TR-ID SoT `tools/broker_probes/probes_real_order.py` imports, and the contract specs (the Setup D walk-forward that also re-exported them retired in Y2). `executor.py` and `shared/kis/client.py` went on 2026-11-13 with the checker that was their only remaining reason to exist, and `shared/http/`, `shared/observability/` and `services/monitoring/` with them. `shared/streaming/` stays: `.importlinter` names it in the forbidden set |
 
 ### No Code Duplication
@@ -182,8 +172,8 @@ by the tool outright — the frozen Setup D witness lives there.
 ## Removed in L7 — do not look for these
 
 `shared/strategy/registry.py` · `factory.py` · `market_classifier.py` ·
-`technical_consensus.py` · `builtin_components.py` · `shared/strategy/exit/`
-(all but `setup_target_exit.py`) · `shared/strategy/position/` ·
+`technical_consensus.py` · `builtin_components.py` · `shared/strategy/exit/` ·
+`shared/strategy/position/` ·
 `shared/strategy/gates/` · `shared/strategy_builder/` · `shared/strategy_lab/` ·
 `shared/regime/` · `shared/notification/` · `shared/features/` ·
 `shared/llm/` (all but `data_classes.py` and `market_context.py`) ·

@@ -188,9 +188,9 @@ docs/                architecture, plans, runbooks, broker profiles
 
 ## Strategy Notes
 
-- There is no strategy registry roster any more: L6 deleted every
-  `shared/strategy/entry/*` module, so `EntryRegistry` is empty and
-  `StrategyFactory` can build nothing. A strategy is Tenant Content (DSL +
+- There is no strategy registry roster any more: L6/L7 deleted the registry and
+  every entry module, and `shared/strategy/` itself went on 2026-12-17 with no
+  importer left. A strategy is Tenant Content (DSL +
   profile) under `config/tos_runtime/`, executed by the TOS kernel.
 - There is no strategy YAML outside `config/tos_runtime/` any more. The frozen
   legacy Setup D witness, its strategy file and the offline dataset producer that
@@ -228,8 +228,8 @@ docs/                architecture, plans, runbooks, broker profiles
 
 | Runbook | Use |
 |---|---|
-| [futures-legal-review.md](docs/runbooks/futures-legal-review.md) | `shared/execution/tr_ids.py` · `config/kis/tr_ids.yaml` 가 §3 을, `shared/strategy/market_time.py` 가 §4 를 인용하는 TR id · 세션 감사 기록 |
-| [market-structure-policy.md](docs/runbooks/market-structure-policy.md) | `config/market_schedule.yaml` 의 세션 창 정책 — `shared/strategy/market_time.py` · `tools/tos_cp3/produce_fields.py` 가 그 설정을 읽는다 |
+| [futures-legal-review.md](docs/runbooks/futures-legal-review.md) | `shared/execution/tr_ids.py` · `config/kis/tr_ids.yaml` 가 §3 을, `config/market_schedule.yaml` 의 `night` 주석이 §4 를 인용하는 TR id · 세션 감사 기록 |
+| [market-structure-policy.md](docs/runbooks/market-structure-policy.md) | `config/market_schedule.yaml` 의 세션 창 정책 — `shared/decision/context.py` · `tools/tos_cp3/produce_fields.py` · `tools/tos_cp3/replay.py` 가 그 설정을 읽는다 |
 
 ## Documentation
 

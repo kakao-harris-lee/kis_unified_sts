@@ -11,12 +11,12 @@ tos work so agents do not scan the legacy runtime.
   (strategy B — isolated cohabitation → content migration → inversion).
 - **Asymmetric import firewall (design §3).** Reverse direction is absolute:
   nothing outside `tos/` may import `tos`. Forward direction is default-deny
-  with one carve-out: `tos/` may import only the five ratified pure-commons
-  packages `shared.models`, `shared.indicators`, `shared.utils`,
+  with one carve-out: `tos/` may import only the four ratified pure-commons
+  packages `shared.models`, `shared.indicators`,
   `shared.exceptions`, `shared.determinism` (the
   `SHARED_ALLOWED` set in `tools/tos_firewall_check.py`). Two layers enforce
   it, with different reach: (1) the AST gate rejects any *direct* import in
-  `tos/` that is not stdlib, an allowlisted third party, or one of the five
+  `tos/` that is not stdlib, an allowlisted third party, or one of the four
   (so `shared.config`, `services`, `tools`, `cli` are all direct-denied);
   (2) the `.importlinter` contract additionally forbids *transitive* reach
   from `tos` into the §2.3 operational set only: `shared.execution`,
@@ -26,7 +26,7 @@ tos work so agents do not scan the legacy runtime.
   **not mechanically enforced by either layer**; it is covered only by the
   manual commons-closure review the design records as residual risk (§4,
   design #3 checklist). Both layers run in the `tos-firewall` CI job. As of 2026-09-04 the kernel
-  uses none of the five (measured: 0 `shared` imports under `tos/src`); do not
+  uses none of the four (measured: 0 `shared` imports under `tos/src`); do not
   add an allowlist entry without a §6.1 revision-log line in the design doc.
 - The legacy runtime is not a reference implementation for tos. Do not port
   `shared/execution`, `shared/kis`, `tools/broker_probes`, or service code into
@@ -53,7 +53,7 @@ tos work so agents do not scan the legacy runtime.
 | Design docs / errata | `docs/plans/*tos*` |
 | CI | `.github/workflows/tos-firewall.yml`, `.github/workflows/tos-gate.yml` |
 
-The runtime must not import any `shared.*` package (including the five kernel
+The runtime must not import any `shared.*` package (including the four kernel
 commons exceptions); code outside `tos/` must not import either `tos` or
 `tos_runtime`. Product integration uses serialized process boundaries.
 
@@ -61,7 +61,7 @@ Everything else in the repo is out of scope for tos work unless the task says
 otherwise: `services/dashboard/` (read-only BFF), `strategy-builder-ui/`,
 `tools/broker_probes/`, `config/strategies/`, `tests/unit/`, Docker files, and
 `shared/` — which is no longer "the legacy runtime" but the CP-3 producer's
-support modules plus the five pure-commons packages the firewall allows.
+support modules plus the four pure-commons packages the firewall allows.
 
 ## Commands
 
