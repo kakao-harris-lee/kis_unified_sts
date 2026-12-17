@@ -17,6 +17,8 @@ from fastapi.testclient import TestClient
 from services.dashboard.routes import tos_days
 from tests.tools import test_cp3_day_report as exporter_cases
 
+from .conftest import write as _write
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_days.py"
 _REASONS_FIXTURE = _REPO_ROOT / "tests" / "fixtures" / "tos" / "days-reasons.json"
@@ -449,12 +451,6 @@ def document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # It is a WINDOW of trading days, not one day, and a reader that opened
     # `days.json` found nothing on every evening the export had succeeded.
     return directory / "window.json"
-
-
-def _write(path: Path, payload: object) -> Path:
-    text = payload if isinstance(payload, str) else json.dumps(payload)
-    path.write_text(text, encoding="utf-8")
-    return path
 
 
 @pytest.fixture
