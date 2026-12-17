@@ -40,21 +40,22 @@ resolve() {
     bash "$RUNNER" --session-ref
 }
 
-# digest_check <리비전> — 그 리비전에 **커밋된** 코드 지문이 그 리비전의 트리와 맞는가.
-# 그 리비전의 사본을 꺼내 **그 사본 자신의** tos_redigest.py 로 잰다(이 체크아웃의 판도,
-# 이 체크아웃의 소스도 아니다 — 고정이 가리키는 것은 저 리비전이다).
+# digest_check <리비전> <작업 디렉터리> — 그 리비전에 **커밋된** 코드 지문이 그 리비전의
+# 트리와 맞는가. 그 리비전의 사본을 꺼내 **그 사본 자신의** tos_redigest.py 로 잰다(이
+# 체크아웃의 판도, 이 체크아웃의 소스도 아니다 — 고정이 가리키는 것은 저 리비전이다).
 # stdout 은 사유. rc: 0 맞다 · 2 어긋났거나 잴 수 없다.
+# 작업 디렉터리는 **부르는 쪽**이 만들어 트랩에 걸어 둔다 — 여기서 만들면 `$( )` 안에서
+# 도는 이 함수의 변수가 부모에 닿지 않아 그 디렉터리가 남는다.
 digest_check() {
-  local rev=$1 out rc
+  local rev=$1 work=$2 out rc
   [ -x "$PY" ] || { echo "$PY 가 없다 — 지문을 잴 수 없다"; return 2; }
-  WORK=$(mktemp -d) || { echo "임시 디렉터리를 만들지 못했다"; return 2; }
-  mkdir -p -- "$WORK/tree" || { echo "$WORK/tree 를 만들지 못했다"; return 2; }
+  mkdir -p -- "$work/tree" || { echo "$work/tree 를 만들지 못했다"; return 2; }
   if ! git -C "$MAIN" archive "$rev" tos/src tos/runtime/src config/tos_runtime \
-      tools/tos_redigest.py 2>"$WORK/archive.err" | tar -x -C "$WORK/tree"; then
-    echo "그 리비전의 트리를 꺼내지 못했다 — $(tr '\n' ' ' <"$WORK/archive.err")"
+      tools/tos_redigest.py 2>"$work/archive.err" | tar -x -C "$work/tree"; then
+    echo "그 리비전의 트리를 꺼내지 못했다 — $(tr '\n' ' ' <"$work/archive.err")"
     return 2
   fi
-  out=$("$PY" "$WORK/tree/tools/tos_redigest.py" --check 2>&1)
+  out=$("$PY" "$work/tree/tools/tos_redigest.py" --check 2>&1)
   rc=$?
   [ "$rc" -eq 0 ] || { echo "$out"; return 2; }
   return 0
@@ -115,8 +116,9 @@ set)
     echo "ERROR: 고정하지 않았다 ($REF_FILE 은 그대로다) — ${out//$tmp/«검사한 후보»}" >&2
     exit 2
   fi
+  WORK=$(mktemp -d) || exit 2
   # SAFETY: 지문이 어긋난 리비전을 고정하면 tenant 세션 다섯이 다음 아침 부팅에서 ReleaseAdmissionRefused 로 전부 뜨지 않고, 그 아침이 되어서야 알게 된다
-  if ! why=$(digest_check "$out"); then
+  if ! why=$(digest_check "$out" "$WORK"); then
     echo "ERROR: 고정하지 않았다 ($REF_FILE 은 그대로다) — $out 의 커밋된 코드 지문을 확인하지 못했다: $why" >&2
     exit 2
   fi

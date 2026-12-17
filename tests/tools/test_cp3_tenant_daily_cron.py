@@ -2511,10 +2511,16 @@ def test_the_pin_tool_writes_a_revision_that_carries_its_own_code_digest(
         "MAIN = 1\n",
         redigest=redigest,
     )
-    r = env.pin_tool("set", sha)
+    scratch = env.tmp / "pin-tmp"
+    scratch.mkdir()
+
+    r = env.pin_tool("set", sha, TMPDIR=str(scratch))
+
     assert r.returncode == 0, r.stdout + r.stderr
     assert _pin_path(env).read_text(encoding="utf-8").splitlines()[-1] == sha
     assert env.daily("--session-ref").stdout.strip() == sha
+    # Measuring the candidate unpacks a copy of it; the run leaves nothing behind.
+    assert list(scratch.iterdir()) == []
 
 
 def test_the_pin_tool_refuses_a_revision_whose_committed_digest_is_stale(
