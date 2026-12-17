@@ -351,6 +351,84 @@ def test_a_safety_line_survives_both_as_its_own_line_and_inline():
     assert inline in stripped
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "# SAFETY: first line\n# second line\n",
+        "# SAFETY: first line\n# second line\n# third line\n",
+        "#: SAFETY: first line\n# second line\n",
+    ],
+)
+def test_safety_comment_blocks_keep_every_continuation(source):
+    assert _roundtrip(source) == source
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        "    # different indentation\n",
+        "\n",
+        "value = 1\n",
+    ],
+)
+def test_safety_comment_blocks_end_at_the_next_boundary(separator):
+    stripped = _roundtrip(f"# SAFETY: keep\n{separator}# remove\n")
+    assert "# SAFETY: keep\n" in stripped
+    assert "# remove" not in stripped
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "# noqa: F401",
+        "# type: int",
+        "# pragma: no cover",
+        "# fmt: off",
+    ],
+)
+def test_other_comment_markers_do_not_start_a_safety_block(marker):
+    stripped = _roundtrip(f"{marker}\n# ordinary prose\n")
+    assert marker in stripped
+    assert "ordinary prose" not in stripped
+
+
+def test_an_inline_safety_comment_does_not_start_a_block():
+    stripped = _roundtrip("value = 1  # SAFETY: keep\n# ordinary prose\n")
+    assert "value = 1  # SAFETY: keep\n" in stripped
+    assert "ordinary prose" not in stripped
+
+
+@pytest.mark.parametrize("mode", ["--check", "--verify"])
+@pytest.mark.parametrize("safety", ["SAFETY: rationale", "# SAFETY: rationale"])
+def test_docstring_body_safety_is_refused(mode, safety, tmp_path, capsys):
+    path = tmp_path / "tools" / "mod.py"
+    path.parent.mkdir()
+    original = f'"""Summary.\n\n{safety}\n"""\nvalue = 1  # prose\n'
+    path.write_bytes(original.encode())
+
+    assert sp.main([mode, "--root", str(tmp_path), "tools/mod.py"]) == 3
+    assert path.read_bytes() == original.encode()
+    output = capsys.readouterr().err.splitlines()
+    assert any("tools/mod.py" in line and "3" in line for line in output)
+
+
+@pytest.mark.parametrize("safety", ["SAFETY: rationale", "# SAFETY: rationale"])
+def test_docstring_body_safety_makes_write_a_no_op(safety, tmp_path, capsys):
+    path = tmp_path / "tools" / "mod.py"
+    path.parent.mkdir()
+    original = f'"""Summary.\n\n{safety}\n"""\nvalue = 1  # prose\n'
+    path.write_bytes(original.encode())
+    other = tmp_path / "tools" / "other.py"
+    other_original = '"""Other.\n\nprose\n"""\n'
+    other.write_bytes(other_original.encode())
+
+    assert sp.main(["--write", "--root", str(tmp_path), "tools"]) == 3
+    assert path.read_bytes() == original.encode()
+    assert other.read_bytes() == other_original.encode()
+    output = capsys.readouterr().err.splitlines()
+    assert any("tools/mod.py" in line and "3" in line for line in output)
+
+
 def test_verify_equivalent_rejects_a_change_outside_docstrings():
     before = 'def f():\n    """Doc."""\n    return 1\n'
     after = 'def f():\n    """Doc."""\n    return 2\n'
