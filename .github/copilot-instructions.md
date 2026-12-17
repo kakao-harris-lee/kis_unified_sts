@@ -71,7 +71,7 @@ witness's exit (below).
 | `shared/backtest/market_context_replay.py`, `shared/decision/` | the offline MarketContext replay and the context builder. The legacy Setup D witness that used to live under `shared/decision/setups/` retired in Y2 of `docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`; nothing here is byte-frozen any more. `tools/strip_prose.py` still refuses `shared/` wholesale |
 | `shared/indicators/fields/` | the **declarative field catalog** the live CP-3 producer evaluates (P2-c). This is where a strategy's indicators live now |
 | `shared/strategy/exit/setup_target_exit.py` | the witness's exit, and the only exit implementation left — L7 deleted `three_stage`, `momentum_decay`, `trix_golden_exit` and `technical_consensus_exit` with the registry |
-| `shared/{models,indicators,resilience,utils,exceptions,determinism}/` | the six packages the tos import firewall allows; kept whole even where unused, because narrowing that surface is a boundary-design change |
+| `shared/{models,indicators,utils,exceptions,determinism}/` | the five packages the tos import firewall allows. Narrowing that surface is a boundary-design change: `shared/resilience/` was the sixth until 2026-12-17, when it was deleted (no importer) with a §6.1 revision-log line in the firewall design doc |
 | `shared/instruments/` | futures contract specs the witness reads |
 | `shared/kis/auth.py` | KIS auth for the CP-3 quote client |
 | `shared/storage/{config,market_data_store}.py` | Parquet/DuckDB market-data store |

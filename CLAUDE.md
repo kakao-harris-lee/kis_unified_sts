@@ -48,8 +48,8 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
 
 - **TOS work starts with [tos/CLAUDE.md](tos/CLAUDE.md).** Keep searches and
   edits within its working set unless the task explicitly expands scope.
-- The kernel may import only six shared commons: `shared.models`, `.indicators`,
-  `.resilience`, `.utils`, `.exceptions`, `.determinism`. Runtime imports of
+- The kernel may import only five shared commons: `shared.models`, `.indicators`,
+  `.utils`, `.exceptions`, `.determinism`. Runtime imports of
   `shared.*` are forbidden. Outside `tos/`, import neither `tos` nor `tos_runtime`;
   product integration uses serialized process boundaries. The runtime may import
   the kernel; the reverse is forbidden. AST and import-linter gates enforce the

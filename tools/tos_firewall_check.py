@@ -37,7 +37,6 @@ SHARED_ALLOWED: frozenset[str] = frozenset(
     {
         "shared.models",
         "shared.indicators",
-        "shared.resilience",
         "shared.utils",
         "shared.exceptions",
         "shared.determinism",
