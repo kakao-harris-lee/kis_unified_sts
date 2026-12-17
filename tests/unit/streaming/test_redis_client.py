@@ -53,9 +53,15 @@ class TestGetClientCaching:
         assert mock_instance.ping.call_count == 2
 
 
-class TestGetClientReconnectsOnConnectionError:
-    def test_get_client_reconnects_on_connection_error(self):
-        """If the cached instance raises ConnectionError on ping, a new client is created."""
+class TestGetClientReconnects:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(redis.ConnectionError("lost connection"), id="connection"),
+            pytest.param(redis.TimeoutError("timed out"), id="timeout"),
+        ],
+    )
+    def test_get_client_reconnects_on_error(self, error):
         stale_instance = MagicMock(spec=redis.Redis)
         fresh_instance = MagicMock(spec=redis.Redis)
         fresh_instance.ping.return_value = True
@@ -68,30 +74,7 @@ class TestGetClientReconnectsOnConnectionError:
             first = RedisClient.get_client()
             assert first is stale_instance
 
-            stale_instance.ping.side_effect = redis.ConnectionError("lost connection")
-
-            second = RedisClient.get_client()
-
-        assert mock_cls.call_count == 2
-        assert second is fresh_instance
-
-
-class TestGetClientReconnectsOnTimeoutError:
-    def test_get_client_reconnects_on_timeout_error(self):
-        """If the cached instance raises TimeoutError on ping, a new client is created."""
-        stale_instance = MagicMock(spec=redis.Redis)
-        fresh_instance = MagicMock(spec=redis.Redis)
-        fresh_instance.ping.return_value = True
-
-        create_side_effects = [stale_instance, fresh_instance]
-
-        with patch(
-            "shared.streaming.client.redis.Redis", side_effect=create_side_effects
-        ) as mock_cls:
-            first = RedisClient.get_client()
-            assert first is stale_instance
-
-            stale_instance.ping.side_effect = redis.TimeoutError("timed out")
+            stale_instance.ping.side_effect = error
 
             second = RedisClient.get_client()
 
