@@ -192,12 +192,12 @@ docs/                architecture, plans, runbooks, broker profiles
   `shared/strategy/entry/*` module, so `EntryRegistry` is empty and
   `StrategyFactory` can build nothing. A strategy is Tenant Content (DSL +
   profile) under `config/tos_runtime/`, executed by the TOS kernel.
-- `config/strategies/futures/setup_d_vwap_reversion.yaml` is the one strategy
-  YAML left — it is the frozen legacy Setup D witness's input, read by the offline
-  dataset producer (`tools/tos_cp3/produce_fields.py`) and the equivalence
-  comparison. The **live** CP-3 producer evaluates each tenant's declarative
-  `fields.yaml` instead (P2-c, 2026-11-18). Keep the witness byte-identical until
-  `TOS_PAPER_READY`.
+- There is no strategy YAML outside `config/tos_runtime/` any more. The frozen
+  legacy Setup D witness, its strategy file and the offline dataset producer that
+  read them retired in Y2 of
+  [the YAML-native plan](docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md).
+  Every CP-3 producer — live and replay — evaluates the tenant's own declarative
+  `fields.yaml`, and that file is the only source of a field's value.
 - New thresholds, risk knobs, symbols, and feature flags should be added to
   config files, not hardcoded.
 - Futures strategies must support long and short symmetry.

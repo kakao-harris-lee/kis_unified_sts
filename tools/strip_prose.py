@@ -24,9 +24,11 @@ Scope started as the S4 scope of
 ``docs/plans/2026-11-13-tos-code-halving-plan.md`` (the tos trees and the tos
 tools) and was widened on 2026-11-20 to all of ``tools/`` and ``tests/``.
 ``shared/``, ``scripts/``, ``services/`` and ``cli/`` are refused outright even
-when named explicitly: ``shared/decision/setups/vwap_reversion.py`` and its
-dependencies are the B3 witness and must stay byte-identical until
-``TOS_PAPER_READY``. The refusal reads the whole path, so the four tests under
+when named explicitly. The refusal was first written to protect the frozen B3
+witness under ``shared/decision/setups/``, which retired in Y2 of
+``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md``; it stays
+because those four trees are read by people and by operators, not only by this
+repo's agents. The refusal reads the whole path, so the four tests under
 ``tests/unit/scripts/`` are refused too -- a false refusal, which is the
 direction this rail is allowed to be wrong in.
 

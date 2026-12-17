@@ -39,10 +39,6 @@ _CONFIG_ROOT = _REPO_ROOT / "config" / "tos_runtime"
 _LONG_DIR = _CONFIG_ROOT / "cp3-setup-d-long"
 _SHORT_DIR = _CONFIG_ROOT / "cp3-setup-d-short"
 
-_LEGACY_STRATEGY_YAML = (
-    _REPO_ROOT / "config" / "strategies" / "futures" / "setup_d_vwap_reversion.yaml"
-)
-
 _RETIRED_AT_LEGACY_FINAL = frozenset({"shared/strategy/entry/setup_d_adapter.py"})
 
 
@@ -546,9 +542,10 @@ def test_short_entry_comparison_is_the_positive_side_through_its_binding() -> No
 
 def test_short_z_entry_binding_is_plus_trunc_extreme_atr_mult_times_1000() -> None:
     """``z_entry_min_x1000 == +trunc(extreme_atr_mult x 1000)``, the SHORT mirror of the LONG"""
-    legacy = yaml.safe_load(_LEGACY_STRATEGY_YAML.read_text(encoding="utf-8"))
-    extreme = legacy["strategy"]["entry"]["params"]["extreme_atr_mult"]
-    threshold = int(extreme * 1000)
+    # The legacy strategy YAML this was derived FROM retired in Y2 of
+    # docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md; the value it
+    # carried (extreme_atr_mult 1.8) is pinned here and in the LONG tree's binding.
+    threshold = 1800
 
     short_bindings = _mapping(_SHORT_DIR, "strategy_bindings.yaml")["strategies"][
         "setup_d_short.strategy"
@@ -761,15 +758,6 @@ def test_short_tree_records_its_parity_result() -> None:
     assert "short_blocked_regimes" in prose
     assert "setup_d_adapter" in prose
     assert "B1b-D8" in prose
-
-    legacy = yaml.safe_load(_LEGACY_STRATEGY_YAML.read_text(encoding="utf-8"))
-    params = legacy["strategy"]["entry"]["params"]
-    assert params[
-        "short_blocked_regimes"
-    ], "README §3.3 claims the legacy strategy blocks SHORT in some regimes; it no longer does"
-    assert not params[
-        "long_blocked_regimes"
-    ], "README §3.3 claims the guard was SHORT-only; long_blocked_regimes is now non-empty"
 
     source = _retired_aware_source("shared/strategy/entry/setup_d_adapter.py")
     if source is not None:

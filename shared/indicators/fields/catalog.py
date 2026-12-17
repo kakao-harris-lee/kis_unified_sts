@@ -41,10 +41,10 @@ per op, what happens when a ``None`` reaches it:
   ``when_missing`` constant.
 
 So the only way a missing value can become a definite boolean is an explicit
-``permissive``, which is how the legacy setup's warmup behaviour ("the gate is
-PERMISSIVE during warmup, never silently dead" —
-``shared/decision/setups/vwap_reversion.py::_vol_reference``) is written
-declaratively.
+``permissive``, which is how the retired Setup D witness's warmup behaviour
+("the gate is PERMISSIVE during warmup, never silently dead") is written
+declaratively. The witness retired in Y2 of
+``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md``.
 
 :class:`NonePolicy` governs the STATELESS ops. A stateful (``gated_*``) op
 handles its own missing input, because it must read its window on every bar to
@@ -194,7 +194,7 @@ _STR = ValueKind.STR
 #: parameters. ``sample_when`` names a previously declared BOOL field: the
 #: current bar's value enters the window only on a bar where that field is true,
 #: which is what reproduces "the windows only advance on in-window bars with
-#: usable inputs" (``vwap_reversion.py::check`` step 3).
+#: usable inputs" — step 3 of the retired Setup D witness's ``check``.
 _GATED_WINDOW_PARAMS: Final[tuple[str, ...]] = ("window", "warmup", "sample_when")
 
 #: Every op of ``tos-field-catalog/1``, in the order of the plan's table §2.3.

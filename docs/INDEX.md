@@ -52,7 +52,7 @@
 | [plans/](plans/) | 지금 도는 것의 결정 기록과 코드·설정이 인용하는 설계 문서 → [plans/INDEX.md](plans/INDEX.md) |
 | [broker-profiles/](broker-profiles/) | KIS capability profile(런타임·검사기가 읽는다) + 측정 캠페인 증거 |
 | [runbooks/](runbooks/) | 운영 런북 → [README.md § Runbooks](../README.md#runbooks) |
-| [superpowers/specs/](superpowers/specs/) | 살아 있는 설계 스펙 둘 — Setup D VWAP 되돌림(B3 증인의 설계)과 그 추세 필터. 둘 다 `config/strategies/futures/setup_d_vwap_reversion.yaml` 이 인용한다 |
+| [superpowers/specs/](superpowers/specs/) | 설계 스펙 둘 — Setup D VWAP 되돌림(B3 증인의 설계)과 그 추세 필터. **둘 다 역사 기록이다**: 그 증인과 증인이 읽던 전략 YAML 은 [YAML 단일화 계획](plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md) §7(Y2)로 퇴역했다 |
 
 ## 새 문서를 더할 때
 

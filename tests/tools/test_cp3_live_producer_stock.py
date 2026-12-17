@@ -21,7 +21,6 @@ from tools.broker_probes.common import (
     assert_read_only_call,
 )
 from tools.tos_cp3 import quote_client
-from tools.tos_cp3.legacy_setup_d_driver import produce_bars  # noqa: E402
 from tools.tos_cp3.live_producer import band_line as band_line_mod
 from tools.tos_cp3.live_producer import band_probe
 from tools.tos_cp3.live_producer import config as config_mod
@@ -31,10 +30,7 @@ from tools.tos_cp3.live_producer import real_quotes as real_quotes_mod
 from tools.tos_cp3.live_producer.config import LiveProducerRefused
 from tools.tos_cp3.minute_probe import frame as bars_to_frame
 from tools.tos_cp3.produce_fields import (
-    ContractSpecRegistry,
-    load_strategy_inputs,
-    resolve_contract_spec,
-    resolve_open_anchor,
+    produce_bars_declarative,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -47,10 +43,6 @@ SEED_DAYS = [date(2026, 10, d) for d in (6, 7, 8, 12, 13, 14, 15, 16)]
 TARGET = date(2026, 10, 19)
 
 TENANT_TREE = _REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-stock-005930"
-#: The offline witness driver still reads it; the producer no longer does (Y1).
-LEGACY_STRATEGY_YAML = (
-    _REPO_ROOT / "config" / "strategies" / "futures" / "setup_d_vwap_reversion.yaml"
-)
 STOCK_SESSION_BARS = 380
 TARGET_BARS = 40
 TARGET_SESSION_END = "09:40"
@@ -652,19 +644,8 @@ def test_a_stock_session_publishes_b1a_equal_lines_under_the_stock_layout(
         bars.extend(
             parse_ohlcv(SYMBOL, day.strftime("%Y%m%d"), {"output2": market.rows(day)})
         )
-    reference = produce_bars(
-        bars_to_frame(bars),
-        symbol=SYMBOL,
-        strategy=load_strategy_inputs(LEGACY_STRATEGY_YAML),
-        contract_spec=resolve_contract_spec(
-            SYMBOL,
-            ContractSpecRegistry.from_yaml(
-                str(config.execution_yaml), block="stock_contract_spec"
-            ),
-        ),
-        anchor=resolve_open_anchor(
-            cli_value="09:00", first_session=TARGET, last_session=TARGET
-        ),
+    reference = produce_bars_declarative(
+        bars_to_frame(bars), symbol=SYMBOL, document=producer.document
     )
     expected = {r.raw_event_id: r.fields for r in reference.records}
     live = {row["raw_event_id"]: row["fields"] for row in rows}
