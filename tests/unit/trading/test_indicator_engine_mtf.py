@@ -628,52 +628,50 @@ class TestMTFEdgeCases:
         assert acc._get_bucket(1014) == 1000
         assert acc._get_bucket(1015) == 1015
 
-    def test_zero_volume_candles(self):
-        """Zero-volume candles should aggregate correctly."""
+    @pytest.mark.parametrize(
+        ("base_price", "price_step", "volume", "next_volume", "expected"),
+        [
+            pytest.param(100.0, 1.0, 0, 1000, {"volume": 0}, id="zero-volume"),
+            pytest.param(
+                1000000.0,
+                100.0,
+                100,
+                100,
+                {"high": 1000100.0, "low": 999900.0},
+                id="price-extremes",
+            ),
+        ],
+    )
+    def test_candle_value_extremes(
+        self, base_price, price_step, volume, next_volume, expected
+    ):
         acc = MultiTimeframeCandleAccumulator(timeframe_minutes=5, maxlen=100)
 
         for i in range(5):
             candle = Candle(
-                open=100.0, high=101.0, low=99.0, close=100.5, volume=0, minute=930 + i
-            )
-            acc.on_1m_candle(candle)
-
-        next_candle = Candle(
-            open=100.5, high=101.5, low=99.5, close=101.0, volume=1000, minute=935
-        )
-        result = acc.on_1m_candle(next_candle)
-
-        assert result is not None
-        assert result.volume == 0, "Aggregated volume should be 0"
-
-    def test_price_extremes(self):
-        """Very large or very small prices should aggregate correctly."""
-        acc = MultiTimeframeCandleAccumulator(timeframe_minutes=5, maxlen=100)
-
-        for i in range(5):
-            candle = Candle(
-                open=1000000.0,
-                high=1000100.0,
-                low=999900.0,
-                close=1000050.0,
-                volume=100,
+                open=base_price,
+                high=base_price + price_step,
+                low=base_price - price_step,
+                close=base_price + price_step / 2,
+                volume=volume,
                 minute=930 + i,
             )
             acc.on_1m_candle(candle)
 
         next_candle = Candle(
-            open=1000050.0,
-            high=1000150.0,
-            low=999950.0,
-            close=1000100.0,
-            volume=100,
+            open=base_price + price_step / 2,
+            high=base_price + price_step * 1.5,
+            low=base_price - price_step / 2,
+            close=base_price + price_step,
+            volume=next_volume,
             minute=935,
         )
         result = acc.on_1m_candle(next_candle)
 
         assert result is not None
-        assert result.high == 1000100.0
-        assert result.low == 999900.0
+        for field, value in expected.items():
+            assert getattr(result, field) == value
+
 
 
 def _seed_minutes(
