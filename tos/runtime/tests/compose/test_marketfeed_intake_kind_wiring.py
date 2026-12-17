@@ -50,17 +50,43 @@ def _valid_marketfeed_raw(*, journal_path: Path) -> dict[str, Any]:
     }
 
 
-def test_missing_intake_kind_refuses(
-    tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
+@pytest.mark.parametrize(
+    ("raw_deletes", "raw_overrides", "match"),
+    [
+        pytest.param(("intake_kind",), {}, "intake_kind", id="missing"),
+        pytest.param((), {"intake_kind": None}, "intake_kind", id="null"),
+        # ``journal_path`` is deliberately OMITTED from ``raw`` (not merely left at its valid
+        pytest.param(
+            ("journal_path",),
+            {"intake_kind": "kis_quote"},
+            "is not one of",
+            id="unknown",
+        ),
+        # ``match`` is narrowed to ``"required when intake_kind"`` — the fragment unique to
+        pytest.param(
+            ("journal_path",), {}, "required when intake_kind", id="journal_path_absent"
+        ),
+    ],
+)
+def test_an_unusable_intake_kind_refuses(
+    tmp_path: Path,
+    config_dir: Path,
+    data_dir: Path,
+    custody_root: Path,
+    raw_deletes: tuple[str, ...],
+    raw_overrides: dict[str, object],
+    match: str,
 ) -> None:
     journal_path = tmp_path / "journal.jsonl"
     _write_journal(journal_path, [])
     _write_critical_input_policy(config_dir)
     raw = _valid_marketfeed_raw(journal_path=journal_path)
-    del raw["intake_kind"]
+    for key in raw_deletes:
+        del raw[key]
+    raw.update(raw_overrides)
     _write_marketfeed_config_raw(config_dir, raw)
 
-    with pytest.raises(MarketFeedConfigError, match="intake_kind"):
+    with pytest.raises(MarketFeedConfigError, match=match):
         _compose(tmp_path, config_dir, data_dir, custody_root)
 
 
@@ -80,51 +106,6 @@ def test_missing_or_non_positive_closed_evaluation_interval_refuses(
 
     with pytest.raises(MarketFeedConfigError, match="time_evaluate_closed_interval_ms"):
         load_marketfeed_config(config_dir / "marketfeed.yaml")
-
-
-def test_null_intake_kind_refuses(
-    tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-) -> None:
-    journal_path = tmp_path / "journal.jsonl"
-    _write_journal(journal_path, [])
-    _write_critical_input_policy(config_dir)
-    raw = _valid_marketfeed_raw(journal_path=journal_path)
-    raw["intake_kind"] = None
-    _write_marketfeed_config_raw(config_dir, raw)
-
-    with pytest.raises(MarketFeedConfigError, match="intake_kind"):
-        _compose(tmp_path, config_dir, data_dir, custody_root)
-
-
-def test_unknown_intake_kind_refuses(
-    tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-) -> None:
-    """``journal_path`` is deliberately OMITTED from ``raw`` (not merely left at its valid"""
-    journal_path = tmp_path / "journal.jsonl"
-    _write_journal(journal_path, [])
-    _write_critical_input_policy(config_dir)
-    raw = _valid_marketfeed_raw(journal_path=journal_path)
-    del raw["journal_path"]
-    raw["intake_kind"] = "kis_quote"
-    _write_marketfeed_config_raw(config_dir, raw)
-
-    with pytest.raises(MarketFeedConfigError, match="is not one of"):
-        _compose(tmp_path, config_dir, data_dir, custody_root)
-
-
-def test_journal_path_absent_with_journal_intake_refuses(
-    tmp_path: Path, config_dir: Path, data_dir: Path, custody_root: Path
-) -> None:
-    """``match`` is narrowed to ``"required when intake_kind"`` — the fragment unique to"""
-    journal_path = tmp_path / "journal.jsonl"
-    _write_journal(journal_path, [])
-    _write_critical_input_policy(config_dir)
-    raw = _valid_marketfeed_raw(journal_path=journal_path)
-    del raw["journal_path"]
-    _write_marketfeed_config_raw(config_dir, raw)
-
-    with pytest.raises(MarketFeedConfigError, match="required when intake_kind"):
-        _compose(tmp_path, config_dir, data_dir, custody_root)
 
 
 def test_shipped_example_file_is_all_null_and_therefore_refuses() -> None:
