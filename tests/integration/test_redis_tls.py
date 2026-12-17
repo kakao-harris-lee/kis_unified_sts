@@ -49,31 +49,21 @@ def redis_url():
 
 
 @pytest.mark.parametrize(
-    ("env", "scheme", "password"),
+    ("password", "tls_enabled", "scheme"),
     [
-        pytest.param({}, "redis://", None, id="non-tls-default"),
-        pytest.param(
-            {"REDIS_TLS_ENABLED": "true"}, "rediss://", None, id="tls-enabled"
-        ),
-        pytest.param(
-            {"REDIS_PASSWORD": "testpass123", "REDIS_TLS_ENABLED": "false"},
-            "redis://",
-            "testpass123",
-            id="password-non-tls",
-        ),
-        pytest.param(
-            {"REDIS_PASSWORD": "testpass123", "REDIS_TLS_ENABLED": "true"},
-            "rediss://",
-            "testpass123",
-            id="password-tls",
-        ),
+        pytest.param(None, None, "redis://", id="non-tls-default"),
+        pytest.param(None, "true", "rediss://", id="tls-enabled"),
+        pytest.param("testpass123", "false", "redis://", id="password-non-tls"),
+        pytest.param("testpass123", "true", "rediss://", id="password-tls"),
     ],
 )
-def test_redis_url_scheme(clean_env, monkeypatch, env, scheme, password):
+def test_redis_url_scheme(clean_env, monkeypatch, password, tls_enabled, scheme):
     from shared.config.secrets import SecretsManager
 
+    env = {"REDIS_PASSWORD": password, "REDIS_TLS_ENABLED": tls_enabled}
     for key, value in env.items():
-        monkeypatch.setenv(key, value)
+        if value is not None:
+            monkeypatch.setenv(key, value)
     SecretsManager.clear_cache()
 
     url = SecretsManager.redis_url()
