@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from shared.indicators.resolver import StreamingIndicatorResolver
 
 
@@ -101,9 +103,15 @@ def test_collect_entry_indicators_injects_recent_range_for_setup_c():
     assert engine.range_calls == [("A05603", 15)]
 
 
-def test_collect_entry_indicators_skips_recent_range_when_engine_lacks_method():
-    """No ``get_recent_range`` → range keys are simply absent (no crash)."""
-    engine = _FakeEngine()
+@pytest.mark.parametrize(
+    "engine_factory",
+    [
+        pytest.param(_FakeEngine, id="missing-method"),
+        pytest.param(lambda: _RangeEngine(recent_range=None), id="empty-history"),
+    ],
+)
+def test_collect_entry_indicators_skips_unavailable_recent_range(engine_factory):
+    engine = engine_factory()
     resolver = StreamingIndicatorResolver(
         engine=engine,
         required_keys=["atr", "last_15min_high", "last_15min_low"],
@@ -114,19 +122,6 @@ def test_collect_entry_indicators_skips_recent_range_when_engine_lacks_method():
     assert "last_15min_high" not in indicators
     assert "last_15min_low" not in indicators
 
-
-def test_collect_entry_indicators_skips_recent_range_when_history_empty():
-    """``get_recent_range`` returning None (cold symbol) injects nothing."""
-    engine = _RangeEngine(recent_range=None)
-    resolver = StreamingIndicatorResolver(
-        engine=engine,
-        required_keys=["atr", "last_15min_high", "last_15min_low"],
-    )
-
-    indicators = resolver.collect_entry_indicators("A05603")
-
-    assert "last_15min_high" not in indicators
-    assert "last_15min_low" not in indicators
 
 
 def test_collect_entry_indicators_no_range_call_when_keys_not_required():
