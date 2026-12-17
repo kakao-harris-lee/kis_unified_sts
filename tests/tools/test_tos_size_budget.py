@@ -28,6 +28,7 @@ def _load_size_budget_module():
 sb = _load_size_budget_module()
 
 TODAY = dt.date(2026, 9, 7)
+_MISSING = object()
 
 
 def _write_config(path: Path, config: dict) -> None:
@@ -41,6 +42,7 @@ def _base_config(**overrides: object) -> dict:
         "module_max_lines": 5,
         "function_max_lines": 3,
         "scope": ["pkg"],
+        "measured_tolerance_lines": {"module": 2, "function": 1},
         "exceptions": [],
     }
     config.update(overrides)
@@ -200,33 +202,47 @@ def test_class_d_duplicate_decomposition_order(tmp_path: Path) -> None:
     assert _check_rc(config_path, tmp_path) == 1
 
 
-def test_class_f_measured_drift(tmp_path: Path) -> None:
-    _write_module_lines(tmp_path / "pkg" / "big.py", 7)
+@pytest.mark.parametrize(
+    ("registered", "actual", "expected_rc"),
+    [(6, 7, 0), (6, 9, 1), (7, 6, 0), (7, 7, 0)],
+)
+def test_measured_drift_tolerance(
+    tmp_path: Path, registered: int, actual: int, expected_rc: int
+) -> None:
+    _write_module_lines(tmp_path / "pkg" / "big.py", actual)
     config_path = tmp_path / "budget.yaml"
-    _write_config(
-        config_path,
-        _base_config(exceptions=[_exception_entry("pkg/big.py", 6)]),
-    )
+    raw_config = _base_config(exceptions=[_exception_entry("pkg/big.py", registered)])
+    del raw_config["measured_tolerance_lines"]["function"]
+    _write_config(config_path, raw_config)
 
     config, malformed = sb.load_config(config_path)
-    violations = sb.run_check(tmp_path, config, malformed, today=TODAY)
-    assert len(violations) == 1
-    assert violations[0].startswith("[measured-drift]")
-    assert "pkg/big.py" in violations[0]
-    assert "registered 6" in violations[0]
-    assert "actual 7" in violations[0]
+    tolerated_drift = []
+    violations = sb.run_check(
+        tmp_path, config, malformed, today=TODAY, tolerated_drift=tolerated_drift
+    )
+    assert len(violations) == expected_rc
+    assert len(tolerated_drift) == int(registered < actual <= registered + 2)
+    if expected_rc:
+        assert violations[0].startswith("[measured-drift]")
 
+    assert _check_rc(config_path, tmp_path) == expected_rc
+
+
+@pytest.mark.parametrize("invalid", [-1, 1.5, "2", True, None, _MISSING])
+def test_measured_tolerance_rejects_invalid_values(
+    tmp_path: Path, invalid: object
+) -> None:
+    config_path = tmp_path / "budget.yaml"
+    raw_config = _base_config()
+    if invalid is _MISSING:
+        del raw_config["measured_tolerance_lines"]
+    else:
+        raw_config["measured_tolerance_lines"]["module"] = invalid
+    _write_config(config_path, raw_config)
+
+    with pytest.raises(sb.SizeBudgetConfigError):
+        sb.load_config(config_path)
     assert _check_rc(config_path, tmp_path) == 1
-
-    _write_config(
-        config_path,
-        _base_config(exceptions=[_exception_entry("pkg/big.py", 7)]),
-    )
-    config, malformed = sb.load_config(config_path)
-    violations = sb.run_check(tmp_path, config, malformed, today=TODAY)
-    assert violations == []
-
-    assert _check_rc(config_path, tmp_path) == 0
 
 
 def test_class_e_missing_config_file(tmp_path: Path) -> None:
