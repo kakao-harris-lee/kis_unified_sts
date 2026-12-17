@@ -27,7 +27,7 @@ model: sonnet
 ```
 tests/
 ├── unit/            api config dashboard decision determinism execution
-│                   indicators instruments kis macro models resilience risk
+│                   indicators instruments kis macro models risk
 │                   scripts storage strategy streaming trading utils backtest
 │                   collector
 ├── tools/           broker_probes 및 tos_cp3 도구 테스트 (스위트 벽시계의 ~60%)
