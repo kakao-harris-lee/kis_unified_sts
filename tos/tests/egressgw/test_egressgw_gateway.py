@@ -1328,41 +1328,27 @@ def test_the_resolver_is_asked_exactly_once_per_attempt_and_is_given_the_attempt
     assert seen[0] is attempt
 
 
-def test_a_resolver_that_returns_none_is_the_same_recorded_context_missing_stop() -> (
-    None
-):
-    """(design #35 §3.1 (1)) The lazy form of a missing entry is the same fail-closed stop."""
+@pytest.mark.parametrize(
+    "contexts",
+    [
+        pytest.param(lambda _attempt: None, id="resolver_returns_none"),
+        pytest.param("not a mapping and not callable", id="neither_admitted_shape"),
+    ],
+)
+def test_a_contexts_argument_binding_nothing_is_the_recorded_context_missing_stop(
+    contexts: Any,
+) -> None:
+    """(design #35 §3.1) Both admitted shapes are positive membership — the rest is a stop."""
     attempt, _context = happy_context()
     transport = full_fill_transport()
     sink = RecordingGatewayEvidenceSink()
-    gateway = BrokerEgressGateway(
-        contexts=lambda _attempt: None, transport=transport, sink=sink
-    )
+    gateway = BrokerEgressGateway(contexts=contexts, transport=transport, sink=sink)
 
     assert gateway(attempt).accepted_for_transmission is None
     assert transport.requests == ()
     assert gateway.results == ()
     (record,) = sink.records
     assert record.kind == "SEND_REFUSED"
-    assert record.halt_reason is SendHaltReason.CONTEXT_MISSING
-    assert record.detail is not None
-    assert "no send-boundary context is bound" in record.detail
-
-
-def test_a_contexts_argument_that_is_neither_shape_admits_nothing() -> None:
-    """(design #35 §3.1) Both admitted shapes are positive membership — the rest is a stop."""
-    attempt, _context = happy_context()
-    transport = full_fill_transport()
-    sink = RecordingGatewayEvidenceSink()
-    gateway = BrokerEgressGateway(
-        contexts="not a mapping and not callable",  # type: ignore[arg-type]
-        transport=transport,
-        sink=sink,
-    )
-
-    assert gateway(attempt).accepted_for_transmission is None
-    assert transport.requests == ()
-    (record,) = sink.records
     assert record.halt_reason is SendHaltReason.CONTEXT_MISSING
     assert record.detail is not None
     assert "no send-boundary context is bound" in record.detail
