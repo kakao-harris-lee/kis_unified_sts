@@ -65,7 +65,6 @@ nobody prunes cannot grow the response — or the dropdown — without bound.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -78,12 +77,11 @@ from typing import Any
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.dashboard.routes import _documents as documents
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/tos", tags=["tos"])
-
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_DEFAULT_PROJECTION_PATH = "data/tos_runtime/operator_projection.json"
 
 #: Mirrors ``tools/tos_cp3/export_bars.py``'s own constants. The two sides meet
 #: through the file, never through an import (the exporter is legacy-side and
@@ -147,18 +145,8 @@ _DEFAULT_SESSION_LIST_MAX = 200
 
 
 def _bars_dir() -> Path:
-    """The directory holding the exported documents, INSIDE this container.
-
-    Derived from ``TOS_OPERATOR_PROJECTION_PATH`` — the same env var the
-    projection reader uses — so the two read models cannot drift onto different
-    mounts. Its host counterpart is ``TOS_OPERATOR_PROJECTION_DIR``; the compose
-    file calls them a pair that must be set together.
-    """
-    raw = os.environ.get("TOS_OPERATOR_PROJECTION_PATH", _DEFAULT_PROJECTION_PATH)
-    path = Path(raw)
-    if not path.is_absolute():
-        path = _REPO_ROOT / path
-    return path.parent / _BARS_SUBDIR
+    """The directory holding the exported documents, INSIDE this container."""
+    return documents.exported_document_path(_BARS_SUBDIR)
 
 
 def _session_list_max() -> int:
@@ -801,11 +789,14 @@ def _unavailable(
     unreadable file, invalid JSON, schema or version mismatch — logs at
     ``WARNING``, which reaches the container's stderr.
     """
-    logger.log(level, "tos bars document unavailable (%s): %s", reason, path)
-    return TosBarsResponse(
-        available=False,
-        reason=reason,
+    return documents.unavailable_response(
+        TosBarsResponse,
+        logger,
+        "tos bars document",
+        reason,
+        path,
         age_seconds=age_seconds,
+        level=level,
         session=session,
         document=None,
     )
@@ -855,52 +846,41 @@ def _read_document(bars_dir: Path, session_id: str) -> TosBarsResponse:
         )
 
     path = bars_dir / f"{session_id}.json"
-    age_seconds: float | None = None
     try:
-        # The exporter atomically replaces the file; read age and content from
-        # the same open inode so a concurrent export cannot mix generations.
-        with path.open(encoding="utf-8") as stream:
-            mtime = os.fstat(stream.fileno()).st_mtime
-            delta = time.time() - mtime
-            age_seconds = delta if delta >= 0 else None
-            payload = json.load(stream)
-    except FileNotFoundError:
+        payload, age_seconds = documents.read_json_document(
+            path, expected_schema=_SUPPORTED_SCHEMA_VERSION
+        )
+    except documents.DocumentAbsent:
         return _unavailable(
             "bars document absent", path, session=session_id, level=logging.INFO
         )
-    except (UnicodeError, json.JSONDecodeError) as exc:
+    except documents.DocumentInvalidJson as exc:
         return _unavailable(
-            f"invalid json: {type(exc).__name__}", path, age_seconds, session_id
-        )
-    except OSError as exc:
-        # NOT a data-format problem: a 0700 directory or a uid mismatch on the
-        # mount. It gets its own reason so the operator looks at permissions
-        # rather than at the exporter's output.
-        return _unavailable(
-            f"cannot read bars document: {type(exc).__name__}",
+            f"invalid json: {type(exc.error).__name__}",
             path,
-            age_seconds,
+            exc.age_seconds,
             session_id,
         )
-
-    if not isinstance(payload, dict):
+    except documents.DocumentUnreadable as exc:
+        return _unavailable(
+            f"cannot read bars document: {type(exc.error).__name__}",
+            path,
+            exc.age_seconds,
+            session_id,
+        )
+    except documents.DocumentNotObject as exc:
         return _unavailable(
             "invalid json: top-level value is not an object",
             path,
-            age_seconds,
+            exc.age_seconds,
             session_id,
         )
-
-    schema_version = payload.get("schema_version")
-    # `type(...) is int` excludes `bool`: `True == 1`, so a JSON `true` would
-    # otherwise pass this gate and render as a valid v1 document.
-    if type(schema_version) is not int or schema_version != _SUPPORTED_SCHEMA_VERSION:
-        # The type, never the value — `schema_version` is read from the file.
+    except documents.DocumentUnsupportedSchema as exc:
         return _unavailable(
-            f"unsupported schema_version (expected {_SUPPORTED_SCHEMA_VERSION}, "
-            f"got {type(schema_version).__name__})",
+            f"unsupported schema_version (expected {exc.expected}, "
+            f"got {type(exc.value).__name__})",
             path,
-            age_seconds,
+            exc.age_seconds,
             session_id,
         )
 

@@ -56,23 +56,19 @@ internet behind Cloudflare Access, so this is the part to get right, and it is
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import time
+from functools import partial
 from pathlib import Path
 
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.dashboard.routes import _documents as documents
 from services.dashboard.routes._redact import redact_payload
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/tos", tags=["tos"])
-
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_DEFAULT_PROJECTION_PATH = "data/tos_runtime/operator_projection.json"
 
 #: Mirrors ``tools/tos_cp3/export_status.py``'s own constants. The two sides meet
 #: through the file, never through an import (the exporter is host-side and this
@@ -84,19 +80,8 @@ _SUPPORTED_SCHEMA_VERSION = 1
 
 
 def _document_path() -> Path:
-    """The document's path INSIDE this container.
-
-    Derived from ``TOS_OPERATOR_PROJECTION_PATH`` — the same env var the
-    projection, bars and symbols readers use — so the four read models cannot
-    drift onto different mounts. Its host counterpart is
-    ``TOS_OPERATOR_PROJECTION_DIR``; the compose file calls them a pair that
-    must be set together.
-    """
-    raw = os.environ.get("TOS_OPERATOR_PROJECTION_PATH", _DEFAULT_PROJECTION_PATH)
-    path = Path(raw)
-    if not path.is_absolute():
-        path = _REPO_ROOT / path
-    return path.parent / _STATUS_SUBDIR / _DOCUMENT_NAME
+    """The document's path INSIDE this container."""
+    return documents.exported_document_path(_STATUS_SUBDIR, _DOCUMENT_NAME)
 
 
 class StatusIssue(BaseModel):
@@ -464,65 +449,43 @@ class TosStatusResponse(BaseModel):
     # it from the server log line in `_unavailable` instead.
 
 
-def _unavailable(
-    reason: str,
-    path: Path,
-    age_seconds: float | None = None,
-    level: int = logging.WARNING,
-) -> TosStatusResponse:
-    """The one unavailable shape, logged at a level that matches the cause.
-
-    ``status document absent`` is a **normal** state before the first export, so
-    it logs at ``INFO``. A real fault — unreadable file, invalid JSON, schema or
-    version mismatch — logs at ``WARNING``, which reaches the container's stderr.
-    """
-    logger.log(level, "tos status document unavailable (%s): %s", reason, path)
-    return TosStatusResponse(
-        available=False,
-        reason=reason,
-        age_seconds=age_seconds,
-        document=None,
-    )
+_unavailable = partial(
+    documents.unavailable_response,
+    TosStatusResponse,
+    logger,
+    "tos status document",
+    document=None,
+)
 
 
 def _read_document(path: Path) -> TosStatusResponse:
     """Read and validate the document, or report why not."""
-    age_seconds: float | None = None
     try:
-        # The exporter atomically replaces the file; read age and content from
-        # the same open inode so a concurrent export cannot mix generations.
-        with path.open(encoding="utf-8") as stream:
-            mtime = os.fstat(stream.fileno()).st_mtime
-            delta = time.time() - mtime
-            age_seconds = delta if delta >= 0 else None
-            payload = json.load(stream)
-    except FileNotFoundError:
+        payload, age_seconds = documents.read_json_document(
+            path, expected_schema=_SUPPORTED_SCHEMA_VERSION
+        )
+    except documents.DocumentAbsent:
         return _unavailable("status document absent", path, level=logging.INFO)
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        return _unavailable(f"invalid json: {type(exc).__name__}", path, age_seconds)
-    except OSError as exc:
-        # NOT a data-format problem: a 0700 directory or a uid mismatch on the
-        # mount. It gets its own reason so the operator looks at permissions
-        # rather than at the exporter's output.
+    except documents.DocumentInvalidJson as exc:
         return _unavailable(
-            f"cannot read status document: {type(exc).__name__}", path, age_seconds
+            f"invalid json: {type(exc.error).__name__}", path, exc.age_seconds
         )
-
-    if not isinstance(payload, dict):
+    except documents.DocumentUnreadable as exc:
         return _unavailable(
-            "invalid json: top-level value is not an object", path, age_seconds
-        )
-
-    schema_version = payload.get("schema_version")
-    # `type(...) is int` excludes `bool`: `True == 1`, so a JSON `true` would
-    # otherwise pass this gate and render as a valid v1 document.
-    if type(schema_version) is not int or schema_version != _SUPPORTED_SCHEMA_VERSION:
-        # The type, never the value — `schema_version` is read from the file.
-        return _unavailable(
-            f"unsupported schema_version (expected {_SUPPORTED_SCHEMA_VERSION}, "
-            f"got {type(schema_version).__name__})",
+            f"cannot read status document: {type(exc.error).__name__}",
             path,
-            age_seconds,
+            exc.age_seconds,
+        )
+    except documents.DocumentNotObject as exc:
+        return _unavailable(
+            "invalid json: top-level value is not an object", path, exc.age_seconds
+        )
+    except documents.DocumentUnsupportedSchema as exc:
+        return _unavailable(
+            f"unsupported schema_version (expected {exc.expected}, "
+            f"got {type(exc.value).__name__})",
+            path,
+            exc.age_seconds,
         )
 
     # Redact BEFORE validating, so nothing a hostile or regressed document

@@ -6,7 +6,7 @@ condition 3, decision 9 of
 JSON file exported by ``tos_runtime`` at the end of every driver turn and
 mirrors its fields verbatim into a Pydantic v2 DTO. It never writes anything,
 and it never imports ``tos`` or ``tos_runtime`` — the file is opened purely
-as a path (``Path.read_text`` / ``json.loads``), which keeps it outside the
+as a path (the shared ``read_json_document`` helper), which keeps it outside the
 reverse-import firewall (TOS-FW-R, ``tools/tos_firewall_check.py`` rule
 (e)/(g)) and outside the legacy virtualenv's dependency set (``tos_runtime``
 is not installed there).
@@ -26,10 +26,7 @@ shared with the UI's matcher.
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import time
 from pathlib import Path
 from types import UnionType
 from typing import Union, get_args, get_origin
@@ -37,19 +34,16 @@ from typing import Union, get_args, get_origin
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict
 
+from services.dashboard.routes import _documents as documents
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/tos", tags=["tos"])
-
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_DEFAULT_PROJECTION_PATH = "data/tos_runtime/operator_projection.json"
 _SUPPORTED_SCHEMA_VERSION = 1
 
 
 def _projection_path() -> Path:
-    raw = os.environ.get("TOS_OPERATOR_PROJECTION_PATH", _DEFAULT_PROJECTION_PATH)
-    path = Path(raw)
-    return path if path.is_absolute() else _REPO_ROOT / path
+    return documents.exported_document_path()
 
 
 class _RuntimeIdentity(BaseModel):
@@ -295,50 +289,32 @@ def _unavailable(
 
 
 def _read_projection(path: Path) -> TosProjectionResponse:
-    age_seconds = None
     try:
-        # The exporter atomically replaces the file. Read age and content from
-        # the same open inode so a concurrent export cannot mix generations.
-        with path.open(encoding="utf-8") as stream:
-            mtime = os.fstat(stream.fileno()).st_mtime
-            delta = time.time() - mtime
-            age_seconds = delta if delta >= 0 else None
-            payload = json.load(stream)
-    except FileNotFoundError:
-        # Normal outside a session — INFO, not WARNING. See `_unavailable`.
+        payload, age_seconds = documents.read_json_document(
+            path, expected_schema=_SUPPORTED_SCHEMA_VERSION
+        )
+    except documents.DocumentAbsent:
         return _unavailable("projection file absent", path, level=logging.INFO)
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        return _unavailable(f"invalid json: {type(exc).__name__}", path, age_seconds)
-    except OSError as exc:
-        # NOT a data-format problem: a 0700 directory, a uid mismatch, or a
-        # directory where a file was expected. The runbook names this as the
-        # first installation hazard, so it gets its own reason — folding it
-        # into "invalid json" would send the operator to look at the exporter's
-        # output instead of at the mount's permissions.
+    except documents.DocumentInvalidJson as exc:
         return _unavailable(
-            f"cannot read projection: {type(exc).__name__}", path, age_seconds
+            f"invalid json: {type(exc.error).__name__}", path, exc.age_seconds
         )
-
-    if not isinstance(payload, dict):
+    except documents.DocumentUnreadable as exc:
         return _unavailable(
-            "invalid json: top-level value is not an object", path, age_seconds
-        )
-
-    schema_version = payload.get("schema_version")
-    # `type(...) is int` excludes `bool`: `True != 1` is False, so a JSON
-    # `true` passed this gate and pydantic coerced it to 1 — the document
-    # rendered as a valid v1 projection (measured). `bool` is an `int`
-    # subclass, so `isinstance` would not exclude it.
-    if type(schema_version) is not int or schema_version != _SUPPORTED_SCHEMA_VERSION:
-        # The type, never the value: `schema_version` is read from the file,
-        # so `{schema_version!r}` would echo arbitrary file content (a long
-        # string, a nested object) into a body the browser polls. An operator
-        # needs to know the document is not v1, not what byte it carried.
-        return _unavailable(
-            f"unsupported schema_version (expected {_SUPPORTED_SCHEMA_VERSION}, "
-            f"got {type(schema_version).__name__})",
+            f"cannot read projection: {type(exc.error).__name__}",
             path,
-            age_seconds,
+            exc.age_seconds,
+        )
+    except documents.DocumentNotObject as exc:
+        return _unavailable(
+            "invalid json: top-level value is not an object", path, exc.age_seconds
+        )
+    except documents.DocumentUnsupportedSchema as exc:
+        return _unavailable(
+            f"unsupported schema_version (expected {exc.expected}, "
+            f"got {type(exc.value).__name__})",
+            path,
+            exc.age_seconds,
         )
 
     try:

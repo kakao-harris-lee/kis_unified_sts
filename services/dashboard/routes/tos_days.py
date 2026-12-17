@@ -40,11 +40,10 @@ to the internet behind Cloudflare Access — two mechanisms, not a promise:
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -58,14 +57,12 @@ from pydantic import (
     model_validator,
 )
 
+from services.dashboard.routes import _documents as documents
 from services.dashboard.routes._redact import redact_payload
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/tos", tags=["tos"])
-
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_DEFAULT_PROJECTION_PATH = "data/tos_runtime/operator_projection.json"
 
 #: Mirrors the A3 exporter's own constants (``sts tos day --json``). The two
 #: sides meet through the file, never through an import (the exporter is
@@ -82,19 +79,8 @@ _SUPPORTED_SCHEMA = "tos-days/1"
 
 
 def _document_path() -> Path:
-    """The document's path INSIDE this container.
-
-    Derived from ``TOS_OPERATOR_PROJECTION_PATH`` — the same env var the
-    projection, bars and symbols readers use — so the read models cannot drift
-    onto different mounts. Its host counterpart is
-    ``TOS_OPERATOR_PROJECTION_DIR``; the compose file calls them a pair that
-    must be set together.
-    """
-    raw = os.environ.get("TOS_OPERATOR_PROJECTION_PATH", _DEFAULT_PROJECTION_PATH)
-    path = Path(raw)
-    if not path.is_absolute():
-        path = _REPO_ROOT / path
-    return path.parent / _DAYS_SUBDIR / _DOCUMENT_NAME
+    """The document's path INSIDE this container."""
+    return documents.exported_document_path(_DAYS_SUBDIR, _DOCUMENT_NAME)
 
 
 class DaysWindow(BaseModel):
@@ -855,26 +841,13 @@ def _age_seconds(generated_at: str | None) -> float | None:
     return delta if delta >= 0 else None
 
 
-def _unavailable(
-    reason: str,
-    path: Path,
-    level: int = logging.WARNING,
-) -> TosDaysResponse:
-    """The one unavailable shape, logged at a level that matches the cause.
-
-    ``days document absent`` is a **normal** state before the first export, so
-    it logs at ``INFO`` (recorded in the call, silent in this deployment, where
-    the root logger keeps level ``WARNING``). A real fault — unreadable file,
-    invalid JSON, schema mismatch — logs at ``WARNING``, which reaches the
-    container's stderr.
-    """
-    logger.log(level, "tos days document unavailable (%s): %s", reason, path)
-    return TosDaysResponse(
-        available=False,
-        reason=reason,
-        age_seconds=None,
-        document=None,
-    )
+_unavailable = partial(
+    documents.unavailable_response,
+    TosDaysResponse,
+    logger,
+    "tos days document",
+    document=None,
+)
 
 
 def _read_document(path: Path) -> TosDaysResponse:
@@ -885,27 +858,26 @@ def _read_document(path: Path) -> TosDaysResponse:
     no timestamp it may stand behind.
     """
     try:
-        with path.open(encoding="utf-8") as stream:
-            payload = json.load(stream)
-    except FileNotFoundError:
+        payload, _ = documents.read_json_document(
+            path,
+            schema_field="schema",
+            expected_schema=_SUPPORTED_SCHEMA,
+            file_age=False,
+        )
+    except documents.DocumentAbsent:
         return _unavailable("days document absent", path, level=logging.INFO)
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        return _unavailable(f"invalid json: {type(exc).__name__}", path)
-    except OSError as exc:
-        # NOT a data-format problem: a 0700 directory or a uid mismatch on the
-        # mount. It gets its own reason so the operator looks at permissions
-        # rather than at the exporter's output.
-        return _unavailable(f"cannot read days document: {type(exc).__name__}", path)
-
-    if not isinstance(payload, dict):
-        return _unavailable("invalid json: top-level value is not an object", path)
-
-    schema = payload.get("schema")
-    if not isinstance(schema, str) or schema != _SUPPORTED_SCHEMA:
-        # The type, never the value — `schema` is read from the file.
+    except documents.DocumentInvalidJson as exc:
+        return _unavailable(f"invalid json: {type(exc.error).__name__}", path)
+    except documents.DocumentUnreadable as exc:
         return _unavailable(
-            f"unsupported schema (expected {_SUPPORTED_SCHEMA}, "
-            f"got {type(schema).__name__})",
+            f"cannot read days document: {type(exc.error).__name__}", path
+        )
+    except documents.DocumentNotObject:
+        return _unavailable("invalid json: top-level value is not an object", path)
+    except documents.DocumentUnsupportedSchema as exc:
+        return _unavailable(
+            f"unsupported schema (expected {exc.expected}, "
+            f"got {type(exc.value).__name__})",
             path,
         )
 
