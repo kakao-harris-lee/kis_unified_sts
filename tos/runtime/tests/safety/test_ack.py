@@ -6,7 +6,9 @@ import ast
 import json
 import os
 from pathlib import Path
+from typing import Any
 
+import pytest
 import yaml
 from tos_runtime.evidence.store import SqliteEvidenceStore
 from tos_runtime.safety.ack import (
@@ -115,11 +117,26 @@ def test_missing_ack_file_is_refused(
     assert _evidence_kinds(evidence_store) == ["STM_ALERT"]
 
 
-def test_wrong_mode_0644_is_refused(
-    tmp_path: Path, evidence_store: SqliteEvidenceStore, expected_owner_uid: int
+@pytest.mark.parametrize(
+    ("write_kwargs", "reason"),
+    [
+        pytest.param({"mode": 0o644}, "custody mode/owner gate", id="wrong_mode_0644"),
+        pytest.param(
+            {"environment_label": "paper"},
+            "environment_label",
+            id="environment_label_mismatch",
+        ),
+    ],
+)
+def test_an_ack_file_the_gate_rejects_is_refused(
+    tmp_path: Path,
+    evidence_store: SqliteEvidenceStore,
+    expected_owner_uid: int,
+    write_kwargs: dict[str, Any],
+    reason: str,
 ) -> None:
     seq = _append_stm_alert(evidence_store)
-    _write_ack_file(tmp_path / "approvals", alert_seq=seq, mode=0o644)
+    _write_ack_file(tmp_path / "approvals", alert_seq=seq, **write_kwargs)
 
     outcome = acknowledge_alert(
         evidence_store=evidence_store,
@@ -130,7 +147,7 @@ def test_wrong_mode_0644_is_refused(
     )
 
     assert outcome.acknowledged is False
-    assert "custody mode/owner gate" in outcome.reason
+    assert reason in outcome.reason
     assert _evidence_kinds(evidence_store) == ["STM_ALERT"]
 
 
@@ -151,25 +168,6 @@ def test_wrong_owner_uid_is_refused(
 
     assert outcome.acknowledged is False
     assert "custody mode/owner gate" in outcome.reason
-    assert _evidence_kinds(evidence_store) == ["STM_ALERT"]
-
-
-def test_environment_label_mismatch_is_refused(
-    tmp_path: Path, evidence_store: SqliteEvidenceStore, expected_owner_uid: int
-) -> None:
-    seq = _append_stm_alert(evidence_store)
-    _write_ack_file(tmp_path / "approvals", alert_seq=seq, environment_label="paper")
-
-    outcome = acknowledge_alert(
-        evidence_store=evidence_store,
-        approvals_dir=tmp_path / "approvals",
-        alert_seq=seq,
-        environment_label=_ENV_LABEL,
-        expected_owner_uid=expected_owner_uid,
-    )
-
-    assert outcome.acknowledged is False
-    assert "environment_label" in outcome.reason
     assert _evidence_kinds(evidence_store) == ["STM_ALERT"]
 
 
@@ -300,13 +298,42 @@ def test_the_import_scan_itself_would_catch_a_real_offending_import(
     assert offenders == ["tos_runtime.safety.monitoring"]
 
 
-def test_ack_file_not_a_mapping_is_refused(
-    tmp_path: Path, evidence_store: SqliteEvidenceStore, expected_owner_uid: int
+@pytest.mark.parametrize(
+    ("file_text", "reason"),
+    [
+        pytest.param(
+            "- just\n- a\n- list\n",
+            "must parse to a mapping",
+            id="ack_file_not_a_mapping",
+        ),
+        pytest.param(
+            yaml.safe_dump(
+                {
+                    "environment_label": _ENV_LABEL,
+                    "acknowledged_at_label": "shift handover",
+                }
+            ),
+            "principal_id",
+            id="missing_principal_id",
+        ),
+        pytest.param(
+            yaml.safe_dump({"environment_label": _ENV_LABEL, "principal_id": "alice"}),
+            "acknowledged_at_label",
+            id="missing_acknowledged_at_label",
+        ),
+    ],
+)
+def test_an_unusable_ack_file_is_refused(
+    tmp_path: Path,
+    evidence_store: SqliteEvidenceStore,
+    expected_owner_uid: int,
+    file_text: str,
+    reason: str,
 ) -> None:
     seq = _append_stm_alert(evidence_store)
     path = tmp_path / "approvals" / "alerts" / f"{seq}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("- just\n- a\n- list\n")
+    path.write_text(file_text)
     os.chmod(path, 0o600)
 
     outcome = acknowledge_alert(
@@ -318,35 +345,7 @@ def test_ack_file_not_a_mapping_is_refused(
     )
 
     assert outcome.acknowledged is False
-    assert "must parse to a mapping" in outcome.reason
-
-
-def test_missing_principal_id_is_refused(
-    tmp_path: Path, evidence_store: SqliteEvidenceStore, expected_owner_uid: int
-) -> None:
-    seq = _append_stm_alert(evidence_store)
-    path = tmp_path / "approvals" / "alerts" / f"{seq}.yaml"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        yaml.safe_dump(
-            {
-                "environment_label": _ENV_LABEL,
-                "acknowledged_at_label": "shift handover",
-            }
-        )
-    )
-    os.chmod(path, 0o600)
-
-    outcome = acknowledge_alert(
-        evidence_store=evidence_store,
-        approvals_dir=tmp_path / "approvals",
-        alert_seq=seq,
-        environment_label=_ENV_LABEL,
-        expected_owner_uid=expected_owner_uid,
-    )
-
-    assert outcome.acknowledged is False
-    assert "principal_id" in outcome.reason
+    assert reason in outcome.reason
 
 
 def test_named_tbd_placeholder_principal_id_is_refused(
@@ -366,31 +365,3 @@ def test_named_tbd_placeholder_principal_id_is_refused(
 
     assert outcome.acknowledged is False
     assert "template placeholder" in outcome.reason
-
-
-def test_missing_acknowledged_at_label_is_refused(
-    tmp_path: Path, evidence_store: SqliteEvidenceStore, expected_owner_uid: int
-) -> None:
-    seq = _append_stm_alert(evidence_store)
-    path = tmp_path / "approvals" / "alerts" / f"{seq}.yaml"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        yaml.safe_dump(
-            {
-                "environment_label": _ENV_LABEL,
-                "principal_id": "alice",
-            }
-        )
-    )
-    os.chmod(path, 0o600)
-
-    outcome = acknowledge_alert(
-        evidence_store=evidence_store,
-        approvals_dir=tmp_path / "approvals",
-        alert_seq=seq,
-        environment_label=_ENV_LABEL,
-        expected_owner_uid=expected_owner_uid,
-    )
-
-    assert outcome.acknowledged is False
-    assert "acknowledged_at_label" in outcome.reason

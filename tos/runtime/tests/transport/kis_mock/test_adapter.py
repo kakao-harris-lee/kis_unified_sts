@@ -416,87 +416,109 @@ def test_reject_path_with_msg_cd(server: FakeKisServer) -> None:
     assert record["msg_cd"] == "APBK0919"
 
 
-def test_throttle_reject_carries_a_throttled_reason(server: FakeKisServer) -> None:
-    attempt = _attempt("throttle-1")
+@pytest.mark.parametrize(
+    (
+        "attempt_id",
+        "order_response",
+        "config_overrides",
+        "expected_kind",
+        "expected_record",
+    ),
+    [
+        pytest.param(
+            "throttle-1",
+            {
+                "status": 200,
+                "body": {
+                    "rt_cd": "1",
+                    "msg_cd": "EGW00201",
+                    "msg1": "초당 거래건수를 초과",
+                },
+            },
+            {"min_send_interval_ms": 1},
+            EgressResultKind.REJECT,
+            {"reason": "throttled"},
+            id="throttle_reject_carries_a_throttled_reason",
+        ),
+        pytest.param(
+            "5xx-1",
+            {"status": 503, "body": {"msg1": "internal error"}},
+            {},
+            EgressResultKind.UNKNOWN,
+            {"status": 503},
+            id="5xx_maps_to_unknown_never_reject",
+        ),
+        # #1155: a 500 whose body is EGW00201 stays UNKNOWN, but says so in the evidence.
+        pytest.param(
+            "5xx-egw",
+            {
+                "status": 500,
+                "body": {
+                    "rt_cd": "1",
+                    "msg_cd": "EGW00201",
+                    "msg1": "초당 거래건수를 초과하였습니다.",
+                },
+            },
+            {},
+            EgressResultKind.UNKNOWN,
+            {
+                "reason": "server_error",
+                "msg_cd": "EGW00201",
+                "msg1": "초당 거래건수를 초과하였습니다.",
+            },
+            id="a_5xx_body_is_recorded_without_changing_the_kind",
+        ),
+        pytest.param(
+            "reset-1",
+            {"status": 200, "body": None, "reset": True},
+            {},
+            EgressResultKind.UNKNOWN,
+            {"reason": "connection_error"},
+            id="connection_reset_maps_to_unknown",
+        ),
+        pytest.param(
+            "malformed-1",
+            {"status": 200, "body": None},
+            {},
+            EgressResultKind.UNKNOWN,
+            {"reason": "malformed_json"},
+            id="malformed_json_maps_to_unknown",
+        ),
+        # (review F4) A 200 response whose JSON body is a well-formed dict but carries no
+        pytest.param(
+            "no-rtcd-1",
+            {"status": 200, "body": {"some_other_field": "x"}},
+            {},
+            EgressResultKind.UNKNOWN,
+            {"reason": "rt_cd_absent"},
+            id="rt_cd_absent_maps_to_unknown_never_reject",
+        ),
+    ],
+)
+def test_an_order_response_maps_to_its_kind_and_is_recorded(
+    server: FakeKisServer,
+    attempt_id: str,
+    order_response: dict[str, Any],
+    config_overrides: dict[str, Any],
+    expected_kind: EgressResultKind,
+    expected_record: dict[str, Any],
+) -> None:
+    attempt = _attempt(attempt_id)
     seal = build_seal(attempt_id=attempt.attempt_id)
     server.set_response(
         TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
     )
-    server.set_response(
-        ORDER_PATH,
-        status=200,
-        body={"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "초당 거래건수를 초과"},
-    )
+    server.set_response(ORDER_PATH, **order_response)
     transport, evidence, _, _ = _build_transport(
         server,
-        config=_config(server, min_send_interval_ms=1),
+        config=_config(server, **config_overrides),
         seals={attempt.attempt_id: seal},
     )
     result = _send(transport, attempt)
-    assert result.kind is EgressResultKind.REJECT
+    assert result.kind is expected_kind
     (record,) = evidence.of_kind("TRANSPORT_SEND")
-    assert record["reason"] == "throttled"
-
-
-def test_5xx_maps_to_unknown_never_reject(server: FakeKisServer) -> None:
-    attempt = _attempt("5xx-1")
-    seal = build_seal(attempt_id=attempt.attempt_id)
-    server.set_response(
-        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
-    )
-    server.set_response(ORDER_PATH, status=503, body={"msg1": "internal error"})
-    transport, evidence, _, _ = _build_transport(
-        server, seals={attempt.attempt_id: seal}
-    )
-    result = _send(transport, attempt)
-    assert result.kind is EgressResultKind.UNKNOWN
-    (record,) = evidence.of_kind("TRANSPORT_SEND")
-    assert record["status"] == 503
-
-
-def test_a_5xx_body_is_recorded_without_changing_the_kind(
-    server: FakeKisServer,
-) -> None:
-    """#1155: a 500 whose body is EGW00201 stays UNKNOWN, but says so in the evidence."""
-    attempt = _attempt("5xx-egw")
-    seal = build_seal(attempt_id=attempt.attempt_id)
-    server.set_response(
-        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
-    )
-    server.set_response(
-        ORDER_PATH,
-        status=500,
-        body={
-            "rt_cd": "1",
-            "msg_cd": "EGW00201",
-            "msg1": "초당 거래건수를 초과하였습니다.",
-        },
-    )
-    transport, evidence, _, _ = _build_transport(
-        server, seals={attempt.attempt_id: seal}
-    )
-    result = _send(transport, attempt)
-    assert result.kind is EgressResultKind.UNKNOWN
-    (record,) = evidence.of_kind("TRANSPORT_SEND")
-    assert record["reason"] == "server_error"
-    assert record["msg_cd"] == "EGW00201"
-    assert record["msg1"] == "초당 거래건수를 초과하였습니다."
-
-
-def test_connection_reset_maps_to_unknown(server: FakeKisServer) -> None:
-    attempt = _attempt("reset-1")
-    seal = build_seal(attempt_id=attempt.attempt_id)
-    server.set_response(
-        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
-    )
-    server.set_response(ORDER_PATH, status=200, body=None, reset=True)
-    transport, evidence, _, _ = _build_transport(
-        server, seals={attempt.attempt_id: seal}
-    )
-    result = _send(transport, attempt)
-    assert result.kind is EgressResultKind.UNKNOWN
-    (record,) = evidence.of_kind("TRANSPORT_SEND")
-    assert record["reason"] == "connection_error"
+    for key, value in expected_record.items():
+        assert record[key] == value
 
 
 def test_socket_timeout_maps_to_timeout(server: FakeKisServer) -> None:
@@ -514,39 +536,6 @@ def test_socket_timeout_maps_to_timeout(server: FakeKisServer) -> None:
     assert result.kind is EgressResultKind.TIMEOUT
     (record,) = evidence.of_kind("TRANSPORT_SEND")
     assert record["kind"] == "TIMEOUT"
-
-
-def test_malformed_json_maps_to_unknown(server: FakeKisServer) -> None:
-    attempt = _attempt("malformed-1")
-    seal = build_seal(attempt_id=attempt.attempt_id)
-    server.set_response(
-        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
-    )
-    server.set_response(ORDER_PATH, status=200, body=None)
-    transport, evidence, _, _ = _build_transport(
-        server, seals={attempt.attempt_id: seal}
-    )
-    result = _send(transport, attempt)
-    assert result.kind is EgressResultKind.UNKNOWN
-    (record,) = evidence.of_kind("TRANSPORT_SEND")
-    assert record["reason"] == "malformed_json"
-
-
-def test_rt_cd_absent_maps_to_unknown_never_reject(server: FakeKisServer) -> None:
-    """(review F4) A 200 response whose JSON body is a well-formed dict but carries no"""
-    attempt = _attempt("no-rtcd-1")
-    seal = build_seal(attempt_id=attempt.attempt_id)
-    server.set_response(
-        TOKEN_PATH, status=200, body={"access_token": "tok-1", "expires_in": 86400}
-    )
-    server.set_response(ORDER_PATH, status=200, body={"some_other_field": "x"})
-    transport, evidence, _, _ = _build_transport(
-        server, seals={attempt.attempt_id: seal}
-    )
-    result = _send(transport, attempt)
-    assert result.kind is EgressResultKind.UNKNOWN
-    (record,) = evidence.of_kind("TRANSPORT_SEND")
-    assert record["reason"] == "rt_cd_absent"
 
 
 def test_account_field_is_sourced_from_the_seal_never_custody(

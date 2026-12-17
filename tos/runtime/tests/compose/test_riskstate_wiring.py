@@ -687,15 +687,7 @@ class TestActionFlowInputsFor:
 
 def _read_last_observed_absent_fields(evidence_store: SqliteEvidenceStore) -> list[str]:
     """Reads the most recently appended ``RISK_STATE_OBSERVED`` row's own ``absent_fields``"""
-    import json
-
-    row = evidence_store.connection.execute(
-        "SELECT payload_json FROM entries WHERE kind = 'RISK_STATE_OBSERVED' "
-        "ORDER BY seq DESC LIMIT 1"
-    ).fetchone()
-    assert row is not None, "no RISK_STATE_OBSERVED row was recorded"
-    payload = json.loads(row[0])["payload"]
-    absent = payload["absent_fields"]
+    absent = _read_last_risk_state_observed(evidence_store)["absent_fields"]
     assert isinstance(absent, list)
     return absent
 

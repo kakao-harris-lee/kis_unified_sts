@@ -348,12 +348,22 @@ def test_pre_kw3_ev_evidence_without_event_id_fails_closed(
     assert "REPLAY_STAGE_EVIDENCE_MISSING" in (verdict.reason or "")
 
 
-def test_p5_deleting_all_flow_step_admitted_rows_on_a_tick_only_inbox_now_diverges(
+@pytest.mark.parametrize(
+    ("deleted_kind", "expected_rowcount"),
+    [
+        # Wave-3 review probe P5, reproduced exactly (CR6 finding #1). Before this fix, a
+        pytest.param("FLOW_STEP_ADMITTED", 12, id="p5_all_flow_step_admitted_rows"),
+        # Wave-3 review probe P6, reproduced exactly (CR6 finding #1). Deleting ONLY the
+        pytest.param("SEND_HANDED_OFF", 1, id="p6_send_handed_off"),
+    ],
+)
+def test_deleting_rows_on_a_tick_only_inbox_now_diverges(
     inbox: SqliteEventInbox,
     evidence_store: SqliteEvidenceStore,
     emergency_log: EmergencyAppendLog,
+    deleted_kind: str,
+    expected_rowcount: int,
 ) -> None:
-    """Wave-3 review probe P5, reproduced exactly (CR6 finding #1). Before this fix, a"""
     gateway = fx.FakeGateway()
     driver = _driver(
         inbox,
@@ -366,49 +376,9 @@ def test_p5_deleting_all_flow_step_admitted_rows_on_a_tick_only_inbox_now_diverg
 
     evidence_store.connection.execute("DROP TRIGGER IF EXISTS entries_no_delete")
     deleted = evidence_store.connection.execute(
-        "DELETE FROM entries WHERE kind = 'FLOW_STEP_ADMITTED'"
+        "DELETE FROM entries WHERE kind = ?", (deleted_kind,)
     )
-    assert deleted.rowcount == 12
-
-    verdict = replay_engine(
-        inbox,
-        evidence_store,
-        emergency_log,
-        _replay_build_core(evidence_store),
-        scheme=SCHEME,
-        window_events=None,
-    )
-    assert not verdict.ok
-    assert len(verdict.diverged) == 1
-
-    (row,) = evidence_store.connection.execute(
-        "SELECT payload_json FROM entries WHERE kind = 'REPLAY_DIVERGED'"
-    ).fetchall()
-    detail = json.loads(row[0])["payload"]
-    assert detail["fingerprint_mismatch_field"] == "handed_off"
-
-
-def test_p6_deleting_send_handed_off_on_a_tick_only_inbox_now_diverges(
-    inbox: SqliteEventInbox,
-    evidence_store: SqliteEvidenceStore,
-    emergency_log: EmergencyAppendLog,
-) -> None:
-    """Wave-3 review probe P6, reproduced exactly (CR6 finding #1). Deleting ONLY the"""
-    gateway = fx.FakeGateway()
-    driver = _driver(
-        inbox,
-        evidence_store,
-        emergency_log,
-        stages=fx.admitting_stages(),
-        transmit=gateway,
-    )
-    driver.enqueue_and_run(fx.decision_tick_event(seq=1))
-
-    evidence_store.connection.execute("DROP TRIGGER IF EXISTS entries_no_delete")
-    deleted = evidence_store.connection.execute(
-        "DELETE FROM entries WHERE kind = 'SEND_HANDED_OFF'"
-    )
-    assert deleted.rowcount == 1
+    assert deleted.rowcount == expected_rowcount
 
     verdict = replay_engine(
         inbox,

@@ -85,77 +85,43 @@ def test_null_leaf_at_top_level_refuses_naming_the_field(tmp_path: Path) -> None
     assert "still null (named-TBD)" in message
 
 
-def test_null_leaf_in_bindings_refuses_naming_the_key(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("entry_overrides", "expected_fragments"),
+    [
+        pytest.param(
+            {"bindings": {"threshold": None}},
+            ("threshold", "still null (named-TBD)"),
+            id="null_leaf_in_bindings",
+        ),
+        # The null-only leaf walk must also catch the literal placeholder
+        pytest.param(
+            {"bindings": {"threshold": "TBD"}},
+            ("threshold", "template placeholder"),
+            id="named_tbd_placeholder_in_bindings",
+        ),
+        pytest.param({"not_a_real_field": "x"}, ("shape",), id="unrecognized_key"),
+        # ``bindings`` is flat scalar leaves only (module docstring) — a nested
+        pytest.param(
+            {"bindings": {"nested": {"a": 1}}},
+            ("shape",),
+            id="nested_mapping_under_bindings",
+        ),
+    ],
+)
+def test_an_unusable_strategy_entry_refuses(
+    tmp_path: Path,
+    entry_overrides: dict[str, Any],
+    expected_fragments: tuple[str, ...],
+) -> None:
     path = tmp_path / STRATEGY_BINDINGS_FILE_NAME
-    mapping = {
-        "strategies": {
-            "example.strategy": {
-                "config_binding_version": "cfg-1",
-                "bindings": {"threshold": None},
-            }
-        }
-    }
+    entry = {"config_binding_version": "cfg-1", "bindings": {}, **entry_overrides}
+    mapping = {"strategies": {"example.strategy": entry}}
     path.write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
     with pytest.raises(StrategyBindingsLoadError) as excinfo:
         load_strategy_bindings(path)
     message = str(excinfo.value)
-    assert "threshold" in message
-    assert "still null (named-TBD)" in message
-
-
-def test_named_tbd_placeholder_in_bindings_refuses_naming_the_key(
-    tmp_path: Path,
-) -> None:
-    """The null-only leaf walk must also catch the literal placeholder"""
-    path = tmp_path / STRATEGY_BINDINGS_FILE_NAME
-    mapping = {
-        "strategies": {
-            "example.strategy": {
-                "config_binding_version": "cfg-1",
-                "bindings": {"threshold": "TBD"},
-            }
-        }
-    }
-    path.write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
-    with pytest.raises(StrategyBindingsLoadError) as excinfo:
-        load_strategy_bindings(path)
-    message = str(excinfo.value)
-    assert "threshold" in message
-    assert "template placeholder" in message
-
-
-def test_unrecognized_key_refuses(tmp_path: Path) -> None:
-    path = tmp_path / STRATEGY_BINDINGS_FILE_NAME
-    mapping = {
-        "strategies": {
-            "example.strategy": {
-                "config_binding_version": "cfg-1",
-                "bindings": {},
-                "not_a_real_field": "x",
-            }
-        }
-    }
-    path.write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
-    with pytest.raises(StrategyBindingsLoadError, match="shape"):
-        load_strategy_bindings(path)
-
-
-def test_nested_mapping_under_bindings_refuses_not_silently_flattened(
-    tmp_path: Path,
-) -> None:
-    """``bindings`` is flat scalar leaves only (module docstring) — a nested"""
-    path = tmp_path / STRATEGY_BINDINGS_FILE_NAME
-    mapping = {
-        "strategies": {
-            "example.strategy": {
-                "config_binding_version": "cfg-1",
-                "bindings": {"nested": {"a": 1}},
-            }
-        }
-    }
-    path.write_text(yaml.safe_dump(mapping, sort_keys=False), encoding="utf-8")
-    with pytest.raises(StrategyBindingsLoadError, match="shape"):
-        load_strategy_bindings(path)
+    for fragment in expected_fragments:
+        assert fragment in message
 
 
 def test_example_yaml_is_refused_as_shipped() -> None:

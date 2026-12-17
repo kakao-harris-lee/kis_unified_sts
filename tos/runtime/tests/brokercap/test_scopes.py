@@ -209,37 +209,93 @@ def test_named_tbd_placeholder_name_refuses_to_load(tmp_path: Path) -> None:
         load_broker_scopes(path, environment_label="paper-env-7")
 
 
-def test_named_tbd_placeholder_principal_refuses_to_load(tmp_path: Path) -> None:
-    scope = _minimal_scope(principal="TBD")
-    raw = _minimal_config([scope], active_scope="SOME_SCOPE")
-    path = tmp_path / "broker_scopes.yaml"
-    _write(path, raw)
-
-    with pytest.raises(BrokerScopeConfigError, match="template placeholder"):
-        load_broker_scopes(path, environment_label="paper-env-7")
-
-
-def test_named_tbd_placeholder_allowed_methods_entry_refuses_to_load(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("scope_overrides", "match"),
+    [
+        pytest.param(
+            {"principal": "TBD"},
+            "template placeholder",
+            id="named_tbd_placeholder_principal",
+        ),
+        pytest.param(
+            {"allowed_methods": ["TBD"]},
+            "template placeholder",
+            id="named_tbd_placeholder_allowed_methods_entry",
+        ),
+        pytest.param(
+            {"inside_boundary": "yes"},
+            "inside_boundary",
+            id="non_boolean_inside_boundary",
+        ),
+        pytest.param(
+            {"principal": 12345},
+            "principal",
+            id="non_string_principal_never_attributeerror",
+        ),
+    ],
+)
+def test_an_unusable_scope_field_refuses_to_load(
+    tmp_path: Path, scope_overrides: dict, match: str
 ) -> None:
-    scope = _minimal_scope(allowed_methods=["TBD"])
-    raw = _minimal_config([scope], active_scope="SOME_SCOPE")
+    raw = _minimal_config(
+        [_minimal_scope(**scope_overrides)], active_scope="SOME_SCOPE"
+    )
     path = tmp_path / "broker_scopes.yaml"
     _write(path, raw)
 
-    with pytest.raises(BrokerScopeConfigError, match="template placeholder"):
+    with pytest.raises(BrokerScopeConfigError, match=match):
         load_broker_scopes(path, environment_label="paper-env-7")
 
 
-def test_named_tbd_placeholder_environment_binding_entry_refuses_to_load(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("binding", "key", "value", "match"),
+    [
+        pytest.param(
+            "environment_binding",
+            "SYNTHETIC",
+            "TBD",
+            "template placeholder",
+            id="named_tbd_placeholder_environment_binding_entry",
+        ),
+        pytest.param(
+            "environment_binding",
+            "SYNTHETIC",
+            None,
+            "environment_binding",
+            id="null_environment_binding_entry",
+        ),
+        pytest.param(
+            "environment_binding",
+            "NOT_AN_ENVIRONMENT",
+            "SOMETHING",
+            None,
+            id="unknown_environment_binding_key",
+        ),
+        pytest.param(
+            "asset_binding",
+            "STOCK",
+            None,
+            "asset_binding",
+            id="null_asset_binding_entry",
+        ),
+        pytest.param(
+            "environment_binding",
+            "SYNTHETIC",
+            123,
+            "environment_binding",
+            id="non_string_binding_value",
+        ),
+    ],
+)
+def test_an_unusable_binding_entry_refuses_to_load(
+    tmp_path: Path, binding: str, key: str, value: object, match: str | None
 ) -> None:
     raw = _minimal_config([_minimal_scope()], active_scope="SOME_SCOPE")
-    raw["environment_binding"]["SYNTHETIC"] = "TBD"
+    raw[binding][key] = value
     path = tmp_path / "broker_scopes.yaml"
     _write(path, raw)
 
-    with pytest.raises(BrokerScopeConfigError, match="template placeholder"):
+    with pytest.raises(BrokerScopeConfigError, match=match):
         load_broker_scopes(path, environment_label="paper-env-7")
 
 
@@ -259,16 +315,6 @@ def test_named_tbd_placeholder_provenance_source_ref_refuses_to_load(
     _write(path, raw)
 
     with pytest.raises(BrokerScopeConfigError, match="template placeholder"):
-        load_broker_scopes(path, environment_label="paper-env-7")
-
-
-def test_non_boolean_inside_boundary_refuses_to_load(tmp_path: Path) -> None:
-    scope = _minimal_scope(inside_boundary="yes")  # type: ignore[arg-type]
-    raw = _minimal_config([scope], active_scope="SOME_SCOPE")
-    path = tmp_path / "broker_scopes.yaml"
-    _write(path, raw)
-
-    with pytest.raises(BrokerScopeConfigError, match="inside_boundary"):
         load_broker_scopes(path, environment_label="paper-env-7")
 
 
@@ -308,36 +354,6 @@ def test_empty_capability_tuples_refuses_to_load(tmp_path: Path) -> None:
     _write(path, raw)
 
     with pytest.raises(BrokerScopeConfigError):
-        load_broker_scopes(path, environment_label="paper-env-7")
-
-
-def test_null_environment_binding_entry_refuses_to_load(tmp_path: Path) -> None:
-    raw = _minimal_config([_minimal_scope()], active_scope="SOME_SCOPE")
-    raw["environment_binding"]["SYNTHETIC"] = None
-    path = tmp_path / "broker_scopes.yaml"
-    _write(path, raw)
-
-    with pytest.raises(BrokerScopeConfigError, match="environment_binding"):
-        load_broker_scopes(path, environment_label="paper-env-7")
-
-
-def test_unknown_environment_binding_key_refuses_to_load(tmp_path: Path) -> None:
-    raw = _minimal_config([_minimal_scope()], active_scope="SOME_SCOPE")
-    raw["environment_binding"]["NOT_AN_ENVIRONMENT"] = "SOMETHING"
-    path = tmp_path / "broker_scopes.yaml"
-    _write(path, raw)
-
-    with pytest.raises(BrokerScopeConfigError):
-        load_broker_scopes(path, environment_label="paper-env-7")
-
-
-def test_null_asset_binding_entry_refuses_to_load(tmp_path: Path) -> None:
-    raw = _minimal_config([_minimal_scope()], active_scope="SOME_SCOPE")
-    raw["asset_binding"]["STOCK"] = None
-    path = tmp_path / "broker_scopes.yaml"
-    _write(path, raw)
-
-    with pytest.raises(BrokerScopeConfigError, match="asset_binding"):
         load_broker_scopes(path, environment_label="paper-env-7")
 
 
@@ -422,31 +438,34 @@ def test_null_capability_tuple_axis_refuses_to_load(tmp_path: Path) -> None:
         load_broker_scopes(path, environment_label="paper-env-7")
 
 
-def test_read_and_order_scopes_sharing_a_principal_refuses_to_load(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("target_scope", "source_scope", "match"),
+    [
+        pytest.param(
+            "MOCK_STOCK_ORDER",
+            "REAL_READ",
+            "REAL_READ",
+            id="read_and_order_scopes_sharing_a_principal",
+        ),
+        pytest.param(
+            "REAL_READ",
+            "SYNTHETIC_FUTURES_ORDER",
+            "SYNTHETIC_FUTURES_ORDER",
+            id="synthetic_and_read_scopes_sharing_a_principal",
+        ),
+    ],
+)
+def test_two_scopes_sharing_a_principal_refuses_to_load(
+    tmp_path: Path, target_scope: str, source_scope: str, match: str
 ) -> None:
     raw = _load_example_dict()
-    _scope_by_name(raw, "MOCK_STOCK_ORDER")["principal"] = _scope_by_name(
-        raw, "REAL_READ"
-    )["principal"]
+    _scope_by_name(raw, target_scope)["principal"] = _scope_by_name(raw, source_scope)[
+        "principal"
+    ]
     path = tmp_path / "broker_scopes.yaml"
     _write(path, raw)
 
-    with pytest.raises(BrokerScopeConfigError, match="REAL_READ"):
-        load_broker_scopes(path, environment_label="paper-env-7")
-
-
-def test_synthetic_and_read_scopes_sharing_a_principal_refuses_to_load(
-    tmp_path: Path,
-) -> None:
-    raw = _load_example_dict()
-    _scope_by_name(raw, "REAL_READ")["principal"] = _scope_by_name(
-        raw, "SYNTHETIC_FUTURES_ORDER"
-    )["principal"]
-    path = tmp_path / "broker_scopes.yaml"
-    _write(path, raw)
-
-    with pytest.raises(BrokerScopeConfigError, match="SYNTHETIC_FUTURES_ORDER"):
+    with pytest.raises(BrokerScopeConfigError, match=match):
         load_broker_scopes(path, environment_label="paper-env-7")
 
 
@@ -513,29 +532,6 @@ def test_non_duplicate_tuples_across_scopes_load_cleanly(tmp_path: Path) -> None
 
     config = load_broker_scopes(path, environment_label="paper-env-7")
     assert {s.name for s in config.scopes} == {"NODUP_A", "NODUP_B"}
-
-
-def test_non_string_principal_refuses_to_load_never_attributeerror(
-    tmp_path: Path,
-) -> None:
-    scope = _minimal_scope()
-    scope["principal"] = 12345
-    raw = _minimal_config([scope], active_scope="SOME_SCOPE")
-    path = tmp_path / "broker_scopes.yaml"
-    _write(path, raw)
-
-    with pytest.raises(BrokerScopeConfigError, match="principal"):
-        load_broker_scopes(path, environment_label="paper-env-7")
-
-
-def test_non_string_binding_value_refuses_to_load(tmp_path: Path) -> None:
-    raw = _minimal_config([_minimal_scope()], active_scope="SOME_SCOPE")
-    raw["environment_binding"]["SYNTHETIC"] = 123
-    path = tmp_path / "broker_scopes.yaml"
-    _write(path, raw)
-
-    with pytest.raises(BrokerScopeConfigError, match="environment_binding"):
-        load_broker_scopes(path, environment_label="paper-env-7")
 
 
 @pytest.fixture()

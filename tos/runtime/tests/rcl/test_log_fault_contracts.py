@@ -73,103 +73,66 @@ def test_fault_1_stale_writer_epoch_also_refuses_reads(
         second.close()
 
 
-def test_fault_2_duplicate_command_id_same_bytes_is_idempotent_refusal(
-    log: SqliteCommitLog, identity: RuntimeIdentity
-) -> None:
-    epoch = log.acquire_epoch(identity)
-    entry = CommitEntry(
-        command_id="cmd-1", command_digest="dig-1", kind=CommandType.COMMIT_RESERVATION
-    )
-    first = log.append_cas(entry, expected_seq=-1, writer_epoch=epoch)
-    assert isinstance(first, AppendReceipt)
-
-    second = log.append_cas(entry, expected_seq=_seq(first), writer_epoch=epoch)
-    assert isinstance(second, AppendRefusal)
-    assert second.reason == AppendRefusalReason.DUPLICATE_COMMAND_ID
-
-
-def test_fault_2_duplicate_command_id_different_bytes_is_contained_conflict(
-    log: SqliteCommitLog, identity: RuntimeIdentity
-) -> None:
-    epoch = log.acquire_epoch(identity)
-    first_entry = CommitEntry(
-        command_id="cmd-1", command_digest="dig-1", kind=CommandType.COMMIT_RESERVATION
-    )
-    first = log.append_cas(first_entry, expected_seq=-1, writer_epoch=epoch)
-    assert isinstance(first, AppendReceipt)
-
-    conflicting_entry = CommitEntry(
-        command_id="cmd-1",
-        command_digest="dig-DIFFERENT",
-        kind=CommandType.COMMIT_RESERVATION,
-    )
-    second = log.append_cas(
-        conflicting_entry, expected_seq=_seq(first), writer_epoch=epoch
-    )
-    assert isinstance(second, AppendRefusal)
-    assert second.reason == AppendRefusalReason.COMMAND_BYTES_MISMATCH
-
-
-def test_null_digest_duplicate_command_is_classified_as_duplicate_not_partial_commit(
-    log: SqliteCommitLog, identity: RuntimeIdentity
-) -> None:
-    epoch = log.acquire_epoch(identity)
-    entry = CommitEntry(
-        command_id="cmd-1", command_digest=None, kind=CommandType.COMMIT_RESERVATION
-    )
-    first = log.append_cas(entry, expected_seq=-1, writer_epoch=epoch)
-    assert isinstance(first, AppendReceipt)
-
-    second = log.append_cas(entry, expected_seq=_seq(first), writer_epoch=epoch)
-
-    assert isinstance(second, AppendRefusal)
-    assert second.reason == AppendRefusalReason.DUPLICATE_COMMAND_ID
-
-
-def test_null_digest_then_non_null_digest_is_command_bytes_mismatch(
-    log: SqliteCommitLog, identity: RuntimeIdentity
-) -> None:
-    epoch = log.acquire_epoch(identity)
-    first_entry = CommitEntry(
-        command_id="cmd-1", command_digest=None, kind=CommandType.COMMIT_RESERVATION
-    )
-    first = log.append_cas(first_entry, expected_seq=-1, writer_epoch=epoch)
-    assert isinstance(first, AppendReceipt)
-
-    conflicting_entry = CommitEntry(
-        command_id="cmd-1",
-        command_digest="dig-not-null",
-        kind=CommandType.COMMIT_RESERVATION,
-    )
-    second = log.append_cas(
-        conflicting_entry, expected_seq=_seq(first), writer_epoch=epoch
-    )
-
-    assert isinstance(second, AppendRefusal)
-    assert second.reason == AppendRefusalReason.COMMAND_BYTES_MISMATCH
-
-
-def test_non_null_digest_then_null_digest_is_command_bytes_mismatch(
-    log: SqliteCommitLog, identity: RuntimeIdentity
+@pytest.mark.parametrize(
+    ("first_digest", "second_digest", "expected_reason"),
+    [
+        pytest.param(
+            "dig-1",
+            "dig-1",
+            AppendRefusalReason.DUPLICATE_COMMAND_ID,
+            id="fault_2_duplicate_command_id_same_bytes_is_idempotent_refusal",
+        ),
+        pytest.param(
+            "dig-1",
+            "dig-DIFFERENT",
+            AppendRefusalReason.COMMAND_BYTES_MISMATCH,
+            id="fault_2_duplicate_command_id_different_bytes_is_contained_conflict",
+        ),
+        pytest.param(
+            None,
+            None,
+            AppendRefusalReason.DUPLICATE_COMMAND_ID,
+            id="null_digest_duplicate_command_is_duplicate_not_partial_commit",
+        ),
+        pytest.param(
+            None,
+            "dig-not-null",
+            AppendRefusalReason.COMMAND_BYTES_MISMATCH,
+            id="null_digest_then_non_null_digest_is_command_bytes_mismatch",
+        ),
+        pytest.param(
+            "dig-not-null",
+            None,
+            AppendRefusalReason.COMMAND_BYTES_MISMATCH,
+            id="non_null_digest_then_null_digest_is_command_bytes_mismatch",
+        ),
+    ],
+)
+def test_fault_2_a_second_append_under_the_same_command_id_is_refused(
+    log: SqliteCommitLog,
+    identity: RuntimeIdentity,
+    first_digest: str | None,
+    second_digest: str | None,
+    expected_reason: AppendRefusalReason,
 ) -> None:
     epoch = log.acquire_epoch(identity)
     first_entry = CommitEntry(
         command_id="cmd-1",
-        command_digest="dig-not-null",
+        command_digest=first_digest,
         kind=CommandType.COMMIT_RESERVATION,
     )
     first = log.append_cas(first_entry, expected_seq=-1, writer_epoch=epoch)
     assert isinstance(first, AppendReceipt)
 
-    conflicting_entry = CommitEntry(
-        command_id="cmd-1", command_digest=None, kind=CommandType.COMMIT_RESERVATION
+    second_entry = CommitEntry(
+        command_id="cmd-1",
+        command_digest=second_digest,
+        kind=CommandType.COMMIT_RESERVATION,
     )
-    second = log.append_cas(
-        conflicting_entry, expected_seq=_seq(first), writer_epoch=epoch
-    )
+    second = log.append_cas(second_entry, expected_seq=_seq(first), writer_epoch=epoch)
 
     assert isinstance(second, AppendRefusal)
-    assert second.reason == AppendRefusalReason.COMMAND_BYTES_MISMATCH
+    assert second.reason == expected_reason
 
 
 def test_fault_3_locked_file_prevents_opening_a_second_handle(
@@ -296,8 +259,28 @@ def test_evidence_over_records_but_never_under_records_on_post_evidence_rollback
         reopened.close()
 
 
-def test_fault_5_replay_mismatch_raises_commit_log_corruption(
-    log: SqliteCommitLog, identity: RuntimeIdentity
+@pytest.mark.parametrize(
+    ("tamper_sql", "tamper_value"),
+    [
+        # Regression guard: a REAL disagreement (the held ``reservations`` row
+        pytest.param(
+            "UPDATE reservations SET state = ? WHERE reservation_id = ?",
+            CapacityState.QUARANTINED_UNKNOWN.value,
+            id="fault_5_replay_mismatch",
+        ),
+        # (laneO port-fix round, design #40 runtime slice #2 §5, 2026-09-08) A
+        pytest.param(
+            "UPDATE reservations SET scope_account = ? WHERE reservation_id = ?",
+            "acct-tampered",
+            id="fault_5_scope_tamper",
+        ),
+    ],
+)
+def test_fault_5_a_tampered_reservations_row_raises_commit_log_corruption(
+    log: SqliteCommitLog,
+    identity: RuntimeIdentity,
+    tamper_sql: str,
+    tamper_value: str,
 ) -> None:
     epoch = log.acquire_epoch(identity)
     transition = CapacityReservationTransition(
@@ -312,10 +295,7 @@ def test_fault_5_replay_mismatch_raises_commit_log_corruption(
 
     log.verify_replay()
 
-    log._conn.execute(
-        "UPDATE reservations SET state = ? WHERE reservation_id = ?",
-        (CapacityState.QUARANTINED_UNKNOWN.value, "res-1"),
-    )
+    log._conn.execute(tamper_sql, (tamper_value, "res-1"))
 
     with pytest.raises(CommitLogCorruption):
         log.verify_replay()
@@ -323,32 +303,6 @@ def test_fault_5_replay_mismatch_raises_commit_log_corruption(
 
 def test_fault_5_verify_replay_passes_on_empty_log(log: SqliteCommitLog) -> None:
     log.verify_replay()
-
-
-def test_fault_5_scope_tamper_raises_commit_log_corruption(
-    log: SqliteCommitLog, identity: RuntimeIdentity
-) -> None:
-    """(laneO port-fix round, design #40 runtime slice #2 §5, 2026-09-08) A"""
-    epoch = log.acquire_epoch(identity)
-    transition = CapacityReservationTransition(
-        reservation_id="res-1",
-        writer_epoch=epoch,
-        from_state=CapacityState.COMMITTED_UNBOUND,
-        to_state=CapacityState.ATTEMPT_BOUND,
-        scope=DEFAULT_SCOPE,
-    )
-    result = bind_attempt(log, transition)
-    assert isinstance(result, AppendReceipt)
-
-    log.verify_replay()
-
-    log._conn.execute(
-        "UPDATE reservations SET scope_account = ? WHERE reservation_id = ?",
-        ("acct-tampered", "res-1"),
-    )
-
-    with pytest.raises(CommitLogCorruption):
-        log.verify_replay()
 
 
 def test_ghost_reservation_payload_via_append_cas_does_not_forge_corruption(
@@ -370,31 +324,6 @@ def test_ghost_reservation_payload_via_append_cas_does_not_forge_corruption(
     assert isinstance(result, AppendReceipt)
     assert {rid: state for rid, state, _seq, _scope in log.reservation_rows()} == {}
     log.verify_replay()
-
-
-def test_genuine_reservations_row_tamper_still_raises_after_medium_4_fix(
-    log: SqliteCommitLog, identity: RuntimeIdentity
-) -> None:
-    """Regression guard: a REAL disagreement (the held ``reservations`` row"""
-    epoch = log.acquire_epoch(identity)
-    transition = CapacityReservationTransition(
-        reservation_id="res-1",
-        writer_epoch=epoch,
-        from_state=CapacityState.COMMITTED_UNBOUND,
-        to_state=CapacityState.ATTEMPT_BOUND,
-        scope=DEFAULT_SCOPE,
-    )
-    result = bind_attempt(log, transition)
-    assert isinstance(result, AppendReceipt)
-    log.verify_replay()
-
-    log._conn.execute(
-        "UPDATE reservations SET state = ? WHERE reservation_id = ?",
-        (CapacityState.QUARANTINED_UNKNOWN.value, "res-1"),
-    )
-
-    with pytest.raises(CommitLogCorruption):
-        log.verify_replay()
 
 
 def test_fault_6_regressing_monotonic_source_does_not_affect_seq_order(

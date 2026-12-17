@@ -60,13 +60,42 @@ def test_loader_happy_path_and_environment_label_substitution(tmp_path: Path) ->
     assert loaded.capsule_terminus_fields == ("account", "instrument")
 
 
-def test_named_tbd_placeholder_endpoint_is_refused(tmp_path: Path) -> None:
-    """W-A A-0: an operator typing the literal placeholder string ``"TBD"`` for"""
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        # W-A A-0: an operator typing the literal placeholder string ``"TBD"`` for
+        pytest.param(
+            "endpoint",
+            "TBD",
+            "template placeholder",
+            id="named_tbd_placeholder_endpoint",
+        ),
+        pytest.param(
+            "capsule_terminus_fields",
+            ["account", "not_a_real_field"],
+            "not_a_real_field",
+            id="unknown_capsule_terminus_field",
+        ),
+        pytest.param(
+            "capsule_terminus_fields", [], None, id="empty_capsule_terminus_fields"
+        ),
+        pytest.param(
+            "capsule_terminus_fields",
+            "account",
+            None,
+            id="non_list_capsule_terminus_fields",
+        ),
+    ],
+)
+def test_an_unusable_coordinate_value_refuses_to_load(
+    tmp_path: Path, field: str, value: object, match: str | None
+) -> None:
     raw = _valid_egress_coordinates()
-    raw["endpoint"] = {"value": "TBD"}
+    raw[field] = {"value": value}
     path = tmp_path / "egress_coordinates.yaml"
     _write(path, raw)
-    with pytest.raises(EgressCoordinateConfigError, match="template placeholder"):
+
+    with pytest.raises(EgressCoordinateConfigError, match=match):
         load_egress_coordinates(path, environment_label="paper-env-7")
 
 
@@ -137,36 +166,6 @@ def test_missing_file_refuses_to_load(tmp_path: Path) -> None:
 def test_not_a_mapping_refuses_to_load(tmp_path: Path) -> None:
     path = tmp_path / "egress_coordinates.yaml"
     path.write_text(yaml.safe_dump(["not", "a", "mapping"]), encoding="utf-8")
-    with pytest.raises(EgressCoordinateConfigError):
-        load_egress_coordinates(path, environment_label="paper-env-7")
-
-
-def test_unknown_capsule_terminus_field_refuses_to_load(tmp_path: Path) -> None:
-    raw = _valid_egress_coordinates()
-    raw["capsule_terminus_fields"] = {"value": ["account", "not_a_real_field"]}
-    path = tmp_path / "egress_coordinates.yaml"
-    _write(path, raw)
-
-    with pytest.raises(EgressCoordinateConfigError, match="not_a_real_field"):
-        load_egress_coordinates(path, environment_label="paper-env-7")
-
-
-def test_empty_capsule_terminus_fields_refuses_to_load(tmp_path: Path) -> None:
-    raw = _valid_egress_coordinates()
-    raw["capsule_terminus_fields"] = {"value": []}
-    path = tmp_path / "egress_coordinates.yaml"
-    _write(path, raw)
-
-    with pytest.raises(EgressCoordinateConfigError):
-        load_egress_coordinates(path, environment_label="paper-env-7")
-
-
-def test_non_list_capsule_terminus_fields_refuses_to_load(tmp_path: Path) -> None:
-    raw = _valid_egress_coordinates()
-    raw["capsule_terminus_fields"] = {"value": "account"}
-    path = tmp_path / "egress_coordinates.yaml"
-    _write(path, raw)
-
     with pytest.raises(EgressCoordinateConfigError):
         load_egress_coordinates(path, environment_label="paper-env-7")
 

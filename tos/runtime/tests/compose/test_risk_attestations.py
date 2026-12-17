@@ -123,97 +123,83 @@ def _all_false_risk_attestations() -> RiskAttestations:
     )
 
 
-def test_aggregate_wrapper_defers_to_attestation_when_caller_has_no_opinion() -> None:
-    """Caller ``None`` (possible on every field as of kernel round #1 §2.3)"""
-    wrapped = wrap_aggregate_risk_inputs_provider(
-        lambda _request: _aggregate_inputs_with(
-            all_fields_attributed=None,
-            numerically_safe=True,
-            valuation_ok=True,
-            limit_source_is_injected_envelope=None,
+_AGGREGATE_ATTESTED_FIELDS = (
+    "all_fields_attributed",
+    "numerically_safe",
+    "valuation_ok",
+    "limit_source_is_injected_envelope",
+)
+_CALLER_NONE_ON_THE_TWO_NUMERIC_FIELDS = {
+    "all_fields_attributed": True,
+    "numerically_safe": None,
+    "valuation_ok": None,
+    "limit_source_is_injected_envelope": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("caller_values", "attestations", "expected_fields"),
+    [
+        # Caller ``None`` (possible on every field as of kernel round #1 §2.3)
+        pytest.param(
+            {
+                "all_fields_attributed": None,
+                "numerically_safe": True,
+                "valuation_ok": True,
+                "limit_source_is_injected_envelope": None,
+            },
+            _all_true_risk_attestations(),
+            {
+                "all_fields_attributed": True,
+                "numerically_safe": True,
+                "valuation_ok": True,
+                "limit_source_is_injected_envelope": True,
+            },
+            id="defers_to_attestation_when_caller_has_no_opinion",
         ),
-        _all_true_risk_attestations(),
+        # Kernel round #1 §2.3: ``numerically_safe``/``valuation_ok`` are now
+        pytest.param(
+            _CALLER_NONE_ON_THE_TWO_NUMERIC_FIELDS,
+            _all_true_risk_attestations(),
+            {"numerically_safe": True, "valuation_ok": True},
+            id="defers_to_attestation_when_numerically_safe_is_none",
+        ),
+        # The other half of the same fix: ``None`` from the caller must not
+        pytest.param(
+            _CALLER_NONE_ON_THE_TWO_NUMERIC_FIELDS,
+            _all_false_risk_attestations(),
+            {"numerically_safe": False, "valuation_ok": False},
+            id="none_never_masks_an_attested_restrictive_false",
+        ),
+        # A caller's own definite non-``True`` claim (``False`` here) is NEVER
+        pytest.param(
+            dict.fromkeys(_AGGREGATE_ATTESTED_FIELDS, False),
+            _all_true_risk_attestations(),
+            dict.fromkeys(_AGGREGATE_ATTESTED_FIELDS, False),
+            id="never_overrides_the_callers_own_restrictive_claim",
+        ),
+        # An operator attestation of ``False`` is a real, authoritative fact —
+        pytest.param(
+            dict.fromkeys(_AGGREGATE_ATTESTED_FIELDS, True),
+            _all_false_risk_attestations(),
+            dict.fromkeys(_AGGREGATE_ATTESTED_FIELDS, False),
+            id="attestation_downgrades_callers_naive_true",
+        ),
+    ],
+)
+def test_the_aggregate_wrapper_folds_caller_claims_with_attestations(
+    caller_values: dict[str, bool | None],
+    attestations: RiskAttestations,
+    expected_fields: dict[str, bool],
+) -> None:
+    wrapped = wrap_aggregate_risk_inputs_provider(
+        lambda _request: _aggregate_inputs_with(**caller_values),
+        attestations,
     )
     result = wrapped(fx.stage_request())
     assert result is not None
-    assert result.all_fields_attributed is True
-    assert result.numerically_safe is True
-    assert result.valuation_ok is True
-    assert result.limit_source_is_injected_envelope is True
-
-
-def test_aggregate_wrapper_defers_to_attestation_when_numerically_safe_is_none() -> (
-    None
-):
-    """Kernel round #1 §2.3: ``numerically_safe``/``valuation_ok`` are now"""
-    wrapped = wrap_aggregate_risk_inputs_provider(
-        lambda _request: _aggregate_inputs_with(
-            all_fields_attributed=True,
-            numerically_safe=None,
-            valuation_ok=None,
-            limit_source_is_injected_envelope=True,
-        ),
-        _all_true_risk_attestations(),
-    )
-    result = wrapped(fx.stage_request())
-    assert result is not None
-    assert result.numerically_safe is True
-    assert result.valuation_ok is True
-
-
-def test_aggregate_wrapper_none_never_masks_an_attested_restrictive_false() -> None:
-    """The other half of the same fix: ``None`` from the caller must not"""
-    wrapped = wrap_aggregate_risk_inputs_provider(
-        lambda _request: _aggregate_inputs_with(
-            all_fields_attributed=True,
-            numerically_safe=None,
-            valuation_ok=None,
-            limit_source_is_injected_envelope=True,
-        ),
-        _all_false_risk_attestations(),
-    )
-    result = wrapped(fx.stage_request())
-    assert result is not None
-    assert result.numerically_safe is False
-    assert result.valuation_ok is False
-
-
-def test_aggregate_wrapper_never_overrides_the_callers_own_restrictive_claim() -> None:
-    """A caller's own definite non-``True`` claim (``False`` here) is NEVER"""
-    wrapped = wrap_aggregate_risk_inputs_provider(
-        lambda _request: _aggregate_inputs_with(
-            all_fields_attributed=False,
-            numerically_safe=False,
-            valuation_ok=False,
-            limit_source_is_injected_envelope=False,
-        ),
-        _all_true_risk_attestations(),
-    )
-    result = wrapped(fx.stage_request())
-    assert result is not None
-    assert result.all_fields_attributed is False
-    assert result.numerically_safe is False
-    assert result.valuation_ok is False
-    assert result.limit_source_is_injected_envelope is False
-
-
-def test_aggregate_wrapper_attestation_downgrades_callers_naive_true() -> None:
-    """An operator attestation of ``False`` is a real, authoritative fact —"""
-    wrapped = wrap_aggregate_risk_inputs_provider(
-        lambda _request: _aggregate_inputs_with(
-            all_fields_attributed=True,
-            numerically_safe=True,
-            valuation_ok=True,
-            limit_source_is_injected_envelope=True,
-        ),
-        _all_false_risk_attestations(),
-    )
-    result = wrapped(fx.stage_request())
-    assert result is not None
-    assert result.all_fields_attributed is False
-    assert result.numerically_safe is False
-    assert result.valuation_ok is False
-    assert result.limit_source_is_injected_envelope is False
+    for field, expected in expected_fields.items():
+        assert getattr(result, field) is expected
 
 
 def test_aggregate_wrapper_passes_through_none() -> None:
@@ -258,58 +244,47 @@ def _action_flow_inputs_with(
     )
 
 
-def test_action_flow_wrapper_defers_to_attestation_when_caller_has_no_opinion() -> None:
+@pytest.mark.parametrize(
+    ("caller_value", "attestations", "expected"),
+    [
+        pytest.param(
+            None,
+            _all_true_risk_attestations(),
+            True,
+            id="defers_to_attestation_when_caller_has_no_opinion",
+        ),
+        # A caller's own ``False`` is NEVER overridden upward, even when the
+        pytest.param(
+            False,
+            _all_true_risk_attestations(),
+            False,
+            id="never_overrides_the_callers_own_restrictive_claim",
+        ),
+        pytest.param(
+            True,
+            _all_false_risk_attestations(),
+            False,
+            id="attestation_downgrades_callers_naive_true",
+        ),
+    ],
+)
+def test_the_action_flow_wrapper_folds_caller_claims_with_attestations(
+    caller_value: bool | None, attestations: RiskAttestations, expected: bool
+) -> None:
     wrapped = wrap_action_flow_inputs_provider(
         lambda _request: _action_flow_inputs_with(
-            limit_source_is_injected_envelope=None,
-            economic_commitment_exclusive=None,
-            flow_commitment_exclusive=None,
+            limit_source_is_injected_envelope=caller_value,
+            economic_commitment_exclusive=caller_value,
+            flow_commitment_exclusive=caller_value,
         ),
-        _all_true_risk_attestations(),
+        attestations,
         current_generation_provider=lambda _request: 5,
     )
     result = wrapped(fx.stage_request())
     assert result is not None
-    assert result.limit_source_is_injected_envelope is True
-    assert result.economic_commitment_exclusive is True
-    assert result.flow_commitment_exclusive is True
-
-
-def test_action_flow_wrapper_never_overrides_the_callers_own_restrictive_claim() -> (
-    None
-):
-    """A caller's own ``False`` is NEVER overridden upward, even when the"""
-    wrapped = wrap_action_flow_inputs_provider(
-        lambda _request: _action_flow_inputs_with(
-            limit_source_is_injected_envelope=False,
-            economic_commitment_exclusive=False,
-            flow_commitment_exclusive=False,
-        ),
-        _all_true_risk_attestations(),
-        current_generation_provider=lambda _request: 5,
-    )
-    result = wrapped(fx.stage_request())
-    assert result is not None
-    assert result.limit_source_is_injected_envelope is False
-    assert result.economic_commitment_exclusive is False
-    assert result.flow_commitment_exclusive is False
-
-
-def test_action_flow_wrapper_attestation_downgrades_callers_naive_true() -> None:
-    wrapped = wrap_action_flow_inputs_provider(
-        lambda _request: _action_flow_inputs_with(
-            limit_source_is_injected_envelope=True,
-            economic_commitment_exclusive=True,
-            flow_commitment_exclusive=True,
-        ),
-        _all_false_risk_attestations(),
-        current_generation_provider=lambda _request: 5,
-    )
-    result = wrapped(fx.stage_request())
-    assert result is not None
-    assert result.limit_source_is_injected_envelope is False
-    assert result.economic_commitment_exclusive is False
-    assert result.flow_commitment_exclusive is False
+    assert result.limit_source_is_injected_envelope is expected
+    assert result.economic_commitment_exclusive is expected
+    assert result.flow_commitment_exclusive is expected
 
 
 def test_action_flow_wrapper_derives_generation_current_false_on_mismatch() -> None:

@@ -6,7 +6,7 @@ import ast
 import json
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import yaml
@@ -17,6 +17,7 @@ from tos_runtime.calendar.ports import FixedWallClockReference
 from tos_runtime.compose._transport_wiring import TransportKind
 from tos_runtime.compose._venue_wiring import VenuePolicyScopeMismatch
 from tos_runtime.compose.root import compose_paper_runtime
+from tos_runtime.transport.kis_mock.codec import KIS_ORDER_CASH_WIRE_FIELDS
 
 if TYPE_CHECKING:
     from tos_runtime.compose._venue_wiring import VenueServiceStage
@@ -47,6 +48,9 @@ from .test_transport_wiring import _activate_mock_stock_order
 pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
 
 _SCHEME = get_scheme(EV_L1_PROVISIONAL_VERSION)
+_EXACT_KIS_ORDER_CASH_WIRE_CODEC = (
+    f"{{kind: kis-order-cash-v1, wire_fields: {sorted(KIS_ORDER_CASH_WIRE_FIELDS)!r}}}"
+)
 
 
 def _fresh_compose_dirs(root: Path) -> tuple[Path, Path, Path]:
@@ -331,25 +335,43 @@ def test_broker_capability_profile_facts_stay_none_for_a_real_draft_instance_doc
 
 
 class TestVenueBootRefusals:
-    def test_admitting_phase_token_not_in_calendar_refuses_to_boot(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        "policy_overrides",
+        [
+            pytest.param(
+                {
+                    "admitting_phases": '["OPEN_X"]',
+                    "admitting_phases_short": '["OPEN_X"]',
+                },
+                id="admitting_phase_token_not_in_calendar",
+            ),
+            pytest.param(
+                {"instrument": "NOT-" + _VENUE_POLICY_INSTRUMENT},
+                id="instrument_scope_mismatch",
+            ),
+        ],
+    )
+    def test_a_scope_mismatching_venue_policy_refuses_to_boot(
+        self, tmp_path: Path, policy_overrides: dict[str, str]
     ) -> None:
         config_dir, data_dir, custody_root = _fresh_compose_dirs(tmp_path / "case")
+        policy_fields: dict[str, Any] = {
+            "environment": _VENUE_POLICY_ENVIRONMENT,
+            "account": _VENUE_POLICY_ACCOUNT,
+            "instrument": _VENUE_POLICY_INSTRUMENT,
+            "instrument_class": _VENUE_POLICY_INSTRUMENT_CLASS,
+            "price_min": "1000",
+            "price_max": "9000000",
+            "tick_size": "500",
+            "lot_size": "2",
+            "min_quantity": "2",
+            "max_quantity": "100",
+            "admitting_phases": f'["{_VENUE_POLICY_ADMITTING_PHASE}"]',
+            "admitting_phases_short": f'["{_VENUE_POLICY_ADMITTING_PHASE}"]',
+        }
+        policy_fields.update(policy_overrides)
         (config_dir / "venue_constraint_policy.yaml").write_text(
-            venue_policy_yaml(
-                environment=_VENUE_POLICY_ENVIRONMENT,
-                account=_VENUE_POLICY_ACCOUNT,
-                instrument=_VENUE_POLICY_INSTRUMENT,
-                instrument_class=_VENUE_POLICY_INSTRUMENT_CLASS,
-                price_min="1000",
-                price_max="9000000",
-                tick_size="500",
-                lot_size="2",
-                min_quantity="2",
-                max_quantity="100",
-                admitting_phases='["OPEN_X"]',
-                admitting_phases_short='["OPEN_X"]',
-            ),
+            venue_policy_yaml(**policy_fields),
             encoding="utf-8",
         )
         fx.write_band_strategy_file(config_dir)
@@ -432,107 +454,62 @@ class TestVenueBootRefusals:
                 transport_kind=TransportKind.SYNTHETIC,
             )
 
-    def test_instrument_scope_mismatch_refuses_to_boot(self, tmp_path: Path) -> None:
-        config_dir, data_dir, custody_root = _fresh_compose_dirs(tmp_path / "case")
-        (config_dir / "venue_constraint_policy.yaml").write_text(
-            venue_policy_yaml(
-                environment=_VENUE_POLICY_ENVIRONMENT,
-                account=_VENUE_POLICY_ACCOUNT,
-                instrument="NOT-" + _VENUE_POLICY_INSTRUMENT,
-                instrument_class=_VENUE_POLICY_INSTRUMENT_CLASS,
-                price_min="1000",
-                price_max="9000000",
-                tick_size="500",
-                lot_size="2",
-                min_quantity="2",
-                max_quantity="100",
-                admitting_phases=f'["{_VENUE_POLICY_ADMITTING_PHASE}"]',
-                admitting_phases_short=f'["{_VENUE_POLICY_ADMITTING_PHASE}"]',
-            ),
-            encoding="utf-8",
-        )
-        fx.write_band_strategy_file(config_dir)
-        with pytest.raises(VenuePolicyScopeMismatch):
-            compose_paper_runtime(
-                config_dir,
-                data_dir,
-                custody_root,
-                "non-live-test",
-                construction=fx.construction_config(),
-                aggregate_risk_inputs_provider=_aggregate_inputs,
-                action_flow_inputs_provider=_action_flow_inputs,
-                transport_kind=TransportKind.SYNTHETIC,
-            )
-
 
 class TestWireCodecCrossCheck:
     """M11, at the unit level: a full kis-mock e2e boot needs a whole scope/custody dance"""
 
-    def test_null_wire_codec_with_kis_mock_transport_refuses(
-        self, tmp_path: Path
-    ) -> None:
-        from tos_runtime.compose import _venue_wiring
-        from tos_runtime.venue import load_order_construction_policy
-
-        path = tmp_path / "order_construction_policy.yaml"
-        path.write_text(ocp_yaml(wire_codec="null"), encoding="utf-8")
-        loaded = load_order_construction_policy(path, scheme=_SCHEME)
-        with pytest.raises(VenuePolicyScopeMismatch):
-            _venue_wiring._cross_check_wire_codec(
-                loaded, transport_kind=TransportKind.KIS_MOCK
-            )
-
-    def test_non_null_wire_codec_with_synthetic_transport_refuses(
-        self, tmp_path: Path
-    ) -> None:
-        from tos_runtime.compose import _venue_wiring
-        from tos_runtime.venue import load_order_construction_policy
-
-        path = tmp_path / "order_construction_policy.yaml"
-        path.write_text(
-            ocp_yaml(wire_codec='{kind: kis-order-cash-v1, wire_fields: ["CANO"]}'),
-            encoding="utf-8",
-        )
-        loaded = load_order_construction_policy(path, scheme=_SCHEME)
-        with pytest.raises(VenuePolicyScopeMismatch):
-            _venue_wiring._cross_check_wire_codec(
-                loaded, transport_kind=TransportKind.SYNTHETIC
-            )
-
-    def test_exact_kis_order_cash_wire_codec_with_kis_mock_transport_admits(
-        self, tmp_path: Path
-    ) -> None:
-        from tos_runtime.compose import _venue_wiring
-        from tos_runtime.transport.kis_mock.codec import KIS_ORDER_CASH_WIRE_FIELDS
-        from tos_runtime.venue import load_order_construction_policy
-
-        path = tmp_path / "order_construction_policy.yaml"
-        path.write_text(
-            ocp_yaml(
-                wire_codec=(
-                    "{kind: kis-order-cash-v1, wire_fields: "
-                    f"{sorted(KIS_ORDER_CASH_WIRE_FIELDS)!r}}}"
-                )
+    @pytest.mark.parametrize(
+        ("wire_codec", "transport_kind"),
+        [
+            pytest.param(
+                "null",
+                TransportKind.KIS_MOCK,
+                id="null_wire_codec_with_kis_mock_transport",
             ),
-            encoding="utf-8",
-        )
-        loaded = load_order_construction_policy(path, scheme=_SCHEME)
-        _venue_wiring._cross_check_wire_codec(
-            loaded, transport_kind=TransportKind.KIS_MOCK
-        )
-
-    def test_null_wire_codec_with_synthetic_transport_admits(
-        self, tmp_path: Path
+            pytest.param(
+                '{kind: kis-order-cash-v1, wire_fields: ["CANO"]}',
+                TransportKind.SYNTHETIC,
+                id="non_null_wire_codec_with_synthetic_transport",
+            ),
+        ],
+    )
+    def test_a_mismatched_wire_codec_refuses(
+        self, tmp_path: Path, wire_codec: str, transport_kind: TransportKind
     ) -> None:
         from tos_runtime.compose import _venue_wiring
         from tos_runtime.venue import load_order_construction_policy
 
         path = tmp_path / "order_construction_policy.yaml"
-        path.write_text(ocp_yaml(wire_codec="null"), encoding="utf-8")
+        path.write_text(ocp_yaml(wire_codec=wire_codec), encoding="utf-8")
         loaded = load_order_construction_policy(path, scheme=_SCHEME)
-        _venue_wiring._cross_check_wire_codec(
-            loaded, transport_kind=TransportKind.SYNTHETIC
-        )
+        with pytest.raises(VenuePolicyScopeMismatch):
+            _venue_wiring._cross_check_wire_codec(loaded, transport_kind=transport_kind)
+
+    @pytest.mark.parametrize(
+        ("wire_codec", "transport_kind"),
+        [
+            pytest.param(
+                _EXACT_KIS_ORDER_CASH_WIRE_CODEC,
+                TransportKind.KIS_MOCK,
+                id="exact_kis_order_cash_wire_codec_with_kis_mock_transport",
+            ),
+            pytest.param(
+                "null",
+                TransportKind.SYNTHETIC,
+                id="null_wire_codec_with_synthetic_transport",
+            ),
+        ],
+    )
+    def test_a_matching_wire_codec_admits(
+        self, tmp_path: Path, wire_codec: str, transport_kind: TransportKind
+    ) -> None:
+        from tos_runtime.compose import _venue_wiring
+        from tos_runtime.venue import load_order_construction_policy
+
+        path = tmp_path / "order_construction_policy.yaml"
+        path.write_text(ocp_yaml(wire_codec=wire_codec), encoding="utf-8")
+        loaded = load_order_construction_policy(path, scheme=_SCHEME)
+        _venue_wiring._cross_check_wire_codec(loaded, transport_kind=transport_kind)
 
 
 class TestDerivedQuantityReachesVenueGate:
@@ -572,34 +549,34 @@ class TestDerivedQuantityReachesVenueGate:
         runtime.evidence_store.close()
 
 
+def _sourced_shape_stage(shape) -> VenueServiceStage:
+    from tos.egressgw import CandidateConstruction
+    from tos.venue import ActionClass
+    from tos_runtime.compose._venue_wiring import VenueServiceStage
+    from tos_runtime.venue import VenueConstraintService
+
+    class _StubService(VenueConstraintService):
+        """Only ``VenueServiceStage._sourced_shape`` — never ``__call__`` — is exercised"""
+
+        def __init__(
+            self,
+        ) -> None:
+            pass
+
+    class _StubConstructionStage:
+        construction: CandidateConstruction | None = None
+
+    return VenueServiceStage(
+        _StubService(),
+        _StubConstructionStage(),
+        ActionClass.NEW_LONG,
+        None,
+        shape=shape,
+    )
+
+
 class TestSourcedShapeNonIntegralQuantityNeverFallsBackToTheLiteral:
     """MEDIUM (team-lead review, PR #718): pins ``VenueServiceStage._sourced_shape`` ITSELF —"""
-
-    @staticmethod
-    def _stage(shape) -> VenueServiceStage:
-        from tos.egressgw import CandidateConstruction
-        from tos.venue import ActionClass
-        from tos_runtime.compose._venue_wiring import VenueServiceStage
-        from tos_runtime.venue import VenueConstraintService
-
-        class _StubService(VenueConstraintService):
-            """Only ``VenueServiceStage._sourced_shape`` — never ``__call__`` — is exercised"""
-
-            def __init__(
-                self,
-            ) -> None:
-                pass
-
-        class _StubConstructionStage:
-            construction: CandidateConstruction | None = None
-
-        return VenueServiceStage(
-            _StubService(),
-            _StubConstructionStage(),
-            ActionClass.NEW_LONG,
-            None,
-            shape=shape,
-        )
 
     def test_non_integral_axis_value_leaves_quantity_none_not_the_literal(self) -> None:
         from tos.ioc import AxisBinding, CanonicalBrokerCommand, ConformanceAxis
@@ -621,7 +598,7 @@ class TestSourcedShapeNonIntegralQuantityNeverFallsBackToTheLiteral:
             axis_bindings=(AxisBinding(axis=ConformanceAxis.QUANTITY, value="10.5"),),
         )
 
-        sourced = self._stage(resolved)._sourced_shape(resolved, command)
+        sourced = _sourced_shape_stage(resolved)._sourced_shape(resolved, command)
 
         assert sourced is not None
         assert sourced.quantity is None
@@ -630,32 +607,6 @@ class TestSourcedShapeNonIntegralQuantityNeverFallsBackToTheLiteral:
 
 class TestSourcedShapeIgnoresPolicyViolatingLiteralQuantity:
     """(a′) wave lane D: pins the same property"""
-
-    @staticmethod
-    def _stage(shape) -> VenueServiceStage:
-        from tos.egressgw import CandidateConstruction
-        from tos.venue import ActionClass
-        from tos_runtime.compose._venue_wiring import VenueServiceStage
-        from tos_runtime.venue import VenueConstraintService
-
-        class _StubService(VenueConstraintService):
-            """Only ``VenueServiceStage._sourced_shape`` — never ``__call__`` — is exercised"""
-
-            def __init__(
-                self,
-            ) -> None:
-                pass
-
-        class _StubConstructionStage:
-            construction: CandidateConstruction | None = None
-
-        return VenueServiceStage(
-            _StubService(),
-            _StubConstructionStage(),
-            ActionClass.NEW_LONG,
-            None,
-            shape=shape,
-        )
 
     def test_policy_violating_literal_quantity_never_reaches_the_judged_shape(
         self,
@@ -670,7 +621,7 @@ class TestSourcedShapeIgnoresPolicyViolatingLiteralQuantity:
             axis_bindings=(AxisBinding(axis=ConformanceAxis.QUANTITY, value="10"),),
         )
 
-        sourced = self._stage(shape)._sourced_shape(shape, command)
+        sourced = _sourced_shape_stage(shape)._sourced_shape(shape, command)
 
         assert sourced is not None
         assert sourced.quantity == 10

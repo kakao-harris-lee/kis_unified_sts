@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -645,29 +646,6 @@ def test_a_tree_of_no_position_role_leaves_the_namespace_off() -> None:
         assert load_position_context_config(_tree(symbol)) is None, symbol
 
 
-def test_experiment_a_position_refs_resolve_only_with_the_namespace_on(
-    tmp_path: Path,
-) -> None:
-    """The shipped tree through the boot-time check, both ways round."""
-    loaded, _ = _loaded_strategy_source(_EXPERIMENT_A, tmp_path)
-    _refuse_unresolvable_position_refs(loaded, position_context_enabled=True)
-    with pytest.raises(StrategyLoadError, match="position_context.enabled"):
-        _refuse_unresolvable_position_refs(loaded, position_context_enabled=False)
-
-    read = {
-        tuple(compare["left"]["ref"])
-        for rule in yaml.safe_load(
-            (
-                _tree(_EXPERIMENT_A) / "strategies" / "setup_d_long.strategy.yaml"
-            ).read_text(encoding="utf-8")
-        )["policy"]["rules"]
-        for compare in rule["all_of"]
-        if compare["left"].get("ref", [None, None])[1] == POSITION_NAMESPACE
-    }
-    assert {ref[2] for ref in read} == {"side", "unrealized_bp"}
-    assert {ref[2] for ref in read} <= set(POSITION_DSL_FIELDS)
-
-
 def test_experiment_a_rule_order_is_entry_then_stop_then_target_then_the_old_exits(
     tmp_path: Path,
 ) -> None:
@@ -688,70 +666,6 @@ def test_experiment_a_rule_order_is_entry_then_stop_then_target_then_the_old_exi
     )["dsl_evaluation_budget_steps"]
     assert policy_work_steps(strategy.policy) == 51 <= budget
     assert strategy_admissible(strategy).verdict is AdmissionVerdict.ADMISSIBLE
-
-
-def test_experiment_a_stop_fires_at_its_bound_and_not_one_bp_above(
-    tmp_path: Path,
-) -> None:
-    """The boundary, read from the YAML — `LE` includes the bound itself."""
-    strategy, config = _experiment_a(tmp_path)
-    bound = config["stop_loss_bp"]
-    assert isinstance(bound, int) and not isinstance(bound, bool) and bound < 0
-
-    quiet = {"entry_window": False, "vwap_reverted": False, "eod": False}
-    at = _decide(strategy, quiet, config, _held(bound))
-    assert at.kind is DecisionKind.FLAT
-    assert at.rationale.startswith(f"{_STOP_RULE_ID}:")
-    assert at.target is not None
-    assert (at.target.direction, at.target.position_effect) == ("SHORT", "CLOSE")
-
-    assert (
-        _decide(strategy, quiet, config, _held(bound + 1)).kind
-        is DecisionKind.NO_ACTION
-    )
-    assert _decide(strategy, quiet, config, _held(bound - 1)).rationale.startswith(
-        f"{_STOP_RULE_ID}:"
-    )
-
-
-def test_experiment_a_target_fires_at_its_bound_and_not_one_bp_below(
-    tmp_path: Path,
-) -> None:
-    strategy, config = _experiment_a(tmp_path)
-    bound = config["take_profit_bp"]
-    assert isinstance(bound, int) and not isinstance(bound, bool) and bound > 0
-
-    quiet = {"entry_window": False, "vwap_reverted": False, "eod": False}
-    at = _decide(strategy, quiet, config, _held(bound))
-    assert at.kind is DecisionKind.FLAT
-    assert at.rationale.startswith(f"{_TARGET_RULE_ID}:")
-    assert (
-        _decide(strategy, quiet, config, _held(bound - 1)).kind
-        is DecisionKind.NO_ACTION
-    )
-    assert _decide(strategy, quiet, config, _held(bound + 1)).rationale.startswith(
-        f"{_TARGET_RULE_ID}:"
-    )
-
-
-def test_experiment_a_neither_exit_fires_on_a_short_projection(
-    tmp_path: Path,
-) -> None:
-    """The guard is `side EQ "LONG"`, not `NE "FLAT"`.
-
-    Both exits carry ``direction: SHORT`` / ``position_effect: CLOSE``, so firing them on a
-    projected SHORT would SEND a short-opening order. A `NE "FLAT"` guard would pass such a
-    bar; this one must not, at either bound or past it.
-    """
-    strategy, config = _experiment_a(tmp_path)
-    quiet = {"entry_window": False, "vwap_reverted": False, "eod": False}
-    for bound in (config["stop_loss_bp"], config["take_profit_bp"]):
-        for bp in (bound, bound * 2):
-            short = _decide(strategy, quiet, config, _held(bp, side="SHORT"))
-            assert short.kind is DecisionKind.NO_ACTION, (bound, bp)
-            assert short.target is None
-            # ...and the SAME bp on a LONG is what the two rules are for.
-            assert _decide(strategy, quiet, config, _held(bp)).kind is DecisionKind.FLAT
 
 
 def test_experiment_a_stop_wins_over_the_vwap_exit_when_both_hold(
@@ -885,6 +799,13 @@ def _experiment_b(tmp_path: Path) -> tuple[Any, dict[str, Any]]:
     )
 
 
+#: 실험 A's own quiet bar: every momentum gate false and neither old exit true.
+_QUIET_A: dict[str, Any] = {
+    "entry_window": False,
+    "vwap_reverted": False,
+    "eod": False,
+}
+
 #: Every momentum gate false and neither old exit true — so a NO_ACTION can only be the
 #: position guard, and a FLAT can only be one of the two declared position exits.
 _QUIET_B: dict[str, Any] = {
@@ -956,11 +877,20 @@ def test_experiment_b_rules_fire_as_declared(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_experiment_b_position_refs_resolve_only_with_the_namespace_on(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("symbol", "strategy_file"),
+    [
+        pytest.param(_EXPERIMENT_A, "setup_d_long.strategy.yaml", id="experiment_a"),
+        pytest.param(
+            _EXPERIMENT_B, "rsi_wr_reversion_long.strategy.yaml", id="experiment_b"
+        ),
+    ],
+)
+def test_position_refs_resolve_only_with_the_namespace_on(
+    tmp_path: Path, symbol: str, strategy_file: str
 ) -> None:
     """The shipped tree through the boot-time check, both ways round."""
-    loaded, _ = _loaded_strategy_source(_EXPERIMENT_B, tmp_path)
+    loaded, _ = _loaded_strategy_source(symbol, tmp_path)
     _refuse_unresolvable_position_refs(loaded, position_context_enabled=True)
     with pytest.raises(StrategyLoadError, match="position_context.enabled"):
         _refuse_unresolvable_position_refs(loaded, position_context_enabled=False)
@@ -968,11 +898,7 @@ def test_experiment_b_position_refs_resolve_only_with_the_namespace_on(
     read = {
         tuple(compare["left"]["ref"])
         for rule in yaml.safe_load(
-            (
-                _tree(_EXPERIMENT_B)
-                / "strategies"
-                / "rsi_wr_reversion_long.strategy.yaml"
-            ).read_text(encoding="utf-8")
+            (_tree(symbol) / "strategies" / strategy_file).read_text(encoding="utf-8")
         )["policy"]["rules"]
         for compare in rule["all_of"]
         if compare["left"].get("ref", [None, None])[1] == POSITION_NAMESPACE
@@ -997,64 +923,94 @@ def test_experiment_b_rule_order_is_entry_then_stop_then_target_then_the_old_exi
     ]
 
 
-def test_experiment_b_stop_fires_at_its_bound_and_not_one_bp_above(
+@pytest.mark.parametrize(
+    ("load", "quiet", "stop_rule_id"),
+    [
+        pytest.param(_experiment_a, _QUIET_A, _STOP_RULE_ID, id="experiment_a"),
+        pytest.param(_experiment_b, _QUIET_B, _STOP_RULE_ID_B, id="experiment_b"),
+    ],
+)
+def test_stop_fires_at_its_bound_and_not_one_bp_above(
     tmp_path: Path,
+    load: Callable[[Path], tuple[Any, dict[str, Any]]],
+    quiet: dict[str, Any],
+    stop_rule_id: str,
 ) -> None:
     """The boundary, read from the YAML — `LE` includes the bound itself."""
-    strategy, config = _experiment_b(tmp_path)
+    strategy, config = load(tmp_path)
     bound = config["stop_loss_bp"]
     assert isinstance(bound, int) and not isinstance(bound, bool) and bound < 0
 
-    at = _decide(strategy, _QUIET_B, config, _held(bound))
+    at = _decide(strategy, quiet, config, _held(bound))
     assert at.kind is DecisionKind.FLAT
-    assert at.rationale.startswith(f"{_STOP_RULE_ID_B}:")
+    assert at.rationale.startswith(f"{stop_rule_id}:")
     assert at.target is not None
     assert (at.target.direction, at.target.position_effect) == ("SHORT", "CLOSE")
 
     assert (
-        _decide(strategy, _QUIET_B, config, _held(bound + 1)).kind
+        _decide(strategy, quiet, config, _held(bound + 1)).kind
         is DecisionKind.NO_ACTION
     )
-    assert _decide(strategy, _QUIET_B, config, _held(bound - 1)).rationale.startswith(
-        f"{_STOP_RULE_ID_B}:"
+    assert _decide(strategy, quiet, config, _held(bound - 1)).rationale.startswith(
+        f"{stop_rule_id}:"
     )
 
 
-def test_experiment_b_target_fires_at_its_bound_and_not_one_bp_below(
+@pytest.mark.parametrize(
+    ("load", "quiet", "target_rule_id"),
+    [
+        pytest.param(_experiment_a, _QUIET_A, _TARGET_RULE_ID, id="experiment_a"),
+        pytest.param(_experiment_b, _QUIET_B, _TARGET_RULE_ID_B, id="experiment_b"),
+    ],
+)
+def test_target_fires_at_its_bound_and_not_one_bp_below(
     tmp_path: Path,
+    load: Callable[[Path], tuple[Any, dict[str, Any]]],
+    quiet: dict[str, Any],
+    target_rule_id: str,
 ) -> None:
-    strategy, config = _experiment_b(tmp_path)
+    strategy, config = load(tmp_path)
     bound = config["take_profit_bp"]
     assert isinstance(bound, int) and not isinstance(bound, bool) and bound > 0
 
-    at = _decide(strategy, _QUIET_B, config, _held(bound))
+    at = _decide(strategy, quiet, config, _held(bound))
     assert at.kind is DecisionKind.FLAT
-    assert at.rationale.startswith(f"{_TARGET_RULE_ID_B}:")
+    assert at.rationale.startswith(f"{target_rule_id}:")
     assert (
-        _decide(strategy, _QUIET_B, config, _held(bound - 1)).kind
+        _decide(strategy, quiet, config, _held(bound - 1)).kind
         is DecisionKind.NO_ACTION
     )
-    assert _decide(strategy, _QUIET_B, config, _held(bound + 1)).rationale.startswith(
-        f"{_TARGET_RULE_ID_B}:"
+    assert _decide(strategy, quiet, config, _held(bound + 1)).rationale.startswith(
+        f"{target_rule_id}:"
     )
 
 
-def test_experiment_b_neither_exit_fires_on_a_short_projection(tmp_path: Path) -> None:
-    """The guard is `side EQ "LONG"`, not `NE "FLAT"` — same reason as 실험 A's.
+@pytest.mark.parametrize(
+    ("load", "quiet"),
+    [
+        pytest.param(_experiment_a, _QUIET_A, id="experiment_a"),
+        pytest.param(_experiment_b, _QUIET_B, id="experiment_b"),
+    ],
+)
+def test_neither_exit_fires_on_a_short_projection(
+    tmp_path: Path,
+    load: Callable[[Path], tuple[Any, dict[str, Any]]],
+    quiet: dict[str, Any],
+) -> None:
+    """The guard is `side EQ "LONG"`, not `NE "FLAT"`.
 
     Both exits carry ``direction: SHORT`` / ``position_effect: CLOSE``, so firing them on a
-    projected SHORT would SEND a short-opening order.
+    projected SHORT would SEND a short-opening order. A `NE "FLAT"` guard would pass such a
+    bar; this one must not, at either bound or past it.
     """
-    strategy, config = _experiment_b(tmp_path)
+    strategy, config = load(tmp_path)
     for bound in (config["stop_loss_bp"], config["take_profit_bp"]):
         for bp in (bound, bound * 2):
-            short = _decide(strategy, _QUIET_B, config, _held(bp, side="SHORT"))
+            short = _decide(strategy, quiet, config, _held(bp, side="SHORT"))
             assert short.kind is DecisionKind.NO_ACTION, (bound, bp)
             assert short.target is None
             # ...and the SAME bp on a LONG is what the two rules are for.
-            assert (
-                _decide(strategy, _QUIET_B, config, _held(bp)).kind is DecisionKind.FLAT
-            )
+            assert _decide(strategy, quiet, config, _held(bp)).kind is DecisionKind.FLAT
 
 
 def test_experiment_b_stop_wins_over_the_rsi_exit_when_both_hold(
