@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import yaml
+from pydantic import ValidationError
+
+from tos_runtime.venue._policy_primitives import (
+    PolicyDocumentModel,
+    render_validation_error,
+)
 
 __all__ = ["EngineConfig", "EngineConfigError", "load_engine_config"]
-
-_FIELDS: tuple[str, ...] = (
-    "dsl_evaluation_budget_steps",
-    "max_unresolved_send_per_scope",
-)
 
 
 class EngineConfigError(Exception):
@@ -28,15 +28,11 @@ class EngineConfig:
     max_unresolved_send_per_scope: int
 
 
-def _require_int(raw: Any, field: str, path: Path) -> int:
-    value = raw.get(field) if isinstance(raw, dict) else None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise EngineConfigError(
-            f"{path}: {field!r} is missing, still null (named-TBD), or not "
-            "an int — refusing to start until an operator supplies a "
-            "concrete value"
-        )
-    return value
+class EngineConfigDocument(PolicyDocumentModel):
+    """``engine.yaml`` — the declared shape of the two bounds."""
+
+    dsl_evaluation_budget_steps: int
+    max_unresolved_send_per_scope: int
 
 
 def load_engine_config(path: Path) -> EngineConfig:
@@ -59,5 +55,13 @@ def load_engine_config(path: Path) -> EngineConfig:
         raise EngineConfigError(
             f"engine config file must be a top-level mapping: {path}"
         )
-    values = {field: _require_int(raw, field, path) for field in _FIELDS}
-    return EngineConfig(**values)
+    try:
+        document = EngineConfigDocument.model_validate(raw)
+    except ValidationError as exc:
+        raise EngineConfigError(
+            render_validation_error(exc, path, "engine config")
+        ) from exc
+    return EngineConfig(
+        dsl_evaluation_budget_steps=document.dsl_evaluation_budget_steps,
+        max_unresolved_send_per_scope=document.max_unresolved_send_per_scope,
+    )
