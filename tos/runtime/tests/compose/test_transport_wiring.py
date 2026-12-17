@@ -161,35 +161,25 @@ def _documents_with_rest_base_cleared(
     )
 
 
-def test_load_transport_config_kis_mock_refuses_when_mock_document_rest_base_is_none(
+@pytest.mark.parametrize(
+    "environment",
+    [
+        # Independent review MEDIUM-4: the mock-document host-seal guard had never actually gone
+        pytest.param("MOCK_VTS", id="mock_document"),
+        # Symmetric to the MOCK-document case above — the REAL_PROD exclusion fact must be
+        pytest.param("REAL_PROD", id="real_document"),
+    ],
+)
+def test_load_transport_config_kis_mock_refuses_when_a_document_rest_base_is_none(
     tmp_path: Path,
     mock_stock_order_scopes: BrokerScopesConfig,
     monkeypatch: pytest.MonkeyPatch,
+    environment: str,
 ) -> None:
-    """Independent review MEDIUM-4: the mock-document host-seal guard had never actually gone"""
     fx.write_kis_mock_transport_config(tmp_path)
     assert mock_stock_order_scopes.instance_path is not None
     doctored = _documents_with_rest_base_cleared(
-        mock_stock_order_scopes.instance_path, environment="MOCK_VTS"
-    )
-    monkeypatch.setattr(
-        "tos_runtime.compose._transport_wiring.load_instance_documents",
-        lambda _path, **_kwargs: doctored,
-    )
-    with pytest.raises(TransportWiringError, match="rest_base"):
-        load_transport_config(TransportKind.KIS_MOCK, tmp_path, mock_stock_order_scopes)
-
-
-def test_load_transport_config_kis_mock_refuses_when_real_document_rest_base_is_none(
-    tmp_path: Path,
-    mock_stock_order_scopes: BrokerScopesConfig,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Symmetric to the MOCK-document case above — the REAL_PROD exclusion fact must be"""
-    fx.write_kis_mock_transport_config(tmp_path)
-    assert mock_stock_order_scopes.instance_path is not None
-    doctored = _documents_with_rest_base_cleared(
-        mock_stock_order_scopes.instance_path, environment="REAL_PROD"
+        mock_stock_order_scopes.instance_path, environment=environment
     )
     monkeypatch.setattr(
         "tos_runtime.compose._transport_wiring.load_instance_documents",
