@@ -3,36 +3,35 @@
 import os
 from unittest.mock import patch
 
+import pytest
+
 
 class TestCORSSecurity:
     """Test CORS configuration security."""
 
-    def test_development_cors_methods_explicit(self):
-        """Development mode should use explicit allowed methods."""
+    @pytest.mark.parametrize(
+        ("field", "expected"),
+        [
+            pytest.param(
+                "allow_methods", ("GET", "POST", "PUT", "DELETE"), id="methods"
+            ),
+            pytest.param(
+                "allow_headers",
+                ("Content-Type", "Authorization", "X-API-Key"),
+                id="headers",
+            ),
+        ],
+    )
+    def test_development_cors_values_explicit(self, field, expected):
         from shared.api.cors import get_cors_config
 
         with patch.dict(os.environ, {"ENVIRONMENT": "development"}):
             cors_config = get_cors_config({})
 
-        assert cors_config["allow_methods"] != ["*"]
+        assert cors_config[field] != ["*"]
+        for value in expected:
+            assert value in cors_config[field]
 
-        assert "GET" in cors_config["allow_methods"]
-        assert "POST" in cors_config["allow_methods"]
-        assert "PUT" in cors_config["allow_methods"]
-        assert "DELETE" in cors_config["allow_methods"]
-
-    def test_development_cors_headers_explicit(self):
-        """Development mode should use explicit allowed headers."""
-        from shared.api.cors import get_cors_config
-
-        with patch.dict(os.environ, {"ENVIRONMENT": "development"}):
-            cors_config = get_cors_config({})
-
-        assert cors_config["allow_headers"] != ["*"]
-
-        assert "Content-Type" in cors_config["allow_headers"]
-        assert "Authorization" in cors_config["allow_headers"]
-        assert "X-API-Key" in cors_config["allow_headers"]
 
     def test_production_cors_strict(self):
         """Production mode should have strict CORS settings."""
