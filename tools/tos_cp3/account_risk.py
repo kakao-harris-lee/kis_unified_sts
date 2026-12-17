@@ -755,7 +755,6 @@ def _daily_loss_basis(
     bars: Sequence[BarPoint], day: date, unrealized_at_day_start: Decimal | None
 ) -> tuple[Decimal, Decimal] | None:
     """일 손실의 기준 (시작 누적 실현, 시작 미실현) — 낼 수 없으면 ``None``(설계 §4.2)."""
-    # SAFETY: 그 봉이 구간 안인데 표지를 못 읽었으면 기준은 UNKNOWN 이다 — 사실의 ``U₀`` 로 떨어지면 그 봉의 키에서 «원장 밖 청산» 이 닫은 금액이 상쇄 없이 오늘의 손실로 들어온다(#1331)
     if unrealized_at_day_start is None:
         # SAFETY: A3 가 직전 거래일의 재고를 재지 못했다(그 날 봉이 없다) — 더 앞의 봉으로 세면 빠진 날의 손익이 오늘의 일 손실로 들어온다
         return None

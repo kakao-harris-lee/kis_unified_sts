@@ -390,7 +390,7 @@ def classify_answer(http_status: int, parsed: dict[str, Any], text: str) -> str 
 
 BODY_EXCERPT_MAX_CHARS = 300
 
-# SAFETY: `redact` masks by KEY and cannot see an account number inside `msg1` or `body_excerpt`, so unmasked digit runs this long would be written into the probe record (#1269)
+# SAFETY: `redact` masks by KEY and cannot see an account number inside `msg1` or `body_excerpt`, so unmasked digit runs this long would be written into the probe record (#1269: not observed — a defence)
 _EXCERPT_DIGIT_RUN_MIN = 8
 _LONG_DIGIT_RUN = re.compile(rf"\d{{{_EXCERPT_DIGIT_RUN_MIN},}}")
 

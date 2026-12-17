@@ -755,7 +755,7 @@ def assert_session_window(cfg: Config, now: datetime) -> dict[str, Any]:
             f"{cfg.session.start:%H:%M}-{cfg.session.end:%H:%M}. P-SC sends orders, "
             "so the window is a refusal and not a warning"
         )
-    # SAFETY: KIS is asked LAST, after the three local refusals — a run that is refused anyway must not spend a credential, and the answer is the cron tenant gate's own cache so the two gates on this host cannot disagree (#1149)
+    # SAFETY: KIS is asked LAST, after the three local refusals — a run that is refused anyway must not spend a credential, and the answer is the cron tenant gate's own cache so the two gates on this host cannot disagree
     answer, source = _ask_kis_open(cfg, kst.date())
     if answer == mo.OPEN_NO:
         raise ProbeError(
