@@ -6,9 +6,11 @@ comments that carry a tool marker (``noqa``, ``type:``, ``pragma``, ``fmt:``), a
 shebang, or an encoding cookie.
 
 ``# SAFETY: ...`` survives too (matched case-insensitively, like every marker).
-That is the one durable way to keep a "why" here: one line, at the line it
-guards, naming the wrong outcome a reader would otherwise cause. Anything
-longer is prose and goes.
+Immediately following comment-only lines at the same indentation survive as part
+of its block. A non-first docstring line starting with ``SAFETY:`` (or
+``# SAFETY:``) is refused: move that rationale to a following ``# SAFETY:``
+comment manually. Every mode exits 3 for this refusal and ``--write`` writes
+nothing.
 
 The transformation is AST + tokenize based, idempotent (a second run is a
 no-op), and behaviour preserving: ``--verify`` re-parses each file before and
@@ -19,6 +21,7 @@ so any change outside docstring text is a hard failure.
     python tools/strip_prose.py --verify           # AST equivalence only, no writes
     python tools/strip_prose.py --write            # rewrite in place (verifies first)
     python tools/strip_prose.py --write tos/src    # explicit paths override the scope
+    # exit 3: move docstring-body SAFETY to a following # SAFETY: comment
 
 Scope started as the S4 scope of
 ``docs/plans/2026-11-13-tos-code-halving-plan.md`` (the tos trees and the tos
@@ -89,6 +92,11 @@ KEEP_MARKERS: tuple[str, ...] = (
 )
 
 _ENCODING_COOKIE = re.compile(r"coding[:=]\s*([-\w.]+)")
+_SAFETY_COMMENT = re.compile(r"#\s*:?\s*safety:", re.IGNORECASE)
+_DOCSTRING_SAFETY = re.compile(r"(?:#\s*)?safety:", re.IGNORECASE)
+_DOCSTRING_SAFETY_MESSAGE = (
+    "move docstring-body SAFETY to a '# SAFETY:' comment below it"
+)
 
 _DOC_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -206,6 +214,31 @@ def _is_dynamic_doc_read(node: ast.AST) -> bool:
     )
 
 
+def _docstring_safety_lines(source: str) -> list[int]:
+    tree = ast.parse(source)
+    found: list[int] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, _DOC_OWNERS):
+            continue
+        stmt = _docstring_stmt(node)
+        if stmt is None:
+            continue
+        constant = stmt.value
+        assert isinstance(constant, ast.Constant)
+        text = constant.value
+        assert isinstance(text, str)
+        doc_lines = text.split("\n")
+        first_line = next(
+            (index for index, line in enumerate(doc_lines) if line.strip()), None
+        )
+        found.extend(
+            stmt.lineno + index
+            for index, line in enumerate(doc_lines)
+            if index != first_line and _DOCSTRING_SAFETY.match(line.strip())
+        )
+    return sorted(found)
+
+
 def _docstring_edits(
     source: str, lines: Sequence[str], offsets: Sequence[int]
 ) -> list[_Edit]:
@@ -256,16 +289,29 @@ def _comment_edits(
     source: str, lines: Sequence[str], offsets: Sequence[int]
 ) -> list[_Edit]:
     edits: list[_Edit] = []
+    safety_block: tuple[int, int] | None = None
     readline = io.StringIO(source, newline="").readline
     for token in tokenize.generate_tokens(readline):
         if token.type != tokenize.COMMENT:
             continue
         row, col = token.start
-        if _keep_comment(token.string, row):
-            continue
         line = lines[row - 1]
         prefix = line[:col]
-        if not prefix.strip():
+        own_line = not prefix.strip()
+        if (
+            safety_block is not None
+            and row == safety_block[0] + 1
+            and col == safety_block[1]
+            and own_line
+        ):
+            safety_block = (row, col)
+            continue
+        safety_block = None
+        if own_line and _SAFETY_COMMENT.match(token.string):
+            safety_block = (row, col)
+        if _keep_comment(token.string, row):
+            continue
+        if own_line:
             edits.append(_Edit(offsets[row - 1], offsets[row], b""))
             continue
         cut = col
@@ -392,11 +438,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     changed: list[tuple[Path, str]] = []
     failures: list[tuple[Path, str]] = []
+    docstring_safety_failure = False
     before_total = 0
     after_total = 0
     for path in files:
         try:
             source = _read(path)
+            safety_lines = _docstring_safety_lines(source)
+            if safety_lines:
+                failures.extend(
+                    (path, f"{line}: {_DOCSTRING_SAFETY_MESSAGE}")
+                    for line in safety_lines
+                )
+                docstring_safety_failure = True
+                continue
             stripped = strip_source(source)
             verify_equivalent(source, stripped)
             if strip_source(stripped) != stripped:
@@ -424,6 +479,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{before_total} -> {after_total} lines "
         f"({before_total - after_total} removed), {len(failures)} failures"
     )
+    if docstring_safety_failure:
+        return 3
     if failures:
         return 2
     if args.write:
