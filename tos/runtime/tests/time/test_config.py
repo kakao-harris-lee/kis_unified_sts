@@ -56,7 +56,7 @@ def test_missing_required_key_is_rejected(tmp_path: Path) -> None:
     content = dict(_FULLY_VALUED)
     del content["MAX_time_source_precision_ms"]
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="missing required keys"):
+    with pytest.raises(TimeConfigError, match="MAX_time_source_precision_ms"):
         load_time_config(path)
 
 
@@ -64,7 +64,7 @@ def test_null_named_tbd_bound_is_rejected(tmp_path: Path) -> None:
     content = dict(_FULLY_VALUED)
     content["MAX_time_conservative_freshness_age_ms"] = None
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="unfilled"):
+    with pytest.raises(TimeConfigError, match="MAX_time_conservative_freshness_age_ms"):
         load_time_config(path)
 
 
@@ -72,7 +72,7 @@ def test_null_version_string_is_rejected(tmp_path: Path) -> None:
     content = dict(_FULLY_VALUED)
     content["tz_db_version"] = None
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="non-blank string"):
+    with pytest.raises(TimeConfigError, match="tz_db_version"):
         load_time_config(path)
 
 
@@ -89,7 +89,7 @@ def test_negative_bound_is_rejected(tmp_path: Path) -> None:
     content = dict(_FULLY_VALUED)
     content["MAX_process_suspension_ms"] = -1
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="non-negative"):
+    with pytest.raises(TimeConfigError, match="MAX_process_suspension_ms"):
         load_time_config(path)
 
 
@@ -98,7 +98,7 @@ def test_zero_send_result_wait_bound_is_rejected(tmp_path: Path) -> None:
     content = dict(_FULLY_VALUED)
     content["MAX_send_result_wait_ms"] = 0
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="positive int"):
+    with pytest.raises(TimeConfigError, match="MAX_send_result_wait_ms"):
         load_time_config(path)
 
 
@@ -106,7 +106,7 @@ def test_negative_send_result_wait_bound_is_also_rejected(tmp_path: Path) -> Non
     content = dict(_FULLY_VALUED)
     content["MAX_send_result_wait_ms"] = -1
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="positive int"):
+    with pytest.raises(TimeConfigError, match="MAX_send_result_wait_ms"):
         load_time_config(path)
 
 
@@ -116,7 +116,7 @@ def test_bad_snapshot_heartbeat_is_rejected(tmp_path: Path, value: object) -> No
     content = dict(_FULLY_VALUED)
     content["time_health_snapshot_heartbeat_ms"] = value
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="positive int"):
+    with pytest.raises(TimeConfigError, match="time_health_snapshot_heartbeat_ms"):
         load_time_config(path)
 
 
@@ -124,7 +124,7 @@ def test_missing_snapshot_heartbeat_is_rejected(tmp_path: Path) -> None:
     content = dict(_FULLY_VALUED)
     del content["time_health_snapshot_heartbeat_ms"]
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="missing required keys"):
+    with pytest.raises(TimeConfigError, match="time_health_snapshot_heartbeat_ms"):
         load_time_config(path)
 
 
@@ -132,7 +132,7 @@ def test_null_snapshot_heartbeat_is_rejected(tmp_path: Path) -> None:
     content = dict(_FULLY_VALUED)
     content["time_health_snapshot_heartbeat_ms"] = None
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="unfilled"):
+    with pytest.raises(TimeConfigError, match="time_health_snapshot_heartbeat_ms"):
         load_time_config(path)
 
 
@@ -140,7 +140,7 @@ def test_non_int_bound_is_rejected(tmp_path: Path) -> None:
     content = dict(_FULLY_VALUED)
     content["MAX_process_suspension_ms"] = "soon"
     path = _write_yaml(tmp_path / "time.yaml", content)
-    with pytest.raises(TimeConfigError, match="non-negative int"):
+    with pytest.raises(TimeConfigError, match="MAX_process_suspension_ms"):
         load_time_config(path)
 
 
@@ -167,3 +167,12 @@ def test_example_yaml_shape_matches_loader_keys() -> None:
     raw = yaml.safe_load(example_path.read_text(encoding="utf-8"))
     assert set(raw) == set(_FULLY_VALUED)
     assert all(value is None for value in raw.values())
+
+
+def test_unknown_key_is_rejected(tmp_path: Path) -> None:
+    """A key no bound reads is a misspelled leaf, not a comment — the document is closed."""
+    content = dict(_FULLY_VALUED)
+    content["MAX_process_suspension_m"] = 0
+    path = _write_yaml(tmp_path / "time.yaml", content)
+    with pytest.raises(TimeConfigError, match="MAX_process_suspension_m"):
+        load_time_config(path)

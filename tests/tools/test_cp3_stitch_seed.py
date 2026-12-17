@@ -12,10 +12,9 @@ import pytest
 import yaml
 
 from shared.collector.historical.ohlcv_parser import parse_ohlcv
-from tools.tos_cp3 import legacy_setup_d_driver as legacy_driver  # noqa: E402
+from shared.indicators.fields import load_fields_file
 from tools.tos_cp3 import produce_fields as b1a
 from tools.tos_cp3 import stitch as stitch_mod
-from tools.tos_cp3.legacy_setup_d_driver import produce_bars  # noqa: E402
 from tools.tos_cp3.live_producer import config as config_mod
 from tools.tos_cp3.live_producer import producer as producer_mod
 from tools.tos_cp3.live_producer import sinks as sinks_mod
@@ -23,11 +22,8 @@ from tools.tos_cp3.live_producer.config import LiveProducerRefused
 from tools.tos_cp3.live_producer.stitch_seed import StitchedSeed, shift_bars
 from tools.tos_cp3.minute_probe import frame as bars_to_frame
 from tools.tos_cp3.produce_fields import (
-    ContractSpecRegistry,
     ProduceFieldsError,
-    load_strategy_inputs,
-    resolve_contract_spec,
-    resolve_open_anchor,
+    produce_bars_declarative,
 )
 from tools.tos_cp3.stitch import (
     STITCH_FILENAME,
@@ -134,30 +130,27 @@ def _raw_row(bar: tuple, *, volume: int | None = None) -> dict:
 
 
 @pytest.fixture(scope="module")
-def inputs() -> dict[str, Any]:
-    return {
-        "strategy": load_strategy_inputs(
-            _REPO_ROOT / "config/strategies/futures/setup_d_vwap_reversion.yaml"
-        ),
-        "anchor": resolve_open_anchor(
-            cli_value="auto", first_session=TARGET, last_session=TARGET
-        ),
-        "contract_spec": resolve_contract_spec(
-            NEW,
-            ContractSpecRegistry.from_yaml(str(_REPO_ROOT / "config/execution.yaml")),
-        ),
-    }
+def document() -> Any:
+    """The shipped futures declaration the producer evaluates."""
+    return load_fields_file(
+        _REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-long" / "fields.yaml"
+    )
 
 
-def _produce(bars, inputs: dict, *, emit_days=None):
-    return produce_bars(
+def _produce(bars, document: Any, *, emit_days=None):
+    """The offline line: the shipped declaration over one whole-frame reading."""
+    return produce_bars_declarative(
         bars_to_frame(list(bars)),
         symbol=NEW,
-        strategy=inputs["strategy"],
-        contract_spec=inputs["contract_spec"],
-        anchor=inputs["anchor"],
+        document=document,
         emit_days=emit_days,
     )
+
+
+def _param(document: Any, field_name: str, key: str) -> Any:
+    """One declared parameter, read from the declaration the run evaluates."""
+    spec = next(spec for spec in document.fields if spec.name == field_name)
+    return spec.params[key]
 
 
 TRANSLATION_INVARIANT = (
@@ -191,11 +184,11 @@ def invariance_bars() -> list[tuple]:
 
 
 def test_item1_the_fixture_exercises_both_sides_of_every_gate(
-    invariance_bars: list[tuple], inputs: dict
+    invariance_bars: list[tuple], document: Any
 ) -> None:
     """Plan §9 LOW-2: an all-permissive fixture would make item 1 vacuous."""
-    produced = _produce(invariance_bars, inputs)
-    warm = inputs["strategy"].entry_config.vol_warmup_bars
+    produced = _produce(invariance_bars, document)
+    warm = int(_param(document, "vol_ref", "warmup"))
     in_window = [r for r in produced.records if r.fields["entry_window"]]
     assert len(in_window) > warm
     after_warmup = in_window[warm:]
@@ -210,11 +203,11 @@ def test_item1_the_fixture_exercises_both_sides_of_every_gate(
 
 
 def test_item1_adding_the_grid_constant_moves_prices_and_nothing_else(
-    invariance_bars: list[tuple], inputs: dict
+    invariance_bars: list[tuple], document: Any
 ) -> None:
     """The same frame, shifted by ``c_x100``: differences identical, prices +c."""
-    plain = _produce(invariance_bars, inputs)
-    shifted = _produce(shift_bars(invariance_bars, C_X100), inputs)
+    plain = _produce(invariance_bars, document)
+    shifted = _produce(shift_bars(invariance_bars, C_X100), document)
     assert len(plain.records) == len(shifted.records)
     for before, after in zip(plain.records, shifted.records):
         assert before.raw_event_id == after.raw_event_id
@@ -243,7 +236,7 @@ def test_shift_price_x100_lands_on_the_grid_half_up_names() -> None:
 
 
 def test_item1_red_a_shift_that_is_not_a_translation_moves_the_gates(
-    invariance_bars: list[tuple], inputs: dict
+    invariance_bars: list[tuple], document: Any
 ) -> None:
     """Red proof for the test above: the invariance is a property, not a tautology."""
     first_day = invariance_bars[0][1].date()
@@ -251,8 +244,8 @@ def test_item1_red_a_shift_that_is_not_a_translation_moves_the_gates(
         (shift_bars([bar], C_X100)[0] if bar[1].date() == first_day else bar)
         for bar in invariance_bars
     ]
-    plain = _produce(invariance_bars, inputs)
-    broken = _produce(stepped, inputs)
+    plain = _produce(invariance_bars, document)
+    broken = _produce(stepped, document)
     differing = [
         key
         for before, after in zip(plain.records, broken.records)
@@ -281,19 +274,18 @@ def _junction_market() -> tuple[list[tuple], list[tuple]]:
 
 
 def test_item2_turning_the_alignment_off_flips_the_stall_guard(
-    inputs: dict,
+    document: Any,
 ) -> None:
     """Plan §3.2a test 2 — and the red proof of the alignment clause itself."""
     old, new = _junction_market()
     aligned = _produce(
-        list(shift_bars(old, C_X100)) + new, inputs, emit_days=frozenset({TARGET})
+        list(shift_bars(old, C_X100)) + new, document, emit_days=frozenset({TARGET})
     )
-    unaligned = _produce(old + new, inputs, emit_days=frozenset({TARGET}))
+    unaligned = _produce(old + new, document, emit_days=frozenset({TARGET}))
     by_aligned = {r.bar_kst: r.fields for r in aligned.records}
     by_unaligned = {r.bar_kst: r.fields for r in unaligned.records}
 
-    entry_config = inputs["strategy"].entry_config
-    threshold = int(entry_config.extreme_atr_mult * 1000)
+    threshold = int(abs(float(_param(document, "z_short_side", "const"))) * 1000)
     flips = []
     for stamp, fields in by_aligned.items():
         if not (stamp.hour == 9 and stamp.minute <= 14):
@@ -309,7 +301,9 @@ def test_item2_turning_the_alignment_off_flips_the_stall_guard(
     stamp, fields, other = flips[0]
     assert fields["hi_vol"] is True
     assert abs(fields["z_x1000"]) >= threshold
-    buffer_x100 = entry_config.stall_buffer_atr_mult * fields["atr14_x100"]
+    buffer_x100 = (
+        float(_param(document, "stall_short_raw", "const")) * fields["atr14_x100"]
+    )
     assert buffer_x100 < C_X100, (C_X100, buffer_x100)
     assert fields["stall_ok"] != other["stall_ok"]
     assert fields["atr14_x100"] == other["atr14_x100"]
@@ -438,18 +432,21 @@ def test_item4_b1a_refuses_a_session_dir_whose_manifest_was_not_passed(
 ) -> None:
     """Plan §9 MEDIUM-1 / re-review N-2, with §3.6's layout taken literally."""
     assert (stitched_session.market_root / STITCH_FILENAME).is_file()
-    with pytest.raises(ProduceFieldsError, match="no --stitch-manifest"):
-        b1a.run(**stitched_session.run_kwargs(out_name="no-flag-b1a"))
+    with pytest.raises(ProduceFieldsError, match="no stitch_manifest"):
+        b1a.resolve_session_manifest(
+            stitched_session.market_root, symbol=NEW, stitch_manifest=None
+        )
 
 
 def test_item4_refuses_a_manifest_that_targets_another_symbol(
     stitched_session: StitchedSession,
 ) -> None:
-    kwargs = stitched_session.run_kwargs(
-        out_name="wrong-symbol", with_manifest=True, symbol=OLD
-    )
-    with pytest.raises(ProduceFieldsError, match="but --symbol is"):
-        b1a.run(**kwargs)
+    with pytest.raises(ProduceFieldsError, match="but symbol is"):
+        b1a.resolve_session_manifest(
+            stitched_session.market_root,
+            symbol=OLD,
+            stitch_manifest=stitched_session.manifest_path,
+        )
 
 
 def test_item4_refuses_a_manifest_whose_c_x100_does_not_recompute(
@@ -466,10 +463,13 @@ def test_item4_refuses_a_manifest_whose_c_x100_does_not_recompute(
     forged = tmp_path_factory.mktemp("forged") / STITCH_FILENAME
     forged.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", "utf-8")
 
-    kwargs = stitched_session.run_kwargs(out_name="forged", with_manifest=True)
-    kwargs["stitch_manifest"] = forged
-    with pytest.raises(ProduceFieldsError, match="disagrees with"):
-        b1a.run(**kwargs)
+    with pytest.raises(StitchError, match="disagrees with"):
+        b1a.load_stitched_bars(
+            stitched_session.market_root,
+            asset_class="futures",
+            manifest=load_manifest(forged),
+            min_bars_per_day=0,
+        )
 
 
 class FakeClock:
@@ -597,8 +597,6 @@ class StitchedSession:
             "symbol": symbol,
             "start": SEED_DAYS[0],
             "end": TARGET,
-            "strategy_yaml": _REPO_ROOT
-            / "config/strategies/futures/setup_d_vwap_reversion.yaml",
             "out_dir": self.out_root / out_name,
             "min_bars_per_day": min_bars_per_day,
             "stitch_manifest": self.manifest_path if with_manifest else None,
@@ -668,21 +666,21 @@ def test_stitch_json_is_written_on_a_session_with_no_splice_at_all(
     assert manifest.target_days == frozenset(manifest.all_days)
     assert manifest.sha256 is not None
 
-    kwargs = unsplit_session.run_kwargs(out_name="unsplit", with_manifest=True)
-    kwargs["start"], kwargs["end"] = UNSPLIT_SEED_DAYS[0], UNSPLIT_TARGET
-    result = b1a.run(**kwargs)
-    assert (
-        result.lineage["dataset"]["stitch"][
-            "non_target_segment_bars_replayed_not_emitted"
-        ]
-        == 0
+    df, _stitched, _loaded = _stitched_frame(unsplit_session, manifest)
+    produced = produce_bars_declarative(
+        df,
+        symbol=NEW,
+        document=load_fields_file(
+            _REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-long" / "fields.yaml"
+        ),
+        emit_days=manifest.target_days,
     )
-    assert result.lineage["dataset"]["stitch_manifest_sha256"] == manifest.sha256
+    assert produced.non_target_segment_bars == 0
 
-    no_flag = unsplit_session.run_kwargs(out_name="unsplit-no-flag")
-    no_flag["start"], no_flag["end"] = UNSPLIT_SEED_DAYS[0], UNSPLIT_TARGET
-    with pytest.raises(ProduceFieldsError, match="no --stitch-manifest"):
-        b1a.run(**no_flag)
+    with pytest.raises(ProduceFieldsError, match="no stitch_manifest"):
+        b1a.resolve_session_manifest(
+            unsplit_session.market_root, symbol=NEW, stitch_manifest=None
+        )
 
 
 def test_the_fixture_session_really_is_stitched(
@@ -718,43 +716,53 @@ def _canonical(frame: Any) -> bytes:
     ).encode("utf-8")
 
 
+def _stitched_frame(
+    session: StitchedSession, manifest: Any, *, min_bars_per_day: int = 0
+) -> tuple[Any, Any, int]:
+    """*manifest* read into the cross-contract frame, as the producer reads it."""
+    df, loaded, _files, stitched = b1a.load_stitched_bars(
+        session.market_root,
+        asset_class="futures",
+        manifest=manifest,
+        min_bars_per_day=min_bars_per_day,
+    )
+    return df, stitched, loaded
+
+
+def _stitched(
+    session: StitchedSession, *, min_bars_per_day: int = 0
+) -> tuple[Any, Any, int]:
+    """The session's cross-contract frame, read the way the producer reads it.
+
+    Until Y2 these tests went through ``load_window``, the offline dataset CLI's
+    loader. That CLI retired with the legacy Setup D dataset
+    (``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`` §7); the
+    stitched reading it wrapped is ``load_stitched_bars``, which is what the live
+    producer and the journal check use, so the tests read it directly.
+    """
+    manifest = load_manifest(session.manifest_path)
+    df, loaded, _files, stitched = b1a.load_stitched_bars(
+        session.market_root,
+        asset_class="futures",
+        manifest=manifest,
+        min_bars_per_day=min_bars_per_day,
+    )
+    return df, stitched, loaded
+
+
 def test_item5_the_reconstructed_frame_equals_the_producers_own(
     stitched_session: StitchedSession,
 ) -> None:
-    """``load_window(stitch_manifest=…)`` rebuilds exactly what the producer fed."""
+    """The stitched read rebuilds exactly the frame the producer fed itself."""
     producer = stitched_session.producer
     lived = bars_to_frame(list(producer.seed.bars) + producer.frozen)
-    window = b1a.load_window(
-        **{
-            key: value
-            for key, value in stitched_session.run_kwargs(
-                out_name="unused", with_manifest=True
-            ).items()
-            if key != "out_dir"
-        },
-        market_open="auto",
-    )
-    assert _canonical(window.df) == _canonical(lived)
-    assert window.stitch is not None
-    assert window.stitch.manifest.junctions[0].c_x100 == C_X100
-    assert window.stitch.offsets_x100 == {OLD: C_X100, NEW: 0}
-    assert window.stitch.recompute_input_files
-    per_day = window.df.groupby(window.df["timestamp"].dt.date)["code"].nunique()
+    df, stitched, _loaded = _stitched(stitched_session)
+    assert _canonical(df) == _canonical(lived)
+    assert stitched.manifest.junctions[0].c_x100 == C_X100
+    assert stitched.offsets_x100 == {OLD: C_X100, NEW: 0}
+    assert stitched.recompute_input_files
+    per_day = df.groupby(df["timestamp"].dt.date)["code"].nunique()
     assert set(per_day.unique()) == {1}
-
-
-def _window_kwargs(session: StitchedSession, **overrides: Any) -> dict[str, Any]:
-    """``load_window`` arguments for this session (no ``out_dir``)."""
-    kwargs = {
-        key: value
-        for key, value in session.run_kwargs(
-            out_name="unused", with_manifest=True
-        ).items()
-        if key != "out_dir"
-    }
-    kwargs["market_open"] = "auto"
-    kwargs.update(overrides)
-    return kwargs
 
 
 def test_the_density_gate_drops_a_thin_day_from_the_STITCHED_frame(
@@ -762,32 +770,19 @@ def test_the_density_gate_drops_a_thin_day_from_the_STITCHED_frame(
 ) -> None:
     """The gate runs on the cross-contract frame too, with B1a's own constant."""
     gate = b1a.DEFAULT_MIN_BARS_PER_DAY
-    ungated = b1a.load_window(**_window_kwargs(stitched_session, min_bars_per_day=0))
-    per_day = ungated.df.groupby(ungated.df["timestamp"].dt.date).size()
+    ungated, _stitch, _loaded = _stitched(stitched_session, min_bars_per_day=0)
+    per_day = ungated.groupby(ungated["timestamp"].dt.date).size()
     assert 0 < per_day[TARGET] < gate, (
         f"the fixture's target day holds {per_day.get(TARGET)} bars; the test "
         "is vacuous unless it is thin"
     )
     assert all(per_day[day] >= gate for day in SEED_DAYS)
 
-    gated = b1a.load_window(**_window_kwargs(stitched_session, min_bars_per_day=gate))
-    kept = set(gated.df["timestamp"].dt.date)
+    gated, _stitch2, loaded = _stitched(stitched_session, min_bars_per_day=gate)
+    kept = set(gated["timestamp"].dt.date)
     assert TARGET not in kept, "the thin target day survived the density gate"
     assert kept == set(SEED_DAYS)
-    assert gated.bars_loaded == int(len(ungated.df))
-
-
-def test_the_declared_window_must_be_exactly_the_manifests_span(
-    stitched_session: StitchedSession,
-) -> None:
-    """Both directions, because only one of them was refused (review LOW-1)."""
-    b1a.load_window(**_window_kwargs(stitched_session))
-    with pytest.raises(ProduceFieldsError, match="not the stitch manifest's own span"):
-        b1a.load_window(**_window_kwargs(stitched_session, start=date(2026, 9, 1)))
-    with pytest.raises(ProduceFieldsError, match="not the stitch manifest's own span"):
-        b1a.load_window(**_window_kwargs(stitched_session, end=date(2026, 10, 19)))
-    with pytest.raises(ProduceFieldsError, match="not the stitch manifest's own span"):
-        b1a.load_window(**_window_kwargs(stitched_session, start=SEED_DAYS[1]))
+    assert loaded == int(len(ungated))
 
 
 def test_a_session_holding_only_the_PREVIOUS_months_partitions_is_refused(
@@ -817,22 +812,23 @@ def test_item5_no_record_is_emitted_for_a_non_target_segment(
     stitched_session: StitchedSession,
 ) -> None:
     """Plan §3.2a 「대상 종목이 아닌 구간의 레코드를 출력하지 않는다」."""
-    result = b1a.run(
-        **stitched_session.run_kwargs(out_name="b1a-stitched", with_manifest=True)
+    manifest = load_manifest(stitched_session.manifest_path)
+    df, stitched, _loaded = _stitched_frame(stitched_session, manifest)
+    produced = produce_bars_declarative(
+        df,
+        symbol=NEW,
+        document=load_fields_file(
+            _REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-long" / "fields.yaml"
+        ),
+        emit_days=manifest.target_days,
     )
-    emitted_days = {record.bar_kst.date() for record in result.records}
-    assert emitted_days == {TARGET}
-    stitch_block = result.lineage["dataset"]["stitch"]
-    dropped = stitch_block["non_target_segment_bars_replayed_not_emitted"]
+    assert {record.bar_kst.date() for record in produced.records} == {TARGET}
+    dropped = produced.non_target_segment_bars
     assert dropped > 0, "no previous-month bar was replayed — the test is vacuous"
-    assert result.lineage["dataset"]["bars_replayed"] - result.lineage["dataset"][
-        "omitted_bars"
-    ]["count"] - dropped == len(result.records)
-    assert (
-        result.lineage["dataset"]["stitch_manifest_sha256"]
-        == load_manifest(stitched_session.manifest_path).sha256
+    assert produced.bars_replayed - len(produced.omitted) - dropped == len(
+        produced.records
     )
-    assert stitch_block["junction_recompute_only_bars"] > 0
+    assert stitched.recompute_bars > 0
 
 
 def test_item6_each_seed_partition_holds_the_unadjusted_parsed_response(
@@ -866,17 +862,8 @@ def test_item6_each_seed_partition_holds_the_unadjusted_parsed_response(
             checked += 1
     assert checked >= len(SEED_DAYS)
 
-    window = b1a.load_window(
-        **{
-            key: value
-            for key, value in stitched_session.run_kwargs(
-                out_name="unused", with_manifest=True
-            ).items()
-            if key != "out_dir"
-        },
-        market_open="auto",
-    )
-    splice_row = window.df[window.df["timestamp"] == _stamp(SPLICE, 0)].iloc[0]
+    df, _stitch, _loaded = _stitched(stitched_session)
+    splice_row = df[df["timestamp"] == _stamp(SPLICE, 0)].iloc[0]
     stored_splice = store.get_minute_bars(OLD, start=SPLICE, end=SPLICE)
     stored_close = float(
         stored_splice[stored_splice["datetime"] == _stamp(SPLICE, 0)]["close"].iloc[0]
@@ -911,61 +898,6 @@ def test_the_source_digest_names_the_responses_the_days_were_parsed_from(
                 assert manifest.source_sha256[key] == rows_digest(rows)
     assert f"{OLD}:{SPLICE.isoformat()}" in manifest.source_sha256
     assert f"{NEW}:{SPLICE.isoformat()}" in manifest.source_sha256
-
-
-def test_b1a_refuses_a_lineage_whose_three_exit_doors_do_not_add_up(
-    stitched_session: StitchedSession,
-) -> None:
-    """A replayed bar leaves by exactly one of three doors; the lineage says so."""
-    result = b1a.run(
-        **stitched_session.run_kwargs(out_name="b1a-accounting", with_manifest=True)
-    )
-    window = b1a.load_window(
-        **{
-            key: value
-            for key, value in stitched_session.run_kwargs(
-                out_name="unused", with_manifest=True
-            ).items()
-            if key != "out_dir"
-        },
-        market_open="auto",
-    )
-    produced = legacy_driver.produce_bars(
-        window.df,
-        symbol=NEW,
-        strategy=window.strategy,
-        contract_spec=window.contract_spec,
-        anchor=window.anchor,
-        emit_days=window.emit_days,
-    )
-    short_by_one = b1a.ProducedBars(
-        records=produced.records,
-        bars_replayed=produced.bars_replayed,
-        omitted=produced.omitted,
-        non_target_segment_bars=produced.non_target_segment_bars - 1,
-    )
-    warmup, first_session = b1a._bar_accounting(window.df)
-    kwargs = {
-        "jsonl_bytes": b1a.render_jsonl(produced.records),
-        "symbol": NEW,
-        "strategy": window.strategy,
-        "contract_spec": window.contract_spec,
-        "anchor": window.anchor,
-        "data_root": stitched_session.market_root,
-        "requested_start": SEED_DAYS[0],
-        "requested_end": TARGET,
-        "min_bars_per_day": 0,
-        "bars_loaded": window.bars_loaded,
-        "bars_after_density_gate": int(len(window.df)),
-        "warmup_skipped": warmup,
-        "first_session_dropped": first_session,
-        "input_files": window.input_files,
-        "stitch": window.stitch,
-    }
-    b1a.build_lineage(produced=produced, **kwargs)
-    with pytest.raises(ProduceFieldsError, match="non-target stitch-segment bars"):
-        b1a.build_lineage(produced=short_by_one, **kwargs)
-    assert result.lineage["dataset"]["bars_emitted"] == len(produced.records)
 
 
 def test_the_producer_refuses_an_instrument_the_roll_function_disagrees_with() -> None:

@@ -23,7 +23,9 @@ references ANY of the known guard idioms this codebase's own named-TBD loaders u
 ``NAMED_TBD_PLACEHOLDER`` constant, one of the pre-existing TBD-checking helpers
 ``require_filled_str``/``optional_str``/``require_str_field``/``_tbd_to_none``, or one of
 the ``FilledStr`` pydantic annotated types whose own ``AfterValidator`` refuses ``"TBD"``
-(``FilledStr``/``OptionalFilledStr``/``FilledStrList``/``CipFilledStr``)). A
+(``FilledStr``/``OptionalFilledStr``/``FilledStrList``/``FilledStrNonBlank`` — every member
+of that family carries the ``FilledStr`` substring on purpose, since that substring IS the
+token this scan matches)). A
 candidate file with none of these is a violation — ``--check`` exits 1 — UNLESS it is
 registered in ``config/tos_named_tbd_guard.yaml`` with a reason a human can verify
 (mirrors ``tools/tos_size_budget.py``'s own "registration is visibility, not a licence"

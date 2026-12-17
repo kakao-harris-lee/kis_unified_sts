@@ -91,7 +91,6 @@ max_pages: 20
 
 # --- 시드 (계획 §3.2) ---
 # 밀도 게이트는 B1a 와 **같은 값**: produce_fields.DEFAULT_MIN_BARS_PER_DAY = 330
-# (walkforward_setup_d_vwap_reversion.py 의 기본값 — 공표 OOS 수치가 이 값으로 났다).
 # ⚠ 이 값은 설정이지만 **진실원은 B1a 의 상수 하나**다(리뷰 M4): config.py 가 로드
 # 시점에 DEFAULT_MIN_BARS_PER_DAY 와 **정확히 같은지 단언**하고 다르면 기동을 거부한다.
 # 게이트는 어느 날이 프레임에 들어가는지를 정하므로, 다른 값으로 돌면 생산자와

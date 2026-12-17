@@ -131,3 +131,15 @@ def test_required_dimensions_retired_member_refuses(
     )
     with pytest.raises(CurrentnessConfigError, match="retired"):
         load_currentness_config(path)
+
+
+def test_unknown_key_refuses(tmp_path: Path) -> None:
+    """A key no rule reads is a misspelled leaf, not a comment — the document is closed."""
+    path = _write(
+        tmp_path,
+        "B_capability_claim_to_send: 500\n"
+        "required_dimensions: [COMMIT_LOG]\n"
+        "B_capability_claim_to_sent: 500\n",
+    )
+    with pytest.raises(CurrentnessConfigError, match="B_capability_claim_to_sent"):
+        load_currentness_config(path)

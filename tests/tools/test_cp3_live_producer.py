@@ -32,7 +32,6 @@ import yaml
 from shared.collector.historical.ohlcv_parser import parse_ohlcv
 from shared.indicators.fields import load_fields_file
 from tools.tos_cp3 import quote_client
-from tools.tos_cp3.legacy_setup_d_driver import produce_bars  # noqa: E402
 from tools.tos_cp3.live_producer import band_line as band_line_mod
 from tools.tos_cp3.live_producer import band_probe
 from tools.tos_cp3.live_producer import calendar as calendar_mod
@@ -50,7 +49,7 @@ from tools.tos_cp3.produce_fields import (
     JOURNAL_REQUIRED_KEYS,
     ContractSpecRegistry,
     discover_input_files,
-    load_strategy_inputs,
+    produce_bars_declarative,
     resolve_contract_spec,
     resolve_open_anchor,
 )
@@ -163,14 +162,10 @@ def _constant(value: float, _index: int) -> float:
 
 @pytest.fixture(scope="module")
 def inputs() -> dict[str, Any]:
-    strategy = load_strategy_inputs(
-        _REPO_ROOT / "config/strategies/futures/setup_d_vwap_reversion.yaml"
-    )
     anchor = resolve_open_anchor(
         cli_value="auto", first_session=TARGET, last_session=TARGET
     )
     return {
-        "strategy": strategy,
         "document": declaration_mod.load_declaration(TENANT_TREE, anchor=anchor)[0],
         "anchor": anchor,
         "contract_spec": resolve_contract_spec(
@@ -199,14 +194,22 @@ def _full_day_frame(market: Market, seed_days: list[date]) -> Any:
     return bars_to_frame(bars)
 
 
-def _b1a_target_records(market: Market, inputs: dict, seed_days: list[date]) -> dict:
-    """B1a over ``seed_days`` + the target session; the target's records only."""
-    produced = produce_bars(
+def _offline_target_records(
+    market: Market, inputs: dict, seed_days: list[date]
+) -> dict:
+    """The OFFLINE line over ``seed_days`` + the target; the target's rows only.
+
+    Until Y2 this drove the frozen Setup D witness. The witness retired with
+    ``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`` §7, so the
+    offline line is now the same declaration the live path evaluates, read over
+    one whole-day frame instead of the live path's incremental freeze. That
+    difference — one reading of the day vs. minute-by-minute freezing — is what
+    these tests measure; it does not need a second field implementation.
+    """
+    produced = produce_bars_declarative(
         _full_day_frame(market, seed_days),
         symbol=INSTRUMENT,
-        strategy=inputs["strategy"],
-        contract_spec=inputs["contract_spec"],
-        anchor=inputs["anchor"],
+        document=inputs["document"],
     )
     return {
         record.raw_event_id: record.fields
@@ -457,7 +460,7 @@ def test_item1_live_lines_equal_b1a_over_a_ten_session_frame(
 
     rows = _journal_rows(producer.journal_path)
     assert rows, "the producer published nothing"
-    reference = _b1a_target_records(market, inputs, SEED_DAYS)
+    reference = _offline_target_records(market, inputs, SEED_DAYS)
     live = {row["raw_event_id"]: row["fields"] for row in rows}
     assert set(live) <= set(reference)
     mismatched = {key for key in live if live[key] != reference[key]}
@@ -478,15 +481,15 @@ def test_item1_red_a_three_session_seed_breaks_the_equivalence(
     "the live path matches B1a" would hold for any seed length and would be
     saying nothing about the seed rule at all.
     """
-    reference = _b1a_target_records(market, inputs, SEED_DAYS)
-    short = _b1a_target_records(market, inputs, SEED_DAYS[-3:])
+    reference = _offline_target_records(market, inputs, SEED_DAYS)
+    short = _offline_target_records(market, inputs, SEED_DAYS[-3:])
     flipped = [
         key
         for key in reference
         if key in short and reference[key]["hi_vol"] != short[key]["hi_vol"]
     ]
     assert flipped, "a three-session seed must change hi_vol, or §5 1 is vacuous"
-    assert _b1a_target_records(market, inputs, SEED_DAYS[-4:]) == reference
+    assert _offline_target_records(market, inputs, SEED_DAYS[-4:]) == reference
 
 
 def test_item1_the_window_fill_rule_counts_capacity_not_sessions(
@@ -497,7 +500,9 @@ def test_item1_the_window_fill_rule_counts_capacity_not_sessions(
     PR-1 measured exactly this table (evidence §5.2: 10-13 -> 331, 10-14 -> 662,
     10-15 -> 993), and it is why the stopping condition is capacity.
     """
-    required = inputs["strategy"].entry_config.vol_window_bars
+    seed = inputs["document"].seed
+    assert seed is not None
+    required = seed.min_samples
     assert required == 780
     walked: list[date] = []
 

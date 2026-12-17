@@ -45,9 +45,9 @@ model: sonnet
   온다. 카탈로그 코드에 숫자를 박지 마라.
 - **정수 스케일링 주의**: 공개 필드는 `*_x100` / `*_x1000` 정수다. 반올림 방향
   (`scaled_int_half_up` vs `scaled_int_toward_zero`)을 임의로 바꾸면 동등성이 깨진다.
-- **레거시 위트니스는 동결이다**: `shared/decision/setups/vwap_reversion.py` 와
-  그 의존성은 `TOS_PAPER_READY` 까지 바이트 동일이어야 한다
-  (`tools/strip_prose.py` 가 그 경로를 거부한다). 그쪽을 고쳐 동등성을 맞추지 마라.
+- **필드 값의 정본은 tenant `fields.yaml` 하나다**: 레거시 Setup D 위트니스와 그
+  전략 YAML 은 퇴역했다(YAML 단일화 Y2). 맞출 기준은 골든 리플레이와 필드 골든
+  시험이다 — 전략별 Python 클래스나 클래스 기본값을 되살리지 마라.
 - `config/tos_runtime/` 는 digest 로 묶여 있다 — 다른 작업의 부수효과로 건드리지 마라.
 
 ## 검증 명령어

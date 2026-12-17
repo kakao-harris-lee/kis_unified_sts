@@ -137,8 +137,9 @@ CLAUDE.md «Non-Negotiable Rules» 가 정본이다. 요약:
   `services/api`/호스트 `:8000`, 직접 ClickHouse 사용.
 - **`# SAFETY:`**: 지워지면 안 되는 «왜» 는 한 줄 `# SAFETY:` 주석으로 적는다
   (`tools/strip_prose.py` 의 KEEP_MARKERS 가 보존한다).
-- **동결 경로**: `shared/decision/setups/vwap_reversion.py` 와 그 의존성은
-  `TOS_PAPER_READY` 까지 바이트 동일이다.
+- **전략의 정본**: tenant YAML(`fields.yaml` · `strategies/*.strategy.yaml` ·
+  `strategy_bindings.yaml`)뿐이다. 레거시 Setup D 위트니스 · 전용 walk-forward 는
+  퇴역했고(YAML 단일화 Y2) 되살리지 않는다.
 - **가짜 완료 금지**: TODO 플레이스홀더·`test.skip`/`.only`·스텁 테스트·미구현 분기는
   증거가 아니라 차단 사유다.
 

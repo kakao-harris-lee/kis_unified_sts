@@ -80,6 +80,9 @@ def seed_capacity(df: pd.DataFrame, document: FieldsDocument) -> int:
             # is where the gate sits — so they are counted or skipped on their
             # own verdict rather than silently dropped from the seed.
             values = exc.values
+            if seed.sample_when not in values:
+                # SAFETY: a refusal BEFORE the gate was reached is a declaration the producer cannot evaluate, not an unpublishable bar — swallowing it would size a seed from a frame the session will then refuse bar by bar.
+                raise
         if values.get(seed.sample_when) is True:
             samples += 1
     return samples

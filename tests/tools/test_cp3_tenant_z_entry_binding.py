@@ -13,10 +13,6 @@ from shared.indicators.fields import load_fields_file
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_ROOT = REPO_ROOT / "config" / "tos_runtime"
-LEGACY_STRATEGY_YAML = (
-    REPO_ROOT / "config" / "strategies" / "futures" / "setup_d_vwap_reversion.yaml"
-)
-
 TREES: tuple[tuple[str, str, str, int], ...] = (
     ("cp3-setup-d-long", "setup_d_long.strategy", "z_entry_max_x1000", -1),
     ("cp3-setup-d-short", "setup_d_short.strategy", "z_entry_min_x1000", +1),
@@ -92,15 +88,6 @@ def test_the_two_directions_are_exact_mirrors() -> None:
     short_bindings = _bindings("cp3-setup-d-short", "setup_d_short.strategy")
 
     assert long_bindings["z_entry_max_x1000"] + short_bindings["z_entry_min_x1000"] == 0
-
-
-def test_the_cited_extreme_atr_mult_still_matches_the_legacy_setup_d_yaml() -> None:
-    """The citation every tree's ``strategy_bindings.yaml`` derivation rests on."""
-    legacy = yaml.safe_load(LEGACY_STRATEGY_YAML.read_text(encoding="utf-8"))
-    extreme = legacy["strategy"]["entry"]["params"]["extreme_atr_mult"]
-
-    assert extreme == EXPECTED_EXTREME_ATR_MULT
-    assert math.trunc(extreme * 1000) == EXPECTED_ABS_BINDING
 
 
 @pytest.mark.parametrize(("tree", "stem", "key", "sign"), TREES, ids=_tree_ids())
