@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import sqlite3
 import stat
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import write_evidence_leaf as _write_leaf
 
 from tools.tos_cp3 import export_bars, perf
 from tools.tos_cp3 import export_symbols as ex
@@ -26,13 +26,6 @@ from tools.tos_cp3 import session_inputs as si
 from tools.tos_cp3 import status_board as sb
 
 D1022, D1023 = dt.date(2026, 10, 22), dt.date(2026, 10, 23)
-
-EVIDENCE_COLUMNS_SQL = (
-    "CREATE TABLE entries (seq INTEGER PRIMARY KEY, segment_id TEXT, kind TEXT NOT NULL,"
-    " record_class TEXT NOT NULL, runtime_identity_json TEXT, payload_json TEXT NOT NULL,"
-    " entry_digest TEXT NOT NULL, chain_digest TEXT NOT NULL,"
-    " key_generation INTEGER NOT NULL, appended_at_monotonic_ns INTEGER NOT NULL)"
-)
 
 SYMBOL = "005930"
 ACCOUNT = "5020591501"
@@ -257,33 +250,6 @@ def _fill(attempt: str, odno: str, executed_krw: int) -> dict[str, Any]:
         "reason": "filled",
         "avg_execution_price": str(executed_krw),
     }
-
-
-def _write_leaf(leaf: Path, rows: list[tuple[str, dict[str, Any]]]) -> Path:
-    """``test_cp3_perf`` 와 같은 모양의 evidence 저장소 하나."""
-    leaf.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(leaf / si.EVIDENCE_FILE_NAME)
-    conn.execute(EVIDENCE_COLUMNS_SQL)
-    conn.execute(f"PRAGMA user_version = {si.PINNED_EVIDENCE_SCHEMA_VERSION}")
-    for seq, (kind, payload) in enumerate(rows, start=1):
-        conn.execute(
-            "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                seq,
-                "segment-1",
-                kind,
-                "ENGINE",
-                None,
-                json.dumps({"masked_keys": [], "payload": payload}),
-                f"entry-{seq}",
-                f"chain-{seq}",
-                0,
-                seq * 1000,
-            ),
-        )
-    conn.commit()
-    conn.close()
-    return leaf
 
 
 def _round_trip_leaf(leaf: Path) -> Path:
