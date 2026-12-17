@@ -16,9 +16,7 @@ RELEASE_GLOB = "config/tos_runtime/*/release.yaml"
 
 _CONTENT_PATHSPEC = (".", f":(exclude){RELEASE_GLOB}")
 _EMPTY_DIFF = "<empty diff>"
-_REDIGEST_MESSAGE = (
-    "chore(tos): 코드 다이제스트 여섯을 다시 뽑는다 (tos_redigest --write)"
-)
+_REDIGEST_MESSAGE = "chore(tos): 코드 다이제스트를 다시 뽑는다 (tos_redigest --write)"
 
 
 class MergeMainError(RuntimeError):
