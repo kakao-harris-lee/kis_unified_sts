@@ -141,32 +141,6 @@ def test_verdict_is_the_documented_dataclass(
     assert verdict.admitted is True
 
 
-def test_condition1_posture_false_refuses(mock_vts_document: InstanceDocument) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["posture_admitted"] = False
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "posture_not_admitted" in verdict.reasons
-
-
-def test_condition1_posture_none_refuses(mock_vts_document: InstanceDocument) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["posture_admitted"] = None
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "posture_not_admitted" in verdict.reasons
-
-
-def test_condition2_scope_prohibited_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["active_scope"] = _mock_scope(admissibility=Admissibility.PROHIBITED)
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "scope_admissibility_not_admissible_or_reduced" in verdict.reasons
-
-
 def test_condition2_scope_reduced_is_the_other_positive_value(
     mock_vts_document: InstanceDocument,
 ) -> None:
@@ -174,50 +148,6 @@ def test_condition2_scope_reduced_is_the_other_positive_value(
     kwargs["active_scope"] = _mock_scope(admissibility=Admissibility.REDUCED)
     verdict = nonlive_broker_consuming_admitted(**kwargs)
     assert verdict.admitted is True
-
-
-def test_condition2_active_scope_none_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["active_scope"] = None
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "scope_admissibility_not_admissible_or_reduced" in verdict.reasons
-
-
-def test_condition3_real_order_tuple_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["active_scope"] = _mock_scope(capability_tuples=(_real_capability_tuple(),))
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "capability_tuples_not_mock_simulation" in verdict.reasons
-
-
-def test_condition3_one_real_tuple_among_mock_tuples_still_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    """EVERY tuple must qualify — one REAL tuple alongside a MOCK one refuses."""
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["active_scope"] = _mock_scope(
-        capability_tuples=(_mock_capability_tuple(), _real_capability_tuple())
-    )
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "capability_tuples_not_mock_simulation" in verdict.reasons
-
-
-def test_condition3_empty_capability_tuples_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    """An empty tuple set is never vacuously admitted by ``all()`` over nothing."""
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["active_scope"] = _mock_scope(capability_tuples=())
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "capability_tuples_not_mock_simulation" in verdict.reasons
 
 
 def test_condition3_non_authorizing_read_in_broker_simulation_admits(
@@ -232,82 +162,116 @@ def test_condition3_non_authorizing_read_in_broker_simulation_admits(
     assert verdict.admitted is True
 
 
-def test_condition4_risk_relevant_live_true_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["transport_nature"] = _RISK_TRUE
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "risk_relevant_live_not_false" in verdict.reasons
-
-
-def test_condition4_risk_relevant_live_none_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["transport_nature"] = _RISK_NONE
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "risk_relevant_live_not_false" in verdict.reasons
-
-
-def test_condition4_transport_nature_none_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["transport_nature"] = None
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "risk_relevant_live_not_false" in verdict.reasons
-
-
 class _ReachesBrokerOnly:
     """A minimal duck type satisfying the KERNEL's own ``TransportNatureLike`` Protocol"""
 
     reaches_broker = True
 
 
-def test_condition4_a_reaches_broker_only_duck_type_refuses_rather_than_raises(
+@pytest.mark.parametrize(
+    ("override_key", "override_value", "reason"),
+    [
+        pytest.param(
+            "posture_admitted",
+            False,
+            "posture_not_admitted",
+            id="condition1_posture_false",
+        ),
+        pytest.param(
+            "posture_admitted",
+            None,
+            "posture_not_admitted",
+            id="condition1_posture_none",
+        ),
+        pytest.param(
+            "active_scope",
+            _mock_scope(admissibility=Admissibility.PROHIBITED),
+            "scope_admissibility_not_admissible_or_reduced",
+            id="condition2_scope_prohibited",
+        ),
+        pytest.param(
+            "active_scope",
+            None,
+            "scope_admissibility_not_admissible_or_reduced",
+            id="condition2_active_scope_none",
+        ),
+        pytest.param(
+            "active_scope",
+            _mock_scope(capability_tuples=(_real_capability_tuple(),)),
+            "capability_tuples_not_mock_simulation",
+            id="condition3_real_order_tuple",
+        ),
+        # EVERY tuple must qualify — one REAL tuple alongside a MOCK one refuses.
+        pytest.param(
+            "active_scope",
+            _mock_scope(
+                capability_tuples=(_mock_capability_tuple(), _real_capability_tuple())
+            ),
+            "capability_tuples_not_mock_simulation",
+            id="condition3_one_real_tuple_among_mock_tuples",
+        ),
+        # An empty tuple set is never vacuously admitted by ``all()`` over nothing.
+        pytest.param(
+            "active_scope",
+            _mock_scope(capability_tuples=()),
+            "capability_tuples_not_mock_simulation",
+            id="condition3_empty_capability_tuples",
+        ),
+        pytest.param(
+            "transport_nature",
+            _RISK_TRUE,
+            "risk_relevant_live_not_false",
+            id="condition4_risk_relevant_live_true",
+        ),
+        pytest.param(
+            "transport_nature",
+            _RISK_NONE,
+            "risk_relevant_live_not_false",
+            id="condition4_risk_relevant_live_none",
+        ),
+        pytest.param(
+            "transport_nature",
+            None,
+            "risk_relevant_live_not_false",
+            id="condition4_transport_nature_none",
+        ),
+        pytest.param(
+            "transport_nature",
+            _ReachesBrokerOnly(),
+            "risk_relevant_live_not_false",
+            id="condition4_a_reaches_broker_only_duck_type_refuses_rather_than_raises",
+        ),
+        pytest.param(
+            "active_scope",
+            _mock_scope(instance=ScopeInstanceBinding(environment="REAL_PROD")),
+            "instance_environment_mismatch",
+            id="condition5_instance_environment_mismatch",
+        ),
+        pytest.param(
+            "active_scope",
+            _mock_scope(instance=None),
+            "instance_environment_mismatch",
+            id="condition5_scope_with_no_instance_block",
+        ),
+        pytest.param(
+            "instance_document",
+            None,
+            "instance_environment_mismatch",
+            id="condition5_instance_document_none",
+        ),
+    ],
+)
+def test_a_broken_condition_refuses(
     mock_vts_document: InstanceDocument,
+    override_key: str,
+    override_value: object,
+    reason: str,
 ) -> None:
     kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["transport_nature"] = _ReachesBrokerOnly()
+    kwargs[override_key] = override_value
     verdict = nonlive_broker_consuming_admitted(**kwargs)
     assert verdict.admitted is False
-    assert "risk_relevant_live_not_false" in verdict.reasons
-
-
-def test_condition5_instance_environment_mismatch_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["active_scope"] = _mock_scope(
-        instance=ScopeInstanceBinding(environment="REAL_PROD")
-    )
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "instance_environment_mismatch" in verdict.reasons
-
-
-def test_condition5_scope_with_no_instance_block_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["active_scope"] = _mock_scope(instance=None)
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "instance_environment_mismatch" in verdict.reasons
-
-
-def test_condition5_instance_document_none_refuses(
-    mock_vts_document: InstanceDocument,
-) -> None:
-    kwargs = _positive_kwargs(mock_vts_document)
-    kwargs["instance_document"] = None
-    verdict = nonlive_broker_consuming_admitted(**kwargs)
-    assert verdict.admitted is False
-    assert "instance_environment_mismatch" in verdict.reasons
+    assert reason in verdict.reasons
 
 
 def test_every_argument_none_refuses_with_all_five_reasons() -> None:
