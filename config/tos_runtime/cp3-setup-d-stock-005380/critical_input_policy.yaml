@@ -112,13 +112,6 @@ fields:
     multiplier: "100"
     sign: "unsigned"
     max_age_ms: 800
-  # SAFETY: 이 칸은 종가를 호가 사다리로 내린 값이고, 사다리 밖 가격인 봉에서는 생산자가 칸 자체를 쓰지 않는다 — 그 봉에서 이 칸은 `absent_from_payload` 로 UNKNOWN 이 되고(`tos_runtime/marketfeed/snapshot.py::_derive_field_state`) 이 칸을 읽는 규칙만 거짓이 된다. 빈 값·0 으로 채우면 그것이 가격으로 전송된다.
-  - field_key: "close_tick_x100"
-    unit: "index_point"
-    scale: "hundredths"
-    multiplier: "100"
-    sign: "unsigned"
-    max_age_ms: 800
   - field_key: "volume"
     unit: "contract"
     scale: "unit"
@@ -171,5 +164,12 @@ fields:
     unit: "bool"
     scale: "none"
     multiplier: "1"
+    sign: "unsigned"
+    max_age_ms: 800
+  # SAFETY: 이 칸은 종가를 호가 사다리로 내린 값이고, 사다리 밖 가격인 봉에서는 생산자가 칸 자체를 쓰지 않는다 — 그 봉에서 이 칸은 `absent_from_payload` 로 UNKNOWN 이 되고(`tos_runtime/marketfeed/snapshot.py::_derive_field_state`) 이 칸을 읽는 규칙만 거짓이 된다. 빈 값·0 으로 채우면 그것이 가격으로 전송된다.
+  - field_key: "close_tick_x100"
+    unit: "index_point"
+    scale: "hundredths"
+    multiplier: "100"
     sign: "unsigned"
     max_age_ms: 800
