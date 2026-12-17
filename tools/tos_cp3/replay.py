@@ -607,12 +607,13 @@ def _replay_in(
         last_session=sessions[-1],
     )
     try:
-        document, _record = load_declaration(facts.tree_dir, anchor=anchor)
+        document, grids, _record = load_declaration(facts.tree_dir, anchor=anchor)
         produced = produce_bars_declarative(
             gated,
             symbol=symbol,
             document=document,
             emit_days=frozenset(emitted) if seed_sessions else None,
+            grids=grids,
         )
     except (ProduceFieldsError, LiveProducerRefused) as exc:
         raise ReplayError(f"{facts.tree_id}: {exc}") from exc

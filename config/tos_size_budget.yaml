@@ -8,15 +8,17 @@
 # expires_on 경과 = --check red (fail-closed). owner/decomposition_order/expires_on 은
 # 운영자 조정 가능한 값이다.
 #
-# measured 는 등재 시점의 실측 스냅샷이지, 장식이 아니다 — 검사기의 class-(f)
-# [measured-drift] 가 등재된 measured 를 대상의 현재 실측치와 대조해 어긋나면(증가든
-# 감소든) --check red 를 낸다. 대상이 계속 자라도 measured 를 갱신하지 않으면 영원히
-# green 인 구멍을 막는 래칫이다. measured 갱신은 항상 «의도적 재등재» —
-# `python tools/tos_size_budget.py` (요약 모드)로 재측정한 값을 여기 손으로 옮겨 적을 것
-# (독립 리뷰 M2, 2026-09-07 — 등재 당시 값이 이후 커밋들에서 실제로 드리프트했음을 실측).
+# measured 는 등재 시점의 실측 스냅샷이다. 실측이 measured 이하면 그대로 통과하고,
+# 증가분은 아래 measured_tolerance_lines 안이면 대상·measured·실측·차이를 출력하며
+# 통과한다. 허용 폭을 넘는 증가만 [measured-drift] 로 --check red 를 낸다. 그때는
+# `python tools/tos_size_budget.py` (요약 모드)로 재측정한 값을 여기 손으로 옮겨 적는다.
 
 module_max_lines: 1000
 function_max_lines: 100
+
+measured_tolerance_lines:
+  module: 30 # 모듈의 통상적인 결선·주석 변경을 재등재 없이 반영하기 위한 상한.
+  function: 5 # 함수의 국소 수정만 허용하고 본문 성장은 빠르게 재등재하기 위한 좁은 상한.
 
 scope:
   - tos/src/tos

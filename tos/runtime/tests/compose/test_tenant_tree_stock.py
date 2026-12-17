@@ -60,6 +60,10 @@ _DIFFERS_FROM_LONG: dict[str, frozenset[str] | None] = {
         {
             "fields.8.params.open_hour",
             "fields.8.params.open_minute",
+            # The tick-aligned price the stock tree publishes and the futures tree does
+            # not (#1390): the futures venue carries one `tick_size`, not a ladder table,
+            # so there is no grid for it to snap to.
+            "publish.15",
         }
     ),
     "RENDER.yaml": frozenset(
@@ -85,7 +89,9 @@ _DIFFERS_FROM_LONG: dict[str, frozenset[str] | None] = {
         {"policy_id", "_runtime.unit", "risk_dimensions.0"}
     ),
     "action_flow_policy.yaml": frozenset({"policy_id"}),
-    "critical_input_policy.yaml": frozenset({"policy_id", "issuer_principal_id"}),
+    "critical_input_policy.yaml": frozenset(
+        {"policy_id", "issuer_principal_id", "fields.15"}
+    ),
     "order_construction_policy.yaml": frozenset(
         {
             "policy_id",

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from services.dashboard.app import create_app
-from services.dashboard.routes import tos_projection
+from services.dashboard.routes import _documents, tos_projection
 
 _ROUTE_MODULE = (
     Path(__file__).resolve().parents[3]
@@ -338,7 +338,7 @@ def test_atomic_replace_reads_age_and_payload_from_same_inode(monkeypatch, tmp_p
             os.replace(replacement, path)
         return stat
 
-    monkeypatch.setattr(tos_projection.os, "fstat", replace_after_open)
+    monkeypatch.setattr(_documents.os, "fstat", replace_after_open)
     body = tos_projection._read_projection(path)
     assert body.projection.projection_generation == 1
     assert body.age_seconds >= 120

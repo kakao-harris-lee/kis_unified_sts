@@ -57,11 +57,11 @@ class TestTheShippedDeclarationsLoadAndPublishWhatTheyMust:
         assert (spec.params["open_hour"], spec.params["open_minute"]) == (hour, minute)
 
     def test_publishes_every_field_order_field_in_order(self, tree: str) -> None:
-        """All 15, in ``FIELD_ORDER``'s order — nothing left behind."""
+        """``FIELD_ORDER`` in order, plus the stock trees' tick-aligned price (#1390)."""
         document = load_fields_file(_fields_yaml(tree))
         published = tuple(entry.name for entry in document.publish)
-        assert published == FIELD_ORDER
-        assert len(published) == 15
+        expected = FIELD_ORDER + (("close_tick_x100",) if "stock" in tree else ())
+        assert published == expected
 
     def test_a_missing_prior_close_rejects_rather_than_permits(self, tree: str) -> None:
         """Legacy step 6: ``prev_close is None`` -> ``reversal_ok = False``."""

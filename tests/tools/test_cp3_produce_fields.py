@@ -10,6 +10,7 @@ declaration the live path evaluates.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from datetime import date, datetime, time, timedelta
@@ -22,6 +23,8 @@ import pytest
 
 from shared.indicators.fields import load_fields_file
 from tools.tos_cp3 import produce_fields
+from tools.tos_cp3 import replay as rp
+from tools.tos_cp3.live_producer.declaration import tenant_grids
 from tools.tos_cp3.produce_fields import produce_bars_declarative
 
 SYMBOL = "101S6000"
@@ -436,3 +439,46 @@ def test_min_bars_per_day_gate_drops_a_thin_session(
 
     with pytest.raises(produce_fields.ProduceFieldsError, match="density gate dropped"):
         one(500)
+
+
+_STOCK_TREE = "cp3-setup-d-stock-005930"
+_STOCK_SYMBOL = "005930"
+
+
+def test_the_stock_declaration_adds_only_the_snapped_price_to_the_published_set() -> (
+    None
+):
+    """The shipped stock tree over the committed synthetic frame: the snap entry adds
+    a name and changes no other cell.
+
+    Measured against the SAME declaration with that entry dropped rather than against a
+    stored table, so the comparison cannot drift from what the tree now publishes.
+    """
+    tree = produce_fields.REPO_ROOT / "config" / "tos_runtime" / _STOCK_TREE
+    document = load_fields_file(tree / "fields.yaml")
+    grids = tenant_grids(tree, document)
+    frame = rp.load_bars_csv(
+        rp.load_golden_config()[0].bars_path.parent / f"{_STOCK_SYMBOL}.csv.gz"
+    )
+    unsnapped = dataclasses.replace(
+        document,
+        publish=tuple(entry for entry in document.publish if entry.snap is None),
+    )
+
+    snapped = produce_bars_declarative(
+        frame, symbol=_STOCK_SYMBOL, document=document, grids=grids
+    ).records
+    baseline = produce_bars_declarative(
+        frame, symbol=_STOCK_SYMBOL, document=unsnapped
+    ).records
+
+    assert [record.raw_event_id for record in snapped] == [
+        record.raw_event_id for record in baseline
+    ]
+    for record, before in zip(snapped, baseline):
+        assert set(record.fields) - set(before.fields) == {"close_tick_x100"}
+        assert {
+            name: value
+            for name, value in record.fields.items()
+            if name != "close_tick_x100"
+        } == before.fields

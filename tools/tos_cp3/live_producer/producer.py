@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from shared.indicators.fields import FieldsDocument  # noqa: E402
+from shared.indicators.fields import FieldsDocument, PriceGrid  # noqa: E402
 from tools.broker_probes.common import SafetyViolation  # noqa: E402
 from tools.tos_cp3.live_producer.calendar import (  # noqa: E402
     RuntimeCalendar,
@@ -104,6 +104,7 @@ class LiveProducer:
     calendar: RuntimeCalendar = field(init=False)
     window: SessionWindow = field(init=False)
     document: FieldsDocument = field(init=False)
+    grids: dict[str, PriceGrid] = field(init=False)
     fields_yaml_sha256: str = field(init=False)
     anchor: OpenAnchor = field(init=False)
     contract_spec: Any = field(init=False)
@@ -165,7 +166,7 @@ class LiveProducer:
                 f"open_anchor {self.anchor.kst} != the calendar's "
                 f"{self.config.calendar_session_id} start {regular.start}"
             )
-        self.document = self._load_declaration()
+        self.document, self.grids = self._load_declaration()
         registry = ContractSpecRegistry.from_yaml(
             str(self.config.execution_yaml), block=self.config.contract_spec_block
         )
@@ -186,6 +187,7 @@ class LiveProducer:
             target=self.target,
             calendar=self.calendar,
             document=self.document,
+            grids=self.grids,
             min_bars_per_day=self.config.min_bars_per_day,
             max_calendar_days=self.config.max_seed_calendar_days,
             fetch_day=self._fetch_day,
@@ -228,12 +230,12 @@ class LiveProducer:
         """The declaration this session publishes from."""
         return fields_yaml_of(self.tenant_tree)
 
-    def _load_declaration(self) -> FieldsDocument:
+    def _load_declaration(self) -> tuple[FieldsDocument, dict[str, PriceGrid]]:
         """Load and bind the tenant's declaration, or refuse to start."""
-        document, record = load_declaration(self.tenant_tree, anchor=self.anchor)
+        document, grids, record = load_declaration(self.tenant_tree, anchor=self.anchor)
         self.fields_yaml_sha256 = str(record["fields_yaml_sha256"])
         self.log.event(record)
-        return document
+        return document, grids
 
     def _seed_lineage(self) -> dict[str, Any]:
         return seed_lineage(
@@ -509,6 +511,7 @@ class LiveProducer:
                 frame,
                 symbol=self.instrument,
                 document=self.document,
+                grids=self.grids,
                 bar_minute=bar[1],
                 received_ms=(
                     self._received_ms() if received_ms is None else received_ms

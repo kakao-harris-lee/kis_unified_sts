@@ -135,7 +135,8 @@
   ConfigLoader만 쓰려 해도 ambient 자격증명 코드가 tos closure에 유입된다. 정책
   로딩은 설계 #2 §0.3대로 pyyaml 단일 수단.
 - `shared/models` (어휘 수준 dataclass)
-- `shared/resilience`, `shared/utils`, `shared/exceptions`
+- `shared/utils`, `shared/exceptions` (`shared/resilience`는 **재사용 대상에서
+  제외**한다 — 2026-12-17, §3.2/§6.1 개정: 패키지 자체가 삭제됐다)
 - `shared/determinism` (**신설 예정**, §3.4) — LookaheadGuard·결정론 리플레이
   프리미티브의 무의존 추출본. **추출 완료 전까지 `shared/backtest` 계열은 tos에서
   import 전면 금지**(v1의 모듈 한정 허용은 전이 import 실증 문제로 철회 — §6.1).
@@ -187,7 +188,7 @@ tos/
 |---|---|---|
 | 표준 라이브러리 | 전체, **단 다음 직접 import 금지**: `socket`, `ssl`, `http`, `urllib.request`, `ftplib`, `smtplib`, `poplib`, `imaplib`, `telnetlib`, `subprocess`, `ctypes` | egress/프로세스/FFI 프리미티브 — C2(§4)와 DSL escape-closure 정신. `importlib`·`__import__`·`exec`/`eval` 동적 import는 §3.3-③에서 별도 금지 |
 | 서드파티 | `pydantic`, `numpy`, `pandas`, `pytest`, `hypothesis`, `pyyaml` | EV-L1 최소. **버전은 `tos/pyproject.toml`에 고정(pin)**하고 run manifest에 기록(§5.1). 추가는 §6.1 개정 절차 |
-| 커먼즈 | `shared.models`, `shared.indicators`, `shared.resilience`, `shared.utils`, `shared.exceptions` | 패키지 단위 허용은 "그 패키지의 closure가 §2.3을 포함하지 않는다"는 검증(§3.3-②) 하에서만 유효. **`shared.config`는 허용목록에서 제외**(2026-07-20, §6.1): `__init__`이 `shared.config.secrets`(→ `os.environ`)를 무조건 전이 import하므로 패키지 전체가 미허용이다 — secrets 서브모듈만 카브아웃해도 AST 게이트(직접 import만 검사)를 통과하는 전이 유입을 막지 못하기 때문. 정책 로딩은 설계 #2 §0.3대로 pyyaml |
+| 커먼즈 | `shared.models`, `shared.indicators`, `shared.utils`, `shared.exceptions` | 패키지 단위 허용은 "그 패키지의 closure가 §2.3을 포함하지 않는다"는 검증(§3.3-②) 하에서만 유효. **`shared.config`는 허용목록에서 제외**(2026-07-20, §6.1): `__init__`이 `shared.config.secrets`(→ `os.environ`)를 무조건 전이 import하므로 패키지 전체가 미허용이다 — secrets 서브모듈만 카브아웃해도 AST 게이트(직접 import만 검사)를 통과하는 전이 유입을 막지 못하기 때문. 정책 로딩은 설계 #2 §0.3대로 pyyaml |
 | 커먼즈(신설 후) | `shared.determinism` | §3.4 추출 완료 + §6.1 개정 로그 등재 후에만 |
 | 자기 자신 | `tos.*` | — |
 
@@ -317,7 +318,8 @@ SAFE-045(RFC-001 §, "live 주문을 전송할 수 있는 인터페이스"의 �
    경유한 새 live 경로 생성이 불가능.
 
 **잔여 리스크 (정직 기록)**: 허용 커먼즈의 전이 closure에 stdlib 네트워크
-프리미티브가 로드될 수 있다(예: `shared.resilience` → `http.client` — 리뷰 실측;
+프리미티브가 로드될 수 있다(예: `shared.resilience` → `http.client` — 리뷰 실측.
+그 패키지는 2026-12-17 삭제돼 허용목록에서 빠졌으므로 이 경로는 남아 있지 않다(§6.1);
 `shared.config` → `socket`/`subprocess`도 실측됐으나 그 때문에 §6.1대로 허용목록에서
 제외됐다). 이는 자격증명·라우트·주문
 구성 코드가 부재한 상태에서 live-order 인터페이스를 구성하지 않으므로 SAFE-045
@@ -506,6 +508,16 @@ ADR-002-007/025 게이트를 통해서만, 별도 비준으로 추가된다. 그
     패키지도 예외 없음); `.importlinter`에 계약
     `tos-runtime-must-not-import-shared`(forbidden, source `tos_runtime` →
     forbidden `shared`) 신설로 규칙 (h)의 전이 방어 대응짝 확보.
+  - 2026-12-17: `shared.resilience`를 §3.2 허용목록(AST `SHARED_ALLOWED`)과
+    §2.2 커먼즈 목록에서 제거 — 패키지(`retry`·`circuit_breaker`·`metrics`,
+    598줄)를 import하는 곳이 자기 시험뿐이어서 시험 1,018줄과 함께 삭제했다
+    (운영자 결정 2026-12-16, `docs/plans/2026-12-16-process-improvement-plan.md`
+    §3 A2 — "호출자가 없는 범용 코드는 대체하지 않고 지운다"). 커널은 2026-09-04
+    이래 커먼즈를 하나도 import하지 않으므로 거동 변화 없음. 허용 커먼즈는 여섯에서
+    다섯(`shared.models`·`shared.indicators`·`shared.utils`·`shared.exceptions`·
+    `shared.determinism`)으로 줄고, §4 잔여 리스크의 실측 2건 중 하나
+    (`shared.resilience` → `http.client`)가 함께 사라진다. `.importlinter`는
+    열거식 금지 목록이라 변경 없음(삭제된 모듈을 금지 목록에 넣으면 해석 불가).
 
 ### 6.2 repo 분리(전략 C) 재검토 트리거 — 아래 중 하나라도 발생 시
 

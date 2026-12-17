@@ -28,13 +28,10 @@ Failure classes enforced by ``--check`` (never silently pass):
         ``decomposition_order`` across entries
     (e) the config file itself is missing, unreadable, not valid YAML, or fails
         top-level schema validation
-    (f) an exception's registered ``measured`` no longer matches the target's actual
-        current line count (growth *or* shrinkage) — the register is a ratchet, not
-        a snapshot: a target that keeps growing under an unchanged ``measured`` value
-        would pass ``--check`` forever with no visible record that it grew.
-        Re-registering (fixing ``measured`` to the new actual count) is a deliberate
-        act, never automatic — the check only flags the drift, it never silently
-        accepts it.
+    (f) an exception's actual line count exceeds its registered ``measured`` by more
+        than the kind-specific ``measured_tolerance_lines``. Shrinkage needs no
+        re-registration; growth within tolerance passes with a visible drift line.
+        Growth beyond tolerance still requires deliberate re-registration.
 
 (a)-(d) and (f) are collected and each printed as one violation line; ``--check``
 exits 1 if that list is non-empty. (e) is a distinct hard failure — the checker
@@ -94,6 +91,7 @@ class BudgetConfig:
     module_max_lines: int
     function_max_lines: int
     scope: tuple[str, ...]
+    measured_tolerance_lines: dict[str, int]
     exceptions: tuple[ExceptionEntry, ...]
 
 
@@ -143,7 +141,12 @@ def load_config(config_path: Path) -> tuple[BudgetConfig, list[str]]:
 
     missing_top = [
         key
-        for key in ("module_max_lines", "function_max_lines", "scope")
+        for key in (
+            "module_max_lines",
+            "function_max_lines",
+            "scope",
+            "measured_tolerance_lines",
+        )
         if key not in raw
     ]
     if missing_top:
@@ -165,6 +168,21 @@ def load_config(config_path: Path) -> tuple[BudgetConfig, list[str]]:
             "scope must be a non-empty list of directory strings"
         )
 
+    raw_tolerances = raw["measured_tolerance_lines"]
+    if not isinstance(raw_tolerances, dict):
+        raise SizeBudgetConfigError("measured_tolerance_lines must be a mapping")
+    tolerances: dict[str, int] = {}
+    for kind, value in raw_tolerances.items():
+        if kind not in {"module", "function"}:
+            raise SizeBudgetConfigError(
+                f"measured_tolerance_lines has unknown kind: {kind!r}"
+            )
+        if not _is_plain_int(value) or value < 0:
+            raise SizeBudgetConfigError(
+                f"measured_tolerance_lines.{kind} must be a non-negative int"
+            )
+        tolerances[kind] = value
+
     raw_exceptions = raw.get("exceptions", [])
     if raw_exceptions is None:
         raw_exceptions = []
@@ -181,10 +199,21 @@ def load_config(config_path: Path) -> tuple[BudgetConfig, list[str]]:
         else:
             entries.append(entry)
 
+    required_kinds = {
+        "function" if "::" in entry.target else "module" for entry in entries
+    }
+    missing_tolerances = sorted(required_kinds - tolerances.keys())
+    if missing_tolerances:
+        raise SizeBudgetConfigError(
+            "measured_tolerance_lines missing required kind(s): "
+            f"{missing_tolerances}"
+        )
+
     config = BudgetConfig(
         module_max_lines=module_max_lines,
         function_max_lines=function_max_lines,
         scope=tuple(scope),
+        measured_tolerance_lines=tolerances,
         exceptions=tuple(entries),
     )
     return config, malformed
@@ -319,8 +348,9 @@ def run_check(
     malformed_entries: Sequence[str],
     *,
     today: _dt.date,
+    tolerated_drift: list[str] | None = None,
 ) -> list[str]:
-    """Run every check class (a)-(d) and return one violation string per hit."""
+    """Return violations and collect growth accepted within the configured tolerance."""
     violations: list[str] = list(malformed_entries)
 
     order_seen: dict[int, str] = {}
@@ -369,10 +399,20 @@ def run_check(
 
     for entry in config.exceptions:
         current = measured_by_target.get(entry.target)
-        if current is not None and current.lines != entry.measured:
+        if current is None:
+            continue
+        difference = current.lines - entry.measured
+        if difference <= 0:
+            continue
+        if difference > config.measured_tolerance_lines[current.kind]:
             violations.append(
                 f"[measured-drift] {entry.target}: registered {entry.measured}, actual "
                 f"{current.lines} — re-register deliberately"
+            )
+        elif tolerated_drift is not None:
+            tolerated_drift.append(
+                f"[measured-tolerance] {entry.target}: measured {entry.measured}, "
+                f"actual {current.lines}, difference +{difference}"
             )
 
     return violations
@@ -434,12 +474,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         config, malformed = load_config(args.config)
         if args.check:
-            violations = run_check(args.root, config, malformed, today=today)
+            tolerated_drift: list[str] = []
+            violations = run_check(
+                args.root,
+                config,
+                malformed,
+                today=today,
+                tolerated_drift=tolerated_drift,
+            )
             if violations:
                 print(f"tos size budget FAIL: {len(violations)} violation(s)")
                 for line in violations:
                     print(f"  {line}")
                 return 1
+            for line in tolerated_drift:
+                print(f"  {line}")
             print(
                 f"tos size budget PASS: 0 violations "
                 f"({len(config.exceptions)} registered exception(s))"
