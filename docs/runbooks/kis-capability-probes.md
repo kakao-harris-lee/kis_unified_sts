@@ -1111,6 +1111,16 @@ python -m tools.broker_probes.run P-SC --asset stock --symbol 005930 --confirm \
    단계는 돈다 — 실패는 `*_exception` 으로 적힌다. `SHARES_STILL_HELD` ·
    `ORDER_STILL_LIVE` · `UNDETERMINED` 면 **계좌를 손으로 확인**한다.
    `holding_final` / `orders_final_live` 가 마지막으로 본 상태다.
+   되팔기가 접수되면 잔고를 한 번만 읽지 않는다 — `flat_check.settle_reads` 만큼
+   **더** 읽되 그 사이마다 `flat_check.settle_interval_s` 를 기다리고, flat 이
+   나오면 거기서 멈춘다(`holding_settle_polls` 에 각 조회가 남고 `holding_final`
+   은 그 마지막 건이다). 간격이 필요한 이유: `read_holding` 은 그 종목 줄을
+   1쪽에서 찾으면 호출 한 번으로 끝나므로, 페이서 간격에만 기대면 재조회 3회가
+   6초 남짓만 덮는다. 배포값 3회 × 20초 = 60초는 아래 관측에 맞춘 값이고
+   **측정이 아니다**. 2026-12-03 에는 되팔기가
+   접수되고 살아 있는 주문이 0 인데도 직후의 단 한 번의 잔고 조회가 아직 보유 1 을
+   돌려줘 `SHARES_STILL_HELD` 로 끝났다. 따라서 지금의 `SHARES_STILL_HELD` 는
+   「재조회를 다 쓰고도 보유가 남았다」는 뜻이다.
 7. **`measurements.order_call_budget`** — 보낸 주문성 POST 전부가 `calls` 에
    라벨로 남는다. 이 리스트가 실주문 0 과 「무엇을 몇 번 보냈는가」의 증거다.
 8. **`measurements.config`** — 그 런이 **허용받은** 한도. YAML 이 그 뒤 바뀌어도

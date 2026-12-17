@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import yaml
-from pydantic import AfterValidator, Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator
 from tos.canonical import CanonicalizationScheme
 
 from tos_runtime.venue._policy_primitives import (
-    FilledStr,
+    FilledStrNonBlank,
     PolicyDocumentModel,
     PositiveInt,
     render_validation_error,
@@ -31,16 +31,6 @@ CRITICAL_INPUT_POLICY_CONFIG_NAME = "critical_input_policy.yaml"
 
 class CriticalInputPolicyConfigError(RuntimeError):
     """A Critical Input Policy instance YAML is missing, malformed, or carries an unfilled"""
-
-
-def _refuse_blank(value: str) -> str:
-    # SAFETY: a whitespace-only leaf reads as filled in a diff but names no field, unit or principal — it would be sealed into the policy digest as a value nobody chose
-    if not value.strip():
-        raise ValueError("is still null (named-TBD) or not a non-empty string")
-    return value
-
-
-CipFilledStr = Annotated[FilledStr, AfterValidator(_refuse_blank)]
 
 
 @dataclass(frozen=True)
@@ -74,11 +64,11 @@ class LoadedCriticalInputPolicy:
 class CriticalInputFieldRow(PolicyDocumentModel):
     """One ``fields`` row — the admission rule for one DSL-visible field key."""
 
-    field_key: CipFilledStr
-    unit: CipFilledStr
-    scale: CipFilledStr
-    multiplier: CipFilledStr
-    sign: CipFilledStr
+    field_key: FilledStrNonBlank
+    unit: FilledStrNonBlank
+    scale: FilledStrNonBlank
+    multiplier: FilledStrNonBlank
+    sign: FilledStrNonBlank
     # SAFETY: a non-positive freshness ceiling would admit nothing or everything, never a bound
     max_age_ms: PositiveInt
 
@@ -86,13 +76,13 @@ class CriticalInputFieldRow(PolicyDocumentModel):
 class CriticalInputPolicyDocument(PolicyDocumentModel):
     """The whole ``critical_input_policy.yaml`` INSTANCE document."""
 
-    policy_id: CipFilledStr
-    policy_version: CipFilledStr
+    policy_id: FilledStrNonBlank
+    policy_version: FilledStrNonBlank
     policy_generation: int
-    issuer_principal_id: CipFilledStr
-    environment: CipFilledStr
-    decision_class: CipFilledStr
-    intended_use: CipFilledStr
+    issuer_principal_id: FilledStrNonBlank
+    environment: FilledStrNonBlank
+    decision_class: FilledStrNonBlank
+    intended_use: FilledStrNonBlank
     # SAFETY: a policy that declares no admissible field admits nothing — almost certainly a misfill, not a deliberate deny-all (a disabled CIS should not be wired up at all)
     fields: Annotated[list[CriticalInputFieldRow], Field(min_length=1)]
 

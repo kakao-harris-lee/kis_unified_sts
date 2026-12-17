@@ -177,6 +177,8 @@ class Observation:
 class FlatCheck:
     balance_max_pages: int
     ccld_page_row_cap: int
+    settle_reads: int
+    settle_interval_s: float
 
 
 @dataclass(frozen=True)
@@ -323,7 +325,8 @@ class Config:
         Counted at this module's call sites rather than estimated: the flat check
         walks ``flat_check.balance_max_pages`` pages of two surfaces, each trial
         sends a quote, a pre-cancel read, a submit and a cancel, and the cleanup
-        reads, cancels and sells back what filled.
+        reads, cancels and sells back what filled, then re-reads the balance
+        ``flat_check.settle_reads`` more times while the sell-back settles.
         """
         trials = self.selected_trials(selector)
         pages = self.flat_check.balance_max_pages
@@ -336,23 +339,36 @@ class Config:
             # 창이 닫힌 뒤 끝나는 폴은 조회 하나가 아니라 잔고 한 바퀴다.
             calls += _SELL_TRIAL_CALLS + walk + pages
         calls += self.limits.cleanup.cancel_attempts * (1 + own_orders)
-        return calls + _CLEANUP_TAIL_CALLS + walk + self.flatten_reserve
+        settle = self.flat_check.settle_reads * pages
+        return calls + _CLEANUP_TAIL_CALLS + walk + settle + self.flatten_reserve
 
     def run_duration_s(self, selector: str) -> float:
         """An upper bound on the wall time a ``--trial selector`` run still needs.
 
-        Three terms, all from this config: the observation window every SELECTED
-        trial may sit through, the cleanup's own retries, and ``limits.pace_s``
-        for each paced call around them. Deliberately loose, and deliberately NOT
-        the session window: this is what the late-window gate subtracts from
+        Four terms, all from this config: the observation window every SELECTED
+        trial may sit through, the cleanup's own retries, the waits between the
+        sell-back's settle re-reads, and ``limits.pace_s`` for each paced call
+        around them. Deliberately loose, and deliberately NOT the session window:
+        this is what the late-window gate subtracts from
         ``session.window.late_end`` to decide whether a run has room to finish
         before the close.
         """
         return (
             self.observation_windows(selector) * self.observation.cancel_window_s
             + self.limits.cleanup.cancel_attempts * self.limits.cleanup.retry_s
+            + self.settle_wait_s
             + self.paced_calls(selector) * self.limits.pace_s
         )
+
+    @property
+    def settle_wait_s(self) -> float:
+        """Wall time the cleanup can spend WAITING between its settle re-reads.
+
+        The reads themselves are paced calls; this is only the sleeping. The
+        late-window gate has to leave room for it or a run that is still
+        confirming the sell-back runs past the close.
+        """
+        return self.flat_check.settle_reads * self.flat_check.settle_interval_s
 
     def max_run_duration_s(self, selector: str) -> float:
         """An upper bound on one live run's wall time, from these limits alone.
@@ -404,6 +420,9 @@ class Config:
             "flat_check": {
                 "balance_max_pages": self.flat_check.balance_max_pages,
                 "ccld_page_row_cap": self.flat_check.ccld_page_row_cap,
+                "settle_reads": self.flat_check.settle_reads,
+                "settle_interval_s": self.flat_check.settle_interval_s,
+                "settle_wait_s": self.settle_wait_s,
             },
             "trials": {
                 "a": {
@@ -563,6 +582,8 @@ def load_config(path: Path | str | None = None, *, late_window: bool = False) ->
     flat_check = FlatCheck(
         balance_max_pages=_req_int(flat_block, "balance_max_pages", "flat_check"),
         ccld_page_row_cap=_req_int(flat_block, "ccld_page_row_cap", "flat_check"),
+        settle_reads=_req_int(flat_block, "settle_reads", "flat_check"),
+        settle_interval_s=_req_float(flat_block, "settle_interval_s", "flat_check"),
     )
 
     trials_block = _require(data, "trials", "P-SC config")
@@ -761,7 +782,8 @@ def assert_late_window(cfg: Config, trial: str, now: datetime) -> dict[str, Any]
             f"session.window.late_end {cfg.session.end:%H:%M}, and this "
             f"configuration needs up to {needed_s:.0f}s after it starts "
             f"({windows} × observation.cancel_window_s for the trials --trial "
-            f"{trial} selects, the cleanup's retries, and limits.pace_s for each "
+            f"{trial} selects, the cleanup's retries, {cfg.settle_wait_s:.0f}s "
+            f"waiting for the sell-back to settle, and limits.pace_s for each "
             f"of {calls} paced calls). A run that cannot finish inside the window "
             "would still be cancelling and selling back after the close — "
             "refusing instead; nothing was sent"
@@ -773,6 +795,7 @@ def assert_late_window(cfg: Config, trial: str, now: datetime) -> dict[str, Any]
         "run_duration_s": round(needed_s, 1),
         "selected_trials": list(cfg.selected_trials(trial)),
         "observation_windows": windows,
+        "settle_wait_s": cfg.settle_wait_s,
         "paced_calls": calls,
         "pace_s": cfg.limits.pace_s,
         "trial": trial,
@@ -1696,6 +1719,26 @@ def _own_filled_qty(
     }
 
 
+def _settle_polls(
+    client: MockTradingClient, symbol: str, cfg: Config
+) -> list[dict[str, Any]]:
+    """Read the holding after the sell-back until it reads flat, or reads run out.
+
+    Returns every read, newest last; the caller judges from the last one.
+    """
+    # SAFETY: 접수된 되팔기(rt_cd=0) 뒤 잔고 조회 **한 번**으로 판정하면 체결 반영이 그 조회보다 늦은 날 보유가 남은 것으로 적힌다 — 2026-12-03 시행 S 가 그렇게 PSC_FLAT_AT_END=no · SHARES_STILL_HELD 로 끝났고(살아 있는 주문 0, 1분 뒤 GET 전용 mock_flat_check 는 flat), 운영자가 손으로 확인할 일이 아닌 것을 확인 대상으로 만들었다
+    polls: list[dict[str, Any]] = []
+    for attempt in range(1 + cfg.flat_check.settle_reads):
+        # SAFETY: 재조회를 페이서 간격으로만 붙여 보내면 관측된 지연(12-03: 약 1분 뒤 flat)보다 훨씬 짧은 구간만 보고 끝난다 — read_holding 은 그 종목 줄을 1쪽에서 찾으면 호출 한 번으로 멈추므로 보통 계좌에서 세 번의 재조회는 6초 남짓이다
+        if attempt:
+            time.sleep(cfg.flat_check.settle_interval_s)
+        holding = read_holding(client, symbol, cfg)
+        polls.append(holding)
+        if holding.get("status") != _READ_OK or not holding.get("qty"):
+            break
+    return polls
+
+
 def _cleanup(
     client: MockTradingClient | None,
     run: ProbeRun,
@@ -1805,7 +1848,9 @@ def _cleanup(
             record["sell_back"] = _flatten(
                 client, run, budget, cfg, symbol=symbol, qty=sell_qty
             )
-            final = read_holding(client, symbol, cfg)
+            polls = _settle_polls(client, symbol, cfg)
+            record["holding_settle_polls"] = polls
+            final = polls[-1]
             record["holding_final"] = final
             if final.get("status") != _READ_OK:
                 record["status"] = _CLEAN_UNKNOWN

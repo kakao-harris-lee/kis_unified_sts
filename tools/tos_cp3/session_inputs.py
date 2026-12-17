@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import functools
 import hashlib
 import json
 import sqlite3
@@ -466,8 +467,16 @@ def unpaired_reasons(
     return reasons
 
 
+@functools.cache
 def session_day_of(raw_event_id: str) -> str | None:
-    """The **KST** ``YYYYMMDD`` a bar id belongs to, or ``None`` when the id is malformed."""
+    """The **KST** ``YYYYMMDD`` a bar id belongs to, or ``None`` when the id is malformed.
+
+    Memoised because the leaf accumulates: every session directory that shares a leaf
+    asks this of **every** bar in it (:func:`scope_to_session_day` ·
+    ``status_board.store_facts``), so the parses grow as sessions × bars rather than
+    with the bars themselves. The answer is a pure function of the id, and these are
+    short-lived CLI processes, so the memo lives and dies with one command.
+    """
     try:
         stamp = raw_event_id.split(_RAW_EVENT_ID_SEPARATOR, 1)[1]
         parsed = _dt.datetime.strptime(stamp, _RAW_EVENT_ID_STAMP_FORMAT)

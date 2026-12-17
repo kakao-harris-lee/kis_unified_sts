@@ -125,9 +125,18 @@ def _single_live_scope(values: list[str]) -> list[str]:
     return values
 
 
+def _refuse_blank(value: str) -> str:
+    # SAFETY: a whitespace-only leaf reads as filled in a diff but names nothing, so it would be sealed into a digest or a coordinate as a value nobody chose
+    if not value.strip():
+        raise ValueError("is still null (named-TBD) or not a non-empty string")
+    return value
+
+
 NonEmptyStr = Annotated[str, Field(min_length=1)]
 
 FilledStr = Annotated[str, Field(min_length=1), AfterValidator(_refuse_named_tbd)]
+
+FilledStrNonBlank = Annotated[FilledStr, AfterValidator(_refuse_blank)]
 
 OptionalFilledStr = Annotated[str | None, AfterValidator(_refuse_named_tbd_optional)]
 
@@ -136,6 +145,8 @@ FilledStrList = Annotated[list[str], AfterValidator(_refuse_named_tbd_entry)]
 SingletonScopeList = Annotated[list[str], AfterValidator(_single_live_scope)]
 
 PositiveInt = Annotated[int, Field(gt=0)]
+
+NonNegativeInt = Annotated[int, Field(ge=0)]
 
 ActionClassToken = Annotated[ActionClass, enum_token(ActionClass)]
 

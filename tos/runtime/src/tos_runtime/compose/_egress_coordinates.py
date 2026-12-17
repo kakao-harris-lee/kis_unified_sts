@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any
+from typing import Annotated
 
 import yaml
+from pydantic import Field, ValidationError, model_validator
 
-from tos_runtime._named_tbd import reject_named_tbd
 from tos_runtime.compose._types import ConstructionConfig
+from tos_runtime.venue._policy_primitives import (
+    FilledStr,
+    NonEmptyStr,
+    PolicyDocumentModel,
+    render_validation_error,
+)
 
 __all__ = [
     "EgressCoordinateConfigError",
@@ -39,44 +45,48 @@ class EgressCoordinatesConfig:
     capsule_terminus_fields: tuple[str, ...]
 
 
-def _require_block(raw: Any, field: str, path: Path) -> dict:
-    block = raw.get(field) if isinstance(raw, dict) else None
-    if not isinstance(block, dict):
-        raise EgressCoordinateConfigError(
-            f"{path}: egress-coordinates config missing a mapping entry "
-            f"for {field!r} — refusing to start"
-        )
-    return block
+class AttestedStr(PolicyDocumentModel):
+    """One attested string coordinate — the operator writes it under ``value``."""
+
+    value: FilledStr
 
 
-def _require_str(raw: Any, field: str, path: Path) -> str:
-    block = _require_block(raw, field, path)
-    value = block.get("value")
-    if not isinstance(value, str) or not value:
-        raise EgressCoordinateConfigError(
-            f"{path}: {field!r}.value is still null (named-TBD), empty, or "
-            "not a string — refusing to start until an operator attests a "
-            "concrete value"
-        )
-    reject_named_tbd(
-        value,
-        field=f"{field}.value",
-        context=str(path),
-        error_cls=EgressCoordinateConfigError,
-    )
-    return value
+class AttestedInt(PolicyDocumentModel):
+    """One attested integer coordinate."""
+
+    value: int
 
 
-def _require_int(raw: Any, field: str, path: Path) -> int:
-    block = _require_block(raw, field, path)
-    value = block.get("value")
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise EgressCoordinateConfigError(
-            f"{path}: {field!r}.value is still null (named-TBD) or not an "
-            "int — refusing to start until an operator attests a concrete "
-            "value"
-        )
-    return value
+class AttestedTerminusFields(PolicyDocumentModel):
+    """``capsule_terminus_fields`` — the ``ConstructionConfig`` field names the capsule ends at."""
+
+    value: Annotated[list[NonEmptyStr], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def _names_exist_on_construction_config(self) -> AttestedTerminusFields:
+        # SAFETY: a name that is not a ConstructionConfig field reads as an attested terminus but resolves to nothing, so the capsule would end at fewer coordinates than the operator attested
+        known_fields = {f.name for f in fields(ConstructionConfig)}
+        unknown = [name for name in self.value if name not in known_fields]
+        if unknown:
+            raise ValueError(
+                f"names field(s) not present on ConstructionConfig: {unknown!r} — "
+                "refusing to start"
+            )
+        return self
+
+
+class EgressCoordinatesDocument(PolicyDocumentModel):
+    """The whole egress-coordinates config document."""
+
+    endpoint: AttestedStr
+    action: AttestedStr
+    method: AttestedStr
+    route_identity: AttestedStr
+    credential_generation: AttestedInt
+    broker_session_generation: AttestedInt
+    egress_generation: AttestedInt
+    active_principal: AttestedStr
+    capsule_terminus_fields: AttestedTerminusFields
 
 
 def load_egress_coordinates(
@@ -103,46 +113,23 @@ def load_egress_coordinates(
         raise EgressCoordinateConfigError(
             f"egress-coordinates config file must be a top-level mapping: {path}"
         )
-
-    endpoint = _require_str(raw, "endpoint", path)
-    action = _require_str(raw, "action", path)
-    method = _require_str(raw, "method", path)
-    route_identity = _require_str(raw, "route_identity", path)
-    credential_generation = _require_int(raw, "credential_generation", path)
-    broker_session_generation = _require_int(raw, "broker_session_generation", path)
-    egress_generation = _require_int(raw, "egress_generation", path)
-    active_principal = _require_str(raw, "active_principal", path).replace(
-        _ENVIRONMENT_LABEL_TOKEN, environment_label
-    )
-
-    terminus_block = _require_block(raw, "capsule_terminus_fields", path)
-    terminus_value = terminus_block.get("value")
-    if (
-        not isinstance(terminus_value, list)
-        or not terminus_value
-        or not all(isinstance(name, str) and name for name in terminus_value)
-    ):
+    try:
+        document = EgressCoordinatesDocument.model_validate(raw)
+    except ValidationError as exc:
         raise EgressCoordinateConfigError(
-            f"{path}: 'capsule_terminus_fields.value' is still null "
-            "(named-TBD), empty, or not a non-empty list of strings — "
-            "refusing to start"
-        )
-    known_fields = {f.name for f in fields(ConstructionConfig)}
-    unknown = [name for name in terminus_value if name not in known_fields]
-    if unknown:
-        raise EgressCoordinateConfigError(
-            f"{path}: 'capsule_terminus_fields.value' names field(s) not "
-            f"present on ConstructionConfig: {unknown!r} — refusing to start"
-        )
+            render_validation_error(exc, path, "egress-coordinates config")
+        ) from exc
 
     return EgressCoordinatesConfig(
-        endpoint=endpoint,
-        action=action,
-        method=method,
-        route_identity=route_identity,
-        credential_generation=credential_generation,
-        broker_session_generation=broker_session_generation,
-        egress_generation=egress_generation,
-        active_principal=active_principal,
-        capsule_terminus_fields=tuple(terminus_value),
+        endpoint=document.endpoint.value,
+        action=document.action.value,
+        method=document.method.value,
+        route_identity=document.route_identity.value,
+        credential_generation=document.credential_generation.value,
+        broker_session_generation=document.broker_session_generation.value,
+        egress_generation=document.egress_generation.value,
+        active_principal=document.active_principal.value.replace(
+            _ENVIRONMENT_LABEL_TOKEN, environment_label
+        ),
+        capsule_terminus_fields=tuple(document.capsule_terminus_fields.value),
     )
