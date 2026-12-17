@@ -820,31 +820,25 @@ def _raise_transport(*_args: Any, **_kwargs: Any) -> dict[str, int]:
     raise requests.ConnectionError(_URL_IN_EXC)
 
 
-def test_flat_check_maps_a_transport_failure_to_unknown_without_the_url(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("module", "expected"),
+    [
+        pytest.param(flat, flat.EXIT_UNREADABLE, id="flat-check-unreadable"),
+        pytest.param(flatten, flatten.EXIT_REJECTED, id="flatten-rejected"),
+    ],
+)
+def test_transport_failure_does_not_leak_the_request_url(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    module: Any,
+    expected: int,
 ) -> None:
     client = _Client()
     monkeypatch.setenv(flat.EXPECT_FP_ENV, _FP)
-    _no_env_file(monkeypatch, flat)
-    monkeypatch.setattr(flat, "build_client", lambda **kw: (client, _Creds()))
-    monkeypatch.setattr(flat, "holdings", _raise_transport)
-    assert flat.main([_SYMBOL]) == flat.EXIT_UNREADABLE
-    printed = capsys.readouterr()
-    assert "ConnectionError" in printed.err
-    for leak in ("CANO", "50000000", "openapivts"):
-        assert leak not in printed.out + printed.err
-    assert client.closed == 1
-
-
-def test_flatten_maps_a_transport_failure_to_rejected_without_the_url(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    client = _Client()
-    monkeypatch.setenv(flat.EXPECT_FP_ENV, _FP)
-    _no_env_file(monkeypatch, flatten)
-    monkeypatch.setattr(flatten, "build_client", lambda **kw: (client, _Creds()))
-    monkeypatch.setattr(flatten, "holdings", _raise_transport)
-    assert flatten.main([_SYMBOL]) == flatten.EXIT_REJECTED
+    _no_env_file(monkeypatch, module)
+    monkeypatch.setattr(module, "build_client", lambda **kw: (client, _Creds()))
+    monkeypatch.setattr(module, "holdings", _raise_transport)
+    assert module.main([_SYMBOL]) == expected
     printed = capsys.readouterr()
     assert "ConnectionError" in printed.err
     for leak in ("CANO", "50000000", "openapivts"):

@@ -232,15 +232,24 @@ def test_an_unusable_inspection_document_refuses(
         _export(tmp_path, session_tree, monkeypatch, document=document)
 
 
-def test_an_unwritable_destination_refuses_by_name(
-    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "directory",
+    [
+        # 읽기 전용 목적지는 traceback 이 아니라 이름 있는 거절이다.
+        pytest.param("locked", id="unwritable-destination"),
+        # 기존 디렉터리를 고칠 때 권한을 넓히지 않고 0500 그대로 둔다.
+        pytest.param("readonly", id="narrower-existing-directory"),
+    ],
+)
+def test_a_readonly_destination_is_refused_without_widening_it(
+    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch, directory: str
 ) -> None:
-    """A read-only destination is an operator fact, not a traceback."""
-    destination = tmp_path / "locked"
+    destination = tmp_path / directory
     destination.mkdir(mode=0o500)
     try:
         with pytest.raises(eb.ExportRefusal, match="cannot write the bars document"):
             _export(tmp_path, session_tree, monkeypatch, out_dir=destination)
+        assert stat.S_IMODE(destination.stat().st_mode) == 0o500
     finally:
         destination.chmod(0o700)
 
@@ -328,20 +337,6 @@ def test_a_wider_existing_directory_is_repaired(
     path = _export(tmp_path, session_tree, monkeypatch, out_dir=projection)
     assert stat.S_IMODE(path.parent.stat().st_mode) == eb.DIR_MODE
     assert stat.S_IMODE(projection.stat().st_mode) == eb.DIR_MODE
-
-
-def test_a_narrower_existing_directory_is_left_alone(
-    tmp_path: Path, session_tree: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The repair only ever NARROWS — it must not grant itself write access."""
-    destination = tmp_path / "readonly"
-    destination.mkdir(mode=0o500)
-    try:
-        with pytest.raises(eb.ExportRefusal, match="cannot write the bars document"):
-            _export(tmp_path, session_tree, monkeypatch, out_dir=destination)
-        assert stat.S_IMODE(destination.stat().st_mode) == 0o500
-    finally:
-        destination.chmod(0o700)
 
 
 def test_the_mode_holds_under_a_permissive_umask(

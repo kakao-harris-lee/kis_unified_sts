@@ -11,35 +11,21 @@ marketfeed/inbox/evidence) — 세션 상태와 차단 사유가 **실제로 기
 from __future__ import annotations
 
 import datetime as dt
-import gzip
 import json
-import shutil
-import sqlite3
 import stat
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+from _evidence_leaf import write_evidence_leaf as _write_leaf
 
 from tools.tos_cp3 import export_bars, perf
 from tools.tos_cp3 import export_symbols as ex
 from tools.tos_cp3 import session_inputs as si
 from tools.tos_cp3 import status_board as sb
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "cp3_status_board"
-LEAVES = {
-    "long-A05611": "cp3-setup-d-long-data/A05611",
-    "short-A05611": "cp3-setup-d-short-data/A05611",
-}
 D1022, D1023 = dt.date(2026, 10, 22), dt.date(2026, 10, 23)
-
-EVIDENCE_COLUMNS_SQL = (
-    "CREATE TABLE entries (seq INTEGER PRIMARY KEY, segment_id TEXT, kind TEXT NOT NULL,"
-    " record_class TEXT NOT NULL, runtime_identity_json TEXT, payload_json TEXT NOT NULL,"
-    " entry_digest TEXT NOT NULL, chain_digest TEXT NOT NULL,"
-    " key_generation INTEGER NOT NULL, appended_at_monotonic_ns INTEGER NOT NULL)"
-)
 
 SYMBOL = "005930"
 ACCOUNT = "5020591501"
@@ -50,31 +36,6 @@ DAY = "20261117"
 # --------------------------------------------------------------------------- #
 # 녹화 픽스처 — 실제로 돈 세션 하나
 # --------------------------------------------------------------------------- #
-
-
-def _materialize(tmp_path: Path) -> Path:
-    """``test_cp3_status_board`` 와 같은 전개 — 같은 녹화를 두 번 만들지 않는다."""
-    state = tmp_path / "state"
-    shutil.copytree(FIXTURE / "state", state)
-    for path in state.rglob("*"):
-        if path.is_file():
-            text = path.read_text(encoding="utf-8")
-            if "{STATE_DIR}" in text:
-                path.write_text(
-                    text.replace("{STATE_DIR}", str(state)), encoding="utf-8"
-                )
-    for name, leaf in LEAVES.items():
-        dest = state / leaf
-        dest.mkdir(parents=True)
-        for store in ("evidence", "inbox", "marketfeed"):
-            sql = gzip.decompress(
-                (FIXTURE / "stores" / name / f"{store}.sql.gz").read_bytes()
-            )
-            conn = sqlite3.connect(dest / f"{store}.sqlite3")
-            conn.executescript(sql.decode("utf-8"))
-            conn.commit()
-            conn.close()
-    return state
 
 
 def _trees(
@@ -107,13 +68,13 @@ def _board(state: Path) -> sb.BoardConfig:
 
 
 @pytest.fixture
-def recorded(tmp_path: Path) -> tuple[sb.BoardConfig, Path]:
+def recorded(tmp_path: Path, status_state_materializer) -> tuple[sb.BoardConfig, Path]:
     """녹화된 두 선물 tenant — 트리 선언도 실제 매니페스트대로 ``market: futures``.
 
     종목을 선언하지 않는 것까지 진짜와 같다: 선물 월물은 렌더 때 정해지므로
     ``instrument.pattern`` 이 없고, 줄의 종목은 그날 돈 세션이 말한다.
     """
-    state = _materialize(tmp_path)
+    state = status_state_materializer(tmp_path)
     trees = _trees(
         tmp_path / "trees",
         ("cp3-setup-d-long", None),
@@ -233,7 +194,7 @@ def test_a_day_with_no_session_counts_nothing_from_other_days(
 
 
 def test_a_stock_tenant_with_no_session_still_reads_its_declared_leaf(
-    tmp_path: Path,
+    tmp_path: Path, status_state_materializer
 ) -> None:
     """주식 트리는 종목을 선언하므로, 세션이 없어도 잎 자리가 도출된다.
 
@@ -241,7 +202,7 @@ def test_a_stock_tenant_with_no_session_still_reads_its_declared_leaf(
     와 다르다. 선물 줄이 None 을 내는 것은 트리가 월물을 선언하지 않기 때문이지,
     세션이 없어서가 아니다.
     """
-    state = _materialize(tmp_path)
+    state = status_state_materializer(tmp_path)
     trees = _trees(tmp_path / "stock-trees", ("cp3-setup-d-long", "A05611"))
     document = ex.build_document(
         cfg=_board(state),
@@ -289,33 +250,6 @@ def _fill(attempt: str, odno: str, executed_krw: int) -> dict[str, Any]:
         "reason": "filled",
         "avg_execution_price": str(executed_krw),
     }
-
-
-def _write_leaf(leaf: Path, rows: list[tuple[str, dict[str, Any]]]) -> Path:
-    """``test_cp3_perf`` 와 같은 모양의 evidence 저장소 하나."""
-    leaf.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(leaf / si.EVIDENCE_FILE_NAME)
-    conn.execute(EVIDENCE_COLUMNS_SQL)
-    conn.execute(f"PRAGMA user_version = {si.PINNED_EVIDENCE_SCHEMA_VERSION}")
-    for seq, (kind, payload) in enumerate(rows, start=1):
-        conn.execute(
-            "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                seq,
-                "segment-1",
-                kind,
-                "ENGINE",
-                None,
-                json.dumps({"masked_keys": [], "payload": payload}),
-                f"entry-{seq}",
-                f"chain-{seq}",
-                0,
-                seq * 1000,
-            ),
-        )
-    conn.commit()
-    conn.close()
-    return leaf
 
 
 def _round_trip_leaf(leaf: Path) -> Path:

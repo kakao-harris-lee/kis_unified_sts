@@ -1538,13 +1538,21 @@ def test_red_consumed_ids_without_a_boot_snapshot_is_refused(
         )
 
 
-def test_red_a_field_evaluation_without_a_state_is_refused(
-    tmp_path: Path, hinge: dict[str, Any]
+@pytest.mark.parametrize(
+    ("missing_key", "match"),
+    [
+        # Guard: field_evaluations 항목에 state 가 없으면 silent undercount 를 거부한다.
+        pytest.param("state", "silent undercount", id="missing-state"),
+        # Guard: UNKNOWN evaluation 에 field_ref 가 없으면 거부한다.
+        pytest.param("field_ref", "field_ref", id="missing-field-ref"),
+    ],
+)
+def test_red_a_field_evaluation_without_a_required_key_is_refused(
+    tmp_path: Path, hinge: dict[str, Any], missing_key: str, match: str
 ) -> None:
-    """**Guard.** Concrete input: a ``field_evaluations`` entry with no"""
     bars = _bars(hinge, 1, states=["stale_by_age"])
     broken = json.loads(bars[0].snapshot_json)
-    broken["field_evaluations"][0].pop("state")
+    broken["field_evaluations"][0].pop(missing_key)
     data_dir = _write_session(
         tmp_path,
         hinge,
@@ -1554,27 +1562,7 @@ def test_red_a_field_evaluation_without_a_state_is_refused(
         preimages=_preimage_rows(bars[:1]),
         ticks=_tick_rows(bars),
     )
-    with pytest.raises(si.SessionInputsError, match="silent undercount"):
-        _document(tmp_path, data_dir)
-
-
-def test_red_a_field_evaluation_without_a_field_ref_is_refused(
-    tmp_path: Path, hinge: dict[str, Any]
-) -> None:
-    """**Guard.** Concrete input: an UNKNOWN evaluation with no ``field_ref``."""
-    bars = _bars(hinge, 1, states=["stale_by_age"])
-    broken = json.loads(bars[0].snapshot_json)
-    broken["field_evaluations"][0].pop("field_ref")
-    data_dir = _write_session(
-        tmp_path,
-        hinge,
-        snapshots=[
-            (bars[0].snapshot_id, INSTRUMENT, bars[0].as_of_ms, json.dumps(broken))
-        ],
-        preimages=_preimage_rows(bars[:1]),
-        ticks=_tick_rows(bars),
-    )
-    with pytest.raises(si.SessionInputsError, match="field_ref"):
+    with pytest.raises(si.SessionInputsError, match=match):
         _document(tmp_path, data_dir)
 
 

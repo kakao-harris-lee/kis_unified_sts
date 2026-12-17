@@ -160,66 +160,52 @@ def test_correctly_registered_exemption_passes(tmp_path: Path) -> None:
     assert violations == []
 
 
-def test_class_b_stale_registration_path_missing_is_a_violation(tmp_path: Path) -> None:
-    scope_dir = tmp_path / "pkg"
-    scope_dir.mkdir(parents=True)
-    config_path = tmp_path / "guard.yaml"
-    _write_config(
-        config_path,
-        exempt_files=[
-            {"path": "pkg/does_not_exist.py", "reason": "some reason"},
-        ],
-    )
-
-    _, violations = guard.check(
-        repo_root=tmp_path, scope_dir=scope_dir, config_path=config_path
-    )
-    assert len(violations) == 1
-    assert "[stale-registration]" in violations[0]
-    assert "does not exist" in violations[0]
-
-
-def test_class_c_stale_registration_no_longer_a_candidate_is_a_violation(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("setup", "name", "reason", "marker", "detail"),
+    [
+        pytest.param(
+            lambda path, _name: path.mkdir(parents=True),
+            "does_not_exist.py",
+            "some reason",
+            "[stale-registration]",
+            "does not exist",
+            id="class-b-path-missing",
+        ),
+        pytest.param(
+            _write_non_candidate,
+            "now_boring.py",
+            "used to read YAML, no longer does",
+            "[stale-registration]",
+            "no longer a named-TBD candidate",
+            id="class-c-no-longer-candidate",
+        ),
+        pytest.param(
+            _write_guarded_loader,
+            "now_fixed.py",
+            "used to be unguarded",
+            "[stale-exemption]",
+            "now references a guard idiom",
+            id="class-d-now-guarded",
+        ),
+    ],
+)
+def test_stale_registration_is_a_violation(
+    tmp_path: Path, setup, name: str, reason: str, marker: str, detail: str
 ) -> None:
     scope_dir = tmp_path / "pkg"
-    _write_non_candidate(scope_dir, name="now_boring.py")
+    setup(scope_dir, name)
     config_path = tmp_path / "guard.yaml"
     _write_config(
         config_path,
-        exempt_files=[
-            {
-                "path": "pkg/now_boring.py",
-                "reason": "used to read YAML, no longer does",
-            },
-        ],
+        exempt_files=[{"path": f"pkg/{name}", "reason": reason}],
     )
 
     _, violations = guard.check(
         repo_root=tmp_path, scope_dir=scope_dir, config_path=config_path
     )
     assert len(violations) == 1
-    assert "[stale-registration]" in violations[0]
-    assert "no longer a named-TBD candidate" in violations[0]
-
-
-def test_class_d_stale_exemption_now_guarded_is_a_violation(tmp_path: Path) -> None:
-    scope_dir = tmp_path / "pkg"
-    _write_guarded_loader(scope_dir, name="now_fixed.py")
-    config_path = tmp_path / "guard.yaml"
-    _write_config(
-        config_path,
-        exempt_files=[
-            {"path": "pkg/now_fixed.py", "reason": "used to be unguarded"},
-        ],
-    )
-
-    _, violations = guard.check(
-        repo_root=tmp_path, scope_dir=scope_dir, config_path=config_path
-    )
-    assert len(violations) == 1
-    assert "[stale-exemption]" in violations[0]
-    assert "now references a guard idiom" in violations[0]
+    assert marker in violations[0]
+    assert detail in violations[0]
 
 
 def test_class_e_missing_config_raises(tmp_path: Path) -> None:
@@ -275,9 +261,18 @@ def test_class_e_duplicate_path_raises(tmp_path: Path) -> None:
         guard.check(repo_root=tmp_path, scope_dir=scope_dir, config_path=config_path)
 
 
-def test_main_check_flag_exits_nonzero_on_violation(tmp_path: Path, capsys) -> None:
+@pytest.mark.parametrize(
+    ("write_loader", "expected_rc", "expected_out"),
+    [
+        pytest.param(_write_unguarded_loader, 1, "FAIL", id="violation"),
+        pytest.param(_write_guarded_loader, 0, "PASS", id="clean"),
+    ],
+)
+def test_main_check_flag_reports_the_verdict(
+    tmp_path: Path, capsys, write_loader, expected_rc: int, expected_out: str
+) -> None:
     scope_dir = tmp_path / "pkg"
-    _write_unguarded_loader(scope_dir)
+    write_loader(scope_dir)
     config_path = tmp_path / "guard.yaml"
     _write_config(config_path, exempt_files=[])
 
@@ -292,31 +287,9 @@ def test_main_check_flag_exits_nonzero_on_violation(tmp_path: Path, capsys) -> N
             str(tmp_path),
         ]
     )
-    assert rc == 1
+    assert rc == expected_rc
     out = capsys.readouterr().out
-    assert "FAIL" in out
-
-
-def test_main_check_flag_exits_zero_when_clean(tmp_path: Path, capsys) -> None:
-    scope_dir = tmp_path / "pkg"
-    _write_guarded_loader(scope_dir)
-    config_path = tmp_path / "guard.yaml"
-    _write_config(config_path, exempt_files=[])
-
-    rc = guard.main(
-        [
-            "--check",
-            "--config",
-            str(config_path),
-            "--scope",
-            str(scope_dir),
-            "--root",
-            str(tmp_path),
-        ]
-    )
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "PASS" in out
+    assert expected_out in out
 
 
 _REAL_TREE_CANDIDATE_FLOOR = 41

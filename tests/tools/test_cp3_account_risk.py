@@ -585,45 +585,42 @@ def test_unrealized_spike_does_not_raise_the_peak() -> None:
     assert result.state == ar.OPEN_ALLOWED
 
 
-def test_same_bar_ordering_is_resolved_to_the_longest_streak() -> None:
-    trades = (
-        _trade(D2, "09:05", -100),
-        _trade(D2, "09:10", 500),
-        _trade(D2, "09:10", -100),
-        _trade(D2, "09:10", -100),
-    )
-    facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
-
-    result = ar.verdict(facts)
-
-    assert result.numbers.consecutive_losses == 3
-    assert result.state == ar.NEW_RISK_DENIED
-
-
-def test_a_winning_close_in_a_mixed_bar_does_not_cut_the_incoming_streak() -> None:
-    """들어온 수 0 · 손실 1 · 이익 1 인 봉은 1 을 넘긴다 — 뒤의 두 손실로 3 이 된다(지시 §4-3)."""
-    trades = (
-        _trade(D2, "10:00", -100),
-        _trade(D2, "10:00", 100),
-        _trade(D2, "10:05", -100),
-        _trade(D2, "10:10", -100),
-    )
-    facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
-
-    result = ar.verdict(facts)
-
-    assert result.numbers.consecutive_losses == 3
-    assert _codes(result.limit_reasons) == [ar.CONSECUTIVE_LOSS_LIMIT]
-    assert result.state == ar.NEW_RISK_DENIED
-
-
-def test_a_mixed_bar_carry_crosses_into_the_next_trading_day() -> None:
-    """섞인 봉이 그 날의 마지막이면 1 을 넘기고, 다음 날의 두 손실이 잠근다(지시 §4-3 · §4-4)."""
-    trades = (
-        _trade(D1, "15:20", -100),
-        _trade(D1, "15:20", 100),
-        *_losses(D2, 2),
-    )
+@pytest.mark.parametrize(
+    "trades",
+    [
+        pytest.param(
+            (
+                _trade(D2, "09:05", -100),
+                _trade(D2, "09:10", 500),
+                _trade(D2, "09:10", -100),
+                _trade(D2, "09:10", -100),
+            ),
+            id="same-bar-longest-streak",
+        ),
+        # 들어온 수 0 · 손실 1 · 이익 1 인 봉은 1 을 넘긴다(지시 §4-3).
+        pytest.param(
+            (
+                _trade(D2, "10:00", -100),
+                _trade(D2, "10:00", 100),
+                _trade(D2, "10:05", -100),
+                _trade(D2, "10:10", -100),
+            ),
+            id="winning-close-in-mixed-bar",
+        ),
+        # 섞인 마지막 봉이 1 을 넘기고 다음 날 두 손실이 잠근다(지시 §4-3 · §4-4).
+        pytest.param(
+            (_trade(D1, "15:20", -100), _trade(D1, "15:20", 100), *_losses(D2, 2)),
+            id="mixed-bar-across-days",
+        ),
+        pytest.param(
+            (*_losses(D2, 3), _trade(D2, "10:00", 500)),
+            id="lock-holds-after-later-win",
+        ),
+    ],
+)
+def test_consecutive_loss_streak_uses_the_worst_ordering(
+    trades: tuple[Any, ...],
+) -> None:
     facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
 
     result = ar.verdict(facts)
@@ -646,17 +643,6 @@ def test_zero_pnl_trade_resets_the_count() -> None:
 
     assert result.numbers.consecutive_losses == 1
     assert result.state == ar.OPEN_ALLOWED
-
-
-def test_consecutive_loss_lock_holds_after_a_later_winning_close_the_same_day() -> None:
-    trades = (*_losses(D2, 3), _trade(D2, "10:00", 500))
-    facts = _facts(closed_trades=trades, bars=_closing_bars(trades))
-
-    result = ar.verdict(facts)
-
-    assert result.numbers.consecutive_losses == 3
-    assert _codes(result.limit_reasons) == [ar.CONSECUTIVE_LOSS_LIMIT]
-    assert result.state == ar.NEW_RISK_DENIED
 
 
 def test_consecutive_loss_count_restarts_on_the_next_trading_day_after_a_lock() -> None:
@@ -1424,13 +1410,17 @@ def _off_ledger_facts(day: date, amount: Decimal | None, **overrides: Any) -> An
     )
 
 
-def test_an_off_ledger_close_realized_today_counts_in_todays_daily_loss() -> None:
-    """판정일 날짜의 기록은 그 **순간 뒤**의 봉부터 누적에 들고 시작 누적에는 없다(§4.4).
-
-    09:05 에 쓴 기록이 09:10 봉에 들어간다: 그날 손실 = −((−1,000,000 − 0) + 0 − 0) =
-    1,000,000. 낙폭은 고점 0 에서 같은 값이고, 음수이므로 09:05 에 닫힌 손실 거래 하나다.
-    """
-    result = ar.verdict(_off_ledger_facts(D2, D(-1_000_000)))
+@pytest.mark.parametrize(
+    "day",
+    [
+        # 판정일 09:05 의 기록은 그 뒤 09:10 봉부터 누적에 들어간다(§4.4).
+        pytest.param(D2, id="close-realized-today"),
+        # 지난 날짜 기록의 금액 − 키 시점 미실현이 오늘의 손실에 남는다(#1331 둘째 HIGH).
+        pytest.param(D1, id="past-dated-close-slippage"),
+    ],
+)
+def test_off_ledger_close_leaves_its_loss_in_the_evaluated_day(day: date) -> None:
+    result = ar.verdict(_off_ledger_facts(day, D(-1_000_000)))
 
     assert result.numbers.daily_loss_path_max == D(1_000_000)
     assert result.numbers.drawdown_path_max == D(1_000_000)
@@ -1446,22 +1436,6 @@ def test_an_off_ledger_close_realized_today_can_reach_the_daily_limit() -> None:
     assert _codes(result.limit_reasons) == [ar.DAILY_LOSS_LIMIT, ar.MAX_DRAWDOWN_LIMIT]
     assert result.limit_reasons[0].measured == LIMIT
     assert result.state == ar.NEW_RISK_DENIED
-
-
-def test_a_past_dated_close_leaves_the_slippage_in_todays_daily_loss() -> None:
-    """지난 날짜의 기록이 다음 날에 남기는 것은 **금액 − 키 시점 미실현**이다.
-
-    여기서 그 lot 의 미실현은 D1 15:20 에 0 이었다(봉이 그렇게 적혀 있다) — 즉 그 날의
-    봉들은 이 손실을 하나도 보지 못했다. 그래서 −1,000,000 전부가 그 키 뒤의 첫 봉
-    (D2 09:05)에 들어와 **오늘의 일 손실**이 된다. 금액을 그날 시작 누적에 함께 넣으면
-    이 손실이 어느 날에도 보이지 않는다(#1331 둘째 HIGH).
-    """
-    result = ar.verdict(_off_ledger_facts(D1, D(-1_000_000)))
-
-    assert result.numbers.daily_loss_path_max == D(1_000_000)
-    assert result.numbers.drawdown_path_max == D(1_000_000)
-    assert result.numbers.consecutive_losses == 1
-    assert result.state == ar.OPEN_ALLOWED
 
 
 def _slippage_facts(mark: int, amount: int) -> ar.AccountFacts:
@@ -1687,26 +1661,23 @@ def _reset_day_facts(close_day: date, at: str, mark: int = 0) -> ar.AccountFacts
     )
 
 
-def test_a_close_dated_the_reset_day_counts_in_the_new_epoch() -> None:
-    """초기화 **날짜의** 청산은 새 구간의 손익이다 — 0 에서 시작하지 않는다.
+@pytest.mark.parametrize(
+    ("day", "at", "losses"),
+    [
+        # 초기화 날짜의 청산은 새 구간의 손익이다(설계 §9-4).
+        pytest.param(D4, "09:01", 1_000_000, id="close-on-reset-day"),
+        # 초기화 앞 날짜의 청산은 새 구간에서 제외한다(설계 §9-4).
+        pytest.param(D3, "15:20", 0, id="close-before-reset-day"),
+    ],
+)
+def test_reset_day_includes_only_closes_in_the_new_epoch(
+    day: date, at: str, losses: int
+) -> None:
+    result = ar.verdict(_reset_day_facts(day, at))
 
-    런북의 12-15 순서가 이 때문에 «reset 직전 거래일에 쓴다» 다: 같은 날 쓰면 쓰는
-    순서와 무관하게 1,000,000 이 새 구간의 일 손실 · 낙폭 · 연속 손실로 남는다.
-    """
-    result = ar.verdict(_reset_day_facts(D4, "09:01"))
-
-    assert result.numbers.daily_loss_path_max == D(1_000_000)
-    assert result.numbers.drawdown_path_max == D(1_000_000)
-    assert result.numbers.consecutive_losses == 1
-
-
-def test_a_close_dated_the_day_before_the_reset_starts_from_zero() -> None:
-    """초기화 앞 날짜의 청산은 새 구간에 없다 — 0 · 0 · 0 이다(설계 §9-4)."""
-    result = ar.verdict(_reset_day_facts(D3, "15:20"))
-
-    assert result.numbers.daily_loss_path_max == D(0)
-    assert result.numbers.drawdown_path_max == D(0)
-    assert result.numbers.consecutive_losses == 0
+    assert result.numbers.daily_loss_path_max == D(losses)
+    assert result.numbers.drawdown_path_max == D(losses)
+    assert result.numbers.consecutive_losses == int(bool(losses))
     assert result.state == ar.OPEN_ALLOWED
 
 

@@ -3064,14 +3064,24 @@ def test_a4_a_failing_day_report_does_not_change_the_sessions_verdict(
     assert "일일 세션 종료" in r.stdout and "정상" in r.stdout
 
 
-def test_a4_no_day_report_without_a_projection_dir(env: Env) -> None:
-    """No destination is the bars export's own SKIP; the day hook adds none."""
+@pytest.mark.parametrize(
+    "extra_env",
+    [
+        pytest.param({}, id="projection-dir-unset"),
+        # 환경의 PROJECTION_OK 는 이 스크립트가 직접 설정한 내부 지표가 아니다.
+        pytest.param({"PROJECTION_OK": "1"}, id="inherited-projection-flag"),
+    ],
+)
+def test_no_projection_dir_means_no_day_report(
+    env: Env, extra_env: dict[str, str]
+) -> None:
     _data_parents(env)
     r = env.daily(
         "STOCK",
         CP3_DAILY_TODAY=_OPEN_DAY,
         CP3_EXPECT_ACCOUNT_FP=_FP,
         FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
+        **extra_env,
     )
     assert r.returncode == 0, r.stdout
     assert "BARS EXPORT SKIPPED" in r.stdout
@@ -3257,9 +3267,19 @@ def test_m1_a_session_being_started_right_now_is_not_reported(env: Env) -> None:
     assert "notify-body" not in r.stdout
 
 
-def test_m1_an_already_checked_session_is_not_reported(env: Env) -> None:
+@pytest.mark.parametrize(
+    ("checked", "marker", "record_exists"),
+    [
+        pytest.param(True, True, True, id="already-checked"),
+        # 이 기능 전의 세션에는 종료 점검을 돌릴 래퍼가 없었으므로 기록을 만들지 않는다.
+        pytest.param(False, False, False, id="pre-feature-session-without-marker"),
+    ],
+)
+def test_m1_catchup_ignores_sessions_that_need_no_interrupted_record(
+    env: Env, checked: bool, marker: bool, record_exists: bool
+) -> None:
     _data_parents(env)
-    _cut_stock_session(env, _OPEN_DAY, checked=True)
+    session = _cut_stock_session(env, _OPEN_DAY, checked=checked, marker=marker)
     r = env.daily(
         "STOCK", "--catch-up", "08:53", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
     )
@@ -3267,6 +3287,7 @@ def test_m1_an_already_checked_session_is_not_reported(env: Env) -> None:
     assert "CATCH-UP SKIP" in r.stdout
     assert "SESSION-END INTERRUPTED" not in r.stdout
     assert "notify-body" not in r.stdout
+    assert (session / "session_end_check.json").exists() is record_exists
 
 
 def test_m1_a_catchup_on_a_futures_tenant_reports_nothing(env: Env) -> None:
@@ -3308,14 +3329,21 @@ def test_m1_the_next_regular_run_reports_an_unchecked_previous_session(
     assert _end_check(env)["outcome"] == "flat"
 
 
-def test_m1_the_regular_run_takes_the_newest_previous_session_by_date(
-    env: Env,
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        # 이름순은 r2-20261022 를 r1-20261023 보다 뒤에 놓지만 거래일순은 반대다.
+        pytest.param(("2026-10-22", 2), ("2026-10-23", 1), id="newest-trading-date"),
+        # run 번호는 숫자로 비교해야 r10 이 r2 보다 최근이다.
+        pytest.param(("2026-10-23", 2), ("2026-10-23", 10), id="numeric-run-number"),
+    ],
+)
+def test_m1_the_regular_run_takes_the_newest_previous_session(
+    env: Env, older: tuple[str, int], newer: tuple[str, int]
 ) -> None:
-    """Ordered by trading date, not by name: a plain name sort puts the older
-    `…-r2-20261022` after the newer `…-r1-20261023` and would report the wrong one."""
     _data_parents(env)
-    older = _cut_stock_session(env, "2026-10-22", run=2)
-    newer = _cut_stock_session(env, "2026-10-23")
+    older_session = _cut_stock_session(env, older[0], run=older[1])
+    newer_session = _cut_stock_session(env, newer[0], run=newer[1])
     r = env.daily(
         "STOCK",
         CP3_DAILY_TODAY=_OPEN_DAY,
@@ -3324,25 +3352,8 @@ def test_m1_the_regular_run_takes_the_newest_previous_session_by_date(
     )
     assert r.returncode == 0, r.stdout
     assert "SESSION-END INTERRUPTED" in r.stdout
-    assert (newer / "session_end_check.json").exists()
-    assert not (older / "session_end_check.json").exists()
-
-
-def test_low6_the_run_number_within_a_day_is_compared_as_a_number(env: Env) -> None:
-    """r10 은 r2 보다 뒤의 run 이다 — 글자로 비교하면 r2 가 가장 최근이 된다."""
-    _data_parents(env)
-    older = _cut_stock_session(env, "2026-10-23", run=2)
-    newer = _cut_stock_session(env, "2026-10-23", run=10)
-    r = env.daily(
-        "STOCK",
-        CP3_DAILY_TODAY=_OPEN_DAY,
-        CP3_EXPECT_ACCOUNT_FP=_FP,
-        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
-    )
-    assert r.returncode == 0, r.stdout
-    assert "SESSION-END INTERRUPTED" in r.stdout
-    assert (newer / "session_end_check.json").exists()
-    assert not (older / "session_end_check.json").exists()
+    assert (newer_session / "session_end_check.json").exists()
+    assert not (older_session / "session_end_check.json").exists()
 
 
 def test_m1_a_checked_previous_session_keeps_the_regular_run_quiet(env: Env) -> None:
@@ -3389,22 +3400,6 @@ def test_m1_a_futures_regular_run_sweeps_nothing(env: Env) -> None:
 # 디렉터리를 만들 때 쓰는 `.end_check_expected` 가 그 둘을 가른다 — #1214 부터
 # `restart_stock_tenant.sh` 도 그 지문을 쓰고 대기자를 남기므로, 지문이 없는 것은
 # 이 기능 전의 세션뿐이다.
-
-
-def test_m1b_a_session_without_the_marker_is_not_reported_by_the_catchup(
-    env: Env,
-) -> None:
-    """이 기능 전의 세션: 러너는 죽었고 기록은 없지만 점검할 래퍼가 없었다."""
-    _data_parents(env)
-    session = _cut_stock_session(env, _OPEN_DAY, marker=False)
-    r = env.daily(
-        "STOCK", "--catch-up", "08:53", CP3_DAILY_TODAY=_OPEN_DAY, CP3_DAILY_NOW="09:10"
-    )
-    assert r.returncode == 0, r.stdout
-    assert "CATCH-UP SKIP" in r.stdout
-    assert "SESSION-END INTERRUPTED" not in r.stdout
-    assert "notify-body" not in r.stdout
-    assert not (session / "session_end_check.json").exists()
 
 
 def test_m1b_a_previous_session_without_the_marker_keeps_the_regular_run_quiet(
@@ -3997,24 +3992,6 @@ def test_low2_a_symbol_with_no_holdings_row_is_still_zero(env: Env) -> None:
     assert r.returncode == 0, r.stdout
     assert "보유 0주 · 미체결 주문 2건" in r.stdout
     assert _end_check(env)["holding_qty"] == 0
-
-
-def test_low3_an_inherited_projection_flag_does_not_export_a_day_report(
-    env: Env,
-) -> None:
-    """review LOW-3: the flag is this script's, not the environment's."""
-    _data_parents(env)
-    r = env.daily(
-        "STOCK",
-        CP3_DAILY_TODAY=_OPEN_DAY,
-        CP3_EXPECT_ACCOUNT_FP=_FP,
-        PROJECTION_OK="1",
-        FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
-    )
-    assert r.returncode == 0, r.stdout
-    assert "BARS EXPORT SKIPPED" in r.stdout
-    assert "DAYS EXPORT" not in r.stdout
-    assert not env.days_argv.exists()
 
 
 # ------------- 점검의 토큰은 앱 키의 것이다 (리뷰 M2 · #1125 와 같은 읽기) --

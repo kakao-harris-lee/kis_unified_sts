@@ -11,10 +11,7 @@
 from __future__ import annotations
 
 import datetime as dt
-import gzip
 import json
-import shutil
-import sqlite3
 import stat
 from dataclasses import replace
 from pathlib import Path
@@ -26,57 +23,12 @@ from tools.tos_cp3 import export_bars
 from tools.tos_cp3 import export_status as ex
 from tools.tos_cp3 import status_board as sb
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "cp3_status_board"
-LEAVES = {
-    "long-A05611": "cp3-setup-d-long-data/A05611",
-    "short-A05611": "cp3-setup-d-short-data/A05611",
-}
-PAPER_LEAF = "paper-data/A05611"
 D1022, D1023 = dt.date(2026, 10, 22), dt.date(2026, 10, 23)
-
-EVIDENCE_COLUMNS_SQL = (
-    "CREATE TABLE entries (seq INTEGER PRIMARY KEY, segment_id TEXT, kind TEXT NOT NULL,"
-    " record_class TEXT NOT NULL, runtime_identity_json TEXT, payload_json TEXT NOT NULL,"
-    " entry_digest TEXT NOT NULL, chain_digest TEXT NOT NULL,"
-    " key_generation INTEGER NOT NULL, appended_at_monotonic_ns INTEGER NOT NULL)"
-)
-
-
-def _materialize(tmp_path: Path) -> Path:
-    """``test_cp3_status_board`` 와 같은 전개 — 같은 녹화를 두 번 만들지 않는다."""
-    state = tmp_path / "state"
-    shutil.copytree(FIXTURE / "state", state)
-    for path in state.rglob("*"):
-        if path.is_file():
-            text = path.read_text(encoding="utf-8")
-            if "{STATE_DIR}" in text:
-                path.write_text(
-                    text.replace("{STATE_DIR}", str(state)), encoding="utf-8"
-                )
-    for name, leaf in LEAVES.items():
-        dest = state / leaf
-        dest.mkdir(parents=True)
-        for store in ("evidence", "inbox", "marketfeed"):
-            sql = gzip.decompress(
-                (FIXTURE / "stores" / name / f"{store}.sql.gz").read_bytes()
-            )
-            conn = sqlite3.connect(dest / f"{store}.sqlite3")
-            conn.executescript(sql.decode("utf-8"))
-            conn.commit()
-            conn.close()
-    paper = state / PAPER_LEAF
-    paper.mkdir(parents=True)
-    conn = sqlite3.connect(paper / "evidence.sqlite3")
-    conn.execute(EVIDENCE_COLUMNS_SQL)
-    conn.execute(f"PRAGMA user_version = {sb.si.PINNED_EVIDENCE_SCHEMA_VERSION}")
-    conn.commit()
-    conn.close()
-    return state
 
 
 @pytest.fixture
-def state(tmp_path: Path) -> Path:
-    return _materialize(tmp_path)
+def state(tmp_path: Path, status_state_materializer) -> Path:
+    return status_state_materializer(tmp_path, paper=True)
 
 
 @pytest.fixture

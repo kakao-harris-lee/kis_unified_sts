@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
@@ -11,6 +13,58 @@ from pathlib import Path
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_STATUS_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "cp3_status_board"
+_STATUS_LEAVES = {
+    "long-A05611": "cp3-setup-d-long-data/A05611",
+    "short-A05611": "cp3-setup-d-short-data/A05611",
+}
+_EVIDENCE_COLUMNS_SQL = (
+    "CREATE TABLE entries (seq INTEGER PRIMARY KEY, segment_id TEXT, kind TEXT NOT NULL,"
+    " record_class TEXT NOT NULL, runtime_identity_json TEXT, payload_json TEXT NOT NULL,"
+    " entry_digest TEXT NOT NULL, chain_digest TEXT NOT NULL,"
+    " key_generation INTEGER NOT NULL, appended_at_monotonic_ns INTEGER NOT NULL)"
+)
+
+
+def _materialize_status_state(tmp_path: Path, *, paper: bool = False) -> Path:
+    state = tmp_path / "state"
+    shutil.copytree(_STATUS_FIXTURE / "state", state)
+    for path in state.rglob("*"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            if "{STATE_DIR}" in text:
+                path.write_text(
+                    text.replace("{STATE_DIR}", str(state)), encoding="utf-8"
+                )
+    for name, leaf in _STATUS_LEAVES.items():
+        dest = state / leaf
+        dest.mkdir(parents=True)
+        for store in ("evidence", "inbox", "marketfeed"):
+            sql = gzip.decompress(
+                (_STATUS_FIXTURE / "stores" / name / f"{store}.sql.gz").read_bytes()
+            )
+            conn = sqlite3.connect(dest / f"{store}.sqlite3")
+            conn.executescript(sql.decode("utf-8"))
+            conn.commit()
+            conn.close()
+    if paper:
+        from tools.tos_cp3 import status_board as sb
+
+        #: 상주 paper 잎의 빈 evidence 저장소(픽스처는 paper 잎을 담지 않는다 — 실 호스트엔 늘 있다).
+        leaf = state / "paper-data/A05611"
+        leaf.mkdir(parents=True)
+        conn = sqlite3.connect(leaf / "evidence.sqlite3")
+        conn.execute(_EVIDENCE_COLUMNS_SQL)
+        conn.execute(f"PRAGMA user_version = {sb.si.PINNED_EVIDENCE_SCHEMA_VERSION}")
+        conn.commit()
+        conn.close()
+    return state
+
+
+@pytest.fixture
+def status_state_materializer() -> Callable[..., Path]:
+    return _materialize_status_state
+
 
 #: The real CLI folds the ``.py`` bytes under both installed package roots; this stub
 #: folds the same bytes, so a source change moves the digest the way it really does.
