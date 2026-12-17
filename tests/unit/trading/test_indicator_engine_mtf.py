@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import pytest
+
 from shared.indicators.streaming.engine import (
     Candle,
     MultiTimeframeCandleAccumulator,
@@ -297,51 +299,38 @@ class TestStreamingIndicatorEngineMTF:
         assert 5 in engine._mtf_accumulators["005930"]
         assert 15 in engine._mtf_accumulators["005930"]
 
-    def test_get_mtf_candles_5m(self):
-        """get_mtf_candles should return 5-min candles aggregated from 1-min candles."""
-        engine = StreamingIndicatorEngine(mtf_timeframes=[5], staleness_seconds=0)
-
-        cumulative = 0
-        for minute in range(10):
-            cumulative += 1000 + minute * 10
-            engine.on_tick(
-                "005930",
+    @pytest.mark.parametrize(
+        ("timeframe", "minutes", "extra_tick_times", "expected"),
+        [
+            pytest.param(
+                5,
+                10,
+                (datetime(2026, 3, 7, 9, 40, 30),),
                 {
-                    "close": 100.0 + minute,
-                    "high": 101.0 + minute,
-                    "low": 99.0 + minute,
-                    "volume": cumulative,
+                    "open": 100.0,
+                    "high": 105.0,
+                    "low": 99.0,
+                    "close": 104.0,
+                    "volume": 5100,
                 },
-                datetime(2026, 3, 7, 9, 30 + minute, 30),
-            )
-
-        cumulative += 1100
-        engine.on_tick(
-            "005930",
-            {"close": 110.0, "high": 111.0, "low": 109.0, "volume": cumulative},
-            datetime(2026, 3, 7, 9, 40, 30),
+                id="5m",
+            ),
+            pytest.param(
+                15,
+                20,
+                (),
+                {"open": 100.0, "high": 115.0, "low": 99.0, "close": 114.0},
+                id="15m",
+            ),
+        ],
+    )
+    def test_get_mtf_candles(self, timeframe, minutes, extra_tick_times, expected):
+        engine = StreamingIndicatorEngine(
+            mtf_timeframes=[timeframe], staleness_seconds=0
         )
 
-        candles_5m = engine.get_mtf_candles("005930", timeframe=5)
-
-        assert (
-            len(candles_5m) == 1
-        ), "Only bucket 930 is finalized; bucket 935 still buffered"
-
-        assert candles_5m[0]["open"] == 100.0, "First candle open from minute 930"
-        assert candles_5m[0]["high"] == 105.0, "First candle high is max(101..105)"
-        assert candles_5m[0]["low"] == 99.0, "First candle low is min(99..103)"
-        assert candles_5m[0]["close"] == 104.0, "First candle close from minute 934"
-        assert (
-            candles_5m[0]["volume"] == 5100
-        ), "First candle volume sum (1000+1010+1020+1030+1040)"
-
-    def test_get_mtf_candles_15m(self):
-        """get_mtf_candles should return 15-min candles aggregated from 1-min candles."""
-        engine = StreamingIndicatorEngine(mtf_timeframes=[15], staleness_seconds=0)
-
         cumulative = 0
-        for minute in range(20):
+        for minute in range(minutes):
             cumulative += 1000 + minute * 10
             engine.on_tick(
                 "005930",
@@ -354,14 +343,19 @@ class TestStreamingIndicatorEngineMTF:
                 datetime(2026, 3, 7, 9, 30 + minute, 30),
             )
 
-        candles_15m = engine.get_mtf_candles("005930", timeframe=15)
+        for timestamp in extra_tick_times:
+            cumulative += 1100
+            engine.on_tick(
+                "005930",
+                {"close": 110.0, "high": 111.0, "low": 109.0, "volume": cumulative},
+                timestamp,
+            )
 
-        assert len(candles_15m) == 1, "Should have 1 completed 15-min candle"
+        candles = engine.get_mtf_candles("005930", timeframe=timeframe)
 
-        assert candles_15m[0]["open"] == 100.0, "Open from minute 930"
-        assert candles_15m[0]["high"] == 115.0, "High is max of 15 candles (101+14=115)"
-        assert candles_15m[0]["low"] == 99.0, "Low is min of 15 candles"
-        assert candles_15m[0]["close"] == 114.0, "Close from minute 944 (100+14=114)"
+        assert len(candles) == 1
+        for field, value in expected.items():
+            assert candles[0][field] == value
 
     def test_get_mtf_candles_limit(self):
         """get_mtf_candles should respect limit parameter."""
@@ -639,52 +633,49 @@ class TestMTFEdgeCases:
         assert acc._get_bucket(1014) == 1000
         assert acc._get_bucket(1015) == 1015
 
-    def test_zero_volume_candles(self):
-        """Zero-volume candles should aggregate correctly."""
+    @pytest.mark.parametrize(
+        ("base_price", "price_step", "volume", "next_volume", "expected"),
+        [
+            pytest.param(100.0, 1.0, 0, 1000, {"volume": 0}, id="zero-volume"),
+            pytest.param(
+                1000000.0,
+                100.0,
+                100,
+                100,
+                {"high": 1000100.0, "low": 999900.0},
+                id="price-extremes",
+            ),
+        ],
+    )
+    def test_candle_value_extremes(
+        self, base_price, price_step, volume, next_volume, expected
+    ):
         acc = MultiTimeframeCandleAccumulator(timeframe_minutes=5, maxlen=100)
 
         for i in range(5):
             candle = Candle(
-                open=100.0, high=101.0, low=99.0, close=100.5, volume=0, minute=930 + i
-            )
-            acc.on_1m_candle(candle)
-
-        next_candle = Candle(
-            open=100.5, high=101.5, low=99.5, close=101.0, volume=1000, minute=935
-        )
-        result = acc.on_1m_candle(next_candle)
-
-        assert result is not None
-        assert result.volume == 0, "Aggregated volume should be 0"
-
-    def test_price_extremes(self):
-        """Very large or very small prices should aggregate correctly."""
-        acc = MultiTimeframeCandleAccumulator(timeframe_minutes=5, maxlen=100)
-
-        for i in range(5):
-            candle = Candle(
-                open=1000000.0,
-                high=1000100.0,
-                low=999900.0,
-                close=1000050.0,
-                volume=100,
+                open=base_price,
+                high=base_price + price_step,
+                low=base_price - price_step,
+                close=base_price + price_step / 2,
+                volume=volume,
                 minute=930 + i,
             )
             acc.on_1m_candle(candle)
 
         next_candle = Candle(
-            open=1000050.0,
-            high=1000150.0,
-            low=999950.0,
-            close=1000100.0,
-            volume=100,
+            open=base_price + price_step / 2,
+            high=base_price + price_step * 1.5,
+            low=base_price - price_step / 2,
+            close=base_price + price_step,
+            volume=next_volume,
             minute=935,
         )
         result = acc.on_1m_candle(next_candle)
 
         assert result is not None
-        assert result.high == 1000100.0
-        assert result.low == 999900.0
+        for field, value in expected.items():
+            assert getattr(result, field) == value
 
 
 def _seed_minutes(

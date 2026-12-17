@@ -37,27 +37,16 @@ async def test_openapi_has_tags():
     assert tag_names == ["tos"]
 
 
+@pytest.mark.parametrize(
+    "path", [pytest.param("/docs", id="docs"), pytest.param("/redoc", id="redoc")]
+)
 @pytest.mark.asyncio
-async def test_docs_endpoint_available():
-    """Test Swagger UI docs endpoint is available."""
+async def test_documentation_endpoint_available(path):
     from services.dashboard.app import create_app
 
     app = create_app()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/docs")
-
-    assert response.status_code in [200, 307]
-
-
-@pytest.mark.asyncio
-async def test_redoc_endpoint_available():
-    """Test ReDoc endpoint is available."""
-    from services.dashboard.app import create_app
-
-    app = create_app()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/redoc")
+        response = await client.get(path)
 
     assert response.status_code in [200, 307]

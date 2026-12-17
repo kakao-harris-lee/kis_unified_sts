@@ -48,28 +48,29 @@ def redis_url():
     return os.getenv("REDIS_URL", "redis://localhost:6379/1")
 
 
-def test_redis_url_non_tls_by_default(clean_env, monkeypatch):
-    """Test that redis_url() returns redis:// scheme by default (TLS disabled)."""
+@pytest.mark.parametrize(
+    ("password", "tls_enabled", "scheme"),
+    [
+        pytest.param(None, None, "redis://", id="non-tls-default"),
+        pytest.param(None, "true", "rediss://", id="tls-enabled"),
+        pytest.param("testpass123", "false", "redis://", id="password-non-tls"),
+        pytest.param("testpass123", "true", "rediss://", id="password-tls"),
+    ],
+)
+def test_redis_url_scheme(clean_env, monkeypatch, password, tls_enabled, scheme):
     from shared.config.secrets import SecretsManager
 
+    env = {"REDIS_PASSWORD": password, "REDIS_TLS_ENABLED": tls_enabled}
+    for key, value in env.items():
+        if value is not None:
+            monkeypatch.setenv(key, value)
     SecretsManager.clear_cache()
 
     url = SecretsManager.redis_url()
 
-    assert url.startswith("redis://"), f"Expected redis:// scheme, got {url}"
-    assert not url.startswith("rediss://"), "Should not use rediss:// by default"
-
-
-def test_redis_url_tls_enabled(clean_env, monkeypatch):
-    """Test that redis_url() returns rediss:// scheme when TLS is enabled."""
-    from shared.config.secrets import SecretsManager
-
-    monkeypatch.setenv("REDIS_TLS_ENABLED", "true")
-    SecretsManager.clear_cache()
-
-    url = SecretsManager.redis_url()
-
-    assert url.startswith("rediss://"), f"Expected rediss:// scheme, got {url}"
+    assert url.startswith(scheme), f"Expected {scheme} scheme, got {url}"
+    assert url.startswith("rediss://") is (scheme == "rediss://")
+    assert (":testpass123@" in url) is (password is not None)
 
 
 def test_redis_url_tls_case_insensitive(clean_env, monkeypatch):
@@ -100,34 +101,6 @@ def test_redis_url_tls_false_values(clean_env, monkeypatch):
         assert url.startswith("redis://") and not url.startswith(
             "rediss://"
         ), f"TLS_ENABLED={value} should disable TLS"
-
-
-def test_redis_url_with_password_non_tls(clean_env, monkeypatch):
-    """Test redis_url() with password uses redis:// when TLS disabled."""
-    from shared.config.secrets import SecretsManager
-
-    monkeypatch.setenv("REDIS_PASSWORD", "testpass123")
-    monkeypatch.setenv("REDIS_TLS_ENABLED", "false")
-    SecretsManager.clear_cache()
-
-    url = SecretsManager.redis_url()
-
-    assert url.startswith("redis://"), "Should use redis:// scheme"
-    assert ":testpass123@" in url, "Password should be in URL"
-
-
-def test_redis_url_with_password_tls(clean_env, monkeypatch):
-    """Test redis_url() with password uses rediss:// when TLS enabled."""
-    from shared.config.secrets import SecretsManager
-
-    monkeypatch.setenv("REDIS_PASSWORD", "testpass123")
-    monkeypatch.setenv("REDIS_TLS_ENABLED", "true")
-    SecretsManager.clear_cache()
-
-    url = SecretsManager.redis_url()
-
-    assert url.startswith("rediss://"), "Should use rediss:// scheme"
-    assert ":testpass123@" in url, "Password should be in URL"
 
 
 def test_redis_url_domain_specific(clean_env, monkeypatch):

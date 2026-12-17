@@ -132,50 +132,31 @@ class TestDailyCandleSeedingAndRetrieval:
         assert samsung_result[0]["close"] == 70500
         assert sk_result[0]["close"] == 203000
 
-    def test_get_daily_candles_limit(self):
-        """get_daily_candles should respect limit parameter."""
+    @pytest.mark.parametrize(
+        ("candle_count", "limit", "expected_opens"),
+        [
+            pytest.param(50, 10, [140.0 + i for i in range(10)], id="limit"),
+            pytest.param(30, 0, [100.0 + i for i in range(30)], id="limit-zero"),
+        ],
+    )
+    def test_get_daily_candles_limit(self, candle_count, limit, expected_opens):
         engine = StreamingIndicatorEngine(staleness_seconds=0)
-
-        daily_candles = []
-        for i in range(50):
-            daily_candles.append(
-                {
-                    "open": 100.0 + i,
-                    "high": 102.0 + i,
-                    "low": 98.0 + i,
-                    "close": 101.0 + i,
-                    "volume": 10000,
-                }
-            )
+        daily_candles = [
+            {
+                "open": 100.0 + i,
+                "high": 102.0 + i,
+                "low": 98.0 + i,
+                "close": 101.0 + i,
+                "volume": 10000,
+            }
+            for i in range(candle_count)
+        ]
 
         engine.seed_daily_candles("005930", daily_candles)
+        result = engine.get_daily_candles("005930", limit=limit)
 
-        result = engine.get_daily_candles("005930", limit=10)
-
-        assert len(result) == 10, "Should return only last 10 candles"
-        assert result[0]["open"] == 140.0, "First candle should be from index 40"
-        assert result[-1]["open"] == 149.0, "Last candle should be from index 49"
-
-    def test_get_daily_candles_limit_zero(self):
-        """get_daily_candles with limit=0 should return all candles."""
-        engine = StreamingIndicatorEngine(staleness_seconds=0)
-
-        daily_candles = []
-        for i in range(30):
-            daily_candles.append(
-                {
-                    "open": 100.0 + i,
-                    "high": 102.0 + i,
-                    "low": 98.0 + i,
-                    "close": 101.0 + i,
-                    "volume": 10000,
-                }
-            )
-
-        engine.seed_daily_candles("005930", daily_candles)
-        result = engine.get_daily_candles("005930", limit=0)
-
-        assert len(result) == 30, "Should return all candles"
+        assert len(result) == len(expected_opens)
+        assert [candle["open"] for candle in result] == expected_opens
 
     def test_get_daily_candles_nonexistent_symbol(self):
         """get_daily_candles should return empty list for non-existent symbol."""

@@ -1,6 +1,7 @@
 """Test CORS configuration security for the dashboard app."""
 
 import os
+from contextlib import ExitStack
 from unittest.mock import patch
 
 import pytest
@@ -35,60 +36,34 @@ def clean_env():
     _reset_config_loader()
 
 
+@pytest.mark.parametrize(
+    ("environment", "origin", "allowed", "config_patches"),
+    [
+        pytest.param(
+            "production", "https://malicious-site.com", False, (), id="unknown-origin"
+        ),
+        pytest.param(
+            "development", "http://localhost:5081", True, (), id="localhost-dev"
+        ),
+        pytest.param(
+            "development",
+            "http://localhost:5173",
+            True,
+            (patch("services.dashboard.app.load_api_config", return_value={}),),
+            id="vite-dev-server",
+        ),
+        pytest.param(
+            "development", "https://any-site.com", False, (), id="explicit-origins"
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_cors_rejects_unknown_origin():
-    """Test that CORS rejects requests from unknown origins in production mode."""
-    os.environ["ENVIRONMENT"] = "production"
+async def test_cors_origin_policy(environment, origin, allowed, config_patches):
+    os.environ["ENVIRONMENT"] = environment
 
-    from services.dashboard.app import create_app
-
-    app = create_app()
-    transport = ASGITransport(app=app)
-
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.options(
-            "/health",
-            headers={
-                "Origin": "https://malicious-site.com",
-                "Access-Control-Request-Method": "GET",
-            },
-        )
-
-        origin_header = response.headers.get("access-control-allow-origin")
-        assert origin_header != "https://malicious-site.com"
-
-
-@pytest.mark.asyncio
-async def test_cors_allows_localhost_origin_in_dev():
-    """Test that CORS allows requests from localhost origins in development mode."""
-    os.environ["ENVIRONMENT"] = "development"
-
-    from services.dashboard.app import create_app
-
-    app = create_app()
-    transport = ASGITransport(app=app)
-
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.options(
-            "/health",
-            headers={
-                "Origin": "http://localhost:5081",
-                "Access-Control-Request-Method": "GET",
-            },
-        )
-
-        assert (
-            response.headers.get("access-control-allow-origin")
-            == "http://localhost:5081"
-        )
-
-
-@pytest.mark.asyncio
-async def test_cors_allows_vite_dev_server():
-    """Test that CORS allows requests from Vite dev server when using default config."""
-    os.environ["ENVIRONMENT"] = "development"
-
-    with patch("services.dashboard.app.load_api_config", return_value={}):
+    with ExitStack() as stack:
+        for config_patch in config_patches:
+            stack.enter_context(config_patch)
         from services.dashboard.app import create_app
 
         app = create_app()
@@ -98,38 +73,13 @@ async def test_cors_allows_vite_dev_server():
             response = await client.options(
                 "/health",
                 headers={
-                    "Origin": "http://localhost:5173",
+                    "Origin": origin,
                     "Access-Control-Request-Method": "GET",
                 },
             )
 
-            assert (
-                response.headers.get("access-control-allow-origin")
-                == "http://localhost:5173"
-            )
-
-
-@pytest.mark.asyncio
-async def test_cors_dev_mode_uses_explicit_origins():
-    """Test that dev mode uses explicit localhost origins, not wildcard."""
-    os.environ["ENVIRONMENT"] = "development"
-
-    from services.dashboard.app import create_app
-
-    app = create_app()
-    transport = ASGITransport(app=app)
-
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.options(
-            "/health",
-            headers={
-                "Origin": "https://any-site.com",
-                "Access-Control-Request-Method": "GET",
-            },
-        )
-
-        origin_header = response.headers.get("access-control-allow-origin")
-        assert origin_header != "https://any-site.com"
+            origin_header = response.headers.get("access-control-allow-origin")
+            assert (origin_header == origin) is allowed
 
 
 @pytest.mark.asyncio

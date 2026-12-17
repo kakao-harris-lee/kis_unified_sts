@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 
 from services.dashboard.routes import _redact, tos_status
 
+from .conftest import write as _write
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_status.py"
 _REASONS_FIXTURE = _REPO_ROOT / "tests" / "fixtures" / "tos" / "status-reasons.json"
@@ -133,12 +135,6 @@ def document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory = projection.parent / "status"
     directory.mkdir()
     return directory / "board.json"
-
-
-def _write(path: Path, payload: object) -> Path:
-    text = payload if isinstance(payload, str) else json.dumps(payload)
-    path.write_text(text, encoding="utf-8")
-    return path
 
 
 @pytest.fixture

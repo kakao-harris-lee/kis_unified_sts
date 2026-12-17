@@ -165,35 +165,25 @@ def test_default_engine_uses_talib(window) -> None:
 
 
 @pytest.mark.parametrize("indicator_id", ["apo", "ppo"])
-def test_apo_ppo_match_the_sma_variant_not_the_talib_default(
-    backend: TALibBackend, window, indicator_id: str
+@pytest.mark.parametrize(
+    ("matype", "tolerance", "matches"),
+    [
+        pytest.param(0, 1e-12, True, id="sma-match"),
+        pytest.param(1, 1e-6, False, id="ema-differs"),
+    ],
+)
+def test_apo_ppo_match_only_the_sma_variant(
+    backend: TALibBackend, window, indicator_id: str, matype, tolerance, matches
 ) -> None:
-    """Parity is asserted against matype=0 NAMED, never against the bare call."""
     func = getattr(talib, indicator_id.upper())
     got = backend.compute(
         IndicatorSpec.create(indicator_id, {"fast": 12, "slow": 26}), window
     ).flat_latest()[indicator_id]
 
-    reference = func(window.close, fastperiod=12, slowperiod=26, matype=0)
+    reference = func(window.close, fastperiod=12, slowperiod=26, matype=matype)
     expected = float(reference[np.isfinite(reference)][-1])
 
-    assert got == pytest.approx(expected, rel=1e-12)
-
-
-@pytest.mark.parametrize("indicator_id", ["apo", "ppo"])
-def test_apo_ppo_would_differ_under_the_other_matype(
-    backend: TALibBackend, window, indicator_id: str
-) -> None:
-    """The concrete input that makes the pin above matter."""
-    func = getattr(talib, indicator_id.upper())
-    got = backend.compute(
-        IndicatorSpec.create(indicator_id, {"fast": 12, "slow": 26}), window
-    ).flat_latest()[indicator_id]
-
-    ema_variant = func(window.close, fastperiod=12, slowperiod=26, matype=1)
-    ema_latest = float(ema_variant[np.isfinite(ema_variant)][-1])
-
-    assert got != pytest.approx(ema_latest, rel=1e-6)
+    assert (got == pytest.approx(expected, rel=tolerance)) is matches
 
 
 def test_apo_ppo_pass_matype_explicitly_whatever_talib_defaults_to() -> None:

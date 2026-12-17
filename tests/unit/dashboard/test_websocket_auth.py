@@ -27,78 +27,38 @@ def test_auth_middleware_registered_outside_dev_mode(
     assert "APIKeyMiddleware" in [m.cls.__name__ for m in app.user_middleware]
 
 
+@pytest.mark.parametrize(
+    ("query_string", "app_calls", "send_calls", "close_code"),
+    [
+        pytest.param(b"api_key=valid-key", 1, 0, None, id="valid-key"),
+        pytest.param(b"api_key=wrong-key", 0, 1, 4001, id="invalid-key"),
+        pytest.param(b"", 0, 1, 4001, id="missing-key"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_auth_middleware_validates_websocket():
-    """Test that auth middleware validates WebSocket API key."""
+async def test_auth_middleware_websocket(
+    query_string, app_calls, send_calls, close_code
+):
     from services.dashboard.middleware.auth import APIKeyMiddleware
 
     mock_app = AsyncMock()
-
     middleware = APIKeyMiddleware(app=mock_app, api_key="valid-key")
-
     scope = {
         "type": "websocket",
-        "query_string": b"api_key=valid-key",
+        "query_string": query_string,
         "path": "/ws",
     }
-
     receive = AsyncMock(return_value={"type": "websocket.connect"})
     send = AsyncMock()
 
     await middleware(scope, receive, send)
 
-    mock_app.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_auth_middleware_rejects_invalid_websocket():
-    """Test that auth middleware rejects invalid WebSocket API key."""
-    from services.dashboard.middleware.auth import APIKeyMiddleware
-
-    mock_app = AsyncMock()
-    middleware = APIKeyMiddleware(app=mock_app, api_key="valid-key")
-
-    scope = {
-        "type": "websocket",
-        "query_string": b"api_key=wrong-key",
-        "path": "/ws",
-    }
-
-    receive = AsyncMock(return_value={"type": "websocket.connect"})
-    send = AsyncMock()
-
-    await middleware(scope, receive, send)
-
-    mock_app.assert_not_called()
-
-    send.assert_called_once()
-    call_args = send.call_args[0][0]
-    assert call_args["type"] == "websocket.close"
-    assert call_args["code"] == 4001
-
-
-@pytest.mark.asyncio
-async def test_auth_middleware_rejects_missing_websocket_key():
-    """Test that auth middleware rejects WebSocket without API key."""
-    from services.dashboard.middleware.auth import APIKeyMiddleware
-
-    mock_app = AsyncMock()
-    middleware = APIKeyMiddleware(app=mock_app, api_key="valid-key")
-
-    scope = {
-        "type": "websocket",
-        "query_string": b"",
-        "path": "/ws",
-    }
-
-    receive = AsyncMock(return_value={"type": "websocket.connect"})
-    send = AsyncMock()
-
-    await middleware(scope, receive, send)
-
-    mock_app.assert_not_called()
-
-    send.assert_called_once()
+    assert mock_app.call_count == app_calls
+    assert send.call_count == send_calls
+    for send_call in send.call_args_list:
+        call_args = send_call.args[0]
+        assert call_args["type"] == "websocket.close"
+        assert call_args["code"] == close_code
 
 
 def test_auth_timing_safe_comparison():
