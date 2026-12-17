@@ -65,81 +65,59 @@ def test_real_calendar_file_declares_the_deployed_calendar_version() -> None:
     assert mapping["calendar_version"] == _CALENDAR_VERSION
 
 
-def test_regular_session_instant_is_continuous_for_both_classes(
-    config_dir: Path, data_dir: Path, custody_root: Path, tmp_path: Path
+@pytest.mark.parametrize(
+    ("instant", "stock_phase", "futures_phase"),
+    [
+        # Monday 2026-09-07 10:00 KST (before the Sept-10 expiry day, so no
+        pytest.param(
+            (2026, 9, 7, 10, 0),
+            "CONTINUOUS",
+            "CONTINUOUS",
+            id="regular_session_instant_is_continuous_for_both_classes",
+        ),
+        # 15:35 KST, same Monday (2026-09-07) -- stock's ``CONTINUOUS`` window
+        pytest.param(
+            (2026, 9, 7, 15, 35),
+            "CLOSED",
+            "CONTINUOUS",
+            id="between_continuous_and_after_hours_is_closed_for_stock",
+        ),
+        # 15:50 KST, same Monday (2026-09-07) -- stock's ``AFTER_HOURS`` window
+        pytest.param(
+            (2026, 9, 7, 15, 50),
+            "AFTER_HOURS",
+            "CLOSED",
+            id="after_hours_boundary_stock_open_futures_closed",
+        ),
+        # 2026-08-17 (대체휴일, a Monday) 10:00 KST -- a listed holiday, so both
+        pytest.param(
+            (2026, 8, 17, 10, 0),
+            "CLOSED",
+            "CLOSED",
+            id="substitute_holiday_is_closed_for_both_classes",
+        ),
+    ],
+)
+def test_the_deployed_calendar_phases_both_classes_at_a_known_instant(
+    config_dir: Path,
+    data_dir: Path,
+    custody_root: Path,
+    tmp_path: Path,
+    instant: tuple[int, int, int, int, int],
+    stock_phase: str,
+    futures_phase: str,
 ) -> None:
-    """Monday 2026-09-07 10:00 KST (before the Sept-10 expiry day, so no"""
     _install_real_calendar(config_dir)
     runtime = _compose(
         tmp_path,
         config_dir,
         data_dir,
         custody_root,
-        wall_clock=FixedWallClockReference(_kst_unix_ms(2026, 9, 7, 10, 0)),
+        wall_clock=FixedWallClockReference(_kst_unix_ms(*instant)),
     )
     _reach_trusted(runtime)
-    assert runtime.session_facts.phase_for_step3("krx-stock") == "CONTINUOUS"
-    assert runtime.session_facts.phase_for_step3("krx-index-futures") == "CONTINUOUS"
-
-    runtime.rcl_log.close()
-    runtime.evidence_store.close()
-
-
-def test_between_continuous_and_after_hours_is_closed_for_stock(
-    config_dir: Path, data_dir: Path, custody_root: Path, tmp_path: Path
-) -> None:
-    """15:35 KST, same Monday (2026-09-07) -- stock's ``CONTINUOUS`` window"""
-    _install_real_calendar(config_dir)
-    runtime = _compose(
-        tmp_path,
-        config_dir,
-        data_dir,
-        custody_root,
-        wall_clock=FixedWallClockReference(_kst_unix_ms(2026, 9, 7, 15, 35)),
-    )
-    _reach_trusted(runtime)
-    assert runtime.session_facts.phase_for_step3("krx-stock") == "CLOSED"
-    assert runtime.session_facts.phase_for_step3("krx-index-futures") == "CONTINUOUS"
-
-    runtime.rcl_log.close()
-    runtime.evidence_store.close()
-
-
-def test_after_hours_boundary_stock_open_futures_closed(
-    config_dir: Path, data_dir: Path, custody_root: Path, tmp_path: Path
-) -> None:
-    """15:50 KST, same Monday (2026-09-07) -- stock's ``AFTER_HOURS`` window"""
-    _install_real_calendar(config_dir)
-    runtime = _compose(
-        tmp_path,
-        config_dir,
-        data_dir,
-        custody_root,
-        wall_clock=FixedWallClockReference(_kst_unix_ms(2026, 9, 7, 15, 50)),
-    )
-    _reach_trusted(runtime)
-    assert runtime.session_facts.phase_for_step3("krx-stock") == "AFTER_HOURS"
-    assert runtime.session_facts.phase_for_step3("krx-index-futures") == "CLOSED"
-
-    runtime.rcl_log.close()
-    runtime.evidence_store.close()
-
-
-def test_substitute_holiday_is_closed_for_both_classes(
-    config_dir: Path, data_dir: Path, custody_root: Path, tmp_path: Path
-) -> None:
-    """2026-08-17 (대체휴일, a Monday) 10:00 KST -- a listed holiday, so both"""
-    _install_real_calendar(config_dir)
-    runtime = _compose(
-        tmp_path,
-        config_dir,
-        data_dir,
-        custody_root,
-        wall_clock=FixedWallClockReference(_kst_unix_ms(2026, 8, 17, 10, 0)),
-    )
-    _reach_trusted(runtime)
-    assert runtime.session_facts.phase_for_step3("krx-stock") == "CLOSED"
-    assert runtime.session_facts.phase_for_step3("krx-index-futures") == "CLOSED"
+    assert runtime.session_facts.phase_for_step3("krx-stock") == stock_phase
+    assert runtime.session_facts.phase_for_step3("krx-index-futures") == futures_phase
 
     runtime.rcl_log.close()
     runtime.evidence_store.close()
