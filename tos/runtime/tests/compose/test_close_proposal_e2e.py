@@ -423,11 +423,53 @@ def _approve(runtime, custody_root, result) -> None:
     )
 
 
-@pytest.mark.parametrize("bad_quantity", ["", "  ", "N/A"])
-def test_an_unreadable_holding_quantity_keeps_the_entry_and_denies_a_re_entry(
-    bad_quantity, config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
+@pytest.mark.parametrize(
+    "broker_fill_kwargs",
+    [
+        # A balance row the PRODUCTION parser drops must not read as a flat account.
+        pytest.param(
+            {"raw_holdings": [{"pdno": fx.INSTRUMENT, "hldg_qty": ""}]},
+            id="unreadable_holding_quantity_empty",
+        ),
+        pytest.param(
+            {"raw_holdings": [{"pdno": fx.INSTRUMENT, "hldg_qty": "  "}]},
+            id="unreadable_holding_quantity_blank",
+        ),
+        pytest.param(
+            {"raw_holdings": [{"pdno": fx.INSTRUMENT, "hldg_qty": "N/A"}]},
+            id="unreadable_holding_quantity_na",
+        ),
+        # review-973 round 2 (HIGH): a balance page whose ``output1`` is not a list is not flat.
+        pytest.param(
+            {"holdings_container": _OMIT_OUTPUT1},
+            id="malformed_holdings_container_output1_key_absent",
+        ),
+        pytest.param(
+            {"holdings_container": None}, id="malformed_holdings_container_null"
+        ),
+        pytest.param(
+            {"holdings_container": {}}, id="malformed_holdings_container_empty_dict"
+        ),
+        pytest.param(
+            {"holdings_container": {"rt_cd": "0"}},
+            id="malformed_holdings_container_non_empty_dict",
+        ),
+        # Issue #981: a holdings row whose ``pdno`` is not a string names no symbol.
+        pytest.param(
+            {"raw_holdings": [{"pdno": 5930, "hldg_qty": "10"}]},
+            id="holdings_pdno_that_is_not_a_string",
+        ),
+    ],
+)
+def test_a_holdings_read_that_is_not_proven_flat_keeps_the_entry_and_denies_a_re_entry(
+    broker_fill_kwargs,
+    config_dir,
+    data_dir,
+    custody_root,
+    tmp_path,
+    monkeypatch,
+    server,
 ) -> None:
-    """A balance row the PRODUCTION parser drops must not read as a flat account."""
     _deployed(config_dir, custody_root, server, monkeypatch)
     _standing_cycle_artifact(config_dir, custody_root)
     runtime = _boot(tmp_path, config_dir, data_dir, custody_root)
@@ -441,11 +483,7 @@ def test_an_unreadable_holding_quantity_keeps_the_entry_and_denies_a_re_entry(
     _order_response(server, "0000000502")
     (exit_,) = runtime.run_once((_exit_tick(),))
     assert exit_.flow.handed_off is True
-    broker.fill(
-        runtime,
-        odno="0000000502",
-        raw_holdings=[{"pdno": fx.INSTRUMENT, "hldg_qty": bad_quantity}],
-    )
+    broker.fill(runtime, odno="0000000502", **broker_fill_kwargs)
 
     after = _reservations(runtime)
     assert after[entry_reservation_id] is CapacityState.POSITION_CONSUMED
@@ -490,84 +528,6 @@ def test_a_zero_holding_quantity_is_proven_flat_and_releases_the_entry(
     assert _verdict(again, CommitmentStep.LEDGER_VERIFICATION).outcome is (
         StageOutcome.ADMIT
     )
-    _close(runtime)
-
-
-@pytest.mark.parametrize(
-    ("container", "label"),
-    [
-        (_OMIT_OUTPUT1, "output1 key absent"),
-        (None, "output1: null"),
-        ({}, "output1: {}"),
-        ({"rt_cd": "0"}, "output1: a non-empty dict"),
-    ],
-    ids=["missing", "null", "empty-dict", "dict"],
-)
-def test_a_malformed_holdings_container_keeps_the_entry_and_denies_a_re_entry(
-    container, label, config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
-) -> None:
-    """review-973 round 2 (HIGH): a balance page whose ``output1`` is not a list is not flat."""
-    _deployed(config_dir, custody_root, server, monkeypatch)
-    _standing_cycle_artifact(config_dir, custody_root)
-    runtime = _boot(tmp_path, config_dir, data_dir, custody_root)
-    broker = _Broker(server, config_dir)
-
-    _order_response(server, "0000000701")
-    runtime.run_once((_entry_tick(),))
-    broker.fill(runtime, odno="0000000701")
-    (entry_reservation_id,) = _reservations(runtime)
-
-    _order_response(server, "0000000702")
-    (exit_,) = runtime.run_once((_exit_tick(),))
-    assert exit_.flow.handed_off is True
-    broker.fill(runtime, odno="0000000702", holdings_container=container)
-
-    assert (
-        _reservations(runtime)[entry_reservation_id] is CapacityState.POSITION_CONSUMED
-    ), label
-    assert _release_hold_reasons(runtime) == [
-        _ENTRY_DISCHARGE_PENDING,
-        "BROKER_POSITION_NOT_FLAT",
-    ]
-
-    _order_response(server, "0000000703")
-    (again,) = runtime.run_once((_entry_tick(seq=2),))
-    _assert_reentry_denied_before_a_use(runtime, again)
-    _close(runtime)
-
-
-def test_a_holdings_pdno_that_is_not_a_string_keeps_the_entry_and_denies_a_re_entry(
-    config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
-) -> None:
-    """Issue #981: a holdings row whose ``pdno`` is not a string names no symbol."""
-    _deployed(config_dir, custody_root, server, monkeypatch)
-    _standing_cycle_artifact(config_dir, custody_root)
-    runtime = _boot(tmp_path, config_dir, data_dir, custody_root)
-    broker = _Broker(server, config_dir)
-
-    _order_response(server, "0000000901")
-    runtime.run_once((_entry_tick(),))
-    broker.fill(runtime, odno="0000000901")
-    (entry_reservation_id,) = _reservations(runtime)
-
-    _order_response(server, "0000000902")
-    (exit_,) = runtime.run_once((_exit_tick(),))
-    assert exit_.flow.handed_off is True
-    broker.fill(
-        runtime, odno="0000000902", raw_holdings=[{"pdno": 5930, "hldg_qty": "10"}]
-    )
-
-    assert (
-        _reservations(runtime)[entry_reservation_id] is CapacityState.POSITION_CONSUMED
-    )
-    assert _release_hold_reasons(runtime) == [
-        _ENTRY_DISCHARGE_PENDING,
-        "BROKER_POSITION_NOT_FLAT",
-    ]
-
-    _order_response(server, "0000000903")
-    (again,) = runtime.run_once((_entry_tick(seq=2),))
-    _assert_reentry_denied_before_a_use(runtime, again)
     _close(runtime)
 
 
