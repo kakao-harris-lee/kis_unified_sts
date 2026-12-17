@@ -151,15 +151,28 @@ def _drive_to_trusted(
     assert service.health_state is HealthState.TRUSTED
 
 
-def test_source_age_is_none_when_wall_clock_unknown() -> None:
-    """A service that has only ``start()``-ed (never ``evaluate()``-d) stays"""
+@pytest.mark.parametrize(
+    ("as_of", "field", "expected"),
+    [
+        # A service that has only ``start()``-ed (never ``evaluate()``-d) stays
+        pytest.param(1_700_000_000_000, "source_age", None, id="source_age"),
+        pytest.param(None, "source_age", None, id="source_age_with_as_of_none"),
+        pytest.param(
+            None, "health_state", HealthState.UNINITIALIZED, id="health_state"
+        ),
+        pytest.param(None, "uncertainty_interval", None, id="uncertainty_interval"),
+    ],
+)
+def test_a_started_but_unevaluated_service_projects_its_unknowns(
+    as_of: int | None, field: str, expected: object
+) -> None:
     service = _build_service()
     service.start()
     projection = _projection(service=service)
 
-    result = projection(as_of=1_700_000_000_000)
+    result = projection(as_of=as_of)
 
-    assert result.source_age is None
+    assert getattr(result, field) is expected
 
 
 def test_unknown_source_age_denies_admission_via_kernel_freshness_verdict() -> None:
@@ -191,16 +204,6 @@ def test_unknown_source_age_denies_admission_via_kernel_time_admits() -> None:
 
     assert admitted is False
     assert reason is not None and "freshness" in reason.lower()
-
-
-def test_wall_clock_unknown_when_as_of_is_none_too() -> None:
-    service = _build_service()
-    service.start()
-    projection = _projection(service=service)
-
-    result = projection(as_of=None)
-
-    assert result.source_age is None
 
 
 def test_source_age_is_computed_when_both_known() -> None:
@@ -255,16 +258,6 @@ def test_session_owner_is_read_for_the_configured_instrument_class() -> None:
     projection(as_of=None)
 
     assert owner.calls == ["FUTURES"]
-
-
-def test_health_state_is_the_services_own_uninitialized_before_evaluate() -> None:
-    service = _build_service()
-    service.start()
-    projection = _projection(service=service)
-
-    result = projection(as_of=None)
-
-    assert result.health_state is HealthState.UNINITIALIZED
 
 
 def test_health_state_is_the_services_own_trusted_after_evaluate() -> None:
@@ -405,16 +398,6 @@ def test_snapshot_age_bound_refuses_construction_when_absent_or_negative(
             snapshot_age_bound=bad_value,  # type: ignore[arg-type]
             interval_width=_DEFAULT_INTERVAL_WIDTH,
         )
-
-
-def test_uncertainty_interval_is_none_when_wall_clock_unknown() -> None:
-    service = _build_service()
-    service.start()
-    projection = _projection(service=service)
-
-    result = projection(as_of=None)
-
-    assert result.uncertainty_interval is None
 
 
 def test_uncertainty_interval_is_built_from_anchor_and_interval_width_when_trusted() -> (
