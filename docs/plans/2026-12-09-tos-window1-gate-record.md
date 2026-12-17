@@ -1,5 +1,7 @@
 # TOS 구간 1(2026-12-03 ~ 12-09) Gate 1 기록
 
+상태: 구간 1(12-03 ~ 12-09) Gate 1 기록 — 000660 · 005380 모두 `WINDOW_INCOMPLETE`(12-04 호스트 재부팅) · `ORDER_PATH_PASS` · `STRATEGY_ALPHA_UNPROVEN`. 손절 집행 OBSERVED 8 · NOT_SENT 9. 계속 · 수정 · 중단은 운영자 결정(§6)
+
 작성 2026-12-09(장 마감 뒤) · 등급 B(운영자 결정이 기대는 사실 기록) · 고정 리비전 `f8cb66fd03b9`.
 판정 기준은 [게이트 문서](2026-12-01-tos-risk-first-gates.md) §1 ~ §3, 중단 조건은
 [재정렬 계획](2026-11-30-tos-risk-first-realignment-plan.md) §4 다. 판정 낱말은 그 문서의 값이고, **계속 · 수정 ·

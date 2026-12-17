@@ -1,5 +1,7 @@
 # TOS 선물 두 트리 무전송 측정 메모 (A6)
 
+상태: A6 측정 기록 — 선물 LONG·SHORT의 날짜별 봉·진입·청산·전송과 정지 사유, 진입 차단 비교식, #1212 대응 및 잔여 막힘.
+
 `cp3-setup-d-long`과 `cp3-setup-d-short`(전송 방식 SYNTHETIC)의 날짜별 봉·규칙 발화·정지·전송을 재고,
 막힘을 [#1212](https://github.com/kakao-harris-lee/kis_unified_sts/issues/1212)의 항목과 연결한다.
 2026-11-25~30에 낸 봉 문서 중 존재하는 25·26·27·30일 네 날짜를 2026-11-30 19:09 KST 기준으로 읽었다.

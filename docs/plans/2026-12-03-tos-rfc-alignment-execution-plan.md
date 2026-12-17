@@ -1,5 +1,7 @@
 # TOS RFC 대조·모듈화 — 실행 계획
 
+상태: 위 계획의 실행 계획 — 네 단계를 코드와 대조해 지금 할 수 있는 것(대조 · 일지 합계 단일화 M11)과 막힌 것(종목 등록 · 코어)으로 나눈다. 판정표는 [수행 기록](2026-12-03-tos-rfc-alignment-execution-record.md).
+
 2026-12-03 · 등급 C(계획) · 기준 `main` `6e047f6a` · `r2/integration` `a321ae6d`
 
 [조사와 전환 계획](2026-12-03-tos-rfc-alignment-and-modularization.md)(이하 «원 계획»)의 §6 네 단계를 코드와

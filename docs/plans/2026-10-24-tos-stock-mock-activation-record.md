@@ -1,5 +1,7 @@
 # TOS 주식 MOCK 트리 활성화 기록 — 승인 · 적합성 확약 (2026-10-24)
 
+상태: **운영자 승인 기록 (2026-10-24).** KIS 모의 주식 테넌트 활성화 — `tests/unit/scripts/test_render_stock_tenant_mock_boot.py` 가 이 승인을 인용한다.
+
 `config/tos_runtime/cp3-setup-d-stock-005930/safety_activation.yaml` 의 두 id 가 가리키는 기록이다.
 B4(2026-10-24 오프라인 드라이런): 두 목록이 비어 SPG `activation_atomic` 이 DEFERRED → mesh 보류 → kis-mock 틱이 1단계 전에 `LIVE_SCOPE_NOT_AUTHORIZED` 로 멈췄다.
 
