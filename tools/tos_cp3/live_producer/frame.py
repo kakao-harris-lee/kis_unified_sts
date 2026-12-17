@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
 from shared.collector.historical.ohlcv_parser import parse_ohlcv
-from shared.indicators.fields import FieldsDocument
+from shared.indicators.fields import FieldsDocument, PriceGrid
 from tools.tos_cp3.live_producer.calendar import RuntimeCalendar
 from tools.tos_cp3.live_producer.config import LiveProducerRefused
 from tools.tos_cp3.minute_probe import frame as bars_to_frame
@@ -158,6 +158,7 @@ def build_seed(
     target: date,
     calendar: RuntimeCalendar,
     document: FieldsDocument,
+    grids: Mapping[str, PriceGrid] | None = None,
     min_bars_per_day: int,
     max_calendar_days: int,
     fetch_day: FetchDay,
@@ -196,7 +197,7 @@ def build_seed(
             continue
         kept.append(SeedDay(day=day, contract=contract, bars=tuple(parsed)))
         _next_contract, frame = assembler(day, kept)
-        capacity = seed_capacity(frame, document)
+        capacity = seed_capacity(frame, document, grids=grids)
         if capacity >= required:
             return _filled_seed(
                 frame=frame,

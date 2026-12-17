@@ -10,6 +10,8 @@ Shape (``docs/plans/2026-11-11-tos-p2-declarative-fields.md`` §2.2)::
       - {name: entry_window, op: between, inputs: [mso], params: {lo: 15, hi: 345}}
     publish:                              # what leaves for the journal, and how
       - {field: close, as: close_x100, scale: {mult: 100, round: half_up}}
+      - {field: close, as: close_tick_x100, scale: {mult: 100, round: half_up},
+         snap: {grid: venue_tick_ladder, to: floor}}
       - {field: hi_vol}
     seed:                                 # optional — how long a seed to build
       min_samples: 780
@@ -41,8 +43,8 @@ refusal                     what it catches
                             a definite value is needed: an ``all``/``any``/
                             ``not`` operand, a ``sample_when`` gate, or a
                             published field
-``publish``                 publishing an undeclared field, or the wrong
-                            scale for its kind
+``publish``                 publishing an undeclared field, the wrong scale
+                            for its kind, or an unknown snap grid/direction
 ``seed``                    a seed block with a missing key, a non-positive
                             ``min_samples``, a ``min_samples`` shorter than a
                             window sampling on its gate, or
@@ -78,7 +80,11 @@ from shared.indicators.fields.catalog import (
     known_op_names,
 )
 from shared.indicators.fields.errors import FieldSpecError
-from shared.indicators.fields.scaling import ROUNDING_MODES
+from shared.indicators.fields.scaling import (
+    GRID_NAMES,
+    ROUNDING_MODES,
+    SNAP_DIRECTIONS,
+)
 
 #: The only ``fields.yaml`` schema this loader understands.
 SCHEMA_VERSION: Final[str] = "tos-fields/1"
@@ -89,8 +95,9 @@ _DOCUMENT_KEYS: Final[frozenset[str]] = frozenset(
     {"schema", "catalog", "fields", "publish", "seed"}
 )
 _FIELD_KEYS: Final[frozenset[str]] = frozenset({"name", "op", "inputs", "params"})
-_PUBLISH_KEYS: Final[frozenset[str]] = frozenset({"field", "as", "scale"})
+_PUBLISH_KEYS: Final[frozenset[str]] = frozenset({"field", "as", "scale", "snap"})
 _SCALE_KEYS: Final[frozenset[str]] = frozenset({"mult", "round"})
+_SNAP_KEYS: Final[frozenset[str]] = frozenset({"grid", "to"})
 _SEED_KEYS: Final[frozenset[str]] = frozenset(
     {"min_samples", "sample_when", "skip_first_session"}
 )
@@ -118,6 +125,21 @@ class ScaleSpec:
 
 
 @dataclass(frozen=True)
+class SnapSpec:
+    """How a scaled integer is moved onto a venue's price grid.
+
+    Attributes:
+        grid: Name of the grid the caller supplies — a member of
+            :data:`~shared.indicators.fields.scaling.GRID_NAMES`.
+        to: Direction, a key of
+            :data:`~shared.indicators.fields.scaling.SNAP_DIRECTIONS`.
+    """
+
+    grid: str
+    to: str
+
+
+@dataclass(frozen=True)
 class PublishSpec:
     """One journal field: which declared field, under which name, scaled how.
 
@@ -125,11 +147,15 @@ class PublishSpec:
         field: Declared field name to publish.
         name: Published key (the ``as:`` value; defaults to ``field``).
         scale: Required for a numeric field, forbidden for bool/str.
+        snap: Optional grid alignment, applied to the scaled integer. A bar
+            whose value falls outside the grid's table publishes no value under
+            this name.
     """
 
     field: str
     name: str
     scale: ScaleSpec | None
+    snap: SnapSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -580,6 +606,27 @@ def _parse_scale(raw: Any, *, where: str) -> ScaleSpec:
     return ScaleSpec(mult=mult, rounding=rounding)
 
 
+def _parse_snap(raw: Any, *, where: str) -> SnapSpec:
+    mapping = _require_mapping(raw, f"{where} snap")
+    _reject_unknown_keys(mapping, _SNAP_KEYS, f"{where} snap")
+    missing = sorted(_SNAP_KEYS - set(mapping))
+    if missing:
+        raise FieldSpecError(f"publish: {where} snap is missing {missing}")
+    grid = mapping["grid"]
+    if grid not in GRID_NAMES:
+        raise FieldSpecError(
+            f"publish: {where} snap grid={grid!r} is unknown; "
+            f"known grids: {sorted(GRID_NAMES)}"
+        )
+    direction = mapping["to"]
+    if direction not in SNAP_DIRECTIONS:
+        raise FieldSpecError(
+            f"publish: {where} snap to={direction!r} is unknown; "
+            f"known directions: {sorted(SNAP_DIRECTIONS)}"
+        )
+    return SnapSpec(grid=grid, to=direction)
+
+
 def _parse_publish(
     raw: Any,
     *,
@@ -622,6 +669,7 @@ def _parse_publish(
         )
     kind = spec.returns
     raw_scale = mapping.get("scale")
+    raw_snap = mapping.get("snap")
     if kind is ValueKind.NUMBER:
         if raw_scale is None:
             raise FieldSpecError(
@@ -629,14 +677,21 @@ def _parse_publish(
                 "compare — it needs a scale {mult, round}"
             )
         scale: ScaleSpec | None = _parse_scale(raw_scale, where=where)
+        snap = None if raw_snap is None else _parse_snap(raw_snap, where=where)
     else:
         if raw_scale is not None:
             raise FieldSpecError(
                 f"publish: {where} carries {kind.value}, which is published as "
                 "is — a scale is meaningless for it"
             )
+        if raw_snap is not None:
+            raise FieldSpecError(
+                f"publish: {where} carries {kind.value}, which sits on no price "
+                "grid — a snap is meaningless for it"
+            )
         scale = None
-    return PublishSpec(field=field, name=published_as, scale=scale)
+        snap = None
+    return PublishSpec(field=field, name=published_as, scale=scale, snap=snap)
 
 
 # ---------------------------------------------------------------------------

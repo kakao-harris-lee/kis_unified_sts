@@ -12,6 +12,7 @@ import yaml
 
 from shared.indicators.fields import load_fields_file
 from tools.tos_cp3 import produce_fields as pf
+from tools.tos_cp3.live_producer.declaration import tenant_grids
 from tools.tos_cp3.produce_fields import OpenAnchor
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -34,12 +35,21 @@ PUBLISHED = (
     "wr_oversold",
     "rsi_recovered",
     "eod",
+    # The tick-aligned candidate price (#1390). Published but read by nothing: this
+    # tree's `construction.yaml` still names `close_x100`.
+    "close_tick_x100",
 )
 
 
 @pytest.fixture(scope="module")
 def document() -> Any:
     return load_fields_file(TREE / "fields.yaml")
+
+
+@pytest.fixture(scope="module")
+def grids(document: Any) -> Any:
+    """The price grid this tree's ``snap`` names — its own venue constraint policy."""
+    return tenant_grids(TREE, document)
 
 
 def _by_name(doc: Any) -> dict[str, Any]:
@@ -91,7 +101,7 @@ class TestTheDeclaredParameters:
         assert by_name["entry_window"].params == {"lo": 15, "hi": 345}
         assert str(by_name["eod"].params["at"]) == "15:15:00"
 
-    def test_it_publishes_exactly_the_thirteen_fields(self, document: Any) -> None:
+    def test_it_publishes_exactly_the_fourteen_fields(self, document: Any) -> None:
         assert tuple(entry.name for entry in document.publish) == PUBLISHED
 
 
@@ -152,7 +162,9 @@ def _flat_frame(price: float, count: int, *, start: datetime) -> Any:
 class TestTheDeclarationOverABarStream:
     """The producer function the live line calls, on synthetic bars."""
 
-    def test_a_falling_stream_opens_both_oversold_gates(self, document: Any) -> None:
+    def test_a_falling_stream_opens_both_oversold_gates(
+        self, document: Any, grids: Any
+    ) -> None:
         # Day 1 is dropped wholesale (warmup + first session), so the emitted bars are
         # day 2's. A monotonically falling day 2 drives RSI down and %R to -100.
         start = datetime(2026, 11, 2, 9, 0)
@@ -167,6 +179,7 @@ class TestTheDeclarationOverABarStream:
             pd.concat([day_one, day_two], ignore_index=True),
             symbol="005380",
             document=document,
+            grids=grids,
         )
         assert produced.records, "no bar survived the omission gate"
         assert tuple(produced.records[0].fields) == PUBLISHED
@@ -176,7 +189,7 @@ class TestTheDeclarationOverABarStream:
         assert last["rsi_recovered"] is False
 
     def test_a_rising_stream_opens_the_exit_gate_and_no_entry(
-        self, document: Any
+        self, document: Any, grids: Any
     ) -> None:
         start = datetime(2026, 11, 2, 9, 0)
         day_one = _frame(
@@ -190,6 +203,7 @@ class TestTheDeclarationOverABarStream:
             pd.concat([day_one, day_two], ignore_index=True),
             symbol="005380",
             document=document,
+            grids=grids,
         )
         last = produced.records[-1].fields
         assert last["rsi_recovered"] is True
@@ -197,7 +211,7 @@ class TestTheDeclarationOverABarStream:
         assert last["wr_oversold"] is False
 
     def test_a_locked_window_publishes_false_rather_than_an_entry(
-        self, document: Any
+        self, document: Any, grids: Any
     ) -> None:
         """TA-Lib's %R would read 0.0 ("close at the window high") on a flat window."""
         start = datetime(2026, 11, 2, 9, 0)
@@ -207,13 +221,16 @@ class TestTheDeclarationOverABarStream:
             pd.concat([day_one, day_two], ignore_index=True),
             symbol="005380",
             document=document,
+            grids=grids,
         )
         assert produced.records
         last = produced.records[-1].fields
         assert last["wr_oversold"] is False
         assert isinstance(last["wr_oversold"], bool)
 
-    def test_every_published_value_is_a_journal_scalar(self, document: Any) -> None:
+    def test_every_published_value_is_a_journal_scalar(
+        self, document: Any, grids: Any
+    ) -> None:
         start = datetime(2026, 11, 2, 9, 0)
         frame = pd.concat(
             [
@@ -228,7 +245,7 @@ class TestTheDeclarationOverABarStream:
             ignore_index=True,
         )
         produced = pf.produce_bars_declarative(
-            frame, symbol="005380", document=document
+            frame, symbol="005380", document=document, grids=grids
         )
         for record in produced.records:
             for key, value in record.fields.items():

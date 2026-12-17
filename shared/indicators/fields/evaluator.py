@@ -49,8 +49,12 @@ from shared.indicators.fields.bar import (
     minutes_since_open,
 )
 from shared.indicators.fields.catalog import NonePolicy
-from shared.indicators.fields.errors import FieldEvalError
-from shared.indicators.fields.scaling import ROUNDING_MODES
+from shared.indicators.fields.errors import FieldEvalError, FieldSpecError
+from shared.indicators.fields.scaling import (
+    ROUNDING_MODES,
+    SNAP_DIRECTIONS,
+    PriceGrid,
+)
 from shared.indicators.fields.schema import FieldsDocument, FieldSpec
 from shared.indicators.fields.stateful import (
     GatedLag,
@@ -78,7 +82,9 @@ class EvaluatedBar:
         bar: The bar that was evaluated.
         values: Every declared field's value, in declaration order. ``None``
             where the field has no value on this bar.
-        published: The journal fields, in publish order, already scaled.
+        published: The journal fields, in publish order, already scaled. A name
+            whose publish entry snaps to a price grid is ABSENT on a bar whose
+            value falls outside that grid's table.
     """
 
     bar: FieldBar
@@ -95,10 +101,25 @@ class FieldEvaluator:
             :func:`~shared.indicators.fields.schema.parse_fields_document` —
             every structural refusal has already happened by then, so this class
             only raises on per-bar problems.
+        grids: The price grid behind every name the document's publish entries
+            snap to. The declaration names a grid; the caller owns the table,
+            because its canonical copy is the tenant tree's venue constraint
+            policy and this layer does not read that tree.
+
+    Raises:
+        FieldSpecError: when the document snaps to a grid the caller did not
+            supply, or supplied at a different integer scale than the publish
+            entry scales to.
     """
 
-    def __init__(self, document: FieldsDocument) -> None:
+    def __init__(
+        self,
+        document: FieldsDocument,
+        *,
+        grids: Mapping[str, PriceGrid] | None = None,
+    ) -> None:
         self._document = document
+        self._grids = _bound_grids(document, grids or {})
         self._gated: dict[str, GatedWindowOp] = {}
         self._atr: dict[str, AtrWindow] = {}
         self._vwap: dict[str, SessionVwapTypical] = {}
@@ -371,17 +392,60 @@ class FieldEvaluator:
                 published[entry.name] = value
                 continue
             number = _as_number(value, field=entry.field, what="published value")
-            published[entry.name] = ROUNDING_MODES[entry.scale.rounding](
-                number, entry.scale.mult
-            )
+            scaled = ROUNDING_MODES[entry.scale.rounding](number, entry.scale.mult)
+            if entry.snap is not None:
+                tick = self._grids[entry.snap.grid].tick_for(scaled)
+                # SAFETY: a price the grid has no row for publishes NO value — the consumer then reads the key as absent and refuses, where sending the nearest in-table price would be an order at a price nobody asked for
+                if tick is None:
+                    continue
+                scaled = SNAP_DIRECTIONS[entry.snap.to](scaled, tick)
+            published[entry.name] = scaled
         return published
 
 
 def evaluate_bars(
-    document: FieldsDocument, bars: Iterable[FieldBar]
+    document: FieldsDocument,
+    bars: Iterable[FieldBar],
+    *,
+    grids: Mapping[str, PriceGrid] | None = None,
 ) -> list[EvaluatedBar]:
     """Run *document* over *bars* with a fresh evaluator."""
-    return FieldEvaluator(document).run(bars)
+    return FieldEvaluator(document, grids=grids).run(bars)
+
+
+def _bound_grids(
+    document: FieldsDocument, grids: Mapping[str, PriceGrid]
+) -> dict[str, PriceGrid]:
+    """The grid for every snapping publish entry, or refuse to start.
+
+    Refusing here rather than per bar is the point: a producer wired without the
+    table would otherwise publish an unsnapped price on every bar of a session.
+    """
+    bound: dict[str, PriceGrid] = {}
+    for entry in document.publish:
+        if entry.snap is None:
+            continue
+        grid = grids.get(entry.snap.grid)
+        if grid is None:
+            raise FieldSpecError(
+                f"publish: {entry.name!r} snaps to grid {entry.snap.grid!r}, "
+                f"which this run was not given (given: {sorted(grids)}) — the "
+                "caller supplies the table its tenant tree pins"
+            )
+        if entry.scale is None:  # pragma: no cover - the loader requires one to snap
+            raise FieldSpecError(
+                f"publish: {entry.name!r} snaps without a scale, so there is no "
+                "integer to put on the grid"
+            )
+        if grid.price_scale != entry.scale.mult:
+            raise FieldSpecError(
+                f"publish: {entry.name!r} scales by {entry.scale.mult} but grid "
+                f"{entry.snap.grid!r} is expressed at scale {grid.price_scale} "
+                "— snapping one scale's integer onto another's grid would move "
+                "the price by the ratio between them"
+            )
+        bound[entry.snap.grid] = grid
+    return bound
 
 
 # ---------------------------------------------------------------------------

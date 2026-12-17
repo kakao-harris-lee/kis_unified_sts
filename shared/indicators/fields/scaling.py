@@ -14,12 +14,20 @@ its published bytes are unchanged — the CP-3 journal rounding is pinned by
 ``tests/tools/test_cp3_produce_fields.py`` and by the parity test in
 ``tests/unit/indicators/fields/test_scaling.py``.
 
+The second half of the same question — WHICH integers a venue will accept — is
+the ``snap`` of a ``publish`` entry: the venue's price grid is coarser than the
+scale, so a scaled price can be an integer the venue has no quote for. The grid
+itself is not declared here; the caller hands the evaluator the table its tenant
+tree already pins (``_model_view.shape_constraints.price_band_ticks``) under the
+name the declaration snaps to, so the ladder keeps ONE canonical copy.
+
 Pure: stdlib ``math`` only.
 """
 
 from __future__ import annotations
 
 import math
+from typing import Protocol
 
 
 def scaled_int_half_up(value: float, scale: int) -> int:
@@ -65,4 +73,58 @@ ROUNDING_MODES = {
 }
 
 
-__all__ = ["ROUNDING_MODES", "scaled_int_half_up", "scaled_int_toward_zero"]
+class PriceGrid(Protocol):
+    """A venue's price grid, at the same integer scale a publish entry scales to.
+
+    Satisfied structurally by ``tools/tos_cp3/live_producer/band_line.py
+    ::TickLadder``, which reads the tenant tree's ``price_band_ticks`` — this
+    layer never reads that file, so the ladder is not copied into a second
+    place and ``shared`` does not import ``tools``.
+    """
+
+    @property
+    def price_scale(self) -> int:
+        """The scale the grid's own integers are expressed at."""
+
+    def tick_for(self, scaled_price: int) -> int | None:
+        """The grid step covering ``scaled_price``, or ``None`` when off-table."""
+
+
+def snap_floor(scaled: int, tick: int) -> int:
+    """The largest multiple of *tick* at or below *scaled*.
+
+    Floor, not nearest: for a LONG tenant it is the conservative side of a BUY
+    and the fillable side of a SELL, and it is monotone, so two prices that
+    compare one way before the snap never compare the other way after it.
+    """
+    return scaled - scaled % tick
+
+
+#: Snap direction name -> implementation, read from the ``to:`` key of a
+#: ``publish`` entry's ``snap`` mapping. Only ``floor`` exists: nearest would
+#: move a price UP for a BUY, and the direction is a decision recorded in
+#: ``docs/plans/2026-12-16-tos-stock-limit-price-tick-alignment-design.md`` §3.3
+#: rather than a free choice of whoever writes the declaration.
+SNAP_DIRECTIONS = {"floor": snap_floor}
+
+#: The grid name a ``publish`` entry may snap to: the tenant tree's own venue
+#: constraint policy ladder. A name is used rather than the table itself so the
+#: declaration says WHICH grid without becoming a second copy of it.
+VENUE_TICK_LADDER = "venue_tick_ladder"
+
+#: Every grid name a declaration may reference. Checked at load, like
+#: :data:`ROUNDING_MODES`, so a typo refuses the declaration instead of
+#: surfacing later as a table the caller did not hand over.
+GRID_NAMES = frozenset({VENUE_TICK_LADDER})
+
+
+__all__ = [
+    "GRID_NAMES",
+    "ROUNDING_MODES",
+    "SNAP_DIRECTIONS",
+    "VENUE_TICK_LADDER",
+    "PriceGrid",
+    "scaled_int_half_up",
+    "scaled_int_toward_zero",
+    "snap_floor",
+]

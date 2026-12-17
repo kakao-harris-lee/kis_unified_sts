@@ -84,6 +84,8 @@ publish:
   - {field: wr_oversold, as: wr_oversold}
   - {field: rsi_recovered, as: rsi_recovered}
   - {field: eod, as: eod}
+  # SAFETY: `snap` 의 표는 이 트리 `venue_constraint_policy.yaml::_model_view.shape_constraints.price_band_ticks` 하나뿐이다 — 여기에 사다리를 다시 적으면 정본이 둘이 되고, 거래소 허용 판정이 쓰는 표와 발행 값이 조용히 갈라진다. 표 밖 가격이면 이 칸은 값 없음이고, 그것을 읽는 쪽은 가격 없는 주문을 거부한다(fail-closed).
+  - {field: close, as: close_tick_x100, scale: {mult: 100, round: half_up}, snap: {grid: venue_tick_ladder, to: floor}}
 
 # 시드 요구 — 이 전략은 변동성 관문을 쓰지 않지만 시드 길이는 선언해야 한다: 생산자가 이
 # 수만큼 과거 세션을 걸어 모은 뒤에 세션을 시작한다. 값은 다른 트리와 같은 780 이고, 첫

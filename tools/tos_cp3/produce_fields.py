@@ -26,6 +26,7 @@ from shared.indicators.fields import (  # noqa: E402
     FieldEvalError,
     FieldEvaluator,
     FieldsDocument,
+    PriceGrid,
 )
 from shared.indicators.fields.scaling import (  # noqa: E402, F401
     scaled_int_half_up,
@@ -640,9 +641,10 @@ def produce_bars_declarative(
     symbol: str,
     document: FieldsDocument,
     emit_days: frozenset[date] | None = None,
+    grids: Mapping[str, PriceGrid] | None = None,
 ) -> ProducedBars:
     """Produce the published fields from a tenant's ``fields.yaml`` (P2-c)."""
-    evaluator = FieldEvaluator(document)
+    evaluator = FieldEvaluator(document, grids=grids)
     records: list[FieldRecord] = []
     omitted: list[tuple[str, str]] = []
     bars_replayed = 0

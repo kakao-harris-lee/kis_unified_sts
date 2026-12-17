@@ -33,8 +33,11 @@ from shared.indicators.fields import (  # noqa: E402
     FieldEvalError,
     FieldEvaluator,
     FieldsDocument,
+    PriceGrid,
     load_fields_file,
 )
+from tools.tos_cp3.live_producer.band_line import BandLineError  # noqa: E402
+from tools.tos_cp3.live_producer.declaration import tenant_grids  # noqa: E402
 from tools.tos_cp3.minute_probe import seed_capacity  # noqa: E402
 from tools.tos_cp3.produce_fields import (  # noqa: E402
     DEFAULT_MIN_BARS_PER_DAY,
@@ -216,6 +219,7 @@ class Inputs:
     anchor: OpenAnchor
     document: FieldsDocument
     emit_days: frozenset[date]
+    grids: dict[str, PriceGrid] = field(default_factory=dict)
 
 
 def producer_open_anchor(asset_class: AssetClass) -> str:
@@ -252,10 +256,16 @@ def _session_days(df: Any) -> list[date]:
     return sorted({stamp.date() for stamp in df["timestamp"]})
 
 
-def _capacity_before(df: Any, *, first_compared: date, document: FieldsDocument) -> int:
+def _capacity_before(
+    df: Any,
+    *,
+    first_compared: date,
+    document: FieldsDocument,
+    grids: Mapping[str, PriceGrid],
+) -> int:
     """``seed_capacity`` of the frame standing BEFORE *first_compared*."""
     seed = df[df["timestamp"].dt.date < first_compared]
-    return int(seed_capacity(seed, document))
+    return int(seed_capacity(seed, document, grids=grids))
 
 
 def load_inputs(
@@ -297,12 +307,20 @@ def load_inputs(
         cli_value=market_open, first_session=days[0], last_session=days[-1]
     )
     _assert_anchor_agrees(document, anchor=anchor, fields_yaml=fields_yaml)
+    try:
+        grids = tenant_grids(fields_yaml.parent, document)
+    except BandLineError as exc:
+        raise EquivalenceError(
+            f"{fields_yaml}: the declaration snaps to a price grid, and this "
+            f"tree does not supply the table — {exc}"
+        ) from exc
     return Inputs(
         df=df,
         symbol=symbol,
         asset_class=asset_class,
         anchor=anchor,
         document=document,
+        grids=grids,
         emit_days=targets,
     )
 
@@ -336,7 +354,7 @@ def run_declarative(
     inputs: Inputs,
 ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, str]]]:
     """Evaluate ``fields.yaml`` over the frame and emit the same bars B1a would."""
-    evaluator = FieldEvaluator(inputs.document)
+    evaluator = FieldEvaluator(inputs.document, grids=inputs.grids)
     records: dict[str, dict[str, Any]] = {}
     omitted: list[tuple[str, str]] = []
     admitted_from = replay_admission_offset(inputs.df)
@@ -412,7 +430,10 @@ def compare(inputs: Inputs, *, mode: str, journal: Path) -> EquivalenceResult:
         published_fields=published_fields,
         declared_omitted=tuple(declared_omitted),
         capacity_before_first_compared_day=_capacity_before(
-            inputs.df, first_compared=min(inputs.emit_days), document=inputs.document
+            inputs.df,
+            first_compared=min(inputs.emit_days),
+            document=inputs.document,
+            grids=inputs.grids,
         ),
         capacity_required=seed.min_samples,
         journal_rows=journal_result.rows,
@@ -464,9 +485,24 @@ def _compare_journal(
         theirs = row["fields"]
         for name in published_fields:
             if name not in theirs:
+                # A snapping publish entry has no value on a bar whose price is
+                # off the grid's table, so BOTH sides omit the key and agree.
+                if name not in mine:
+                    continue
                 missing_fields.append((raw_event_id, name))
                 continue
             left = theirs[name]
+            if name not in mine:
+                divergences.append(
+                    Divergence(
+                        raw_event_id=raw_event_id,
+                        bar_kst=_bar_kst_of(raw_event_id),
+                        published_field=name,
+                        journal=left,
+                        declared=None,
+                    )
+                )
+                continue
             right = mine[name]
             if type(left) is not type(right) or left != right:
                 divergences.append(
