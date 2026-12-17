@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""Merge ``origin/main`` into a PR branch and re-derive the digest pins — one command.
-
-``config/tos_runtime/*/release.yaml``'s ``expected_code_digest`` folds the ``tos`` and
-``tos_runtime`` ``*.py`` bytes, so two PRs touching those roots always conflict on that
-one line. This does what the coordinator does by hand: merge, resolve only those lines,
-re-derive, run both gate checks, commit, and show that the reviewed content did not move
-(``git patch-id --verbatim`` — the default patch-id ignores whitespace, so a re-indent
-would pass as "same content").
-
-Either everything passed, or the branch is exactly as it was.
-"""
+"""Merge ``origin/main`` into a PR branch and re-derive the digest pins — one command."""
 
 from __future__ import annotations
 
@@ -99,8 +89,7 @@ def _checker(repo_root: Path, tool: str) -> subprocess.CompletedProcess[str]:
 
 def _merge(repo_root: Path, main_ref: str, branch: str) -> int:
     """Merge without committing; resolve the pins, or abort and say what is left."""
-    # --no-ff so a merge is always in progress afterwards: `git merge --abort` is then
-    # the one way back, whatever the branch's position.
+    # SAFETY: --no-ff keeps a merge in progress, so `--abort` can always put the branch back exactly as it was; a fast-forward would leave nothing to abort and a half-done chore on the branch
     merge = _git(repo_root, "merge", "--no-commit", "--no-ff", main_ref)
     unmerged = sorted(
         set(_git_out(repo_root, "diff", "--name-only", "--diff-filter=U").split("\n"))
@@ -124,7 +113,6 @@ def _merge(repo_root: Path, main_ref: str, branch: str) -> int:
             f"{merge.stderr.strip() or merge.stdout.strip()}"
         )
     if unmerged:
-        # Either side will do: `tos_redigest.py --write` rewrites that line anyway.
         _git_out(repo_root, "checkout", "--ours", "--", *unmerged)
         print(f"tos_merge_main: resolved {len(unmerged)} digest pin conflict(s)")
     return 0
@@ -161,8 +149,6 @@ def _merge_main(repo_root: Path, *, remote: str, push: bool) -> int:
             return rc
         merging = True
 
-    # A clean merge leaves the six lines stale whenever main moved the kernel or the
-    # runtime: there is no textual conflict, and the pins are still the branch's.
     write = _run(
         repo_root, sys.executable, str(repo_root / "tools/tos_redigest.py"), "--write"
     )
