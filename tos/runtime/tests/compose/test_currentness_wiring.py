@@ -155,58 +155,45 @@ def test_environment_scope_reader_is_none_before_the_cell_is_filled() -> None:
     assert reader() is None
 
 
-def test_environment_scope_reader_is_vacuously_true_for_a_non_broker_reaching_scope() -> (
-    None
-):
-    """A SYNTHETIC/NONE endpoint-class scope has no environment-binding evidence to"""
-    state = _EnvironmentScopeDimensionState(active_scope=_synthetic_scope())
+@pytest.mark.parametrize(
+    ("active_scope", "positively_established"),
+    [
+        # A SYNTHETIC/NONE endpoint-class scope has no environment-binding evidence to
+        pytest.param(
+            _synthetic_scope(), True, id="vacuously_true_for_a_non_broker_scope"
+        ),
+        pytest.param(
+            _broker_reaching_scope(
+                instance=ScopeInstanceBinding(environment="MOCK_VTS"),
+                bound_environment="MOCK_VTS",
+            ),
+            True,
+            id="instance_agrees_with_the_binding",
+        ),
+        pytest.param(
+            _broker_reaching_scope(
+                instance=ScopeInstanceBinding(environment="REAL_PROD"),
+                bound_environment="MOCK_VTS",
+            ),
+            False,
+            id="instance_disagrees_with_the_binding",
+        ),
+        # A broker-reaching scope with no instance binding is a genuine gap — never
+        pytest.param(
+            _broker_reaching_scope(instance=None),
+            False,
+            id="broker_reaching_scope_has_no_instance",
+        ),
+    ],
+)
+def test_environment_scope_reader_reports_the_scopes_own_verdict(
+    active_scope: object, positively_established: bool
+) -> None:
+    state = _EnvironmentScopeDimensionState(active_scope=active_scope)
     reader = _environment_scope_dimension_reader_for("paper", state)
     report = reader()
     assert report is not None
-    assert report.positively_established is True
-
-
-def test_environment_scope_reader_is_true_when_the_instance_agrees_with_the_binding() -> (
-    None
-):
-    state = _EnvironmentScopeDimensionState(
-        active_scope=_broker_reaching_scope(
-            instance=ScopeInstanceBinding(environment="MOCK_VTS"),
-            bound_environment="MOCK_VTS",
-        )
-    )
-    reader = _environment_scope_dimension_reader_for("paper", state)
-    report = reader()
-    assert report is not None
-    assert report.positively_established is True
-
-
-def test_environment_scope_reader_is_false_when_the_instance_disagrees_with_the_binding() -> (
-    None
-):
-    state = _EnvironmentScopeDimensionState(
-        active_scope=_broker_reaching_scope(
-            instance=ScopeInstanceBinding(environment="REAL_PROD"),
-            bound_environment="MOCK_VTS",
-        )
-    )
-    reader = _environment_scope_dimension_reader_for("paper", state)
-    report = reader()
-    assert report is not None
-    assert report.positively_established is False
-
-
-def test_environment_scope_reader_is_false_when_a_broker_reaching_scope_has_no_instance() -> (
-    None
-):
-    """A broker-reaching scope with no instance binding is a genuine gap — never"""
-    state = _EnvironmentScopeDimensionState(
-        active_scope=_broker_reaching_scope(instance=None)
-    )
-    reader = _environment_scope_dimension_reader_for("paper", state)
-    report = reader()
-    assert report is not None
-    assert report.positively_established is False
+    assert report.positively_established is positively_established
 
 
 def test_environment_scope_reader_never_takes_the_vacuous_pass_on_an_unknown_reachability(
