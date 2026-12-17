@@ -368,16 +368,27 @@ def test_single_reader_reaches_trusted_unchanged_control() -> None:
     assert snap.health_state is HealthState.TRUSTED
 
 
-def test_two_same_clock_readers_never_reach_trusted_with_min_two_required() -> None:
-    """Two readers sharing ONE common_mode_group"""
+@pytest.mark.parametrize(
+    ("common_mode_groups", "expected_independent_count"),
+    [
+        # Two readers sharing ONE common_mode_group
+        pytest.param(
+            ("LOCAL_SYSTEM_CLOCK", "LOCAL_SYSTEM_CLOCK"), 1, id="two_same_clock_readers"
+        ),
+        # Two readers with genuinely DISTINCT common_mode_group values
+        pytest.param(("SOURCE_A", "SOURCE_B"), 2, id="two_distinct_group_readers"),
+    ],
+)
+def test_two_readers_with_no_comparison_never_reach_trusted(
+    common_mode_groups: tuple[str, ...], expected_independent_count: int
+) -> None:
     monotonic = FakeMonotonicSource(1000)
-    same_group_readers: list[ReferenceSourceReader] = [
-        FakeReferenceReader(common_mode_group="LOCAL_SYSTEM_CLOCK"),
-        FakeReferenceReader(common_mode_group="LOCAL_SYSTEM_CLOCK"),
+    readers: list[ReferenceSourceReader] = [
+        FakeReferenceReader(common_mode_group=group) for group in common_mode_groups
     ]
     service, _ = _build(
         monotonic=monotonic,
-        references=same_group_readers,
+        references=readers,
         config=_config(min_time_independent_reference_count=2),
     )
     service.start()
@@ -388,30 +399,10 @@ def test_two_same_clock_readers_never_reach_trusted_with_min_two_required() -> N
     assert service.health_state is HealthState.SYNCHRONIZING
     from tos.time import independent_reference_count
 
-    assert independent_reference_count(snap.reference_sources) == 1
-
-
-def test_two_distinct_group_readers_with_no_comparison_never_reach_trusted() -> None:
-    """Two readers with genuinely DISTINCT common_mode_group values"""
-    monotonic = FakeMonotonicSource(1000)
-    distinct_group_readers: list[ReferenceSourceReader] = [
-        FakeReferenceReader(common_mode_group="SOURCE_A"),
-        FakeReferenceReader(common_mode_group="SOURCE_B"),
-    ]
-    service, _ = _build(
-        monotonic=monotonic,
-        references=distinct_group_readers,
-        config=_config(min_time_independent_reference_count=2),
+    assert (
+        independent_reference_count(snap.reference_sources)
+        == expected_independent_count
     )
-    service.start()
-    service.evaluate()
-    monotonic.value = 1010
-    snap = service.evaluate()
-
-    from tos.time import independent_reference_count
-
-    assert independent_reference_count(snap.reference_sources) == 2
-    assert service.health_state is HealthState.SYNCHRONIZING
 
 
 def test_unreachable_reference_source_never_reaches_trusted() -> None:
