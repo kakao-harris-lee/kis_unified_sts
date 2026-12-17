@@ -1,8 +1,4 @@
-"""``tools/tos_cp3/hypothetical_pnl.py`` — 판단 전용 tenant 의 «체결됐다면» 손익.
-
-순수 함수라 손으로 쓴 봉 몇 개로 경계를 통째로 고정한다. 실 세션으로 한 번 더
-보는 것은 ``test_cp3_export_bars.py`` 쪽이다.
-"""
+"""``tools/tos_cp3/hypothetical_pnl.py`` — 판단 전용 tenant 의 «체결됐다면» 손익."""
 
 from __future__ import annotations
 
@@ -13,8 +9,6 @@ import pytest
 
 from tools.tos_cp3 import hypothetical_pnl as hp
 
-#: 실 선물 tenant 의 계약 사실 그대로 — `A05612` 는 KOSPI200 **미니**(배수 50,000)
-#: 이고 종가는 `close_x100` 에 100 배로 실린다.
 MINI = hp.Contract(
     name="kospi200_mini",
     multiplier_krw_per_point=50_000,
@@ -32,11 +26,7 @@ def bar(
     counted: bool = True,
     disagrees: bool = False,
 ) -> dict[str, Any]:
-    """실 바 문서의 봉 한 줄 — ``counted`` 까지 포함해서.
-
-    기본이 ``counted=True`` 인 이유: 실제 내보낸 문서에서 결정을 가진 봉은 거의
-    전부 엔진 view 로 평가된 봉이고, 그것이 유일하게 셀 수 있는 결정이다.
-    """
+    """실 바 문서의 봉 한 줄 — ``counted`` 까지 포함해서."""
     fields: dict[str, Any] = {} if close_x100 is None else {"close_x100": close_x100}
     return {
         "time_kst": time_kst,
@@ -77,10 +67,7 @@ def test_a_long_round_trip_is_exit_minus_entry_times_the_multiplier() -> None:
 
 
 def test_a_short_is_the_exact_mirror_of_the_same_prices() -> None:
-    """비협상 규칙 «long/short symmetry» — 부호를 빠뜨리면 SHORT 성적이 뒤집힌다.
-
-    같은 두 가격에 SHORT 로 들어갔다면 손익은 정확히 부호만 반대여야 한다.
-    """
+    """비협상 규칙 «long/short symmetry» — 부호를 빠뜨리면 SHORT 성적이 뒤집힌다."""
     bars = [
         bar("09:14", 73_564, kind="ACTION", rule_id="R1-ENTRY-SHORT"),
         bar("09:50", 73_858, kind="FLAT", rule_id="R2-EXIT-VWAP-REVERTED"),
@@ -109,7 +96,6 @@ def test_an_entry_while_a_position_is_open_is_ignored() -> None:
         contract=MINI,
     )
     (trade,) = out["trades"]
-    # 첫 진입만 쓴다 — 두 번째(더 좋은) 가격을 쓰면 수가 조용히 좋아진다.
     assert trade["entry_price_points"] == "735"
     assert trade["points"] == "1"
 
@@ -142,7 +128,6 @@ def test_a_position_still_open_at_the_last_bar_is_closed_and_flagged() -> None:
     (trade,) = out["trades"]
     assert trade["forced_close"] is True
     assert trade["forced_close_reason"] == hp.FORCED_CLOSE_REASON
-    # 강제 청산에는 청산 규칙이 없다 — 규칙이 시킨 적 없으므로 비운다.
     assert trade["exit_rule_id"] is None
     assert trade["exit_time_kst"] == "15:20"
     assert trade["points"] == "-4"
@@ -150,13 +135,7 @@ def test_a_position_still_open_at_the_last_bar_is_closed_and_flagged() -> None:
 
 
 def test_the_forced_close_uses_the_last_bar_not_the_last_decision_bar() -> None:
-    """마지막 **결정** 봉에서 닫으면 그 뒤의 장을 통째로 버린다.
-
-    진입이 그날의 마지막 결정이면(그 뒤는 전부 NO_ACTION) 결정 봉만 보는 코드는
-    진입가 = 청산가로 0 포인트를 내고 «본전» 이라고 적는다. 실제로는 그 뒤 59분
-    동안 20 포인트가 움직였다. 종가는 생산자가 발행한 시장 사실이라, 결정이
-    엔진의 것이 아니어도 마지막 표시로 쓸 수 있다.
-    """
+    """마지막 **결정** 봉에서 닫으면 그 뒤의 장을 통째로 버린다."""
     out = hp.build_hypothetical_pnl(
         [
             bar("10:00", 70_000, kind="ACTION", rule_id="R1-ENTRY-LONG"),
@@ -185,8 +164,6 @@ def test_the_last_bar_mark_may_come_from_a_bar_the_engine_did_not_decide() -> No
         direction=hp.LONG,
         contract=MINI,
     )
-    # 그 FLAT 은 청산으로 세지 않았지만(엔진 결정이 아니다), 그 봉의 종가는
-    # 마지막 표시로 쓰였다.
     (trade,) = out["trades"]
     assert trade["forced_close"] is True
     assert trade["exit_price_points"] == "720"
@@ -225,11 +202,7 @@ def test_a_withheld_bar_carries_no_decision_and_so_no_trade() -> None:
 
 
 def test_a_bar_the_engine_never_decided_is_not_a_trade() -> None:
-    """증거를 잇지 못한 봉의 ``decision_kind`` 는 **점검이 다시 도출한** 값이다.
-
-    그 진입으로 손익을 세면 1,000,000 원이 전략의 성적인 것처럼 나오는데, 엔진은
-    그 주문을 낸 적도 내려 한 적도 없다. 버리고, 버렸다는 사실을 남긴다.
-    """
+    """증거를 잇지 못한 봉의 ``decision_kind`` 는 **점검이 다시 도출한** 값이다."""
     out = hp.build_hypothetical_pnl(
         [
             bar("09:14", 70_000, kind="ACTION", rule_id="R1-ENTRY-LONG", counted=False),
@@ -279,8 +252,6 @@ def test_a_probe_entry_is_not_a_strategy_entry() -> None:
     assert out["trades"] == []
     assert [s["reason"] for s in out["skipped_decisions"]] == [hp.SKIP_PROBE_ENTRY]
 
-    # 같은 봉을 프로브로 선언하지 않으면 그대로 거래가 된다 — 분기가 실제로
-    # probe 목록을 보는지 확인한다(공허한 검사 방지).
     assert hp.build_hypothetical_pnl(bars, direction=hp.LONG, contract=MINI)["trades"]
 
 
@@ -305,12 +276,7 @@ def test_every_number_travels_with_its_assumptions() -> None:
 
 
 def test_no_key_here_is_named_like_a_realized_pnl_field() -> None:
-    """실현 손익과 같은 키 이름이면 언젠가 합산된다.
-
-    ``symbols/today.json`` 의 실현 손익은 ``pnl_krw`` 다. 이 블록의 수는 전부
-    ``hypothetical_`` 를 달고 있어서, 두 문서를 한 화면에서 합치는 코드가
-    **이름만 보고** 섞을 수 없다.
-    """
+    """실현 손익과 같은 키 이름이면 언젠가 합산된다."""
     out = hp.build_hypothetical_pnl(
         [
             bar("09:14", 73_500, kind="ACTION", rule_id="R1"),
@@ -359,7 +325,6 @@ def test_a_still_open_position_is_marked_not_closed_while_the_session_runs() -> 
     assert out["trades"] == []
     assert out["totals"]["trades"] == 0
     assert out["totals"]["wins"] == 0
-    # 합계는 «없음» 이지 0 원이 아니다 — 끝난 거래가 하나도 없다.
     assert out["totals"]["hypothetical_pnl_krw"] is None
     open_position = out["open_position"]
     assert open_position["entry_time_kst"] == "09:14"
@@ -367,7 +332,6 @@ def test_a_still_open_position_is_marked_not_closed_while_the_session_runs() -> 
     assert open_position["points"] == "2.36"
     assert open_position["unrealized_pnl_krw"] == "118000"
     assert open_position["basis"] == hp.OPEN_MARK_BASIS
-    # 실현과 같은 키 이름을 쓰지 않는다 — 더해질 수 없게.
     assert "hypothetical_pnl_krw" not in open_position
     assert "forced_close" not in open_position
 
@@ -544,11 +508,7 @@ def _costs_config(path: Path, body: str) -> Path:
 
 
 def test_a_session_with_no_trade_has_no_cost_left_to_subtract(tmp_path) -> None:
-    """뺄 비용이 없는 날의 비용 후 합계는 «모른다» 가 아니라 0 이다.
-
-    None 을 내면 화면이 «비용률 미설정» 과 구분하지 못한다 — 수수료는 설정에
-    있고, 단지 거래가 없었을 뿐이다.
-    """
+    """뺄 비용이 없는 날의 비용 후 합계는 «모른다» 가 아니라 0 이다."""
     path = _costs_config(
         tmp_path / "execution.yaml",
         "futures_contract_spec:\n  sample:\n    commission_rate: 0.01\n",
@@ -599,11 +559,7 @@ def test_the_document_says_which_cost_the_after_costs_number_left_out(
 def test_an_unreadable_cost_config_does_not_stop_the_export(
     tmp_path, body: str | None
 ) -> None:
-    """비용 설정을 못 읽어도 비용 전 수는 그대로 서 있어야 한다.
-
-    없는 파일은 ``OSError``, 숫자가 아닌 비용률은 ``decimal.InvalidOperation``
-    을 던진다. 둘 중 하나라도 올라가면 ``export_bars`` 가 통째로 멈춘다.
-    """
+    """비용 설정을 못 읽어도 비용 전 수는 그대로 서 있어야 한다."""
     path = tmp_path / "execution.yaml"
     if body is not None:
         _costs_config(path, body)
@@ -623,11 +579,7 @@ def test_an_unreadable_cost_config_does_not_stop_the_export(
 def test_a_stock_trade_with_no_tax_rate_reports_no_after_costs_number(
     tmp_path,
 ) -> None:
-    """증권거래세를 모르면 비용 후 값은 0 이 아니라 «모른다» 다.
-
-    0 을 적으면 비용을 전부 뺀 수처럼 읽히는데, 실제로는 매도 세금이 통째로
-    빠져 있어 그 수는 언제나 좋은 쪽으로 틀린다.
-    """
+    """증권거래세를 모르면 비용 후 값은 0 이 아니라 «모른다» 다."""
     path = _costs_config(
         tmp_path / "execution.yaml",
         "stock_contract_spec:\n  sample:\n    commission_rate: 0.01\n",

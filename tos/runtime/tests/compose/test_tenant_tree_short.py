@@ -542,9 +542,6 @@ def test_short_entry_comparison_is_the_positive_side_through_its_binding() -> No
 
 def test_short_z_entry_binding_is_plus_trunc_extreme_atr_mult_times_1000() -> None:
     """``z_entry_min_x1000 == +trunc(extreme_atr_mult x 1000)``, the SHORT mirror of the LONG"""
-    # The legacy strategy YAML this was derived FROM retired in Y2 of
-    # docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md; the value it
-    # carried (extreme_atr_mult 1.8) is pinned here and in the LONG tree's binding.
     threshold = 1800
 
     short_bindings = _mapping(_SHORT_DIR, "strategy_bindings.yaml")["strategies"][

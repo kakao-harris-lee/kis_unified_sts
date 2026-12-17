@@ -469,14 +469,7 @@ def unpaired_reasons(
 
 @functools.cache
 def session_day_of(raw_event_id: str) -> str | None:
-    """The **KST** ``YYYYMMDD`` a bar id belongs to, or ``None`` when the id is malformed.
-
-    Memoised because the leaf accumulates: every session directory that shares a leaf
-    asks this of **every** bar in it (:func:`scope_to_session_day` ·
-    ``status_board.store_facts``), so the parses grow as sessions × bars rather than
-    with the bars themselves. The answer is a pure function of the id, and these are
-    short-lived CLI processes, so the memo lives and dies with one command.
-    """
+    """The **KST** ``YYYYMMDD`` a bar id belongs to, or ``None`` when the id is malformed."""
     try:
         stamp = raw_event_id.split(_RAW_EVENT_ID_SEPARATOR, 1)[1]
         parsed = _dt.datetime.strptime(stamp, _RAW_EVENT_ID_STAMP_FORMAT)
@@ -1181,10 +1174,7 @@ def live_decision_records(data_dir: Path) -> list[dict[str, Any]]:
 
 
 def live_decisions(data_dir: Path) -> tuple[list[dict[str, Any]], tuple[Snapshot, ...]]:
-    """:func:`live_decision_records` and the snapshots it was derived from.
-
-    A caller that needs both gets one read of each store instead of two.
-    """
+    """:func:`live_decision_records` and the snapshots it was derived from."""
     # SAFETY: the three reads stay in this order — a live leaf grows while it is read, and the runtime writes a snapshot before the tick that names it, so snapshots read LAST are a superset of every tick's; read first, a tick admitted in between names a snapshot this set lacks and the whole leaf refuses as "no decisions at all"
     blocks = read_decision_blocks(data_dir)
     ticks = read_decision_ticks(data_dir)

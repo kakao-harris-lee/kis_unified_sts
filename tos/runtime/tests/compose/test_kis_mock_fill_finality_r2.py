@@ -391,8 +391,6 @@ def test_a_cancel_this_runtime_cannot_read_is_one_durable_hold_no_retry_no_relea
                 cancel_confirmed=qty - Decimal(1),
             )
         ],
-        # #948 리뷰 MEDIUM 2: KIS may zero 잔량 when it ACCEPTS the cancel, before the
-        # exchange confirms it — so a zeroed remainder with no 취소확인수량 is a hold.
         "zero_remainder_unconfirmed": [
             _row(date=date, ord_qty=qty, filled=zero, remaining=zero, cancelled="Y")
         ],
@@ -412,8 +410,6 @@ def test_a_cancel_this_runtime_cannot_read_is_one_durable_hold_no_retry_no_relea
                 cancelled="Y",
             ),
         ],
-        # A separate cancel row with NO 취소확인수량 on the original is the shape KIS may
-        # only have ACCEPTED — the measured one states `cncl_cfrm_qty` there (#1169).
         "separate_cancel_row_unconfirmed": [
             _row(date=date, ord_qty=qty, filled=zero, remaining=qty),
             _row(
@@ -506,9 +502,6 @@ def test_an_unfilled_cancel_the_broker_settles_releases_exactly_once(
                 cancel_confirmed=qty,
             )
         ],
-        # What the 모의 account actually does (measured 2026-11-24, #1169): the ORIGINAL row
-        # keeps `cncl_yn=N` and states the cancel only as 취소확인수량; `cncl_yn=Y` arrives on
-        # a row of its own naming the original as 원주문, four seconds later.
         "measured_separate_row": [
             _row(
                 date=date,
@@ -584,9 +577,6 @@ def test_a_recorded_cancel_hold_is_never_re_read_as_a_release(
     assert len(_rows(runtime, "FILL_OBSERVER_CANCEL_UNSUPPORTED")) == 1
     _close(runtime)
 
-    # The same leaf reboots and the broker now shows the settled shape this change releases
-    # on. The recorded hold still wins: that attempt is terminal and held before any row is
-    # classified, so no capacity moves under a rule the leaf did not boot with.
     runtime2 = _boot(tmp_path, config_dir, data_dir, custody_root)
     _script_broker(
         server,

@@ -63,8 +63,6 @@ class World:
         _git("config", "user.name", "t", cwd=self.repo)
         _git("config", "user.email", "t@t", cwd=self.repo)
         _git("switch", "-q", "-c", _BRANCH, cwd=self.repo)
-        # A second clone is where `origin/main` is moved from: the branch's own
-        # checkout must learn about it the way the tool does, by fetching.
         self.upstream = tmp / "upstream"
         _git("clone", "-q", str(self.origin), str(self.upstream), cwd=tmp)
         _git("config", "user.name", "t", cwd=self.upstream)
@@ -119,10 +117,7 @@ def world(
 
 
 def test_a_clean_merge_rederives_the_pins_main_made_stale(world: World) -> None:
-    """The branch forgot `--write`; main then moved the runtime. No line conflicts,
-
-    and the six pins are stale all the same — the case a conflict never announces.
-    """
+    """The branch forgot `--write`; main then moved the runtime. No line conflicts,"""
     world.commit_on_branch("tos/src/tos/__init__.py", "BRANCH = 1\n", rederive=False)
     old_head = world.sha()
     world.commit_on_main(

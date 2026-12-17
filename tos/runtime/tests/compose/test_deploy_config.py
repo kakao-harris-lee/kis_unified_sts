@@ -56,11 +56,7 @@ def _install_mutated_calendar(config_dir: Path, *, null_key: str) -> None:
 
 
 def test_real_calendar_file_declares_the_deployed_calendar_version() -> None:
-    """The version every tree's ``time.yaml`` is matched against at boot.
-
-    ``calendar/owner.py`` refuses to boot (``SessionCalendarMismatch``) when the two
-    disagree, so the deployed calendar must keep declaring this version.
-    """
+    """The version every tree's ``time.yaml`` is matched against at boot."""
     mapping = yaml.safe_load(_REAL_CALENDAR_PATH.read_text(encoding="utf-8"))
     assert mapping["calendar_version"] == _CALENDAR_VERSION
 
@@ -68,28 +64,24 @@ def test_real_calendar_file_declares_the_deployed_calendar_version() -> None:
 @pytest.mark.parametrize(
     ("instant", "stock_phase", "futures_phase"),
     [
-        # Monday 2026-09-07 10:00 KST (before the Sept-10 expiry day, so no
         pytest.param(
             (2026, 9, 7, 10, 0),
             "CONTINUOUS",
             "CONTINUOUS",
             id="regular_session_instant_is_continuous_for_both_classes",
         ),
-        # 15:35 KST, same Monday (2026-09-07) -- stock's ``CONTINUOUS`` window
         pytest.param(
             (2026, 9, 7, 15, 35),
             "CLOSED",
             "CONTINUOUS",
             id="between_continuous_and_after_hours_is_closed_for_stock",
         ),
-        # 15:50 KST, same Monday (2026-09-07) -- stock's ``AFTER_HOURS`` window
         pytest.param(
             (2026, 9, 7, 15, 50),
             "AFTER_HOURS",
             "CLOSED",
             id="after_hours_boundary_stock_open_futures_closed",
         ),
-        # 2026-08-17 (대체휴일, a Monday) 10:00 KST -- a listed holiday, so both
         pytest.param(
             (2026, 8, 17, 10, 0),
             "CLOSED",

@@ -1398,9 +1398,7 @@ STREAK_CLEAN_DAYS = (
 )
 
 
-#: 누적이 세는 트리 — 설정의 ``calendar_yaml`` 이 놓인 tenant 트리 그대로.
 STREAK_TREE_ID = "cp3-setup-d-long"
-#: 지어낸 월물 코드. 실제 계약 코드가 아니다(공개 저장소).
 STREAK_INSTRUMENT = "A00001"
 
 
@@ -1411,12 +1409,7 @@ def _streak_leaf(
     name: str = STREAK_INSTRUMENT,
     bars: Sequence[journal.Bar] = (),
 ) -> Path:
-    """그 트리의 잎 하나 — 날마다 결정 봉 한 개, 그리고 덧붙일 봉들.
-
-    일지는 날짜 행을 **세대**(잎)에서 읽는다. 부팅했는데 어느 세대에도 그 날의
-    기록이 없으면 그 날은 «셀 수 없는 날» 이고 깨끗한 날이 아니다 — 깨끗한 날을
-    만드는 세계에는 잎이 있어야 한다(호스트의 실제 세션도 그렇다).
-    """
+    """그 트리의 잎 하나 — 날마다 결정 봉 한 개, 그리고 덧붙일 봉들."""
     return journal.write_leaf(
         state / f"{STREAK_TREE_ID}-data" / name,
         name,
@@ -1433,11 +1426,7 @@ def _mk_session(
     booted: bool = True,
     leaf: Path | None = None,
 ) -> Path:
-    """세션 디렉터리 하나 — 러너 로그 중 판정이 읽는 줄만.
-
-    ``leaf`` 는 그 날의 기록이 있는 잎이다. 러너는 늘 그 줄을 적고 일지는 그것으로
-    세대를 찾는다 — 잎을 말하지 않는 세션은 그 날을 셀 수 없게 만든다.
-    """
+    """세션 디렉터리 하나 — 러너 로그 중 판정이 읽는 줄만."""
     path = state / "cp3-sessions" / f"{label}-{day:%Y%m%d}"
     path.mkdir(parents=True)
     lines = [f"{day} 08:38:01 checkout ok: … repo_commit=deadbeef"]
@@ -1486,8 +1475,6 @@ def test_committed_clean_day_config_is_the_relaxed_target():
     assert scfg.window_days == 40
     assert scfg.clean_run_rcs == frozenset({0})
     assert [t.label for t in scfg.trees] == ["long"]
-    # 2026-11-20: 연도 커버리지 선언은 설정에도 값에도 없다. 다시 들어오면 2027-01-01
-    # 부터 이 절은 수 대신 「선언된 해 밖」 오류만 찍는다.
     shipped = yaml.safe_load(sb.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
     assert "calendar_covered_years" not in shipped["clean_streak"]
     assert not hasattr(scfg, "calendar_covered_years")
@@ -1590,7 +1577,6 @@ def test_a_trading_day_without_a_session_is_skipped_not_a_reset(
     board = _board(streak_cfg, D1012)
     long = _streak(board, "long")
     assert (long["days"], long["met"], long["start"]) == (4, False, "2026-10-02")
-    # 사유는 일지의 말이다 — 상태판이 따로 쓰던 «세션 디렉터리 없음» 이 아니다(D1).
     assert (long["broke_on"], long["broke_reason"]) == (
         "2026-10-07",
         "세션이 돌지 않았다",
@@ -1616,7 +1602,6 @@ def test_the_most_recent_broken_day_is_the_one_reported(
     [
         (1, True, "세션 상태 FAILED"),
         (143, True, "런타임 종료 rc=143 (깨끗은 [0])"),
-        # 부팅 줄이 없는 세션은 그 전에 끝났다 — 일지는 rc 를 보기 전에 그것을 본다.
         (None, False, "부팅 전에 끝났다 — 세션 상태 NOT-BOOTED"),
     ],
 )
@@ -1710,17 +1695,7 @@ def test_a_calendar_that_cannot_be_read_is_a_warning_not_a_guess(
 
 
 def test_a_board_date_in_a_year_without_listed_holidays_still_counts(tmp_path: Path):
-    """2027 절벽 제거 (운영자 지시 2026-11-20 — 「캘린더 관리가 리스크가 안 되어도 돼」).
-
-    바뀌기 전: 이 walk 은 선언된 해 밖의 날짜를 만나면 센 수를 0 으로 두고 오류 문자열을
-    올렸다. tenant 달력에 2027 휴장일이 0 건이므로 2027-01-01 부터는 누적 절이 **언제나**
-    오류였다. 달력은 이제 아는 휴장일만 담고, 적히지 않은 평일은 어느 해든 거래일이다.
-
-    같은 창이 **적힌** 휴장일은 그대로 건너뛴다 — 세지도 깨뜨리지도 않는다. 건너뛰지
-    않았다면 세션 없는 그 날이 ``broke_on`` 으로 올라온다. 여기서는 2026-12-31(KRX 연말)
-    과 2027-01-01(신정 — 2026-11-28 에 2027 을 월력요항에서 채우면서 적혔다) 둘이다.
-    해가 바뀌어도 세는 것은 여전히 **적히지 않은** 2027 평일(01-04 · 01-05)이다.
-    """
+    """2027 절벽 제거 (운영자 지시 2026-11-20 — 「캘린더 관리가 리스크가 안 되어도 돼」)."""
     state = tmp_path / "newyear"
     (state / "cp3-sessions").mkdir(parents=True)
     newyear = (
@@ -1791,11 +1766,6 @@ def test_a_datetime_holiday_in_the_tenant_calendar_is_not_counted_as_a_trading_d
     )
 
 
-# --------------------------------------------------------------------------- #
-# 누적의 판정은 일지의 것이다 (운영자 결정 2026-12-06 D1)
-# --------------------------------------------------------------------------- #
-
-
 def _world(
     state: Path, days: Sequence[dt.date], *, bars: Sequence[journal.Bar] = ()
 ) -> sb.BoardConfig:
@@ -1825,7 +1795,6 @@ def test_an_unresolved_order_takes_its_day_out_even_when_the_rc_is_clean(
     )
     session = next((cfg.state_dir / "cp3-sessions").glob("long-20261012"))
     runner = sb.parse_runner_log((session / "session.log").read_text(encoding="utf-8"))
-    # 옛 규칙이 보던 것 — 이 날은 깨끗하게 끝났다. 그런데도 세지 않는다.
     assert (runner.run_rc, sb._session_status(runner, False, False)) == (0, "ENDED")
     long = _streak(_board(cfg, D1012), "long")
     assert (long["days"], long["met"], long["start"]) == (4, False, "2026-10-02")
@@ -1853,11 +1822,7 @@ def test_a_refused_flat_release_takes_its_day_out(tmp_path: Path):
 def test_a_refused_flat_release_raises_a_check_and_leaves_the_exit_code_alone(
     tmp_path: Path,
 ):
-    """거부로 끝난 해제는 판에 «확인» 한 줄을 세운다(D2) — 막힘이 아니다.
-
-    그 세션의 실행은 믿을 수 있으므로 종료 코드는 0 그대로다. 운영자가 그 예약을
-    찾아 읽을 이유는 이 줄이 만든다.
-    """
+    """거부로 끝난 해제는 판에 «확인» 한 줄을 세운다(D2) — 막힘이 아니다."""
     state = tmp_path / "refused"
     cfg = _world(
         state,
@@ -1906,11 +1871,7 @@ def test_a_release_refused_then_retried_the_same_day_raises_no_check(tmp_path: P
 def test_days_before_a_re_opened_leaf_are_judged_from_their_own_generation(
     tmp_path: Path,
 ):
-    """잎을 새로 열면 그 전 날들의 기록은 보관 세대에 있다.
-
-    보관을 읽지 않으면 그 날들은 «어느 세대에도 기록이 없다» 가 되어 깨끗한 날에서
-    빠진다 — 일지가 세대를 읽으므로 다섯 날이 그대로 선다.
-    """
+    """잎을 새로 열면 그 전 날들의 기록은 보관 세대에 있다."""
     state = tmp_path / "regenesis"
     (state / "cp3-sessions").mkdir(parents=True)
     newer, older = STREAK_CLEAN_DAYS[:3], STREAK_CLEAN_DAYS[3:]
@@ -1993,7 +1954,6 @@ def test_the_board_count_is_the_journals_own_clean_rows(tmp_path: Path):
     )
     (tenant,) = [t for t in document["tenants"] if t["tenant"] == STREAK_TREE_ID]
     clean_rows = [day["date"] for day in tenant["days"] if day["clean"] is True]
-    # 라이브 세대의 미해결은 그 날과 뒤의 날을 뺀다 — 10-08 과 10-12 가 빠진다.
     assert clean_rows == ["2026-10-02", "2026-10-06", "2026-10-07"]
     assert (long["days"], long["start"]) == (len(clean_rows), min(clean_rows))
 
@@ -2081,11 +2041,8 @@ VOCABULARY_SRC = (
     Path(__file__).resolve().parents[2] / "tos/src/tos/engine/vocabulary.py"
 )
 
-#: D1015 세션(long-20261015)의 결정 행 seq — 봉마다 하나다(픽스처가 들고 있는 값).
-#: 사유 행은 그 봉의 결정 행보다 **앞**, 보유 증명 행은 **뒤**에 놓인다.
 D1015_BAR_SEQS = (19, 46, 936, 1685, 49474)
 
-#: 같은 날 두 번째 부팅을 넣는 자리 — 첫 봉(19) 뒤, 둘째 봉(46) 앞.
 SECOND_BOOT_SEQ = 30
 
 
@@ -2113,7 +2070,6 @@ def test_the_scheduler_starts_each_process_at_present():
         in source
     )
     assert f"        PositionContextReason.{sb.POSITION_PRESENT_REASON},\n" in source
-    # …그리고 행은 **바뀔 때만** 쓰인다(그래서 재시작 뒤 PRESENT 면 행이 없다).
     assert (
         "if (reason, refusal) == self._last_position_reason:\n            return"
         in source
@@ -2184,7 +2140,6 @@ def test_a_second_boot_on_the_same_day_does_not_carry_the_earlier_absence(
     _append_boot(state, "long-A05611", SECOND_BOOT_SEQ)
     board = _board(cfg, D1015)
     st = _session(board, "long-20261015")["store"]
-    # 그 날의 틱은 두 부팅에 걸친다 — 세션 구간은 둘째 부팅에서 끊기지만 날 구간은 아니다.
     assert st["seq_range"] == [0, SECOND_BOOT_SEQ]
     assert st["position_context"] is None
     assert st["exit_evaluability"] == {
@@ -2415,11 +2370,7 @@ def test_a_proof_row_of_the_next_bar_is_not_attributed_to_this_one(
 
 
 def test_every_halted_bar_lands_in_exactly_one_bucket(state: Path, cfg: sb.BoardConfig):
-    """범주의 합이 봉 수다 — 어긋나면 어떤 봉이 조용히 사라졌거나 두 번 세어졌다.
-
-    두 봉만 쓴다: 픽스처의 나머지 세 블록은 이미 앞선 ``FLOW_HALTED`` 를 들고 있고
-    ``session_inputs._flow_halt`` 는 블록의 **첫** 정지 행을 그 봉의 것으로 읽는다.
-    """
+    """범주의 합이 봉 수다 — 어긋나면 어떤 봉이 조용히 사라졌거나 두 번 세어졌다."""
     _append_rows(
         state,
         "long-A05611",
@@ -2487,11 +2438,6 @@ def test_the_two_blocks_are_byte_identical_on_a_second_build(
     assert blocks[0] == blocks[1]
 
 
-# --------------------------------------------------------------------------- #
-# 한 프로세스가 같은 잎을 두 번 읽지 않는다 (#1333)
-# --------------------------------------------------------------------------- #
-
-
 def test_a_leaf_already_read_is_not_read_again_while_nothing_was_appended(
     tmp_path: Path,
 ):
@@ -2507,13 +2453,7 @@ def test_a_leaf_already_read_is_not_read_again_while_nothing_was_appended(
 def test_the_journal_path_receives_the_leaf_the_board_already_read(
     streak_state: Path, streak_cfg: sb.BoardConfig, monkeypatch: pytest.MonkeyPatch
 ):
-    """누적이 부르는 일지 경로가 판의 ``leaves`` 를 그대로 받는다.
-
-    배선(``tree_streak`` → ``journal_verdicts`` → ``tree_day_verdicts`` →
-    ``tenant_block`` → ``_generations`` → ``_read_generation``)이 한 자리라도
-    끊기면 판정은 그대로 맞고 **비용만** 돌아오므로, 값만 보는 시험은 그것을
-    알아보지 못한다(#1403 리뷰).
-    """
+    """누적이 부르는 일지 경로가 판의 ``leaves`` 를 그대로 받는다."""
     reads: list[str] = []
     real = sb.read_leaf
 
@@ -2525,7 +2465,6 @@ def test_the_journal_path_receives_the_leaf_the_board_already_read(
 
     long = _streak(_board(streak_cfg, D1012), "long")
 
-    # 판정이 일지에서 왔다는 전제 — 읽기 수만 보면 일지가 아예 돌지 않아도 통과한다.
     assert (long["days"], long["met"]) == (5, True)
     assert reads == [str(streak_state / f"{STREAK_TREE_ID}-data" / STREAK_INSTRUMENT)]
 
@@ -2549,12 +2488,6 @@ def test_a_leaf_that_grew_since_it_was_read_is_read_again(tmp_path: Path):
     assert len(again.records) == len(first.records) + 1
 
 
-# --------------------------------------------------------------------------- #
-# 잔고 평탄 예약 해제 — 그 세션 날짜의 «지금까지» (결정 기록 DR-0006 §4-2)
-# --------------------------------------------------------------------------- #
-
-#: 합성 계좌 번호. 런타임의 예약 id 는 ``resv-{계좌}-{종목}-{permit}`` 라 **식별자 안에**
-#: 계좌가 들어 있다 — 이 번호가 상태판 출력에 남으면 공개 화면에 계좌가 실린다.
 FLAT_ACCOUNT = "50123456"
 FLAT_RESERVATION = f"resv-{FLAT_ACCOUNT}-A05611-p1"
 FLAT_MASKED_RESERVATION = f"resv-{sb.flat_release.ACCOUNT_IN_ID_PLACEHOLDER}-A05611-p1"
@@ -2776,10 +2709,6 @@ def test_a_refusal_of_an_earlier_trading_day_is_not_counted_today(
     assert sb.FLAT_RELEASE_LABEL not in text
 
 
-# --------------------------------------------------------------------------- #
-# 생산자 봉 도착 지연 · 버린 봉 · 부팅 전 시계 점검 (#1341)
-# --------------------------------------------------------------------------- #
-
 SESSIONS = "cp3-sessions"
 
 
@@ -2914,7 +2843,6 @@ def test_a_producer_delay_over_the_bound_warns_while_the_session_runs(
         " — 지연이 생산자의 기다림 한도를 넘긴 봉은 프레임에만 들어가고"
         " 발행되지 않는다"
     )
-    # 확인이지 막힘이 아니다 — 판정 줄의 종류도 종료 코드도 그대로다.
     assert _issues(board, sb.BLOCK) == before
 
 
@@ -2985,11 +2913,7 @@ def test_without_a_producer_summary_the_dropped_bars_are_not_judged(
 def test_a_skewed_clock_check_warns_with_the_signed_offset(
     tmp_path: Path, state: Path, cfg: sb.BoardConfig, offset: int, signed: str
 ):
-    """#1341 의 원인 — 래퍼의 판정(skewed)과 그 파일의 한도를 그대로 옮긴다.
-
-    부호를 그린다: 뒤처진 시계(음수)도 같은 한도를 넘은 사실이고, 부호가 없으면 어느
-    쪽으로 어긋났는지 운영자가 그 파일을 열어야 알 수 있다.
-    """
+    """#1341 의 원인 — 래퍼의 판정(skewed)과 그 파일의 한도를 그대로 옮긴다."""
     proc = _fake_proc(tmp_path, state)
     before = _issues(_board(cfg, D1023, today=D1023, proc=proc), sb.BLOCK)
     _clock_file(

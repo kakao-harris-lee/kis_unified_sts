@@ -60,10 +60,7 @@ def test_a_price_on_the_grid_is_unchanged() -> None:
 
 
 def test_a_price_at_a_rung_boundary_uses_the_rung_it_sits_in() -> None:
-    """1,999.99원 is still the 1원 rung, so it keeps its 99 jeon — the 5원 rung above
-
-    it would have floored the same price to 1,995원.
-    """
+    """1,999.99원 is still the 1원 rung, so it keeps its 99 jeon — the 5원 rung above"""
     assert _published(1999.99) == {"close_x100": 199_999, "close_tick_x100": 199_900}
 
 

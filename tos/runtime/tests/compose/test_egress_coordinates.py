@@ -63,7 +63,6 @@ def test_loader_happy_path_and_environment_label_substitution(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("field", "value", "match"),
     [
-        # W-A A-0: an operator typing the literal placeholder string ``"TBD"`` for
         pytest.param(
             "endpoint",
             "TBD",

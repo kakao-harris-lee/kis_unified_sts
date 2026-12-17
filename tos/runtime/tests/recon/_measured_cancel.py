@@ -16,11 +16,6 @@ MEASURED_INSTRUMENT = "035420"
 MEASURED_ORIGINAL_ODNO = "0000011558"
 MEASURED_CANCEL_ODNO = "0000011561"
 
-# P-SC-20261124T005122Z, 시행 A, snapshot t+2290 ms — and the 12 polls after it, all equal.
-# A cancel of an unfilled 1-share order leaves the ORIGINAL row at `cncl_yn=N` for ever and
-# states the cancel only as `cncl_cfrm_qty`; `cncl_yn=Y` arrives on a SEPARATE row with its
-# own ODNO whose `orgn_odno` is the original (10-digit zero-padded). Note `sll_buy_dvsn_cd`
-# is "02" on BOTH rows — only the NAME differs (매수 / 매수취소).
 MEASURED_ORIGINAL_ROW: dict[str, str] = {
     "ord_dt": MEASURED_DATE,
     "ord_gno_brno": "00950",

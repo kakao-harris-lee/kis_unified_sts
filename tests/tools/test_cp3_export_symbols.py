@@ -1,12 +1,4 @@
-"""``tools/tos_cp3/export_symbols.py`` — 종목별 운영 화면의 호스트 측 내보내기.
-
-계획 ``docs/plans/2026-11-19-tos-usage-plan.md`` §5 «종목별 운영 화면».
-
-두 가지 입력으로 본다. 하나는 ``cp3_status_board`` 녹화 픽스처(실 세션 로그 · 실
-marketfeed/inbox/evidence) — 세션 상태와 차단 사유가 **실제로 기록된 모양**에서
-나오는지. 다른 하나는 ``test_cp3_perf`` 와 같은 손으로 쓴 잎 — 체결 줄이 ``perf`` 의
-가격 기준을 그대로 쓰는지. 실 상태 디렉터리(``~/.local/state/tos``)는 읽지 않는다.
-"""
+"""``tools/tos_cp3/export_symbols.py`` — 종목별 운영 화면의 호스트 측 내보내기."""
 
 from __future__ import annotations
 
@@ -33,22 +25,13 @@ PRICE_SCALE = 100
 DAY = "20261117"
 
 
-# --------------------------------------------------------------------------- #
-# 녹화 픽스처 — 실제로 돈 세션 하나
-# --------------------------------------------------------------------------- #
-
-
 def _trees(
     root: Path,
     *declared: tuple[str, str | None],
     market: str = ex.KIND_STOCK,
     direction: str = "LONG",
 ) -> Path:
-    """``RENDER.yaml`` 만 있는 설정 디렉터리 — tenant 목록의 유일한 출처.
-
-    ``symbol`` 이 ``None`` 이면 ``instrument.pattern`` 을 적지 않는다 — 선물 트리의
-    실제 매니페스트가 그렇다(월물은 렌더 때 정해진다).
-    """
+    """``RENDER.yaml`` 만 있는 설정 디렉터리 — tenant 목록의 유일한 출처."""
     root.mkdir(parents=True, exist_ok=True)
     for tree_id, symbol in declared:
         tree = root / tree_id
@@ -69,11 +52,7 @@ def _board(state: Path) -> sb.BoardConfig:
 
 @pytest.fixture
 def recorded(tmp_path: Path, status_state_materializer) -> tuple[sb.BoardConfig, Path]:
-    """녹화된 두 선물 tenant — 트리 선언도 실제 매니페스트대로 ``market: futures``.
-
-    종목을 선언하지 않는 것까지 진짜와 같다: 선물 월물은 렌더 때 정해지므로
-    ``instrument.pattern`` 이 없고, 줄의 종목은 그날 돈 세션이 말한다.
-    """
+    """녹화된 두 선물 tenant — 트리 선언도 실제 매니페스트대로 ``market: futures``."""
     state = status_state_materializer(tmp_path)
     trees = _trees(
         tmp_path / "trees",
@@ -109,8 +88,6 @@ def test_every_declared_tenant_gets_a_row(
         "cp3-setup-d-long",
         "cp3-setup-d-short",
     ]
-    # 선물 트리는 종목을 선언하지 않는다 — 그날 돈 세션이 말한 월물이 줄의 종목이고,
-    # 세션이 없으면 비운다. 지어낸 월물은 지난 월물일 수 있다.
     assert [row["symbol"] for row in document["symbols"]] == ["A05611", None]
     assert all(row["kind"] == ex.KIND_FUTURES for row in document["symbols"])
     assert all(row["decision_only"] is True for row in document["symbols"])
@@ -140,9 +117,6 @@ def test_a_tenant_with_no_session_today_says_so_instead_of_vanishing(
     assert row["tree_id"] == "cp3-setup-d-short"
     assert row["session"]["status"] is None
     assert row["session"]["name"] is None
-    # 선물 트리라 잎 자리를 도출할 수 없다(종목을 선언하지 않는다). «읽었는데 0 틱»
-    # 이 아니라 «읽을 잎을 모른다» 이므로 None 이고, 사유는 error 가 아니라
-    # status=None 이 말한다 — 안 돈 것은 고장이 아니다.
     assert row["ticks"] is None
     assert row["error"] is None
 
@@ -164,11 +138,7 @@ def test_the_last_halt_is_the_recorded_one_with_its_bar_time(
 def test_a_withholding_never_hides_the_flow_halt(
     recorded: tuple[sb.BoardConfig, Path],
 ) -> None:
-    """보류는 장 끝 무렵 매 봉 날 수 있다. 둘을 합치면 흐름 정지가 묻힌다.
-
-    이 녹화에서 마지막 보류(15:12)는 마지막 흐름 정지(15:33)보다 **앞**이지만, 반대인
-    날이 정상이다 — 그때 하나로 합쳤다면 운영자가 봐야 할 STAGE_DENIED 가 사라진다.
-    """
+    """보류는 장 끝 무렵 매 봉 날 수 있다. 둘을 합치면 흐름 정지가 묻힌다."""
     halt = _document(recorded)["symbols"][0]["halt"]
     assert halt["last_withheld"] == {
         "reason": "TIME_NOT_ADMITTED",
@@ -187,8 +157,6 @@ def test_a_day_with_no_session_counts_nothing_from_other_days(
         assert row["ticks"] is None
         assert row["halt"]["last_flow"] is None
         assert row["halt"]["flow_counts"] == {}
-        # 판단 전용 tenant 의 체결 자리는 0 이 아니라 None 이다 — «오늘 아무 것도
-        # 안 샀다» 가 아니라 «살 수 있는 자리가 아니다».
         assert row["buy"]["fills"] is None
         assert row["pnl"] is None
 
@@ -196,12 +164,7 @@ def test_a_day_with_no_session_counts_nothing_from_other_days(
 def test_a_stock_tenant_with_no_session_still_reads_its_declared_leaf(
     tmp_path: Path, status_state_materializer
 ) -> None:
-    """주식 트리는 종목을 선언하므로, 세션이 없어도 잎 자리가 도출된다.
-
-    그 잎을 실제로 읽었다는 증거가 ``ticks == 0`` 이다 — «읽을 잎을 모른다»(None)
-    와 다르다. 선물 줄이 None 을 내는 것은 트리가 월물을 선언하지 않기 때문이지,
-    세션이 없어서가 아니다.
-    """
+    """주식 트리는 종목을 선언하므로, 세션이 없어도 잎 자리가 도출된다."""
     state = status_state_materializer(tmp_path)
     trees = _trees(tmp_path / "stock-trees", ("cp3-setup-d-long", "A05611"))
     document = ex.build_document(
@@ -218,11 +181,6 @@ def test_a_stock_tenant_with_no_session_still_reads_its_declared_leaf(
     assert row["ticks"] == 0
     assert row["buy"]["fills"] == 0
     assert row["pnl"]["today"]["pnl_krw"] == "0"
-
-
-# --------------------------------------------------------------------------- #
-# 손으로 쓴 주식 잎 — 체결 줄
-# --------------------------------------------------------------------------- #
 
 
 def _seal(attempt: str, side: str, price_krw: int) -> dict[str, Any]:
@@ -307,12 +265,7 @@ def test_a_closed_round_trip_leaves_no_holding(tmp_path: Path) -> None:
 def test_the_pnl_block_is_perfs_own_figure_not_a_second_count(
     tmp_path: Path,
 ) -> None:
-    """손익은 ``perf.build_report`` 의 FIFO 결과 그대로다 — 여기서 다시 더하지 않는다.
-
-    193,300 에 사서 192,200 에 판 왕복 하나 = −1,100 원, 승 0. 같은 잎에 대고
-    ``perf.build_report`` 를 직접 돌린 값과 **글자 그대로** 같아야 한다: 그래야
-    ``sts tos perf`` 와 화면이 같은 날에 다른 손익을 말하는 일이 없다.
-    """
+    """손익은 ``perf.build_report`` 의 FIFO 결과 그대로다 — 여기서 다시 더하지 않는다."""
     leaf = _round_trip_leaf(tmp_path / "005930")
     row = _row_for(leaf)
     expected = perf.build_report([perf.read_leaf(leaf)])["symbols"][0]
@@ -357,11 +310,7 @@ def test_fills_on_another_day_stay_out_of_todays_pnl_but_not_the_total(
 def test_an_unresolved_attempt_carries_perfs_sentences_and_no_leaf_path(
     tmp_path: Path,
 ) -> None:
-    """집계 밖 주문은 ``sts tos perf`` 가 쓰는 말 그대로, 잎 경로는 떼고 싣는다.
-
-    ``perf`` 는 그 attempt 에 ``leaf`` 로 **잎의 절대 경로**를 적는다. 이 문서는
-    대시보드가 그대로 브라우저에 보내므로 그 키가 새면 호스트 경로가 공개된다.
-    """
+    """집계 밖 주문은 ``sts tos perf`` 가 쓰는 말 그대로, 잎 경로는 떼고 싣는다."""
     leaf = _write_leaf(
         tmp_path / "005930",
         [
@@ -413,7 +362,6 @@ def test_fills_from_another_day_do_not_reach_todays_row(tmp_path: Path) -> None:
     row = _row_for(_round_trip_leaf(tmp_path / "005930"), day_key="20261118")
     assert row["buy"]["fills"] == 0
     assert row["sell"]["fills"] == 0
-    # 그래도 보유는 누적이다(이 잎은 닫힌 왕복이라 0).
     assert row["holding"]["quantity"] == "0"
 
 
@@ -446,11 +394,6 @@ def test_an_unreadable_leaf_is_a_row_with_a_reason(tmp_path: Path) -> None:
     assert row["holding"]["quantity"] is None
 
 
-# --------------------------------------------------------------------------- #
-# 시각의 출처 · 경로 비노출 · 목적지
-# --------------------------------------------------------------------------- #
-
-
 def _record(seq: int, hhmm: str) -> dict[str, Any]:
     return {
         "evidence_seq": seq,
@@ -464,12 +407,7 @@ def _record(seq: int, hhmm: str) -> dict[str, Any]:
 
 
 def test_the_fill_time_is_the_order_bar_not_the_bar_the_fill_landed_on() -> None:
-    """체결이 몇 봉 뒤에 관측돼도 시각은 **주문을 낸 봉**이다.
-
-    구체적 입력: 14:36 봉에서 낸 주문(seal seq 79)이 14:50 봉 뒤(seq 450)에야
-    관측된 체결. 체결 자신의 seq 로 봉을 찾으면 14:50 이 나오는데, 그 봉은 이 주문을
-    내지 않았다. ``Fill.order_seq`` 가 있는 이유가 이것이다.
-    """
+    """체결이 몇 봉 뒤에 관측돼도 시각은 **주문을 낸 봉**이다."""
     records = [_record(79, "1436"), _record(144, "1437"), _record(449, "1450")]
     fill = perf.Fill(
         leaf_order=0,
@@ -486,7 +424,6 @@ def test_the_fill_time_is_the_order_bar_not_the_bar_the_fill_landed_on() -> None
     block = ex._last_fill_block(fill, records)
     assert block["time_kst"] == "14:36"
     assert block["time_basis"] == ex.ORDER_BAR_TIME_BASIS
-    # 같은 체결을 체결 seq 로 찾았다면 14:50 이었을 것이다 — 그 차이가 이 테스트다.
     assert ex._bar_at_or_before(records, fill.seq) != ex._bar_at_or_before(
         records, fill.order_seq
     )
@@ -533,11 +470,7 @@ def test_a_read_failure_is_reduced_to_its_exception_type(
 def test_an_attempt_sentence_carrying_a_path_never_reaches_the_document(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """집계 밖 문장은 런타임이 쓴 **자유 텍스트**다 — ``perf`` 는 고르기만 한다.
-
-    #1179 에서 자매 문서(상태판)가 바로 이 길로 샜다. 키를 고르는 것만으로는
-    못 막으므로 문서를 통째로 걸어 지운다.
-    """
+    """집계 밖 문장은 런타임이 쓴 **자유 텍스트**다 — ``perf`` 는 고르기만 한다."""
     leaky = (
         "미전송 종료(cannot open "
         "/home/deploy/.local/state/tos/cp3-setup-d-stock-005930-data/005930)"
@@ -561,7 +494,6 @@ def test_an_attempt_sentence_carrying_a_path_never_reaches_the_document(
         ],
     )
     row = _row_for(leaf)
-    # 줄 하나만으로는 아직 지워지지 않았다 — 지우는 곳은 문서를 닫는 자리다.
     assert "/home/deploy" in json.dumps(row, ensure_ascii=False)
 
     document = ex.redact.redact_document(
@@ -571,7 +503,6 @@ def test_an_attempt_sentence_carrying_a_path_never_reaches_the_document(
     assert "/home" not in rendered
     assert "~/" not in rendered
     assert str(tmp_path) not in rendered
-    # 사유는 남는다.
     assert "미전송 종료" in rendered
 
 
@@ -624,11 +555,7 @@ def test_the_document_lands_where_the_dashboard_reads_with_narrow_modes(
 def test_what_the_exporter_writes_is_what_the_route_accepts(
     recorded: tuple[sb.BoardConfig, Path],
 ) -> None:
-    """두 쪽은 파일로만 만난다 — 그래서 그 파일이 저쪽 DTO 를 통과하는지 여기서 본다.
-
-    이것이 없으면 내보내기 쪽 키 하나를 고쳐도 아무것도 빨개지지 않고, 화면만
-    조용히 빈다.
-    """
+    """두 쪽은 파일로만 만난다 — 그래서 그 파일이 저쪽 DTO 를 통과하는지 여기서 본다."""
     from services.dashboard.routes.tos_symbols import TosSymbolsDocument
 
     document = TosSymbolsDocument.model_validate(_document(recorded))

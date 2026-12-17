@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""리플레이 정답의 입력이 되는 **합성** 분봉 — 시세 데이터가 아니다.
-
-이 저장소는 공개돼 있고 ``data/`` 는 gitignore 다. 그래서 정답 고정본은 호스트의
-실제 분봉이 아니라 여기서 만든 합성 분봉이다(계획 §4.3). 과정은 설정
-(``config/tos_replay_golden.yaml::synthetic``)과 표준 라이브러리 ``random.Random``
-뿐이므로 같은 씨앗이면 같은 바이트가 나온다.
-"""
+"""리플레이 정답의 입력이 되는 **합성** 분봉 — 시세 데이터가 아니다."""
 
 from __future__ import annotations
 
@@ -118,12 +112,7 @@ def _price(ticks: int, spec: SyntheticSpec) -> float:
 
 
 def generate_rows(spec: SyntheticSpec) -> list[dict[str, Any]]:
-    """``(timestamp, open, high, low, close, volume)`` 행들.
-
-    모양: 느리게 흐르는 anchor 위에 AR(1) 편차를 얹고, 변동성은 세션 배수와
-    세션 안의 burst 로 갈린다. 편차가 오래 남으므로 세션 VWAP 에서 멀어진 뒤
-    되돌아오고, 그것이 리플레이가 보는 신호다.
-    """
+    """``(timestamp, open, high, low, close, volume)`` 행들."""
     rng = random.Random(spec.seed)
     process = spec.process
     anchor = spec.base_price / spec.tick

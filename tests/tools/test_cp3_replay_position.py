@@ -21,33 +21,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SHIPPED_TREE = REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-stock-000660"
 SYMBOL = "000660"
 
-#: 포지션을 **켜지 않은** 출하 트리 — 꺼진 경로의 기준선. S4 가 000660 을 켰으므로
-#: 카나리아가 그 자리를 받는다(`test_marketfeed_position_context_config.py` 가 어느 트리가
-#: 켜졌는지 고정한다).
 OFF_TREE = "cp3-setup-d-stock-005930"
 OFF_SYMBOL = "005930"
 
 STOP_RULE_ID = "R5-EXIT-STOP-LOSS"
 TARGET_RULE_ID = "R6-EXIT-TAKE-PROFIT"
 
-#: 기본 합성 봉은 한 봉에 ±50(≈5bp)씩 움직이고 11 봉마다 방향이 바뀐다 — 출하 폭(수십 bp)은
-#: 이 프레임에서 닿지 않는다. 손절이 **실제로 발화하는** 구간을 만들려고 사본에서만 이
-#: 폭으로 좁히고, 목표는 발화하지 않을 만큼 멀리 둔다(손절을 가리지 않게).
 TIGHT_STOP_LOSS_BP = -1
 UNREACHABLE_TAKE_PROFIT_BP = 100_000
 
-#: 출하 폭(`stop_loss_bp` -100 · `take_profit_bp` +150)에 **둘 다** 닿는 비대칭 삼각파.
-#: 오르는 다리보다 내리는 다리가 길어서 목표로 끝나는 왕복과 손절로 끝나는 왕복이 함께
-#: 생긴다 — 대칭파에서는 진입이 늘 저점 근처라 `unrealized_bp` 가 출하 손절까지 내려가지
-#: 않고, 출하 값을 그대로 쓰는 시험이 **한 봉도 검사하지 않는 빈 루프**가 된다.
 REACHING_UP = 200.0
 REACHING_DOWN = 300.0
 
-#: 트리가 선언한 체결가 필드의 배수(``fields.yaml::publish`` 의 ``close_x100``).
 PRICE_SCALE = 100
 
-#: 트리의 ``broker_scopes.yaml`` 이 선언한 **상대** 경로. 트리를 저장소 밖으로 복사하면
-#: 이 경로가 풀리지 않으므로 사본과 ``RENDER.yaml`` 의 앵커를 함께 절대 경로로 바꾼다.
 BROKER_PROFILE_REL = (
     "../../../docs/broker-profiles/KIS-BROKER-CAPABILITY-PROFILE-draft.yaml"
 )
@@ -65,10 +52,7 @@ def shipped_bindings() -> dict[str, Any]:
 
 
 def _frame(*, up: float = 50.0, down: float = 50.0) -> pd.DataFrame:
-    """합성 주식 분봉 두 세션 — 삼각파라 세션 VWAP 왕복이 생기고 값이 결정론적이다.
-
-    ``up`` 과 ``down`` 이 다르면 비대칭 삼각파다(:data:`REACHING_DOWN` 참조).
-    """
+    """합성 주식 분봉 두 세션 — 삼각파라 세션 VWAP 왕복이 생기고 값이 결정론적이다."""
     rows: list[dict[str, Any]] = []
     price = 100_000.0
     for day in SESSIONS:
@@ -144,11 +128,6 @@ def disabled() -> rp.ReplayResult:
     return rp.replay(OFF_TREE, symbol=OFF_SYMBOL, bars=_frame(), min_bars_per_day=0)
 
 
-# ---------------------------------------------------------------------------
-# 켠 트리
-# ---------------------------------------------------------------------------
-
-
 def test_the_replay_simulates_a_position_and_says_so(
     enabled: rp.ReplayResult,
 ) -> None:
@@ -214,7 +193,6 @@ def test_the_shipped_bounds_are_what_the_shipped_tree_replays_with(
         return [b for b in shipped.bars if b.get("decision_rule_id") == rule_id]
 
     stops, targets = _fired(STOP_RULE_ID), _fired(TARGET_RULE_ID)
-    # 두 폭에 닿지 않는 프레임이면 아래 두 루프가 비어 아무것도 시험하지 않는다.
     assert stops and targets, (len(stops), len(targets))
     for bar in stops:
         position = bar["position"]
@@ -268,10 +246,8 @@ def test_the_output_counts_the_decisions_live_may_not_reproduce(
     """공백의 크기를 말로만 적지 않는다 — 다음 단계가 이 표에서 임계를 고른다."""
     gap = enabled.live_gap
     assert set(gap) == {rp.GAP_REENTRY_NEXT_BAR, rp.GAP_EXIT_FIRST_VISIBLE_BAR}
-    # 첫 보인 봉에서 닫힌 왕복은 왕복 전체의 부분집합이고, 재진입은 그 왕복 수를 넘지 않는다.
     assert 0 <= gap[rp.GAP_EXIT_FIRST_VISIBLE_BAR] <= len(enabled.round_trips)
     assert 0 <= gap[rp.GAP_REENTRY_NEXT_BAR] <= len(enabled.round_trips)
-    # 이 합성 경로는 청산 바로 다음 봉에서 다시 진입 창이 열린다 — 0 이면 세지 않은 것이다.
     assert gap[rp.GAP_REENTRY_NEXT_BAR] > 0
     text = rp.render_text(enabled)
     assert f"{rp.LIVE_GAP_LABEL}: {rp.GAP_REENTRY_NEXT_BAR} " in text
@@ -295,11 +271,6 @@ def test_the_published_fill_model_line_carries_lives_absence_gap(
     assert line in rp.render_text(enabled)
 
 
-# ---------------------------------------------------------------------------
-# 꺼진 트리 — 바이트 동일
-# ---------------------------------------------------------------------------
-
-
 def test_an_off_tree_keeps_the_no_position_sentence_and_no_position_header(
     disabled: rp.ReplayResult,
 ) -> None:
@@ -313,10 +284,6 @@ def test_an_off_tree_keeps_the_no_position_sentence_and_no_position_header(
     assert rp.LIVE_GAP_LABEL not in text
     assert not [key for key, _value in rp.golden_header(disabled) if "position" in key]
 
-
-# ---------------------------------------------------------------------------
-# 가상 손익 — 체결을 주지 않으면 코드 경로가 그대로다
-# ---------------------------------------------------------------------------
 
 _CONTRACT = hp.Contract(
     name="test", multiplier_krw_per_point=1, price_field="close_x100", price_scale=100
@@ -441,7 +408,6 @@ def test_the_output_counts_the_entries_the_risk_unit_field_refused(
 ) -> None:
     """P4 S5: a field-sized tree opens no entry on a bar live's derivation refuses."""
     refusals = enabled.entry_refusals
-    # 이 트리는 고정 N(1/1)이라 두 경로에 닿지 않는다 — 0 이 참이고, 0 도 적힌다.
     assert refusals == {rp.ENTRY_UNIT_UNAVAILABLE: 0, rp.ENTRY_SIZE_DENIED: 0}
     text = rp.render_text(enabled)
     assert (

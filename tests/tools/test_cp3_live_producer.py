@@ -1,15 +1,4 @@
-"""CP-3 ③ live field producer — plan §5's six test items, all hermetic.
-
-No socket is opened, no credential is read, no KIS call is made: the quotation
-transport is replaced by a fixture server and the clock by a fake one. The
-arrival model the fake uses is the one PR-1 measured (evidence §1.1): the raw
-row stamped minute ``m`` first appears about 1.1 s after the ``m`` boundary, and
-that row is the completion signal for bar ``m-1``.
-
-Each clause of each guard is red-proved in the body of its own test — either by
-a parametrised "and here is the input that makes it fail" case, or by the
-companion ``test_red_*`` next to it.
-"""
+"""CP-3 ③ live field producer — plan §5's six test items, all hermetic."""
 
 from __future__ import annotations
 
@@ -86,17 +75,7 @@ def _zigzag(index: int, period: int = 7) -> float:
 
 
 def _session_bars(day: date, scale, *, count: int = SESSION_BARS) -> list[tuple]:
-    """``parse_ohlcv``-shaped bars for one synthetic session.
-
-    Steps stay far inside ``parse_ohlcv``'s 6 % continuity tolerance, so no
-    minute is dropped as a phantom and the frame has exactly *count* bars.
-
-    Every price is rounded to two decimals, which is the precision a KIS
-    ``output2`` row carries. Without that the round trip through
-    :func:`_raw_row` would quietly re-quantise the frame, and the equivalence
-    test would then be measuring the generator's float tail (measured: ~0.3 %
-    on ``atr14`` and up to 3 units of ``z_x1000``) rather than the producer.
-    """
+    """``parse_ohlcv``-shaped bars for one synthetic session."""
     bars: list[tuple] = []
     previous = BASE_PRICE
     for index in range(count):
@@ -176,14 +155,7 @@ def inputs() -> dict[str, Any]:
 
 
 def _full_day_frame(market: Market, seed_days: list[date]) -> Any:
-    """``seed_days`` + the target session, parsed the way B1a's input was built.
-
-    Each day goes through ``parse_ohlcv`` ONCE over its whole response — the
-    offline convention — so the comparison against the live path is between two
-    readings of the SAME raw rows (plan §5 1 「같은 원시 응답 픽스처에서」). The
-    live path instead parses each day's tail incrementally and freezes it, which
-    is the difference plan §3.3 wants measured, not assumed away.
-    """
+    """``seed_days`` + the target session, parsed the way B1a's input was built."""
     bars: list[tuple] = []
     for day in [*seed_days, TARGET]:
         bars.extend(
@@ -197,15 +169,7 @@ def _full_day_frame(market: Market, seed_days: list[date]) -> Any:
 def _offline_target_records(
     market: Market, inputs: dict, seed_days: list[date]
 ) -> dict:
-    """The OFFLINE line over ``seed_days`` + the target; the target's rows only.
-
-    Until Y2 this drove the frozen Setup D witness. The witness retired with
-    ``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`` §7, so the
-    offline line is now the same declaration the live path evaluates, read over
-    one whole-day frame instead of the live path's incremental freeze. That
-    difference — one reading of the day vs. minute-by-minute freezing — is what
-    these tests measure; it does not need a second field implementation.
-    """
+    """The OFFLINE line over ``seed_days`` + the target; the target's rows only."""
     produced = produce_bars_declarative(
         _full_day_frame(market, seed_days),
         symbol=INSTRUMENT,
@@ -240,12 +204,7 @@ BAND_UPPER, BAND_LOWER, BAND_BASIS = "1162.72", "990.48", "1076.60"
 def _band_payload(
     *, upper: str = BAND_UPPER, lower: str = BAND_LOWER, basis: str = BAND_BASIS
 ) -> dict:
-    """A ``FHMIF10000000`` body, shaped like the one the broker sends.
-
-    ``output1`` is the member, measured twice: the official wrapper returns
-    ``output1``/``output2``/``output3`` for this TR and P-VL reads its five L1
-    price fields out of ``output1``.
-    """
+    """A ``FHMIF10000000`` body, shaped like the one the broker sends."""
     return {
         "rt_cd": "0",
         "msg_cd": "MCA00000",
@@ -338,14 +297,7 @@ def _tenant_calendar():
 
 
 def _write_calendar(tmp_path: Path, *, session_end: str = TARGET_SESSION_END) -> Path:
-    """A tenant-shaped calendar whose target session is short, so the loop is fast.
-
-    The holiday list and the session SHAPE are the tenant tree's own
-    (``config/tos_runtime/cp3-setup-d-long/calendar.yaml``); only the
-    CONTINUOUS end moves, which is exactly the value the production file would
-    change if the exchange moved the close — and the point of reading it from
-    the calendar rather than hardcoding 15:45.
-    """
+    """A tenant-shaped calendar whose target session is short, so the loop is fast."""
     source = yaml.safe_load(
         (_REPO_ROOT / "config/tos_runtime/cp3-setup-d-long/calendar.yaml").read_text(
             encoding="utf-8"
@@ -402,11 +354,7 @@ def _build(tmp_path: Path, market: Market, **overrides: Any):
 
 
 def _declaration_anchor() -> Any:
-    """The 08:45 anchor :data:`TENANT_TREE`'s declaration counts from.
-
-    The one value the bind accepts, so a test can exercise everything around it
-    without a boot.
-    """
+    """The 08:45 anchor :data:`TENANT_TREE`'s declaration counts from."""
     return resolve_open_anchor(
         cli_value=f"{OPEN_HM[0]:02d}:{OPEN_HM[1]:02d}",
         first_session=TARGET,
@@ -415,11 +363,7 @@ def _declaration_anchor() -> Any:
 
 
 def _minute_of(raw_event_id: str) -> datetime:
-    """The bar's naive-KST minute, back out of B1a's own join key.
-
-    ``derive_raw_event_id`` stamps ``%z`` and the replay's contexts are
-    KST-aware, so the key carries ``+0900``.
-    """
+    """The bar's naive-KST minute, back out of B1a's own join key."""
     return datetime.strptime(raw_event_id.split(":1m:")[1], "%Y%m%dT%H%M%S%z").replace(
         tzinfo=None
     )
@@ -442,13 +386,7 @@ def _journal_rows(path: Path) -> list[dict]:
 def test_item1_live_lines_equal_b1a_over_a_ten_session_frame(
     tmp_path: Path, market: Market, inputs: dict
 ) -> None:
-    """The real-time lines' fifteen fields == B1a's over a LONGER frame.
-
-    The producer seeds by window fill (four sessions here, capacity 993 against
-    the 780 the strategy YAML declares); B1a is run over all ten. Every
-    published ``raw_event_id`` must carry byte-identical field values, which is
-    what makes a B3 join on that key meaningful.
-    """
+    """The real-time lines' fifteen fields == B1a's over a LONGER frame."""
     producer, _clock, quotes = _build(tmp_path, market)
     producer.boot()
     producer.run_session()
@@ -472,15 +410,7 @@ def test_item1_live_lines_equal_b1a_over_a_ten_session_frame(
 def test_item1_red_a_three_session_seed_breaks_the_equivalence(
     market: Market, inputs: dict
 ) -> None:
-    """The red proof §5 1 names: shrink the seed to three sessions and this fails.
-
-    Measured here rather than asserted: three sessions leave the causal
-    ``_atr_window`` at 683 of 780, so ``hi_vol``'s percentile is taken over a
-    window that does not reach as far back, and the published ``hi_vol`` flips
-    on the bars whose ATR sits between the two thresholds. Without this,
-    "the live path matches B1a" would hold for any seed length and would be
-    saying nothing about the seed rule at all.
-    """
+    """The red proof §5 1 names: shrink the seed to three sessions and this fails."""
     reference = _offline_target_records(market, inputs, SEED_DAYS)
     short = _offline_target_records(market, inputs, SEED_DAYS[-3:])
     flipped = [
@@ -495,11 +425,7 @@ def test_item1_red_a_three_session_seed_breaks_the_equivalence(
 def test_item1_the_window_fill_rule_counts_capacity_not_sessions(
     market: Market, inputs: dict
 ) -> None:
-    """Four kept sessions, 993 capacity: (sessions - 1) x 331 in-window bars.
-
-    PR-1 measured exactly this table (evidence §5.2: 10-13 -> 331, 10-14 -> 662,
-    10-15 -> 993), and it is why the stopping condition is capacity.
-    """
+    """Four kept sessions, 993 capacity: (sessions - 1) x 331 in-window bars."""
     seed = inputs["document"].seed
     assert seed is not None
     required = seed.min_samples
@@ -552,16 +478,7 @@ def test_item2_as_of_ms_must_advance(tmp_path: Path) -> None:
 def test_item2_red_a_non_advancing_stamp_is_refused(
     tmp_path: Path, second: int
 ) -> None:
-    """Equal is refused as well as backwards — and the session goes ON.
-
-    The reader returns rows strictly newer than ``after_as_of_ms``, so an EQUAL
-    stamp is a line nothing can ever consume; a ``>=`` here would admit exactly
-    the silent loss the guard is named for.
-
-    Plan §2 5 says to refuse THAT WRITE and log it. It does not say to end the
-    session, and raising would have cost every remaining minute of a market day
-    (review L6) — so this returns an outcome the caller counts.
-    """
+    """Equal is refused as well as backwards — and the session goes ON."""
     journal = _journal_at(tmp_path / "journal.jsonl", [1_000, second, 1_002])
     assert journal.append(_row()).written
 
@@ -577,15 +494,7 @@ def test_item2_red_a_non_advancing_stamp_is_refused(
 def test_item2_red_the_stamp_is_taken_after_produce_bars_not_before(
     tmp_path: Path, market: Market, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The B1 defect, as a clock that moves DURING the compute.
-
-    The producer was measured at ~0.44 s late in a session, against a tenant
-    budget of ``max_age_ms`` 800 with 300 ms left for the collector. A stamp
-    taken before the compute is therefore stale on arrival. Here the fake clock
-    advances 5 s inside the compute, so a pre-compute stamp is 5 s behind the
-    post-compute clock and the assertion below fails — which is exactly what it
-    did before the fix.
-    """
+    """The B1 defect, as a clock that moves DURING the compute."""
     producer, clock, _quotes = _build(tmp_path, market)
     clock.moment = datetime(
         TARGET.year, TARGET.month, TARGET.day, 9, 10, 5, tzinfo=producer_mod.KST
@@ -614,12 +523,7 @@ def test_item2_red_the_stamp_is_taken_after_produce_bars_not_before(
 def test_item2_one_line_per_write_and_catch_up_is_counted_not_batched(
     tmp_path: Path, market: Market
 ) -> None:
-    """A late start freezes the whole morning but writes ONE line for it.
-
-    ``decide_tick`` keeps only the newest observation of a polled batch, so a
-    second line in one write would never be consumed. The bars behind it are
-    counted as ``skipped_behind``.
-    """
+    """A late start freezes the whole morning but writes ONE line for it."""
     producer, clock, _quotes = _build(tmp_path, market)
     clock.moment = datetime(
         TARGET.year, TARGET.month, TARGET.day, 9, 10, 5, tzinfo=producer_mod.KST
@@ -655,12 +559,7 @@ def test_item3_no_later_raw_row_means_no_publication(market: Market) -> None:
 def test_item3_a_sub_threshold_successor_row_still_completes_the_bar(
     market: Market,
 ) -> None:
-    """The reason completion is judged on raw rows and not on parsed bars.
-
-    ``KIS_MINUTE_BAR_MIN_VOLUME`` is 10, so a successor minute with volume 1 is
-    dropped by ``parse_ohlcv`` and never becomes a bar. A parsed-row rule would
-    leave bar ``m`` forever incomplete; the raw-row rule completes it.
-    """
+    """The reason completion is judged on raw rows and not on parsed bars."""
     rows = _target_rows_through(market, 4)
     rows.append(_raw_row(market.target_bars[5], volume=1))
     step = frame_mod.freeze_step(
@@ -678,12 +577,7 @@ def test_item3_a_sub_threshold_successor_row_still_completes_the_bar(
 def test_item3_the_closing_gap_bar_completes_on_a_later_row_not_m_plus_one(
     market: Market,
 ) -> None:
-    """The measured 15:34 case (evidence §1.6 / §2.2), in miniature.
-
-    Bar ``k`` has no ``k+1`` row at all (the call-auction gap). The plan's
-    literal ``m+1`` rule would skip it; widening "successor" to any strictly
-    later raw row completes it when the session's final row arrives.
-    """
+    """The measured 15:34 case (evidence §1.6 / §2.2), in miniature."""
     gap_bar = market.target_bars[20]
     final_bar = market.target_bars[30]
     rows = _target_rows_through(market, 20) + [_raw_row(final_bar)]
@@ -702,12 +596,7 @@ def test_item3_the_closing_gap_bar_completes_on_a_later_row_not_m_plus_one(
 def test_item3_the_last_bar_of_the_day_completes_only_on_session_end(
     market: Market,
 ) -> None:
-    """The measured 15:45 case: no later row can EVER exist (evidence §2.2).
-
-    Widening the successor rule does not help here, which is why the session-end
-    clause is required and not optional. Red proof of the clause: with
-    ``session_ended=False`` the same rows publish nothing.
-    """
+    """The measured 15:45 case: no later row can EVER exist (evidence §2.2)."""
     last = market.target_bars[-1]
     rows = [_raw_row(last)]
     kwargs = {
@@ -724,19 +613,7 @@ def test_item3_the_last_bar_of_the_day_completes_only_on_session_end(
 def test_item3_a_full_run_freezes_the_gap_bar_and_publishes_the_session_end_bar(
     tmp_path: Path, market: Market
 ) -> None:
-    """End to end, with a hole in the raw feed where 15:35-15:44 was.
-
-    The session's second-to-last minute is withheld from the fixture entirely,
-    so the bar before it has no ``m+1`` successor — the 15:34 shape — and the
-    last bar is the session end minute — the 15:45 shape.
-
-    **The two get different dispositions** (review M1). The gap bar is
-    COMPLETED into the frame and written to Parquet, which is all evidence §2.2
-    requires and all B1a parity needs; it is NOT published, because plan §3.3
-    skips publication after G and a line stamped at 15:46 for a 15:34 bar would
-    be consumed as the current observation. The session-end bar IS published,
-    because 15:46 is its own boundary.
-    """
+    """End to end, with a hole in the raw feed where 15:35-15:44 was."""
     withheld = market.target_bars[-2][1]
     thinned = Market(
         sessions=market.sessions,
@@ -767,24 +644,7 @@ def test_item3_a_full_run_freezes_the_gap_bar_and_publishes_the_session_end_bar(
 def test_item3_red_a_late_bar_does_not_steal_the_current_bars_publication(
     tmp_path: Path, market: Market
 ) -> None:
-    """The measured M1 cascade: two late rows in a row.
-
-    Reproduces the reviewer's scenario. One minute's row arrives past G so its
-    boundary ends in ``missing_no_successor``; at the NEXT boundary the first
-    poll completes only that older bar. The first cut returned there — it
-    published the stale bar under a fresh stamp and never looked for the
-    current bar again, so the current bar was lost with no counter naming it.
-
-    Now: the late bar is frozen and counted, the loop keeps polling, and the
-    current bar is the one that gets published.
-
-    **The second hold is what makes this test discriminate** (review N2).
-    Holding only ``successor`` left both bars complete in the NEXT boundary's
-    very first poll, so "return on the late bar" and "keep polling" produced the
-    same journal and the mutation passed. Holding ``successor``'s own successor
-    to 2.5 s — past the first poll at +1.8 s, inside G — puts the late bar
-    ALONE in that first poll, which is the shape the cascade needs.
-    """
+    """The measured M1 cascade: two late rows in a row."""
     starved = market.target_bars[25][1]
     successor = market.target_bars[26][1]
     producer, _clock, quotes = _build(tmp_path, market)
@@ -811,25 +671,7 @@ def test_item3_red_a_late_bar_does_not_steal_the_current_bars_publication(
 def test_item3_red_a_stalled_poll_publishes_the_newest_frozen_bar(
     tmp_path: Path, market: Market
 ) -> None:
-    """One poll that returns past the NEXT boundary (review N1).
-
-    Reachable without anything exotic: one request may take 3 x 10 s of
-    transport timeout plus 2 x 2 s of backoff, and ``history()`` escalation adds
-    a second request on top of that.
-
-    The exact repro the reviewer wrote: ``catch_up``'s row is held 30 s, so
-    ``stalled``'s own boundary finds no successor, and the poll issued at
-    09:16:08 does not return until 09:17:06 — by which time ``following``'s row
-    exists and BOTH bars are complete in that one response.
-
-    Before the fix the pair was lost under two wrong labels: ``stalled`` was
-    published over a frame that already ended at ``catch_up``, so ``build_line``
-    returned ``omitted_unusable``; ``catch_up`` was counted ``skipped_behind``
-    and then, at its own boundary, polled for the full G and logged
-    ``missing_no_successor`` with ``bar_minute_traded: true`` — for a bar that
-    was sitting frozen in the frame. Now the newest newly frozen bar is
-    published as a catch-up and the boundary it already covered returns at once.
-    """
+    """One poll that returns past the NEXT boundary (review N1)."""
     stalled = market.target_bars[30][1]
     catch_up = market.target_bars[31][1]
     following = market.target_bars[32][1]
@@ -874,26 +716,7 @@ def test_item3_red_a_stalled_poll_publishes_the_newest_frozen_bar(
 def test_red_i1_a_minute_that_never_existed_is_not_called_already_published(
     tmp_path: Path, market: Market
 ) -> None:
-    """**PR #898 round-3 review I1.** The reviewer's exact repro.
-
-    Minute ``m+1`` leaves no raw row at all, and the poll at ITS boundary
-    stalls past ``m+3``'s row, so one response completes ``m`` and ``m+2``
-    together and the catch-up publishes ``m+2``. The next boundary is about
-    ``m+1`` — a minute that never traded.
-
-    The first cut answered that boundary from the last PUBLISHED minute alone
-    (``bar_minute <= last_published_minute``), so it logged
-    ``already_published`` for ``m+1``: a publication claim about a bar that was
-    never frozen, never published, and never existed. The counter then read 2
-    for one real catch-up. The predicate is now the FRAME — ``m+1`` is not in
-    it and never can be (``freeze_step`` only returns bars after the last
-    frozen minute), so the boundary records the true reason,
-    ``no_raw_row_for_minute``.
-
-    Remove the ``_is_frozen`` branch of
-    :meth:`LiveProducer._boundary_already_settled` and this test goes red on
-    ``already_published == 1``.
-    """
+    """**PR #898 round-3 review I1.** The reviewer's exact repro."""
     m = market.target_bars[30][1]
     missing = market.target_bars[31][1]
     m2 = market.target_bars[32][1]
@@ -941,20 +764,7 @@ def test_red_i1_a_minute_that_never_existed_is_not_called_already_published(
 def test_red_i2_an_omitted_catch_up_does_not_count_as_published(
     tmp_path: Path, market: Market
 ) -> None:
-    """**PR #898 round-3 review I2.** ``last_published_minute`` after the WRITE.
-
-    The catch-up bar's ``build_line`` returns ``omitted_unusable``, so no line
-    is written for it. The next boundary is about that same bar, and it must
-    not claim a publication that did not happen — nor poll the full G and then
-    report ``missing_no_successor`` with ``bar_minute_traded: true`` about a bar
-    sitting completed in the frame, which is what the first cut did.
-
-    Two red proofs in one body: move ``published_minutes.add`` above the
-    ``outcome.row is None`` return and ``already_published`` becomes 1; drop
-    the frozen-but-unpublished branch of
-    :meth:`LiveProducer._boundary_already_settled` and ``missing_no_successor``
-    becomes 1 with ``bar_minute_traded: true``.
-    """
+    """**PR #898 round-3 review I2.** ``last_published_minute`` after the WRITE."""
     stalled = market.target_bars[30][1]
     catch_up = market.target_bars[31][1]
     producer, clock, quotes = _build(tmp_path, market)
@@ -1019,13 +829,7 @@ def test_red_i2_an_omitted_catch_up_does_not_count_as_published(
 def test_item4_a_response_that_would_move_an_earlier_bar_cannot(
     market: Market,
 ) -> None:
-    """A frozen bar is never re-parsed, so a revised row for it is invisible.
-
-    The input that makes this bite: the same minute re-served with a different
-    close. Only rows strictly newer than the last frozen bar are parsed, so the
-    revision is not in the parse at all — which is what keeps a published line
-    from being contradicted by a later one.
-    """
+    """A frozen bar is never re-parsed, so a revised row for it is invisible."""
     frozen_bar = market.target_bars[5]
     revised = list(frozen_bar)
     revised[5] = revised[5] + 3.0
@@ -1059,11 +863,7 @@ def test_item4_a_response_that_would_move_an_earlier_bar_cannot(
 def test_item4_the_frozen_frame_is_append_only_across_a_whole_run(
     tmp_path: Path, market: Market
 ) -> None:
-    """Every published bar's own ``fields`` stay as published, run-long.
-
-    A re-parse that moved an earlier bar would show up here as a frame whose
-    bar values no longer match the line that was written from it.
-    """
+    """Every published bar's own ``fields`` stay as published, run-long."""
     producer, _clock, _quotes = _build(tmp_path, market)
     producer.boot()
     producer.run_session()
@@ -1078,13 +878,7 @@ def test_item4_the_frozen_frame_is_append_only_across_a_whole_run(
 
 
 def test_item5_a_half_written_journal_is_never_visible(tmp_path: Path) -> None:
-    """Whole-file replacement: a reader only ever sees complete lines.
-
-    Proved on the file system rather than by reading the code: the temp file
-    does not carry the journal's name, so a reader globbing or opening the
-    journal path cannot observe a partial write, and after the replace the file
-    holds exactly the complete lines.
-    """
+    """Whole-file replacement: a reader only ever sees complete lines."""
     journal = _journal_at(tmp_path / "journal.jsonl", [1_000, 1_001])
     assert journal.append(_row()).written
     after_first = (tmp_path / "journal.jsonl").read_text(encoding="utf-8")
@@ -1109,19 +903,7 @@ def test_item5_a_half_written_journal_is_never_visible(tmp_path: Path) -> None:
 def test_item5_a_crashed_parquet_write_is_not_picked_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The in-flight temp file must be invisible to both ``*.parquet`` globs.
-
-    B1a's ``discover_input_files`` globs ``year=*/month=*/day=*/*.parquet`` and
-    the store's own reader uses ``rglob("*.parquet")``, so a half-written file
-    with that suffix would be READ as input.
-
-    Measured AT THE INSTANT a crash would leave the temp file behind — between
-    ``to_parquet`` and ``os.replace`` — because that is the only moment the file
-    exists. ⚠ An earlier version of this test planted its own ``.tmp`` leftover
-    afterwards instead; that passes whatever the producer names its temp file,
-    i.e. it was a guard that admitted exactly what it claimed to block
-    (measured: renaming the temp file to ``*.parquet`` left it green).
-    """
+    """The in-flight temp file must be invisible to both ``*.parquet`` globs."""
     market_root = tmp_path / "market"
     day = date(2026, 10, 19)
     seen: list[tuple[list[str], int]] = []
@@ -1182,27 +964,7 @@ def _module_source(name: str, root: Path) -> Path | None:
 
 
 def _import_closure(module_name: str, *, root: Path | None = None) -> set[str]:
-    """Every module reachable by a static import walk from *module_name*.
-
-    Static, not ``sys.modules``: an order path imported lazily inside a
-    function would not appear in a runtime snapshot of a module that was never
-    called, and "we never called it" is not the claim being made.
-
-    Two things the first cut got wrong and this does not (review M3):
-
-    * **parent packages.** Importing ``a.b.c`` executes ``a/__init__.py`` and
-      ``a/b/__init__.py``, so whatever THOSE import is in the graph too. The
-      measured consequence of skipping them: the real closure reached
-      ``shared.execution`` through ``shared.backtest.config``, and the old walk
-      reported the producer as having no ``shared.execution`` edge at all.
-      (Both edges are gone since L7 — see :data:`PURE_SHARED_EXECUTION` — so
-      the two walks agree on that module today. The planted-edge red proof
-      below, not the real closure, is what keeps this walker honest.)
-    * **relative imports.** ``from .b import thing`` has ``node.module is
-      None`` or a non-zero ``node.level``; the old walk skipped every one, so
-      any package that reaches an order path through its own siblings was
-      invisible.
-    """
+    """Every module reachable by a static import walk from *module_name*."""
     base = _REPO_ROOT if root is None else root
     seen: set[str] = set()
     queue = [module_name]
@@ -1265,15 +1027,7 @@ def producer_closure() -> set[str]:
 def test_item5_the_producer_import_graph_has_no_order_path(
     forbidden: str, producer_closure: set[str]
 ) -> None:
-    """No order-emitting module, and no ``tos``/``tos_runtime``, in the closure.
-
-    What is actually checked: the static closure — including parent packages
-    and relative imports — contains none of
-    :data:`ORDER_EMITTING_MODULES`. It does NOT claim the closure avoids
-    ``shared.execution`` entirely; it does not, and
-    :func:`test_item5_the_reached_shared_execution_modules_are_exactly_the_pure_set`
-    pins which parts it reaches.
-    """
+    """No order-emitting module, and no ``tos``/``tos_runtime``, in the closure."""
     offending = sorted(
         name
         for name in producer_closure
@@ -1293,16 +1047,7 @@ def band_probe_closure() -> set[str]:
 def test_red_the_band_process_import_graph_has_no_order_path(
     forbidden: str, band_probe_closure: set[str]
 ) -> None:
-    """⛔ The SAME pin as the producer's, for the SAME reason (band plan v3).
-
-    The band GET is a second process that resolves the real futures keys, so
-    "zero real futures orders" has to be enforced on its import graph too —
-    the producer-only pin stopped covering the whole credentialed surface the
-    moment the band moved out of it. Measured: the probe's closure reaches
-    exactly the producer's ``shared.execution`` set and nothing else new
-    besides ``band_line`` and its own module, so this pin costs nothing today
-    and turns a future order-path import red.
-    """
+    """⛔ The SAME pin as the producer's, for the SAME reason (band plan v3)."""
     offending = sorted(
         name
         for name in band_probe_closure
@@ -1316,14 +1061,7 @@ def test_red_the_band_process_import_graph_has_no_order_path(
 def test_the_band_process_reaches_no_shared_execution_module_the_producer_does_not(
     band_probe_closure: set[str], producer_closure: set[str]
 ) -> None:
-    """Equality with the producer's pure set, not containment.
-
-    Both processes carry the same credentials against the same host, so the
-    honest statement is that the band process widened nothing. A deny list
-    would stay green on the next module; equality does not. Since L7 that set
-    is empty (see :data:`PURE_SHARED_EXECUTION`), so this now reads "neither
-    process reaches ``shared.execution`` at all".
-    """
+    """Equality with the producer's pure set, not containment."""
 
     def reached(closure: set[str]) -> set[str]:
         return {
@@ -1343,16 +1081,7 @@ def test_the_band_process_reaches_no_shared_execution_module_the_producer_does_n
 def test_item5_the_reached_shared_execution_modules_are_exactly_the_pure_set(
     producer_closure: set[str],
 ) -> None:
-    """Exact equality, so a newly reached module is red rather than tolerated.
-
-    The producer used to reach ``shared.execution`` transitively — through
-    ``shared.backtest.config`` and the package ``__init__``'s fan-out
-    re-export. L7 removed both, so the measured set is now empty. A containment
-    check over a deny list would stay green when the next refactor pulls one
-    back in; equality does not. Each allowlisted module is also checked to
-    contain no order call, so the list cannot absorb one that grows a wire path
-    later.
-    """
+    """Exact equality, so a newly reached module is red rather than tolerated."""
     reached = {
         name
         for name in producer_closure
@@ -1403,13 +1132,7 @@ def test_item5_the_config_pins_reach_the_environment(tmp_path: Path) -> None:
 def test_item5_red_an_unfilled_seed_window_refuses_to_start(
     tmp_path: Path, market: Market
 ) -> None:
-    """The post-roll blackout, as a startup refusal rather than a short seed.
-
-    The failing input is a market with only two dense sessions available before
-    the target — PR-1's measured post-roll shape (one dense day, capacity
-    0/780). The producer must refuse rather than run with a window that makes
-    ``hi_vol`` differ from B1a's.
-    """
+    """The post-roll blackout, as a startup refusal rather than a short seed."""
     thin = Market(
         sessions={day: market.sessions[day] for day in SEED_DAYS[-2:]},
         target_bars=market.target_bars,
@@ -1425,13 +1148,7 @@ def test_item5_red_an_unfilled_seed_window_refuses_to_start(
 def test_a_tenant_tree_with_no_declaration_refuses_to_start(
     tmp_path: Path, market: Market
 ) -> None:
-    """P2-c: no ``fields.yaml``, no session — and no quote is fetched.
-
-    The producer computes the fifteen fields from the declaration, so a tree
-    without one has nothing to publish. The refusal is a
-    ``LiveProducerRefused`` rather than a ``FieldSpecError`` because that is the
-    one exception the runner reads as "the producer did not start".
-    """
+    """P2-c: no ``fields.yaml``, no session — and no quote is fetched."""
     producer, _clock, _quotes = _build(tmp_path, market)
     producer.tenant_tree = tmp_path / "not-a-tree"
     with pytest.raises(LiveProducerRefused, match="not usable for this session"):
@@ -1444,12 +1161,7 @@ def test_a_tenant_tree_with_no_declaration_refuses_to_start(
 def test_a_declaration_bound_to_another_open_refuses_to_start(
     tmp_path: Path, market: Market
 ) -> None:
-    """The stock tree (09:00) under the futures producer config (08:45).
-
-    The concrete wrong output it prevents: ``entry_window`` true from 09:15
-    instead of 09:00, on every bar, published as a bare bool that cannot say
-    which open it was counted from.
-    """
+    """The stock tree (09:00) under the futures producer config (08:45)."""
     producer, _clock, _quotes = _build(tmp_path, market)
     producer.tenant_tree = (
         _REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-stock-005930"
@@ -1464,18 +1176,7 @@ def test_a_declaration_bound_to_another_open_refuses_to_start(
 def test_a_declaration_missing_a_required_param_is_refused_by_the_loader(
     tmp_path: Path, market: Market
 ) -> None:
-    """A tree whose ``session.minutes_since_open`` lost ``open_hour`` refuses.
-
-    **This pins the LOADER's refusal, not the bind's fallback clause**
-    (#1101 re-review LOW 3). ``open_hour`` is a required param in the catalog,
-    so ``parse_fields_document`` refuses the file with a ``FieldSpecError``
-    before the bind ever reads ``params["open_hour"]`` — the refusal here
-    predates #1068 and would hold with the fallback clause removed. What it is
-    worth: the shape the runner sees for this input is a refusal naming the
-    key, not a traceback.
-    ``test_a_bind_that_ends_in_a_bare_lookup_error_is_still_a_refusal`` is the
-    one that pins the clause itself.
-    """
+    """A tree whose ``session.minutes_since_open`` lost ``open_hour`` refuses."""
     import shutil
 
     tree = tmp_path / "tree"
@@ -1499,15 +1200,7 @@ def test_a_declaration_missing_a_required_param_is_refused_by_the_loader(
 def test_a_bind_that_ends_in_a_bare_lookup_error_is_still_a_refusal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#1068 review LOW 1, the fallback clause itself.
-
-    ``parse_fields_document`` refuses a declaration that is missing a required
-    param, so on a loader-accepted file the bind's own ``params[...]`` lookups
-    and ``int()``/``float()`` coercions cannot raise today — which is why the
-    test above goes through the loader's refusal. This pins the fallback: an
-    exception the bind did not dress up still reaches the caller as the
-    ``LiveProducerRefused`` the runner knows, naming the file it read.
-    """
+    """#1068 review LOW 1, the fallback clause itself."""
     anchor = _declaration_anchor()
 
     def _raise(*_args: Any, **_kwargs: Any) -> None:
@@ -1523,12 +1216,7 @@ def test_a_bind_that_ends_in_a_bare_lookup_error_is_still_a_refusal(
 def test_the_declaration_is_read_once_and_the_digest_is_those_bytes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#1101 re-review LOW 1. The parse and the digest see the SAME read.
-
-    Two reads cannot be told apart by their result on a file nobody is editing
-    — so this counts them. A second read is also a second answer to "which
-    declaration is this session's", and the lineage carries only one.
-    """
+    """#1101 re-review LOW 1. The parse and the digest see the SAME read."""
     anchor = _declaration_anchor()
     real_read_bytes = Path.read_bytes
     reads: list[str] = []
@@ -1555,13 +1243,7 @@ def test_the_declaration_is_read_once_and_the_digest_is_those_bytes(
 def test_the_lineage_digest_is_the_declaration_the_bind_accepted(
     tmp_path: Path, market: Market, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#1068 review LOW 2. One read of ``fields.yaml``, one digest.
-
-    The concrete wrong output a second read gives: the file edited after the
-    bind accepted it (here, between the declaration and the seed) is the one
-    the lineage names — a digest that no field in this session was computed
-    from, recorded as the provenance of every published row.
-    """
+    """#1068 review LOW 2. One read of ``fields.yaml``, one digest."""
     import shutil
 
     tree = tmp_path / "tree"
@@ -1592,14 +1274,7 @@ def test_the_lineage_digest_is_the_declaration_the_bind_accepted(
 def test_a_publish_set_the_tenant_policy_does_not_declare_refuses_to_start(
     tmp_path: Path, market: Market
 ) -> None:
-    """Review #1067 L2: the row is the declaration's publish list, so the set
-    is checked against the tenant's ``critical_input_policy.yaml`` at START.
-
-    The concrete input: the LONG tree with one extra published field. The
-    producer would write ``mso_x1`` into every row, and the policy declares no
-    ``max_age_ms`` for it — an input in the snapshot that nothing set a
-    freshness bound on.
-    """
+    """Review #1067 L2: the row is the declaration's publish list, so the set"""
     import shutil
 
     tree = tmp_path / "tree"
@@ -1623,12 +1298,7 @@ def test_a_publish_set_the_tenant_policy_does_not_declare_refuses_to_start(
 def test_item5_red_a_reused_session_directory_refuses_to_start(
     tmp_path: Path, market: Market
 ) -> None:
-    """Append-only writes mean a second run into one directory loses the window.
-
-    The failing input is a directory that already holds one part file: B1a's
-    ``_bar_lookup`` refuses duplicate timestamps, so the whole session's offline
-    input would be lost rather than doubled.
-    """
+    """Append-only writes mean a second run into one directory loses the window."""
     producer, _clock, _quotes = _build(tmp_path, market)
     sinks_mod.append_bar_part(
         producer.market_root,
@@ -1644,15 +1314,7 @@ def test_item5_red_a_reused_session_directory_refuses_to_start(
 def test_item5_red_a_second_producer_on_one_session_is_refused(
     tmp_path: Path,
 ) -> None:
-    """The lock is per SESSION, not per journal (review L5).
-
-    The failing input is the one a per-journal lock let through: two producers
-    aimed at the same ``--session-dir`` with DIFFERENT ``--journal`` paths.
-    Both would then append to the same Parquet partitions, which is the
-    duplicate-timestamp input loss ``refuse_if_partitions_exist`` exists to
-    prevent — and neither journal path would collide, so a per-journal lock saw
-    nothing wrong.
-    """
+    """The lock is per SESSION, not per journal (review L5)."""
     market_root = tmp_path / "session" / "market"
     held = sinks_mod.acquire_session_lock(market_root)
     try:
@@ -1667,15 +1329,7 @@ def test_item5_red_a_second_producer_on_one_session_is_refused(
 def test_item5_red_the_lock_is_held_while_the_refusals_run(
     tmp_path: Path, market: Market, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ORDERING, observed rather than assumed (review L5).
-
-    The refusals read the very state a second producer is about to create, so
-    checking before locking is a race both processes win. Single-threaded, the
-    way to see the order is from inside a refusal: while
-    ``refuse_if_partitions_exist`` runs, a second ``acquire_session_lock`` on
-    the same market root must already FAIL. If the lock were taken afterwards
-    it would succeed, and this test is what turns that red.
-    """
+    """ORDERING, observed rather than assumed (review L5)."""
     observed: dict[str, bool] = {}
     real_refuse = producer_mod.refuse_if_partitions_exist
 
@@ -1699,12 +1353,7 @@ def test_item5_red_the_lock_is_held_while_the_refusals_run(
 def test_item5_red_a_second_producer_on_the_same_session_dir_is_refused(
     tmp_path: Path, market: Market
 ) -> None:
-    """Two producers, one session dir, two DIFFERENT journals (review L5).
-
-    This is the input a per-journal lock let through: neither journal path
-    collides, so the old lock saw nothing wrong, and both would then append to
-    the same Parquet partitions — the duplicate timestamps B1a refuses.
-    """
+    """Two producers, one session dir, two DIFFERENT journals (review L5)."""
     first, _clock, _quotes = _build(tmp_path, market)
     first.boot()
     try:
@@ -1754,12 +1403,7 @@ def test_item5_red_an_unknown_or_missing_config_key_is_refused(
 def test_item5_the_shipped_config_carries_the_operator_confirmed_delta_and_g(
     tmp_path: Path,
 ) -> None:
-    """δ and G live in YAML, not in code, and carry the confirmed values.
-
-    Operator decision 2026-10-14 confirmed δ = 1.8 s and G = 10 s; the PR-1
-    evidence had only proposed them and refused to let them be written into
-    code. Confirmation does not move them out of configuration.
-    """
+    """δ and G live in YAML, not in code, and carry the confirmed values."""
     shipped = config_mod.load_config(
         _REPO_ROOT / "config/tos_probes/cp3-live-producer.yaml", repo_root=_REPO_ROOT
     )
@@ -1788,15 +1432,7 @@ def test_item5_the_shipped_config_carries_the_operator_confirmed_delta_and_g(
 def test_item5_red_a_first_page_that_misses_the_open_escalates(
     tmp_path: Path, market: Market
 ) -> None:
-    """With nothing frozen yet, the page must reach the session OPEN (review M2).
-
-    The failing input: a page so short it cannot reach 08:45. The first cut
-    only escalated when something was already frozen, so the very first
-    successful page started today's frame mid-morning — a hole B1a does not
-    have, in the one place no later poll repairs. Here the page carries two
-    rows; the producer must fall back to ``history()`` and the frame must start
-    at the session open.
-    """
+    """With nothing frozen yet, the page must reach the session OPEN (review M2)."""
     producer, clock, quotes = _build(tmp_path, market)
     producer.boot()
     assert producer.frozen == [], "the premise is an empty frame at the first poll"
@@ -1820,31 +1456,15 @@ def test_item5_red_a_first_page_that_misses_the_open_escalates(
 
 
 def test_a_date_in_a_year_the_calendar_lists_no_holidays_for_still_runs() -> None:
-    """The 2027 cliff, gone (operator directive 2026-11-20).
-
-    Measured before this change: a 2027-01-04 target raised
-    ``LiveProducerRefused`` at ``producer.boot``'s calendar check, because the
-    reader demanded a declared covered year and the tenant calendar carries
-    2026 holidays only. The calendar is now known-holidays-only: an unlisted
-    weekday is a trading day whatever its year, so no one has to renew a
-    declaration every December.
-
-    The other two directions stay: a LISTED holiday and a weekend are not
-    trading days. Since 2026-11-28 the calendar also LISTS 2027 (filled from the
-    2027 월력요항), so 2027-01-01 moved from "unlisted, the data settles it" to
-    "listed, skipped" — the rule under test is still that an unlisted weekday
-    (2027-01-07 here) is a trading day in a year nothing else is declared for.
-    """
+    """The 2027 cliff, gone (operator directive 2026-11-20)."""
     cal = _tenant_calendar()
     assert cal.is_trading_day(date(2027, 1, 4)) is True
-    assert cal.is_trading_day(date(2027, 1, 7)) is True  # unlisted weekday
-    assert cal.is_trading_day(date(2026, 12, 25)) is False  # 크리스마스, listed
-    assert cal.is_trading_day(date(2026, 12, 31)) is False  # KRX 연말, listed
-    assert cal.is_trading_day(date(2027, 1, 1)) is False  # 신정, listed 2026-11-28
-    assert cal.is_trading_day(date(2027, 1, 2)) is False  # Saturday
+    assert cal.is_trading_day(date(2027, 1, 7)) is True
+    assert cal.is_trading_day(date(2026, 12, 25)) is False
+    assert cal.is_trading_day(date(2026, 12, 31)) is False
+    assert cal.is_trading_day(date(2027, 1, 1)) is False
+    assert cal.is_trading_day(date(2027, 1, 2)) is False
 
-    # The walk reaches across the year end without refusing, and steps over the
-    # closed days the calendar DOES list (2026-12-31, 2027-01-01).
     assert list(cal.trading_days_before(date(2027, 1, 5), max_calendar_days=10)) == [
         date(2027, 1, 4),
         date(2026, 12, 30),
@@ -1863,12 +1483,7 @@ def test_a_date_in_a_year_the_calendar_lists_no_holidays_for_still_runs() -> Non
     ],
 )
 def test_no_shipped_producer_config_declares_a_calendar_range(shipped: str) -> None:
-    """The key is gone from the loader, so a config still carrying it is refused.
-
-    ``load_config`` refuses unknown keys, which is what makes this a red proof:
-    if one of the four files had kept ``calendar_covered_years``, this would
-    raise instead of loading.
-    """
+    """The key is gone from the loader, so a config still carrying it is refused."""
     path = _REPO_ROOT / "config/tos_probes" / shipped
     keys = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert "calendar_covered_years" not in keys
@@ -1879,14 +1494,7 @@ def test_no_shipped_producer_config_declares_a_calendar_range(shipped: str) -> N
 def test_item5_the_token_cache_is_scoped_to_the_app_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The cache path carries the app-key fingerprint (review L2).
-
-    Dropping it is what PR-1's own derivation exists to prevent: the stock
-    ``KISToken`` cache keys on the domain alone, so two different app keys
-    would share one token file and a reissue for one would hand the other a
-    token its key never minted. The fingerprint is irreversible, so the path
-    names the key without carrying it.
-    """
+    """The cache path carries the app-key fingerprint (review L2)."""
     from tools.broker_probes.common import secret_fingerprint
 
     captured: dict[str, Any] = {}
@@ -1913,18 +1521,7 @@ def test_item5_the_token_cache_is_scoped_to_the_app_key(
 
 
 def test_an_unlisted_closed_weekday_is_skipped_by_the_seed_walk(inputs: dict) -> None:
-    """The concrete input the dropped coverage declaration used to cover.
-
-    2027-01-07 stands in for "a holiday nobody added" — a weekday the tenant
-    calendar does not list, which the broker answers with no rows at all. The
-    walk asks for it, gets nothing, and treats it as closed: dropped as
-    :data:`frame.SEED_DROP_NO_RAW_ROWS`, walked past, and recorded. The seed
-    still fills, from the four days that DID answer.
-
-    The controls are the LISTED holidays, which are never even requested:
-    2026-12-31 (KRX 연말) and 2027-01-01 (신정 — listed since 2026-11-28 filled
-    2027 from the 월력요항; before that it was this test's unlisted example).
-    """
+    """The concrete input the dropped coverage declaration used to cover."""
     target = date(2027, 1, 8)
     open_days = [date(2026, 12, 30), date(2027, 1, 4), date(2027, 1, 5)]
     open_days.append(date(2027, 1, 6))
@@ -1961,11 +1558,7 @@ def test_an_unlisted_closed_weekday_is_skipped_by_the_seed_walk(inputs: dict) ->
 
 
 def test_item5_the_session_window_comes_from_the_calendar(tmp_path: Path) -> None:
-    """Not a literal 15:45: a moved close must move the completion rule.
-
-    Red proof of "read from the calendar": a calendar whose CONTINUOUS end is
-    09:20 must yield a 09:21 end boundary, which a hardcoded 15:46 could not.
-    """
+    """Not a literal 15:45: a moved close must move the completion rule."""
     tenant = _tenant_calendar()
     window = tenant.window("krx-index-futures", "CONTINUOUS")
     assert (window.start.hour, window.start.minute) == (8, 45)
@@ -1979,12 +1572,7 @@ def test_item5_the_session_window_comes_from_the_calendar(tmp_path: Path) -> Non
 
 
 def test_item5_the_allowlist_approves_this_producers_prefix() -> None:
-    """``source_id`` must actually be the prefix the boot-proof guard approves.
-
-    A producer whose ``source_id`` drifted from the allowlist entry would be
-    refused at the guard with nothing here saying why, and the delimiter rule
-    means a near-miss (``tos-cp3-live-EVIL``) does NOT match.
-    """
+    """``source_id`` must actually be the prefix the boot-proof guard approves."""
     from tools.tos_cp3 import bootproof_guard
 
     assert line_mod.SOURCE_PREFIX in (bootproof_guard.APPROVED_REAL_PRODUCER_PREFIXES)
@@ -2026,18 +1614,7 @@ def _dead_feed(producer: Any) -> None:
 def test_red_a_feed_that_answers_nothing_all_day_stops_the_producer(
     tmp_path: Path, market: Market
 ) -> None:
-    """**PR #904 review round 1 item A.1 — the give-up a dead FEED trips.**
-
-    The reviewer's own probe, now a refusal. Before this,
-    ``consecutive_produce_errors`` counted only ``ProduceFieldsError``, so a
-    revoked token failed every poll of every minute and the session still
-    returned 0 — measured: ``fetch_error`` 324, ``published`` 0, rc 0, and
-    therefore no ABORT from the runner either.
-
-    The counter is in MINUTES, so the refusal lands at the configured bound
-    and not somewhere a change to ``repoll_pace_s`` could move: asserted on
-    the count in the message, not merely on the exception type.
-    """
+    """**PR #904 review round 1 item A.1 — the give-up a dead FEED trips.**"""
     producer, _clock, _quotes = _build(
         tmp_path, market, max_consecutive_fetch_error_minutes=3
     )
@@ -2056,13 +1633,7 @@ def test_red_a_feed_that_answers_nothing_all_day_stops_the_producer(
 def test_red_a_feed_that_dies_mid_session_stops_the_producer(
     tmp_path: Path, market: Market
 ) -> None:
-    """**The reviewer's second variant: the token dies at 10:00, not at open.**
-
-    The run must be CONSECUTIVE — a session that published all morning and
-    then went silent is as unclean as one that never published, and the
-    counter has to reset on success or it would never reach its bound on a
-    day with one failed poll an hour.
-    """
+    """**The reviewer's second variant: the token dies at 10:00, not at open.**"""
     producer, clock, _quotes = _build(
         tmp_path, market, max_consecutive_fetch_error_minutes=3
     )
@@ -2085,16 +1656,7 @@ def test_red_a_feed_that_dies_mid_session_stops_the_producer(
 def test_a_long_run_of_minutes_with_no_rows_does_not_stop_the_producer(
     tmp_path: Path, market: Market
 ) -> None:
-    """**The input the fetch give-up must NOT trip on — and the reason it exists.**
-
-    The genesis session's 12:39-13:08 was 30 CONSECUTIVE minutes of
-    ``no_raw_row_for_minute``: the polls all worked and the market simply did
-    not trade. ``fetch_error`` was 0 for the whole day. A counter that folded
-    "no row this minute" into "the feed is not answering" would abort a clean
-    session every lunch lull and every closing call auction, so the bound here
-    is set BELOW the number of such minutes this market has and the session
-    must still run to its end.
-    """
+    """**The input the fetch give-up must NOT trip on — and the reason it exists.**"""
     quiet = Market(sessions=market.sessions, target_bars=market.target_bars[:10])
     producer, _clock, _quotes = _build(
         tmp_path, quiet, max_consecutive_fetch_error_minutes=2
@@ -2112,19 +1674,7 @@ def test_a_long_run_of_minutes_with_no_rows_does_not_stop_the_producer(
 def test_red_a_boot_after_the_session_close_is_refused(
     tmp_path: Path, market: Market
 ) -> None:
-    """**PR #904 review round 1 item A.2 — the other always-true path.**
-
-    The reviewer's probe: with the wall clock past the close, ``run_session``
-    walks ``while boundary <= end`` zero times and the producer returns 0
-    having published nothing. A session that measured nothing is not a clean
-    session, so the boot refuses — and it refuses BEFORE the seed walk, which
-    is tens of paginated GETs.
-
-    The refusal is the producer's and not the runner's because the runner
-    never loads a calendar: it holds only ``TENANT_STOP_AT``, so a
-    runner-side check would need a second copy of the session window, which
-    is what ``calendar.py``'s module docstring refuses.
-    """
+    """**PR #904 review round 1 item A.2 — the other always-true path.**"""
     producer, clock, quotes = _build(tmp_path, market)
     clock.moment = clock.moment.replace(hour=16, minute=30)
 
@@ -2137,20 +1687,7 @@ def test_red_a_boot_after_the_session_close_is_refused(
 def test_red_a_seed_walk_that_crosses_the_close_refuses_before_the_loop(
     tmp_path: Path, market: Market
 ) -> None:
-    """**Review round 2 LOW 3 — the boot-time check alone is not enough.**
-
-    The reviewer's probe E: boot INSIDE the session, let the seed walk spend
-    real time, and the loop has nothing left to do. ``boot()``'s check passes
-    (at 09:18:30 the first boundary is 09:20, inside a 09:21 end), the walk
-    carries the clock past the close, and before this fix ``run_session``
-    walked ``while boundary <= end`` **zero times** and returned 0 — a
-    session that published nothing, reported as clean, which is exactly the
-    shape A.2 exists to refuse.
-
-    So the check is asked again at the top of ``run_session``, on the
-    boundary that loop will actually use. Both halves are asserted here: the
-    boot does NOT refuse, and the loop does.
-    """
+    """**Review round 2 LOW 3 — the boot-time check alone is not enough.**"""
     producer, clock, quotes = _build(tmp_path, market)
     clock.moment = clock.moment.replace(hour=9, minute=18, second=30)
     real_history = quotes.history
@@ -2175,13 +1712,7 @@ def test_red_a_seed_walk_that_crosses_the_close_refuses_before_the_loop(
 def test_a_boot_inside_the_session_is_not_refused(
     tmp_path: Path, market: Market
 ) -> None:
-    """The other side of the late-boot refusal, so it is not a constant.
-
-    One minute before the close is still a session: one boundary remains, so
-    one bar can still be published and the producer must not refuse. (The
-    fixture's CONTINUOUS window is 08:45..09:20 so the loop stays fast; the
-    production one is 08:45..15:45 and the shape is the same.)
-    """
+    """The other side of the late-boot refusal, so it is not a constant."""
     producer, clock, _quotes = _build(tmp_path, market)
     clock.moment = clock.moment.replace(hour=9, minute=19)
 
@@ -2328,11 +1859,7 @@ class _Recorder:
 
 
 def _bare_quotes(recorder: Any, http: Any) -> Any:
-    """A ``Quotes`` with no auth manager and no credential behind it.
-
-    ``object.__new__`` on purpose: ``__init__`` builds a ``KISAuthManager``,
-    and nothing in this file may read a secret or resolve a token.
-    """
+    """A ``Quotes`` with no auth manager and no credential behind it."""
     quotes = object.__new__(quote_client.Quotes)
     quotes.cfg = {
         "pace_s": 0.0,
@@ -2391,13 +1918,7 @@ def test_band_an_off_allowlist_call_is_refused(method: str, path: str, tr: str) 
 def test_red_a_refused_band_call_opens_no_socket(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The gate runs BEFORE the transport, not around its result.
-
-    The concrete input: an allowlist that does not carry the band pair — which
-    is the state of this file before PR-A, and the state it would return to if
-    the entry were removed. Moving ``assert_read_only_call`` below the
-    ``http.get`` leaves ``_NoSocket.calls == 1`` and this test red.
-    """
+    """The gate runs BEFORE the transport, not around its result."""
     http = _NoSocket()
     quotes = _bare_quotes(_Recorder(), http)
     monkeypatch.setattr(quote_client, "ALLOWLIST", (quote_client.ALLOWLIST[0],))
@@ -2409,13 +1930,7 @@ def test_red_a_refused_band_call_opens_no_socket(
 
 
 def test_band_logs_its_own_tr_id_and_hashes_the_raw_bytes() -> None:
-    """Review LOW-2: a band attempt that logged ``TR`` would be INVISIBLE.
-
-    The post-session check is "every TR in ``producer-log.jsonl`` is one of the
-    two, all GET" (§3.5). A band call recorded under the minute TR passes that
-    check while never having been seen by it — so the attempt record carries
-    this call's own ``tr_id``, and the two must differ.
-    """
+    """Review LOW-2: a band attempt that logged ``TR`` would be INVISIBLE."""
     raw = json.dumps(_band_payload(), indent=2).encode("utf-8")
     recorder = _Recorder()
     http = _Http(_Response(raw))
@@ -2448,12 +1963,7 @@ def test_band_logs_its_own_tr_id_and_hashes_the_raw_bytes() -> None:
 def test_band_a_refusal_or_a_short_body_is_a_failure_that_still_logs(
     payload: dict,
 ) -> None:
-    """``rt_cd != 0`` and an absent field are both band FAILURES (§3.1).
-
-    Shaped as two halves because they fail in two places: the transport raises
-    on ``rt_cd``, and ``band_values_from_payload`` raises on the fields. Either
-    way the attempt is logged with its own TR and no value is substituted.
-    """
+    """``rt_cd != 0`` and an absent field are both band FAILURES (§3.1)."""
     recorder = _Recorder()
     raw = json.dumps(payload).encode("utf-8")
     quotes = _bare_quotes(recorder, _Http(_Response(raw)))
@@ -2478,13 +1988,7 @@ def _safety_violation() -> Any:
 def test_red_a_gate_refusal_on_the_price_poll_propagates_too(
     tmp_path: Path, market: Market, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """**MEDIUM-1, the pre-existing half.** Same hole on the PRICE path.
-
-    ``_handle_boundary``'s ``except RuntimeError`` around ``_poll`` swallowed a
-    ``SafetyViolation`` from ``page()`` into ``fetch_error`` and polled on —
-    so an off-allowlist price call was a counted transport blip. The fix is
-    the same clause in the same order, and removing it turns this green.
-    """
+    """**MEDIUM-1, the pre-existing half.** Same hole on the PRICE path."""
     violation = _safety_violation()
     producer, _clock, quotes = _build(tmp_path, market)
     producer.boot()
@@ -2582,36 +2086,7 @@ _RUNTIME_BAND_FIXTURE = (
 def test_the_band_probes_output_still_has_the_runtime_fixtures_shape(
     tmp_path: Path, market: Market
 ) -> None:
-    """**PR #907 review MEDIUM-3 — the half of the schema pin that was missing.**
-
-    The runtime defines this line's key set a SECOND time, because the firewall
-    forbids it from importing ``band_line``. Both halves of that duplication
-    have to be measured, and only one was: the runtime's test compares its own
-    constant against ``band_probe_line.jsonl``, a STATIC file, so adding a key
-    to ``BAND_KEY_ORDER`` left every test in the repo green while the first real
-    session would refuse every line with ``line_key_set`` — a band permanently
-    absent for a reason that reads like a corrupted journal.
-
-    **Measured** (2026-10-20) against the mutation that models a real added
-    field — ``"foo"`` appended to ``band_line.BAND_KEY_ORDER`` AND written into
-    ``band_probe._publish``'s row, so the writer emits it:
-
-    * ``tos/runtime/tests/venue`` — **307 passed**. The runtime's own schema
-      test compares its constant with the static fixture, and neither moved.
-    * ``test_the_band_probe_writes_one_line_in_the_plans_schema`` — **passed**.
-      It compares the written line against ``BAND_KEY_ORDER``, which is the
-      thing that changed, so it agrees with the mutation by construction.
-    * this test — **failed**: ``Left contains one more item: 'foo'``.
-
-    (``test_band_journal_keeps_the_price_journals_three_guarantees`` also fails
-    under that mutation, but only because it hand-writes a band row that the
-    author of a real new field would update in the same commit. It is not a pin
-    on the fixture; this is.)
-
-    The line is produced by driving ``band_probe.run``, not by restating
-    ``BAND_KEY_ORDER``: the key order constant is only the writer's intent, and
-    what the runtime reads is the file.
-    """
+    """**PR #907 review MEDIUM-3 — the half of the schema pin that was missing.**"""
     config_path = _write_config(tmp_path)
     session = tmp_path / "schema-pin"
     assert _run_band_probe(config_path, session) == band_probe.RC_OK
@@ -2632,13 +2107,7 @@ def test_the_band_probes_output_still_has_the_runtime_fixtures_shape(
 def test_red_the_band_probe_refuses_before_the_open(
     tmp_path: Path, market: Market
 ) -> None:
-    """⛔ No GET before the open — now the probe's own refusal as well.
-
-    The runner sleeps until ``open + one boundary``, so reaching the probe
-    early means a hand-run. It refuses rather than stamping a pre-open band
-    the runtime would believe all day (band plan §4.4a's residual risk is
-    largest then). Deleting the clause lets the 08:00 call below write a line.
-    """
+    """⛔ No GET before the open — now the probe's own refusal as well."""
     config_path = _write_config(tmp_path)
     session = tmp_path / "probe"
     with pytest.raises(LiveProducerRefused, match="before the session open"):
@@ -2649,13 +2118,7 @@ def test_red_the_band_probe_refuses_before_the_open(
 def test_red_the_band_probe_refuses_a_leftover_journal(
     tmp_path: Path, market: Market
 ) -> None:
-    """A session directory is used once — the band file too (§3.2).
-
-    Every write replaces the file whole, so a roll-day reuse would otherwise
-    leave yesterday's (or another contract's) band as the one this session
-    believes. The runner only ``mkdir -p``s, so this refusal is the structural
-    half.
-    """
+    """A session directory is used once — the band file too (§3.2)."""
     config_path = _write_config(tmp_path)
     session = tmp_path / "probe"
     session.mkdir(parents=True)
@@ -2670,13 +2133,7 @@ def test_red_the_band_probe_refuses_a_leftover_journal(
 def test_red_a_soft_band_failure_writes_no_line_and_exits_distinctly(
     tmp_path: Path, market: Market
 ) -> None:
-    """A broker-answer failure: no line, a logged reason, and rc 3 — not rc 1.
-
-    The runner reads the exit code, so the two kinds have to be different
-    numbers: rc 3 says "the band is absent, carry on" and rc 1 says "a defect
-    in this repo, abort before booting". Collapsing them is how a gate refusal
-    would become a quiet BAND ABSENT.
-    """
+    """A broker-answer failure: no line, a logged reason, and rc 3 — not rc 1."""
     config_path = _write_config(tmp_path)
     session = tmp_path / "probe"
     rc = _run_band_probe(config_path, session, fail=True)
@@ -2691,12 +2148,7 @@ def test_red_a_soft_band_failure_writes_no_line_and_exits_distinctly(
 def test_red_a_gate_refusal_in_the_probe_is_not_a_soft_failure(
     tmp_path: Path, market: Market
 ) -> None:
-    """``SafetyViolation`` must propagate out of the probe, not read as rc 3.
-
-    `SafetyViolation` is a `RuntimeError`, so the soft-failure handler would
-    catch it unless it is re-raised above — the same trap as the producer's,
-    and the reason the runner treats rc 1 as a hard ABORT.
-    """
+    """``SafetyViolation`` must propagate out of the probe, not read as rc 3."""
     violation = _safety_violation()
     config_path = _write_config(tmp_path)
     session = tmp_path / "probe"
@@ -2728,12 +2180,7 @@ def test_red_a_gate_refusal_in_the_probe_is_not_a_soft_failure(
 def test_the_probe_dry_run_touches_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    """No ``--confirm``, no transport — the same discipline as the producer.
-
-    The code is ``RC_DRY_RUN``, not 0 (review round 5, LOW D): 0 is the
-    runner's signal for "a band line exists now", and a caller who forgot
-    ``--confirm`` must not be told that.
-    """
+    """No ``--confirm``, no transport — the same discipline as the producer."""
     config = _write_config(tmp_path)
     session = tmp_path / "probe"
     assert (
@@ -2824,13 +2271,7 @@ _OPEN_MS = 1792286460000 - 1000
 def test_red_the_read_side_rejects_a_band_line_clause_by_clause(
     overrides: dict, fragment: str
 ) -> None:
-    """Each clause the runner checks, with the input that makes it fire.
-
-    The instrument clause's values are the measured ones: P-VL 2026-10-08 read
-    ``A05610`` 987.46/1159.18 and ``A05611`` 990.48/1162.72, so a roll-day
-    mix-up is ADMISSIBLE-looking rather than obviously wrong. Removing any one
-    clause leaves its row here green and the session believing that line.
-    """
+    """Each clause the runner checks, with the input that makes it fire."""
     reason = band_line_mod.reject_reason(
         _good_line(**overrides),
         instrument=INSTRUMENT,
@@ -2844,11 +2285,7 @@ def test_red_the_read_side_rejects_a_band_line_clause_by_clause(
 def test_the_read_side_accepts_the_line_the_band_probe_writes(
     tmp_path: Path, market: Market
 ) -> None:
-    """The positive half, against a line the BAND PROBE actually wrote.
-
-    Since band plan v3 the writer is a separate process, so this reads what
-    ``band_probe.run`` produced rather than what the producer used to.
-    """
+    """The positive half, against a line the BAND PROBE actually wrote."""
     config_path = _write_config(tmp_path)
     session = tmp_path / "probe-session"
     assert _run_band_probe(config_path, session) == band_probe.RC_OK
@@ -2881,15 +2318,7 @@ def test_the_read_side_never_falls_back_to_an_earlier_line(tmp_path: Path) -> No
 
 
 def test_the_open_the_read_side_uses_is_the_tenant_calendars_own() -> None:
-    """One source of truth for the session window, two readers of it.
-
-    ③ plan §3.5 forbids the runner growing its own copy of the session window.
-    ``session_open_ms`` reads the producer config's own ``calendar_yaml`` /
-    session id / phase with ``yaml.safe_load`` (it is imported by a bash
-    heredoc and by a throwaway checkout, so it cannot pull in
-    ``produce_fields``); this pins its answer against the loader the producer
-    itself uses.
-    """
+    """One source of truth for the session window, two readers of it."""
     shipped = _REPO_ROOT / "config/tos_probes/cp3-live-producer.yaml"
     config = config_mod.load_config(shipped, repo_root=_REPO_ROOT)
     window = calendar_mod.load_runtime_calendar(config.calendar_yaml).window(
@@ -2922,19 +2351,7 @@ def _fixture_frame(market: Market, seed_days: list[date]) -> Any:
 def test_item6_the_producer_reproduces_the_committed_fixture(
     market: Market, inputs: dict
 ) -> None:
-    """The tools half of the hinge: the same bytes, through the real writer.
-
-    Regenerated from the same synthetic market, the same ``received_ms`` and a
-    pinned journal clock, so the only way this drifts is a real change in the
-    line shape or the field values — which is exactly when the runtime-side
-    half must be looked at too.
-
-    **Written through ``ObservationJournal.append``, not ``json.dumps`` here**
-    (review L1). Re-serialising in the test made the comparison a test of the
-    test: changing the writer's ``separators`` or key order would have left
-    this green while every real line changed shape. The bytes compared are now
-    the bytes the writer produces.
-    """
+    """The tools half of the hinge: the same bytes, through the real writer."""
     expected = json.loads(_FIXTURE.read_text(encoding="utf-8"))
     outcome = producer_mod.build_line(
         _fixture_frame(market, SEED_DAYS[-4:]),
@@ -2956,13 +2373,7 @@ def test_item6_the_producer_reproduces_the_committed_fixture(
 
 
 def test_item6_the_fixture_carries_the_journals_required_shape() -> None:
-    """What the runtime reader demands, restated on the tools side.
-
-    ``JOURNAL_REQUIRED_KEYS`` mirrors
-    ``tos_runtime.marketfeed.journal._REQUIRED_KEYS``; the firewall forbids
-    importing the real name, so both sides mirror the literal and the fixture
-    is what ties them together.
-    """
+    """What the runtime reader demands, restated on the tools side."""
     row = json.loads(_FIXTURE.read_text(encoding="utf-8"))
     assert set(JOURNAL_REQUIRED_KEYS) <= row.keys()
     assert tuple(row["fields"]) == FIELD_ORDER

@@ -19,11 +19,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_status.py"
 _REASONS_FIXTURE = _REPO_ROOT / "tests" / "fixtures" / "tos" / "status-reasons.json"
 
-#: The shape ``tools/tos_cp3/export_status.py`` writes, as measured on the host
-#: on 2026-11-25 against that day's five sessions (`sts tos status --json`, 11
-#: issues, 0 blocks, the LONG tree's clean-day count at 5/5).
-#: ``test_cp3_export_status.py`` builds the same shape from a recorded board, so
-#: the two sides cannot drift without one of them going red.
 _VALID_DOCUMENT: dict[str, Any] = {
     "schema_version": 1,
     "date": "2026-11-25",
@@ -221,11 +216,6 @@ def test_a_document_written_before_the_flat_release_key_is_still_served(
     assert body["document"]["tenants"][0]["broker_flat_release"] is None
 
 
-#: The account-risk block as `tools/tos_cp3/status_board.py` builds it — one
-#: verdict document per configured account, after the export's redaction.
-#: `tests/tools/test_cp3_account_risk_surfaces.py` builds the same shape from a
-#: synthetic world and feeds it through THIS model, so the two sides cannot
-#: drift without one of them going red.
 _ACCOUNT_RISK: dict[str, Any] = {
     "error": None,
     "accounts": [
@@ -292,11 +282,7 @@ def test_a_document_written_before_the_account_risk_key_is_still_served(
 def test_an_unreadable_account_risk_config_is_an_error_with_no_accounts(
     client: TestClient, document: Path
 ) -> None:
-    """설정이 곧 계좌 목록이다 — 읽지 못한 날 화면은 이름 없는 ``error`` 만 받는다.
-
-    빈 ``accounts`` 를 «계좌가 없다» 로 그리면 한도 없는 허용과 구별되지 않으므로,
-    그 둘을 가르는 것은 이 ``error`` 하나뿐이다.
-    """
+    """설정이 곧 계좌 목록이다 — 읽지 못한 날 화면은 이름 없는 ``error`` 만 받는다."""
     _write(
         document,
         {
@@ -339,13 +325,7 @@ def test_a_streak_that_could_not_be_counted_is_an_error_not_a_zero(
 
 
 def test_no_host_path_digest_or_commit_is_declared_on_the_dtos() -> None:
-    """내보내기가 떼는 것들은 DTO 에 **이름조차 없다** — ``extra='ignore'`` 가 떨군다.
-
-    이 페이지는 Cloudflare Access 뒤에서 인터넷에 열려 있고 앱 자체 인증이 없다.
-    상태판 JSON 은 ``state_dir`` · 달력 경로 · ``expected_code_digest`` ·
-    ``band_digest`` · ``repo_commit`` 을 들고 있으므로, 한 쪽이라도 DTO 에 다시
-    선언되는 순간 조용히 브라우저로 나간다.
-    """
+    """내보내기가 떼는 것들은 DTO 에 **이름조차 없다** — ``extra='ignore'`` 가 떨군다."""
     forbidden = {
         "state_dir",
         "calendar",
@@ -396,12 +376,7 @@ def _redaction_cases() -> dict[str, Any]:
 def test_a_hand_written_document_carrying_a_path_does_not_pass_through(
     client: TestClient, document: Path
 ) -> None:
-    """웹 계층은 내보내기가 옳았다는 가정 위에 서지 않는다.
-
-    #1179: 내보내기가 지우기 전에는 러너의 ABORT 문장이 그대로 이 라우트를 타고
-    브라우저까지 갔다. 내보내기를 고쳤지만, 그것이 **다시 틀렸을 때** 아무도
-    눈치채지 못하는 구조는 그대로 두지 않는다.
-    """
+    """웹 계층은 내보내기가 옳았다는 가정 위에 서지 않는다."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     payload["issues"].append(
         {
@@ -425,7 +400,6 @@ def test_a_hand_written_document_carrying_a_path_does_not_pass_through(
     rendered = json.dumps(body, ensure_ascii=False)
     for needle in ("/home", "/tmp", "~/", "state/tos"):
         assert needle not in rendered, needle
-    # …사유는 남는다. 지우는 것이 숨기는 것이 되면 안 된다.
     assert "cannot create data leaf" in rendered
     assert "FileNotFoundError" in rendered
 
@@ -458,17 +432,13 @@ def test_a_clean_document_is_not_reported_as_redacted(
     body = _get(client)
     assert body["available"] is True
     assert body["redacted"] is False
-    # 멀쩡한 문장은 글자 그대로 남는다.
     assert body["document"]["issues"][0]["text"].startswith("MARKETFEED_PASS_OVERRUN")
 
 
 def test_the_reader_agrees_with_the_exporter_on_every_shared_case(
     client: TestClient, document: Path
 ) -> None:
-    """구현이 둘이라(``services/`` 는 ``tools/`` 를 import 못 한다) 표를 공유한다.
-
-    두 쪽이 갈라지면 화면에 두 가지 «지움» 이 생기거나, 한쪽만 새기 시작한다.
-    """
+    """구현이 둘이라(``services/`` 는 ``tools/`` 를 import 못 한다) 표를 공유한다."""
     cases = _redaction_cases()
     for case in cases["redacted"]:
         payload = json.loads(json.dumps(_VALID_DOCUMENT))
@@ -488,11 +458,7 @@ def test_the_reader_agrees_with_the_exporter_on_every_shared_case(
 
 
 def test_the_reader_agrees_on_the_cases_the_key_decides() -> None:
-    """키가 정하는 사례는 라우트가 아니라 redactor 에 직접 건다.
-
-    ``sha`` 는 상태판 문서에 없는 키다(일지 문서의 ``revision.sha`` 다). 두 쪽이
-    갈라지면 한쪽은 고정 리비전을 깨고 다른 쪽은 안 깨므로, 표는 함께 본다.
-    """
+    """키가 정하는 사례는 라우트가 아니라 redactor 에 직접 건다."""
     for case in _redaction_cases()["keyed"]:
         out, changed = _redact.redact_payload({case["key"]: case["input"]})
         assert out[case["key"]] == case["expected"], case["why"]
@@ -599,7 +565,7 @@ def test_every_pinned_reason_prefix_is_actually_reachable(
     """픽스처는 UI 의 분기표이기도 하다 — 닿지 못하는 접두는 죽은 분기를 만든다."""
     observed: set[str] = set()
 
-    observed.add(_get(client)["reason"])  # absent
+    observed.add(_get(client)["reason"])
 
     _write(document, "{not json")
     observed.add(_get(client)["reason"])

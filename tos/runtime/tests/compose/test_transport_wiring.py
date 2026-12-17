@@ -164,9 +164,7 @@ def _documents_with_rest_base_cleared(
 @pytest.mark.parametrize(
     "environment",
     [
-        # Independent review MEDIUM-4: the mock-document host-seal guard had never actually gone
         pytest.param("MOCK_VTS", id="mock_document"),
-        # Symmetric to the MOCK-document case above — the REAL_PROD exclusion fact must be
         pytest.param("REAL_PROD", id="real_document"),
     ],
 )

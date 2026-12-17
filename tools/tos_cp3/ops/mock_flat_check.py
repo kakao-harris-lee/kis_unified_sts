@@ -65,8 +65,6 @@ ORDER_PARAMS: dict[str, str] = {
 
 MAX_PAGES = 5
 
-# The MEASURED spelling first (2026-11-23, #948: the 모의 VTTC0081R row carries
-# `cncl_cfrm_qty`; `cnc_cfrm_qty` is the published example's and was not seen on the wire).
 CANCEL_CONFIRMED_QTY_KEYS = ("cncl_cfrm_qty", "cnc_cfrm_qty")
 
 TR_CONT_REQUEST_NEXT = "N"
@@ -359,12 +357,7 @@ def odno_key(value: Any) -> str:
 
 
 def cancel_parent_odnos(rows: Sequence[dict[str, Any]]) -> frozenset[str]:
-    """Every ODNO that ANOTHER row in the same read names as its 원주문 (``orgn_odno``).
-
-    A row whose quantity left it under the separate-row cancel shape can only be told
-    apart from a row with a quantity nobody can account for by looking at the rest of the
-    read, so this is computed once per query and handed to :func:`row_is_open` (#948).
-    """
+    """Every ODNO that ANOTHER row in the same read names as its 원주문 (``orgn_odno``)."""
     parents = {odno_key(row.get("orgn_odno")) for row in rows}
     return frozenset(key for key in parents if key)
 
@@ -385,14 +378,7 @@ def row_is_open(
 def row_has_working_quantity(
     row: dict[str, Any], *, cancel_parents: frozenset[str] = frozenset()
 ) -> bool:
-    """Does this 주문체결 row still have quantity that can fill? The ONE reading of that
-
-    question for every tool on this account — ``mock_flatten``, ``mock_flat_check`` and the
-    P-SC cancel probe — so a cancel cannot be «closed» by one and «live» by another (#948).
-    The TOS release path asks a STRICTER question and answers it separately
-    (``KisOrderRow.cancel_withdrew_remainder``): «can this still fill» may be settled by the
-    cancel flag, «may capacity be freed» needs the broker's 취소확인수량.
-    """
+    """Does this 주문체결 row still have quantity that can fill? The ONE reading of that"""
     # SAFETY: this is the ONE reading of «can this row still fill» for every tool on this account — ``mock_flatten``, ``mock_flat_check`` and the P-SC cancel probe — so a cancel cannot be «closed» by one and «live» by another (#948)
     ordered = int_or_none(row.get("ord_qty"))
     filled = int_or_none(row.get("tot_ccld_qty"))
@@ -430,9 +416,6 @@ def _zero_remainder_is_accounted_for(
 ) -> bool:
     """Whether a ``rmn_qty=0`` row's quantities add up, or the shortfall has an explanation."""
     if ordered is None or filled is None:
-        # A row that does not state 주문수량/총체결수량 shows no shortfall to explain, so its
-        # own `rmn_qty=0` stands. The TOS release path is stricter and judges the same row
-        # again (``KisOrderRow.cancel_withdrew_remainder``).
         return True
     gap = ordered - filled
     if gap == 0:

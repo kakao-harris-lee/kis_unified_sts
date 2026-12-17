@@ -1,26 +1,4 @@
-"""계좌 하나의 사실 수집 — 잎에서 계좌 합산(A3).
-
-설계 ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.2 · §4.5, 작업 지시
-``docs/plans/2026-12-05-tos-r2-3-briefs.md`` §2 · §3 · §4.
-
-:func:`collect` 이 :class:`tools.tos_cp3.account_risk.AccountFacts` 를 만들고
-:func:`verdict` 가 그것을 판정한다. 이 모듈은 값을 **지어내지 않는다** — 읽지 못한
-것은 불완전 사유로 싣고, 그 계좌는 ``UNKNOWN`` 이 된다.
-
-읽기는 이미 있는 리더만 쓴다: 체결과 잎을 넘는 FIFO 는 :mod:`tools.tos_cp3.perf`,
-주문을 낸 봉은 :mod:`tools.tos_cp3.status_board` 의 결정 기록과
-:func:`tools.tos_cp3.export_symbols._bar_at_or_before`, 봉 종가는 내보낸 봉 문서
-(:mod:`tools.tos_cp3.export_bars`)를 :func:`tools.tos_cp3.day_report._bar_price` 와
-같은 도출로, 가상 손익은 :func:`tools.tos_cp3.hypothetical_pnl.build_hypothetical_pnl`,
-거래일 달력과 밀린 세션은 :mod:`tools.tos_cp3.session_day`, 브로커 종료 점검은
-:func:`tools.tos_cp3.day_report.read_end_check` 다.
-
-**판정 시각보다 뒤는 읽지 않는다.** 봉은 마감(시작 + 60s)이 판정 시각 이하인 것만,
-체결은 그 주문의 결정 봉이 판정 시각 이하인 것만 센다. 뒤에 체결이나 봉이 더 쌓여도
-같은 판정 시각의 사실 묶음은 바뀌지 않는다.
-
-Firewall: legacy side (``tools/``). ``tos`` / ``tos_runtime`` import 없음.
-"""
+"""계좌 하나의 사실 수집 — 잎에서 계좌 합산(A3)."""
 
 from __future__ import annotations
 
@@ -91,14 +69,9 @@ __all__ = [
 
 LONG: Final = hypothetical_pnl.LONG
 
-#: 설정의 ``pnl_basis`` 두 값(설계 §5) — 글자는 A1 이 가진다.
 REALIZED: Final = account_risk_config.REALIZED
 HYPOTHETICAL: Final = account_risk_config.HYPOTHETICAL
 
-#: 봉 시각을 모르는 청산 · 진입을 세우는 자리 — 청산은 그 거래일의 끝, 진입은 시작이다.
-#: 오늘의 청산이 끝으로 가면 판정 시각보다 뒤라 측정 경로에서 빠지고 그 포지션은 보유로
-#: 남는다. :data:`DECISION_BAR_UNKNOWN` 이 그 계좌를 UNKNOWN 으로 두므로 빠진 손실이
-#: 허용으로 읽히지는 않는다 — 반대로 앞에 두면 그 손실이 세어진 것처럼 보인다.
 _UNKNOWN_CLOSE_TIME: Final = time.max
 _UNKNOWN_ENTRY_TIME: Final = time.min
 
@@ -107,10 +80,7 @@ _ZERO = Decimal(0)
 
 @dataclass(frozen=True)
 class BarMark:
-    """닫힌 봉 하나 — 종목 · 거래일 · 시각 · 마감(epoch ms) · 종가.
-
-    ``close`` 가 ``None`` 이면 그 봉의 종가를 읽지 못했다는 뜻이다(지어내지 않는다).
-    """
+    """닫힌 봉 하나 — 종목 · 거래일 · 시각 · 마감(epoch ms) · 종가."""
 
     instrument: str
     trading_date: date
@@ -121,19 +91,11 @@ class BarMark:
 
 @dataclass(frozen=True)
 class SessionFacts:
-    """그 tenant 의 세션 하나 — 이름 · 거래일 · 끝난 시각 · 브로커 종료 점검.
-
-    ``name`` 은 세션 디렉터리 이름이고 **그 세션이 내보낸 봉 문서의 이름**이기도 하다
-    (:func:`tools.tos_cp3.export_bars.document_path`) — 봉 문서를 그 tenant 것으로
-    귀속시키는 유일한 끈이다. ``outcome`` 이 ``None`` 이면 종료 점검 **기록이 없다**
-    (설계 §4.2 «없는 기록은 일치가 아니다»).
-    """
+    """그 tenant 의 세션 하나 — 이름 · 거래일 · 끝난 시각 · 브로커 종료 점검."""
 
     name: str
     trading_date: date
-    #: ``=== END run`` 줄의 시각(KST). ``None`` 이면 아직 끝나지 않은 세션이다.
     ended_at: datetime | None = None
-    #: END 줄은 있는데 그 시각을 읽지 못했다.
     ended_unknown: bool = False
     outcome: str | None = None
     holding_qty: int | None = None
@@ -154,7 +116,6 @@ class LeafFacts:
     archived: bool
     report: perf.LeafReport
     records: tuple[dict[str, Any], ...] = ()
-    #: 그 잎의 첫 봉 시각(ms). 잎들의 FIFO 순서가 이것으로 정해진다.
     started_ms: int | None = None
 
 
@@ -165,7 +126,6 @@ class BarDay:
     trading_date: date
     bars: tuple[Mapping[str, Any], ...] = ()
     marks: tuple[BarMark, ...] = ()
-    #: 그 tenant 의 두 문서가 다르게 적은 봉 id — 종가는 ``None`` 이 되고 사유가 붙는다.
     conflicts: tuple[str, ...] = ()
 
 
@@ -182,17 +142,10 @@ class TenantFacts:
     direction: str | None = None
     holidays: frozenset[date] | None = None
     deadline_shift_s: int | None = None
-    #: 그 tenant 가 **돈** 거래일 — 잎의 결정 기록과 세션 디렉터리의 합집합이다.
-    #: 「돌았는데 봉 문서가 없다」를 「그 날은 아무것도 돌지 않았다」와 가른다.
     session_days: frozenset[date] = frozenset()
-    #: 자기 봉 문서를 **실제로 읽은** 세션의 이름. 날이 아니라 세션으로 센다 — 재시작한
-    #: 날은 먼저 돈 세션의 문서가 뒤 세션의 없는 문서를 가린다(2차 리뷰 Q1).
     documented_sessions: frozenset[str] = frozenset()
-    #: 주식 한 주의 «1 포인트» 가 몇 원인가(``execution.yaml``). 선물은 계약이 말한다.
     unit_value: Decimal | None = None
-    #: 리더가 본 문제 — 트리를 읽지 못했다 · 잎 부모가 없다.
     flags: tuple[account_risk.Incompleteness, ...] = ()
-    #: 비용률이 적힌 설정. 가상 손익이 그 비용을 **자기가** 다시 읽으므로 넘겨야 한다.
     execution_config: Path = day_report.EXECUTION_CONFIG
 
 
@@ -256,15 +209,7 @@ def collect(
     records: Sequence[account_risk.OperatorRecord] = (),
     day_closed: bool = False,
 ) -> account_risk.AccountFacts:
-    """읽어 온 tenant 사실들을 계좌 하나의 사실 묶음으로.
-
-    파일을 읽지 않는다 — 같은 입력은 같은 출력이고, 디렉터리 순서에 기대지 않는다.
-    *records* 는 A4 가 이미 파싱한 운영자 기록 그대로 지나간다(여기서 파일을 읽지 않는다).
-    그 가운데 «원장 밖 청산» 만, 그것도 **측정 재고 한 벌에만** 적용한다
-    (:func:`_off_ledger`). :attr:`account_risk.AccountFacts.open_lots` 는 원장 그대로
-    나가고 그 기록을 세는 것은 :func:`account_risk.verdict` 한 자리다 — 나머지 기록도
-    A2 가 판정할 때 읽는다.
-    """
+    """읽어 온 tenant 사실들을 계좌 하나의 사실 묶음으로."""
     moment = (
         evaluated_at.astimezone(status_board.KST)
         if evaluated_at.tzinfo is not None
@@ -426,12 +371,7 @@ def _unmeasured_days(
     effective_from: date,
     flags: list[account_risk.Incompleteness],
 ) -> None:
-    """봉 문서를 읽지 못한 **세션** — 그 세션이 본 분들의 손익을 볼 길이 없다(설계 §4.2).
-
-    날로 세면 재시작한 날 먼저 돈 세션의 문서가 뒤 세션의 없는 문서를 가린다(2차 리뷰
-    Q1) — 그 세션이 본 종가는 어디에도 없는데 그 날은 «쟀다» 로 읽힌다. 아직 끝나지
-    않은 세션은 묻지 않는다(문서는 세션이 끝날 때 나온다 — 묻는 것은 lookahead 다).
-    """
+    """봉 문서를 읽지 못한 **세션** — 그 세션이 본 분들의 손익을 볼 길이 없다(설계 §4.2)."""
     # SAFETY: 그 세션을 빼고 넘기면 그 사이 닫힌 손실이 사라지거나 다음 봉에 붙어 일 손실 한도를 비껴간다
     named: set[date] = set()
     for session in sorted(
@@ -467,12 +407,7 @@ def _unmeasured_days(
 def _before_start(
     flags: list[account_risk.Incompleteness], effective_from: date
 ) -> list[account_risk.MeasurementGap]:
-    """시작일 앞의 날에 묶인 사유를 측정 공백으로 옮긴다(지시 5a).
-
-    세는 구간 밖의 날은 판정을 막지 못한다 — 승인 기록으로 지울 수 없는 사유가 그 날에
-    묶이면 그 계좌는 영원히 UNKNOWN 이 된다. ``LIVE_LEAF_UNRESOLVED`` 는 **지금의
-    상태**를 말하므로 날과 무관하게 남는다.
-    """
+    """시작일 앞의 날에 묶인 사유를 측정 공백으로 옮긴다(지시 5a)."""
     moved = [
         flag
         for flag in flags
@@ -505,26 +440,7 @@ def _off_ledger(
     *,
     eval_key: tuple[date, time],
 ) -> list[_Lot]:
-    """«원장 밖 청산» 이 이름 붙인 lot 을 그 기록의 **순간 뒤**부터 없는 것으로 본다.
-
-    돌려주는 것은 **측정 재고**뿐이다 — 미실현 · 낡은 봉 · 종료 점검의 원장 수량이 읽는
-    재고다. :attr:`account_risk.AccountFacts.open_lots` 는 이 적용을 받지 않은 원장
-    그대로 나가고, 그 기록으로 보유를 가르는 것은 A2 한 자리다(설계 §4.4).
-
-    짝은 A2 와 **같은 함수**로 짓는다(:func:`account_risk.off_ledger_closed` ·
-    :func:`account_risk.still_open_lots`) — 규칙이 두 벌이면 한쪽이 닫은 lot 을 다른
-    쪽이 들고 있다고 말한다. 진입일이 틀린 기록과 수량을 다 덮지 못한 기록은 여기서도
-    아무것도 닫지 않는다. 같은 (종목, 진입일) 의 lot 이 둘일 때 두 층이 각자 적용하면
-    서로 다른 lot 을 닫으므로(#1330), 적용은 한 층뿐이어야 한다.
-
-    청산은 기록의 ``(거래일, bar_time)`` **직후**에 둔다 — 그 봉까지는 브로커가 정말
-    들고 있었으므로 그 평가 손실이 남아야 한다. 거래일 0 시에 두면 그 날 봉들의 미실현이
-    통째로 사라져 그 날의 낙폭 · 일 손실 잠금이 해제 없이 풀린다(#1331 HIGH). 판정
-    시각보다 뒤의 청산은 A2 와 **같은 키**로 잘라 아예 보지 않는다.
-
-    **실현 손익은 A2 한 자리에서만 센다.** 금액은 봉의 누적 실현에 들어가는 값이고
-    (``_with_record_realized``), 여기서 다시 넣으면 같은 손익이 두 번 세어진다.
-    """
+    """«원장 밖 청산» 이 이름 붙인 lot 을 그 기록의 **순간 뒤**부터 없는 것으로 본다."""
     # SAFETY: 짝은 A2 와 같은 함수로 짓고 적용은 한 층뿐이다 — 두 층이 각자 적용하면 (종목, 진입일) 이 같은 lot 이 둘일 때 서로 다른 lot 을 닫는다(#1330)
     # SAFETY: 청산은 기록의 ``(거래일, bar_time)`` 직후에 둔다 — 거래일 0 시에 두면 그 날 봉들의 미실현이 통째로 사라져 낙폭 · 일 손실 잠금이 해제 없이 풀린다(#1331 HIGH)
     # SAFETY: 실현 손익은 A2 한 자리에서만 센다 — 여기서 다시 넣으면 같은 손익이 두 번 세어진다
@@ -583,11 +499,7 @@ def _off_ledger(
 
 
 def _after(day: date, moment: time) -> tuple[date, time]:
-    """그 봉 **직후**의 키 — 1 분봉 하나는 그 봉까지 lot 을 든 채로 남는다(#1331).
-
-    ``_Lot.remaining`` 은 ``exit_key <= key`` 를 닫힌 것으로 세므로 봉 자신을 남기려면
-    1 초 뒤에 둔다. 봉 시각은 분 단위라 그 날의 다음 봉은 이 키보다 뒤다.
-    """
+    """그 봉 **직후**의 키 — 1 분봉 하나는 그 봉까지 lot 을 든 채로 남는다(#1331)."""
     closed = datetime.combine(day, moment) + timedelta(seconds=1)
     return (day, closed.time()) if closed.date() == day else (day, time.max)
 
@@ -644,11 +556,7 @@ def _realized(
     eval_key: tuple[date, time],
     flags: list[account_risk.Incompleteness],
 ) -> tuple[list[_Close], list[_Lot]]:
-    """브로커 체결에서 — 종목마다 **잎과 tenant 를 넘어** 맞춘 FIFO(``perf.match_symbols``).
-
-    잎의 순서는 여기서 다시 매긴다(:func:`_leaf_order_key`) — FIFO 가 그 순서로
-    짝짓고, 읽은 순서에 기대면 디렉터리 순서가 손익을 정한다.
-    """
+    """브로커 체결에서 — 종목마다 **잎과 tenant 를 넘어** 맞춘 FIFO(``perf.match_symbols``)."""
     ordered = sorted(
         ((tenant.tenant, leaf) for tenant in tenants for leaf in tenant.leaves),
         key=_leaf_order_key,
@@ -750,11 +658,7 @@ def _realized(
 def _fill_within(
     fill: perf.Fill, records: Sequence[dict[str, Any]], eval_key: tuple[date, time]
 ) -> bool:
-    """그 체결이 판정 시각까지의 것인가.
-
-    봉 시각을 모르는 체결은 **남긴다** — 그 날의 것일 수 있고, 빼면 그 날 닫힌 손실이
-    사라진다. 남으면 :data:`DECISION_BAR_UNKNOWN` 이 계좌를 UNKNOWN 으로 둔다.
-    """
+    """그 체결이 판정 시각까지의 것인가."""
     # SAFETY: 봉 시각을 모르는 체결을 빼면 그 날 닫힌 손실이 사라진다 — 남기면 :data:`DECISION_BAR_UNKNOWN` 이 그 계좌를 UNKNOWN 으로 둔다
     iso = day_report._iso(fill.trading_date)
     if iso is None:
@@ -877,10 +781,7 @@ def _hypothetical(
     day_closed: bool,
     flags: list[account_risk.Incompleteness],
 ) -> tuple[list[_Close], list[_Lot]]:
-    """가상 손익에서 — 결정 봉 종가로 짝지은 왕복(``hypothetical_pnl``).
-
-    돌았는데 봉 문서가 없는 날은 :func:`_unmeasured_days` 가 두 기준 모두에 대해 센다.
-    """
+    """가상 손익에서 — 결정 봉 종가로 짝지은 왕복(``hypothetical_pnl``)."""
     closes: list[_Close] = []
     lots: list[_Lot] = []
     for bar_day in sorted(tenant.bar_days, key=lambda entry: entry.trading_date):
@@ -1030,20 +931,7 @@ def _bar_path(
     day_start_day: date | None,
     mark_max_age_s: int | None,
 ) -> tuple[tuple[account_risk.BarPoint, ...], Decimal | None]:
-    """*from_day* 부터의 닫힌 봉마다 (누적 실현, 미실현), 그리고 ``U₀``.
-
-    판정 시각보다 뒤의 봉은 :func:`collect` 이 ``close_ms`` 로 이미 걸렀다 — 봉 키로
-    한 번 더 거르면 두 경계가 생기고, 어긋났을 때 어느 쪽이 맞는지 알 수 없다.
-
-    한 종목의 그 분 봉만 없을 때는 **마지막으로 아는 종가를 끌고 온다**(지시 5c) —
-    ``mark_max_age_s`` 안의 것만. 그보다 낡으면 그 봉의 미실현은 ``None`` 이고,
-    오늘이면 A2 가 `UNREALIZED_ABSENT`, 지난 날이면 측정 공백이 된다.
-
-    ``U₀`` 는 *day_start_day* 의 마지막 봉 **직후**의 재고로 잰다(설계 §4.2 · #1331).
-    그 봉의 미실현은 그 키에서 «원장 밖 청산» 이 닫은 lot 을 아직 세지만(그 봉까지는
-    정말 들고 있었다) 다음 날의 **시작** 미실현에는 그 lot 이 없다 — 유령을 지니고 오면
-    그 몫이 다음 날의 일 손실에서 빠지거나(손실 표지) 없던 손실로 더해진다(이익 표지).
-    """
+    """*from_day* 부터의 닫힌 봉마다 (누적 실현, 미실현), 그리고 ``U₀``."""
     # SAFETY: ``U₀`` 는 그 날 마지막 봉 직후의 재고로 잰다 — 그 봉의 미실현(«원장 밖 청산» 이 닫은 lot 을 아직 센다)을 그대로 지니고 오면 그 몫이 다음 날의 일 손실에서 빠지거나 없던 손실로 더해진다(#1331)
     carried: Decimal | None = None
     out: list[account_risk.BarPoint] = []
@@ -1207,13 +1095,7 @@ def _tenant_flags(
 
 
 def _unresolved(attempt: dict[str, Any]) -> bool:
-    """결과가 정해지지 않은 전송 · 부분 체결. 브로커 미접수로 닫힌 것은 뺀다(설계 §4.2).
-
-    설계가 빼라고 적은 것은 **서 있는** 미접수 판정이다 — 런타임 자신이 그것을 거둔
-    주문은(:func:`day_report._still_open`) 원장이 평탄해도 브로커에 살아 있을 수 있어
-    여기서도 미해결이다. `perf` 의 ``status`` 와 일지의 깨끗한 날 판정이 읽는 것과
-    같은 함수다.
-    """
+    """결과가 정해지지 않은 전송 · 부분 체결. 브로커 미접수로 닫힌 것은 뺀다(설계 §4.2)."""
     # SAFETY: 거둬진 판정까지 빼면 perf 와 일지가 미해결로 읽는 수량을 계좌 위험만 «정해졌다» 로 읽어, 브로커에 남았을 수 있는 주문을 가진 계좌가 UNKNOWN 으로 서지 않는다
     return (
         attempt["status"] == perf.STATUS_UNRESOLVED
@@ -1244,12 +1126,7 @@ def _end_check_flags(
     evaluated_at: datetime,
     flags: list[account_risk.Incompleteness],
 ) -> None:
-    """마지막으로 끝난 거래일의 종료 점검(설계 §4.2 · §9-7). 없는 기록은 일치가 아니다.
-
-    그 날 끝난 세션이 둘이면(장중 재시작) **모두** 기록이 있어야 한다 — 하나만 보면
-    이름 순서가 어느 세션을 볼지 정하고, 기록 없는 재시작 세션이 조용히 지나간다.
-    판정 시각 뒤에 끝나는 세션은 보지 않는다(아직 끝나지 않았다).
-    """
+    """마지막으로 끝난 거래일의 종료 점검(설계 §4.2 · §9-7). 없는 기록은 일치가 아니다."""
     completed = [
         session for session in tenant.sessions if session.ended_by(evaluated_at)
     ]
@@ -1341,12 +1218,7 @@ def _mark_stale_flag(
 
 
 def discover_leaves(tenant: str, *, state_dir: Path) -> list[tuple[Path, bool]]:
-    """그 tenant 의 **살아 있는 잎과 보관된 잎 전부**, ``(경로, 보관됨)`` 으로.
-
-    ``perf.discover_leaves`` 는 살아 있는 잎만 준다(보관은 ``--leaf`` 로만 읽는다) —
-    계좌 합산은 보관된 잎의 손익도 세야 하므로(설계 §4.2) 보관 디렉터리를 같이 훑는다.
-    잎이 아닌 자식도 버리지 않고 돌려준다 — 읽지 못한 잎은 사유로 드러나야 한다.
-    """
+    """그 tenant 의 **살아 있는 잎과 보관된 잎 전부**, ``(경로, 보관됨)`` 으로."""
     parent = state_dir / f"{tenant}{perf.TENANT_DATA_PARENT_SUFFIX}"
     out: list[tuple[Path, bool]] = []
     children = sorted(parent.iterdir()) if parent.is_dir() else []
@@ -1368,18 +1240,7 @@ def read_bar_days(
     price_field: str | None,
     price_scale: int | None,
 ) -> tuple[tuple[BarDay, ...], frozenset[str]]:
-    """그 tenant **자신의 세션**이 내보낸 봉 문서에서 거래일마다의 봉과 종가.
-
-    한 봉 뿌리에는 계좌의 다른 tenant 와 다른 계좌의 문서가 함께 있다. 종목만으로
-    고르면 같은 월물을 다루는 LONG · SHORT tenant 가 서로의 문서를 읽어 한쪽의 손실이
-    다른 쪽의 이익으로 뒤집힌다 — 그래서 *sessions* (세션 디렉터리 이름 = 문서 이름)로
-    귀속시킨다. 같은 날을 자기 문서 둘이 담으면(장중 재시작) 봉 id 로 합치고, 같은 id 를
-    다르게 적으면 :data:`BAR_DOCUMENT_CONFLICT` 로 드러낸다.
-
-    함께 내는 두 번째 값은 **봉을 하나라도 읽은 세션의 이름**이다. 없는 문서 · 깨진
-    문서 · 그 tenant 의 종목이 아닌 문서(트리 선언을 읽지 못해 종목을 모르는 경우)가
-    모두 그 집합에서 빠지므로, 호출자는 세션마다 «이 날을 쟀는가» 를 물을 수 있다.
-    """
+    """그 tenant **자신의 세션**이 내보낸 봉 문서에서 거래일마다의 봉과 종가."""
     by_day: dict[date, dict[str, Mapping[str, Any]]] = {}
     clashes: dict[date, set[str]] = {}
     documented: set[str] = set()
@@ -1475,11 +1336,7 @@ def read_sessions(
     cfg: status_board.BoardConfig,
     memo: Mapping[str, tuple[SessionFacts, ...]] | None = None,
 ) -> tuple[SessionFacts, ...]:
-    """그 tenant 의 세션 전부 — 이름 · 거래일 · 끝난 시각 · 종료 점검 기록.
-
-    *memo* 는 :func:`sessions_by_tenant` 가 한 번에 읽어 둔 것이다(판정 한 번에 하나,
-    모듈에 남지 않는다). 주지 않으면 여기서 그 뿌리를 읽는다.
-    """
+    """그 tenant 의 세션 전부 — 이름 · 거래일 · 끝난 시각 · 종료 점검 기록."""
     found = sessions_by_tenant(cfg) if memo is None else memo
     return found.get(tenant, ())
 
@@ -1533,24 +1390,7 @@ def _started_ms(snapshots: Sequence[si.Snapshot] | None) -> int | None:
 
 
 def _leaf_reads(path: Path) -> tuple[int | None, tuple[dict[str, Any], ...]]:
-    """그 잎의 첫 봉 시각(ms)과 결정 기록 — 잎 하나의 저장소를 **한 벌만** 읽는다.
-
-    :func:`session_inputs.live_decisions` 가 결정 · 틱 · 스냅숏을 **그 순서로** 한 번씩
-    읽어 두 질문에 모두 답한다 — 전에는 ``_snapshot_facts`` · ``read_leaf`` ·
-    ``live_decision_records`` 가 같은 저장소를 세 번 열었다(#1333).
-
-    상태판이 자기 판을 세우며 읽어 둔 잎은 **쓰지 않는다**. 그 읽기는 체결을 읽기
-    한참 전이고, 그 사이에 난 결정의 체결은 ``order_seq`` 가 그때의 마지막 기록보다
-    뒤라 ``export_symbols._bar_at_or_before`` 가 아무 표지 없이 **직전 결정의 봉**을
-    돌려준다. 「그 묶음이 지금 다시 읽은 것과 같다」를 값싸게 증명할 길이 지금 리더에는
-    없다 — 체결의 ``order_seq``(``SEND_SEALED``)는 결정 종류가 아니라서 기록의 seq 와
-    견줄 수 없다(#1334 리뷰 ②).
-
-    읽지 못한 자리는 ``(None, ())`` 이고, 그 사유는 ``perf.read_leaf`` 의 보고와
-    :func:`_tenant_flags` 의 표지가 말한다 — ``status_board.read_leaf`` 와 같은 폭으로
-    삼킨다(상태판은 잎 하나에 죽지 않는다). 결정을 읽지 못해도 스냅숏은 따로 읽는다 —
-    잎들의 FIFO 순서가 그 시각으로 정해지고, 그것을 잃으면 읽기 순서가 손익을 정한다.
-    """
+    """그 잎의 첫 봉 시각(ms)과 결정 기록 — 잎 하나의 저장소를 **한 벌만** 읽는다."""
     # SAFETY: 상태판이 자기 판을 세우며 읽어 둔 잎은 쓰지 않는다 — 그 읽기 뒤에 난 결정의 체결은 ``export_symbols._bar_at_or_before`` 가 아무 표지 없이 직전 결정의 봉을 돌려준다(#1334 리뷰 ②)
     # SAFETY: 결정을 읽지 못해도 스냅숏은 따로 읽는다 — 잎들의 FIFO 순서가 그 시각으로 정해지고, 그것을 잃으면 읽기 순서가 손익을 정한다
     try:
@@ -1578,14 +1418,7 @@ def read_tenant(
     execution_config: Path = day_report.EXECUTION_CONFIG,
     sessions_memo: Mapping[str, tuple[SessionFacts, ...]] | None = None,
 ) -> TenantFacts:
-    """한 tenant 의 잎 · 봉 문서 · 세션 · 비용 가정을 실제 리더로 읽는다.
-
-    읽을 자리가 없으면 «거래가 없었다» 가 아니라 사유다 — 그 tenant 의 손실과 보유가
-    통째로 빠진 채 계좌가 허용으로 보이는 것이 설계 §4.2 가 막는 그것이다.
-
-    *sessions_memo* 는 :func:`collect_account` 이 이 판정을 위해 한 번 읽어 둔 세션
-    사실이다. 주지 않으면 전과 같이 여기서 읽는다.
-    """
+    """한 tenant 의 잎 · 봉 문서 · 세션 · 비용 가정을 실제 리더로 읽는다."""
     flags: list[account_risk.Incompleteness] = []
     sessions = read_sessions(tenant, cfg=cfg, memo=sessions_memo)
     leaves: list[LeafFacts] = []
@@ -1699,11 +1532,7 @@ def read_tenant(
 def _unit_value(
     symbol: str | None, *, market: str | None, execution_config: Path
 ) -> Decimal | None:
-    """그 종목의 «1 포인트» 가 몇 원인가 — 설정의 계약 규격만이 말한다(지시 LOW).
-
-    주식은 1 주 1 원이 보통이지만 그것도 ``execution.yaml`` 에 적힌 값이다. 읽지 못하면
-    ``None`` 이고, 그러면 미실현을 낼 수 없다(:data:`UNIT_VALUE_UNSET`).
-    """
+    """그 종목의 «1 포인트» 가 몇 원인가 — 설정의 계약 규격만이 말한다(지시 LOW)."""
     if not symbol or market is None:
         return None
     from shared.instruments.contract_spec import (
@@ -1756,7 +1585,6 @@ def _contract(
         or market is None
         or market == export_symbols.KIND_STOCK
     ):
-        # 주식 계좌의 손익은 체결에서 나온다 — 계약 배수를 쓰는 쪽은 가상 손익뿐이다.
         return None
     try:
         resolved: hypothetical_pnl.Contract = export_bars.resolve_contract(
@@ -1803,13 +1631,7 @@ def collect_account(
     board_config: Path = status_board.DEFAULT_CONFIG_PATH,
     execution_config: Path = day_report.EXECUTION_CONFIG,
 ) -> account_risk.AccountFacts:
-    """설정을 읽어 그 계좌의 tenant 를 모두 읽고 :func:`collect` 로 — 얇은 배선.
-
-    *cfg* 와 *bars_dir* 를 주지 않으면 **설정에서 찾는다**. 읽을 자리를 찾지 못하면
-    그 자리를 건너뛰는 «모드» 는 없다 — 사유를 싣고 그 계좌는 UNKNOWN 이 된다.
-
-    세션 뿌리는 여기서 **한 번** 읽어 tenant 들이 나눈다.
-    """
+    """설정을 읽어 그 계좌의 tenant 를 모두 읽고 :func:`collect` 로 — 얇은 배선."""
     load = account_risk_config.load(config_path, tenant_config_dir=config_dir)
     resolution = load.resolve(alias)
     limits = resolution.limits

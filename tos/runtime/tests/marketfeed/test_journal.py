@@ -161,13 +161,11 @@ def test_null_field_value_refuses_the_whole_poll(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("lines", "message"),
     [
-        # Covers the ``not isinstance(payload, dict)`` refusal (``journal.py``'s
         pytest.param(
             [_observation(raw_event_id="e-1"), [1, 2, 3]],
             r"journal\.jsonl:2.*not a JSON object",
             id="line_is_a_json_array_not_an_object",
         ),
-        # A journal is one shared fault domain — a malformed line for an instrument NOT being
         pytest.param(
             [
                 _observation(raw_event_id="e-1", instrument="005930"),
@@ -176,7 +174,6 @@ def test_null_field_value_refuses_the_whole_poll(tmp_path: Path) -> None:
             "not valid JSON",
             id="malformed_line_for_a_different_instrument",
         ),
-        # Pins the module docstring's explicit decision: a malformed LAST line (the shape a
         pytest.param(
             [
                 _observation(raw_event_id="e-1"),
@@ -203,7 +200,6 @@ def test_a_malformed_line_refuses_the_whole_poll(
 @pytest.mark.parametrize(
     ("field", "bad_value", "message"),
     [
-        # Covers ``_require_nonblank_str``'s refusal for each of its three call sites.
         pytest.param(
             "raw_event_id",
             "  ",
@@ -222,28 +218,24 @@ def test_a_malformed_line_refuses_the_whole_poll(
             "'source_id' must be a non-blank string",
             id="blank_source_id",
         ),
-        # The same ``_require_nonblank_str`` refusal, triggered by the wrong TYPE rather than a
         pytest.param(
             "instrument",
             5930,
             "'instrument' must be a non-blank string",
             id="non_string_required_field",
         ),
-        # Covers ``_require_int``'s refusal via the required ``as_of_ms`` call site.
         pytest.param(
             "as_of_ms",
             "1700000000000",
             "'as_of_ms' must be an int",
             id="non_int_as_of_ms",
         ),
-        # The same ``_require_int`` refusal via the OPTIONAL ``received_ms`` call site — proves
         pytest.param(
             "received_ms",
             12.5,
             "'received_ms' must be an int",
             id="non_int_received_ms",
         ),
-        # Covers ``_require_fields``'s "not a JSON object" refusal — ``fields`` present but a
         pytest.param(
             "fields",
             [1, 2, 3],

@@ -351,9 +351,7 @@ def test_pre_kw3_ev_evidence_without_event_id_fails_closed(
 @pytest.mark.parametrize(
     ("deleted_kind", "expected_rowcount"),
     [
-        # Wave-3 review probe P5, reproduced exactly (CR6 finding #1). Before this fix, a
         pytest.param("FLOW_STEP_ADMITTED", 12, id="p5_all_flow_step_admitted_rows"),
-        # Wave-3 review probe P6, reproduced exactly (CR6 finding #1). Deleting ONLY the
         pytest.param("SEND_HANDED_OFF", 1, id="p6_send_handed_off"),
     ],
 )

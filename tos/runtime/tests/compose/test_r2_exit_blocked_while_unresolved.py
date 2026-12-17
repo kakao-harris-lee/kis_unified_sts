@@ -234,7 +234,6 @@ def test_an_exit_does_not_send_while_the_entry_send_is_unresolved(
         blocked_entry = _entry_attempt(tenant, seq=3)
         _assert_entry_blocked_at_the_ledger(tenant, blocked_entry, posts_before=posts)
 
-        # 풀리는 조건: 브로커 자신의 이력이 그 주문을 싣는 순간 미해결이 확정된다.
         tenant.broker_filled(odno, quantity)
         tenant.broker_holds(quantity)
         faults._reconciled(tenant, BOUND)
@@ -286,7 +285,6 @@ def test_an_exit_does_not_send_while_an_earlier_exit_send_is_unresolved(
         blocked_entry = _entry_attempt(tenant, seq=4)
         _assert_entry_blocked_at_the_ledger(tenant, blocked_entry, posts_before=posts)
 
-        # 풀리는 조건: 브로커 이력이 그 청산을 싣고 보유가 0 이 되면 미해결이 확정된다.
         tenant.broker_filled(close_odno, quantity)
         tenant.broker_holds(opened - quantity)
         faults._reconciled(tenant, BOUND)
@@ -322,7 +320,6 @@ def test_a_send_closed_as_never_accepted_leaves_the_exit_without_a_proof(
     try:
         quantity, _odno = faults._open_that_times_out(tenant, seq=1)
         posts = tenant.order_posts()
-        # 브로커는 그 주문을 체결해 들고 있지만, 주문조회는 그 주문을 끝까지 싣지 않는다.
         tenant.broker_holds(quantity)
 
         tenant.next_bar()
@@ -331,14 +328,12 @@ def test_a_send_closed_as_never_accepted_leaves_the_exit_without_a_proof(
             tenant.runtime.core.ledger.outstanding(fx.instrument_key()) is not None
         ), "the release is the engine's own after-turn pass, not the observer's"
 
-        # 청산: 소비할 POSITION_CONSUMED 예약이 없으므로 보유 증명이 다시 발행되지 않는다.
         tenant.next_bar()
         publishes = len(tenant.published)
         blocked_exit = _exit_attempt(tenant, seq=2, held=quantity)
         _assert_no_new_holdings_snapshot(tenant, publishes)
         _assert_exit_stopped_at_the_risk_stage(tenant, blocked_exit, posts_before=posts)
 
-        # 그 엔진 턴이 «받지 않았다» 로 닫힌 전송의 자본을 돌려준다.
         faults._poll_until(
             tenant,
             lambda: _rows(tenant.runtime, _DISCARD_KIND) != [],

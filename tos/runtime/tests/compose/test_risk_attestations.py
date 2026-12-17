@@ -140,7 +140,6 @@ _CALLER_NONE_ON_THE_TWO_NUMERIC_FIELDS = {
 @pytest.mark.parametrize(
     ("caller_values", "attestations", "expected_fields"),
     [
-        # Caller ``None`` (possible on every field as of kernel round #1 §2.3)
         pytest.param(
             {
                 "all_fields_attributed": None,
@@ -157,28 +156,24 @@ _CALLER_NONE_ON_THE_TWO_NUMERIC_FIELDS = {
             },
             id="defers_to_attestation_when_caller_has_no_opinion",
         ),
-        # Kernel round #1 §2.3: ``numerically_safe``/``valuation_ok`` are now
         pytest.param(
             _CALLER_NONE_ON_THE_TWO_NUMERIC_FIELDS,
             _all_true_risk_attestations(),
             {"numerically_safe": True, "valuation_ok": True},
             id="defers_to_attestation_when_numerically_safe_is_none",
         ),
-        # The other half of the same fix: ``None`` from the caller must not
         pytest.param(
             _CALLER_NONE_ON_THE_TWO_NUMERIC_FIELDS,
             _all_false_risk_attestations(),
             {"numerically_safe": False, "valuation_ok": False},
             id="none_never_masks_an_attested_restrictive_false",
         ),
-        # A caller's own definite non-``True`` claim (``False`` here) is NEVER
         pytest.param(
             dict.fromkeys(_AGGREGATE_ATTESTED_FIELDS, False),
             _all_true_risk_attestations(),
             dict.fromkeys(_AGGREGATE_ATTESTED_FIELDS, False),
             id="never_overrides_the_callers_own_restrictive_claim",
         ),
-        # An operator attestation of ``False`` is a real, authoritative fact —
         pytest.param(
             dict.fromkeys(_AGGREGATE_ATTESTED_FIELDS, True),
             _all_false_risk_attestations(),
@@ -253,7 +248,6 @@ def _action_flow_inputs_with(
             True,
             id="defers_to_attestation_when_caller_has_no_opinion",
         ),
-        # A caller's own ``False`` is NEVER overridden upward, even when the
         pytest.param(
             False,
             _all_true_risk_attestations(),

@@ -334,12 +334,7 @@ def test_a_refused_balance_records_the_brokers_own_fault_code() -> None:
 
 
 def test_egw00215_is_recorded_and_retried_exactly_like_egw00201() -> None:
-    """#1169: EGW00215 is the mock ACCOUNT ledger's per-second limit, a bucket of its own —
-
-    it refused the P-SC probe's flat-start read at 2026-11-24 09:49 KST while the app-key
-    bucket (EGW00201) was fine. On a tenant read it gets EGW00201's treatment: fail closed,
-    carry KIS's own code into the row, and let the NEXT refresh ask again.
-    """
+    """#1169: EGW00215 is the mock ACCOUNT ledger's per-second limit, a bucket of its own —"""
     ledger_limited = {
         "rt_cd": "1",
         "msg_cd": "EGW00215",

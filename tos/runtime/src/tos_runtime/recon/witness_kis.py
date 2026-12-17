@@ -85,12 +85,7 @@ def odno_key(raw: str | None) -> str | None:
 
 
 def _cancel_confirmed_qty(row: Mapping[str, Any]) -> Decimal | None:
-    """취소확인수량 — what the broker says this cancel withdrew, under either wire spelling.
-
-    The 모의 ``VTTC0081R`` row carries ``cncl_cfrm_qty`` (measured 2026-11-23, #948);
-    ``cnc_cfrm_qty`` is the published example's spelling. Both are read so one wire
-    rename cannot silently turn «withdrawn» into «not stated».
-    """
+    """취소확인수량 — what the broker says this cancel withdrew, under either wire spelling."""
     # SAFETY: reading only one spelling lets one wire rename silently turn «withdrawn» into «not stated» (the 모의 VTTC0081R row carries ``cncl_cfrm_qty``, measured 2026-11-23, #948; ``cnc_cfrm_qty`` is the published example's)
     for key in _CANCEL_CONFIRMED_QTY_KEYS:
         if key in row:

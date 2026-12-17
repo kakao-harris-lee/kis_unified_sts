@@ -1,12 +1,4 @@
-"""Tests for the CP-3 shared indicator producer (``tools/tos_cp3``).
-
-The legacy-driven half (the frozen Setup D witness, the offline dataset CLI
-and its lineage) retired in Y2 of
-``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md``. What the
-producer still owns — the journal line shape, the omission gate, the prefix
-property, scaling and the density gate — is exercised here through the same
-declaration the live path evaluates.
-"""
+"""Tests for the CP-3 shared indicator producer (``tools/tos_cp3``)."""
 
 from __future__ import annotations
 
@@ -259,12 +251,7 @@ def test_float_field_is_refused() -> None:
 
 
 def test_z_quantization_is_symmetric_and_conservative(document: Any) -> None:
-    """``z_x1000`` truncates toward zero; prices round half-up (D8).
-
-    The scale is read from the shipped declaration rather than a module constant:
-    the declaration is where it is now set, so a tenant that changed it would
-    change this test's subject too.
-    """
+    """``z_x1000`` truncates toward zero; prices round half-up (D8)."""
     z_publish = next(entry for entry in document.publish if entry.name == "z_x1000")
     assert z_publish.scale is not None
     assert z_publish.scale.rounding == "toward_zero"
@@ -448,12 +435,7 @@ _STOCK_SYMBOL = "005930"
 def test_the_stock_declaration_adds_only_the_snapped_price_to_the_published_set() -> (
     None
 ):
-    """The shipped stock tree over the committed synthetic frame: the snap entry adds
-    a name and changes no other cell.
-
-    Measured against the SAME declaration with that entry dropped rather than against a
-    stored table, so the comparison cannot drift from what the tree now publishes.
-    """
+    """The shipped stock tree over the committed synthetic frame: the snap entry adds"""
     tree = produce_fields.REPO_ROOT / "config" / "tos_runtime" / _STOCK_TREE
     document = load_fields_file(tree / "fields.yaml")
     grids = tenant_grids(tree, document)

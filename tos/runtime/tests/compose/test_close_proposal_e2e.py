@@ -426,7 +426,6 @@ def _approve(runtime, custody_root, result) -> None:
 @pytest.mark.parametrize(
     "broker_fill_kwargs",
     [
-        # A balance row the PRODUCTION parser drops must not read as a flat account.
         pytest.param(
             {"raw_holdings": [{"pdno": fx.INSTRUMENT, "hldg_qty": ""}]},
             id="unreadable_holding_quantity_empty",
@@ -439,7 +438,6 @@ def _approve(runtime, custody_root, result) -> None:
             {"raw_holdings": [{"pdno": fx.INSTRUMENT, "hldg_qty": "N/A"}]},
             id="unreadable_holding_quantity_na",
         ),
-        # review-973 round 2 (HIGH): a balance page whose ``output1`` is not a list is not flat.
         pytest.param(
             {"holdings_container": _OMIT_OUTPUT1},
             id="malformed_holdings_container_output1_key_absent",
@@ -454,7 +452,6 @@ def _approve(runtime, custody_root, result) -> None:
             {"holdings_container": {"rt_cd": "0"}},
             id="malformed_holdings_container_non_empty_dict",
         ),
-        # Issue #981: a holdings row whose ``pdno`` is not a string names no symbol.
         pytest.param(
             {"raw_holdings": [{"pdno": 5930, "hldg_qty": "10"}]},
             id="holdings_pdno_that_is_not_a_string",

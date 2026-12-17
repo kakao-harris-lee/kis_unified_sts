@@ -349,13 +349,7 @@ class PositionSimulation:
 
     @property
     def entry_refusals(self) -> dict[str, int]:
-        """The entries this replay did NOT open, by what live's own derivation denied.
-
-        ``entry_unit_unavailable`` is a risk unit the bar does not admit (absent,
-        duplicated, non-integer, or non-positive); ``entry_size_denied`` is a unit
-        that WAS read and whose quantity the authored lot policy, the quantity
-        floor / ceiling or the notional ceiling then refused.
-        """
+        """The entries this replay did NOT open, by what live's own derivation denied."""
         return dict(self._refusals)
 
     @property

@@ -968,12 +968,7 @@ def test_cncl_yn_alone_never_closes_a_row_that_still_has_a_remainder(
 def test_a_zeroed_remainder_is_not_a_withdrawal_without_the_confirmed_quantity(
     row: dict[str, str],
 ) -> None:
-    """#948 리뷰 MEDIUM 2: ``rmn_qty=0`` with 주문수량 > 총체결수량 may be KIS ACCEPTING the
-
-    cancel rather than the exchange confirming it — unmeasured as of 2026-11-23. Until the
-    broker states a 취소확인수량 that covers the shortfall, the quantity is not proven
-    withdrawn and nothing may be released on it.
-    """
+    """#948 리뷰 MEDIUM 2: ``rmn_qty=0`` with 주문수량 > 총체결수량 may be KIS ACCEPTING the"""
     assert KisOrderRow.from_wire(row).cancel_withdrew_remainder is False
 
 
@@ -1054,13 +1049,7 @@ def test_a_measured_shape_one_field_off_is_not_a_settled_cancel(
 
 
 def test_a_cancel_row_for_another_order_does_not_settle_this_one() -> None:
-    """The join is ODNO + 주문일 + 종목 — a cancel naming anything else corroborates nothing.
-
-    ``observe()`` concatenates one walk per symbol, so a cancel row of ANOTHER symbol is in
-    the same row list; without 종목 in the key it would settle this row by ODNO alone
-    (#1172 리뷰 LOW). ``tot_ccld_qty`` on the cancel row must be 0 for the same reason the
-    orphan gate demands it — a cancel that executed withdrew nothing.
-    """
+    """The join is ODNO + 주문일 + 종목 — a cancel naming anything else corroborates nothing."""
     cancel_wire, original_wire = measured_rows()
     elsewhere = KisOrderRow.from_wire({**cancel_wire, "orgn_odno": "0000011559"})
     other_day = KisOrderRow.from_wire({**cancel_wire, "ord_dt": "20261123"})
@@ -1091,7 +1080,6 @@ def test_the_measured_original_is_reported_with_no_executable_quantity_left() ->
     )
     assert order.state is WitnessOrderState.CANCELLED
     assert order.remaining == Decimal("0") and order.quantity == Decimal("0")
-    # `orgn_odno=0000000000` is KIS's "no 원주문", not order zero.
     assert order.origin_execution_id is None
 
     cancel_order = KisStockBrokerWitness._order_from_row(  # noqa: SLF001
@@ -1126,12 +1114,7 @@ def test_the_measured_rows_come_back_as_one_cancelled_order_and_its_cancel(
 def test_egw00215_reads_like_egw00201_on_a_tenant_read(
     server: FakeKisGetServer,
 ) -> None:
-    """#1169: EGW00215 is the mock ACCOUNT ledger's per-second limit, a bucket of its own —
-
-    it refused the P-SC probe's flat-start read at 2026-11-24 09:49 KST while the app-key
-    bucket (EGW00201, paced by #1170) was fine. On a tenant read it must be what EGW00201
-    is: KIS's own code carried into the refusal, retried next cycle, never a verdict.
-    """
+    """#1169: EGW00215 is the mock ACCOUNT ledger's per-second limit, a bucket of its own —"""
     server.queue_response(
         BALANCE_PATH,
         status=500,

@@ -622,13 +622,7 @@ def test_cancel_ack_releases_when_reconciliation_permits_it(
 def test_cancel_ack_releases_on_the_undoctored_reconciliation_path(
     rig: Rig,
 ) -> None:
-    """The honest, undoctored path (#948, was «never releases»): a fresh ``CANCEL_ACK``, a
-
-    fully independent witness reporting the cancelled order at zero filled and zero
-    outstanding, and no final-quantity-proof artifact — the kernel forbids a magnitude on a
-    non-execution payload, so none can exist before this gate. The receipt's own KIND carries
-    the zero both capacity-releasing fields need, and the release goes through.
-    """
+    """The honest, undoctored path (#948, was «never releases»): a fresh ``CANCEL_ACK``, a"""
     payload = _payload(EgressResultKind.CANCEL_ACK)
     _record_non_execution_receipt(
         rig.evidence_store, kind="CANCEL_ACK", finality_proof_recorded=False

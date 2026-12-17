@@ -173,10 +173,6 @@ def test_an_enabled_tree_with_no_construction_price_field_key_refuses_the_boot(
         )
 
 
-#: The shipped trees that turn the namespace on — the two stock EXPERIMENT tenants, and
-#: only those (plan §3: 000660 first in S4, then 005380 on its own RSI/%R strategy). The
-#: canary and the two futures trees stay off, which is what keeps THEIR payload, environment
-#: and signature byte-identical to the pre-P4 path (plan completion 3).
 _TREES_WITH_POSITION_CONTEXT: frozenset[str] = frozenset(
     {"cp3-setup-d-stock-000660", "cp3-setup-d-stock-005380"}
 )

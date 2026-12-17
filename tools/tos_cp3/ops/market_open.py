@@ -58,11 +58,6 @@ KST = ZoneInfo("Asia/Seoul")
 HOLIDAY_PATH = "/uapi/domestic-stock/v1/quotations/chk-holiday"
 HOLIDAY_TR = "CTCA0903R"
 
-# The STOCK real key for every tenant, futures included: chk-holiday is a
-# domestic-STOCK quotation TR, and the answer is one market-wide fact. All five
-# producer configs name the same `env_file`, so this reads the same pair the stock
-# producer does — and the day's cache means only the first cron line of the day
-# resolves a credential at all.
 APP_KEY_KEY = "KIS_STOCK_APP_KEY"
 APP_SECRET_KEY = "KIS_STOCK_APP_SECRET"
 CREDENTIAL_KEYS = (APP_KEY_KEY, APP_SECRET_KEY)
@@ -75,10 +70,6 @@ DEFAULT_TIMEOUT_S = 10.0
 
 EXIT_OPEN = 0
 EXIT_CLOSED = 10
-# The BROKER closed the day, not the calendar: a weekday no tenant calendar lists
-# and KRX did not open. Still a silent SKIP for the session, but the cron wrapper
-# tells the operator once a day — an unlisted closure is the one they have no
-# record of, and the only way the calendar gets the entry is someone noticing.
 EXIT_CLOSED_UNLISTED = 11
 EXIT_ERROR = 2
 
@@ -121,9 +112,6 @@ def env_file_of(producer_config: Path, *, repo_root: Path) -> Path:
         data = yaml.safe_load(producer_config.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise MarketOpenUnreadable(f"{producer_config} unreadable: {exc}") from exc
-    # One key read with yaml.safe_load, never the producer's own loader: that one
-    # validates every producer setting, so a fault in an unrelated field would be
-    # reported here as a market-open fault (run_tenant_session.sh step 5b, same rule).
     # SAFETY: one key read with yaml.safe_load, never the producer's own loader — that one validates every producer setting, so a fault in an unrelated field would be reported here as a market-open fault
     if not isinstance(data, Mapping) or not isinstance(data.get("env_file"), str):
         raise MarketOpenUnreadable(f"{producer_config} carries no 'env_file' string")
@@ -153,7 +141,7 @@ def fetch_opnd_yn(
             build_auth_config,
             http_json,
         )
-    except ImportError as exc:  # a bare checkout: the calendar answers instead
+    except ImportError as exc:
         raise MarketOpenUnreadable(f"broker transport unavailable: {exc}") from exc
 
     url = REAL_BASE_URL + HOLIDAY_PATH
@@ -180,8 +168,6 @@ def fetch_opnd_yn(
         creds = ProbeCredentials(
             app_key=values[APP_KEY_KEY],
             app_secret=values[APP_SECRET_KEY],
-            # 개장일여부 is one market-wide fact: the TR carries no account field,
-            # and an empty account cannot be mistaken for one that may be traded.
             account_no="",
             is_real=True,
             asset="stock",

@@ -18,9 +18,6 @@ from tools.tos_cp3.produce_fields import OpenAnchor
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TREE = REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-stock-005380"
 
-#: What the declaration publishes, in order. The kernel refuses a poll whole on a missing
-#: journal key, so this set is a contract with three other files at once: the tree's
-#: ``critical_input_policy.yaml``, its strategy DSL, and ``construction.yaml``'s price key.
 PUBLISHED = (
     "open_x100",
     "high_x100",
@@ -35,8 +32,6 @@ PUBLISHED = (
     "wr_oversold",
     "rsi_recovered",
     "eod",
-    # The tick-aligned candidate price (#1390). Published but read by nothing: this
-    # tree's `construction.yaml` still names `close_x100`.
     "close_tick_x100",
 )
 
@@ -165,8 +160,6 @@ class TestTheDeclarationOverABarStream:
     def test_a_falling_stream_opens_both_oversold_gates(
         self, document: Any, grids: Any
     ) -> None:
-        # Day 1 is dropped wholesale (warmup + first session), so the emitted bars are
-        # day 2's. A monotonically falling day 2 drives RSI down and %R to -100.
         start = datetime(2026, 11, 2, 9, 0)
         day_one = _frame(
             [70_000.0 + (index % 3) * 10 for index in range(70)], start=start
@@ -253,16 +246,7 @@ class TestTheDeclarationOverABarStream:
 
 
 def test_the_tree_binds_the_two_bp_widths_and_no_momentum_threshold() -> None:
-    """The momentum thresholds stay in fields.yaml; only the two bp widths are bound.
-
-    An unused knob refuses the boot (``tos_runtime/strategy/resolve.py`` rule 4), so this
-    mapping is exhaustive in both directions: a momentum threshold appearing here would mean
-    the declaration had stopped deciding it, and a missing width would mean the declared
-    stop/target rules read a `config` operand nothing supplies. The widths may be bound
-    although the thresholds may not because their operand comes from the position namespace
-    rather than the quote, so it has a value on every bar
-    (`docs/plans/2026-11-27-tos-p4-position-fields-plan.md` §2 D2 · §3).
-    """
+    """The momentum thresholds stay in fields.yaml; only the two bp widths are bound."""
     bindings = yaml.safe_load(
         (TREE / "strategy_bindings.yaml").read_text(encoding="utf-8")
     )
@@ -270,12 +254,6 @@ def test_the_tree_binds_the_two_bp_widths_and_no_momentum_threshold() -> None:
         "strategies": {
             "rsi_wr_reversion_long.strategy": {
                 "config_binding_version": "cp3-b1b-bind-1",
-                # The operator-confirmed widths (2026-11-29), chosen by comparing candidate
-                # widths against a no-stop baseline on this symbol's real host bars. Spelled
-                # out rather than read back from the file because this module's whole job is
-                # the numbers an operator reads in the PR — a silent edit to either must go
-                # red here. The boundary BEHAVIOUR is pinned separately, against whatever the
-                # shipped file says (`test_tenant_tree_stock_siblings.py`).
                 "bindings": {"stop_loss_bp": -300, "take_profit_bp": 100},
             }
         }

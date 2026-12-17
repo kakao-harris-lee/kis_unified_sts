@@ -114,11 +114,9 @@ def test_a_halted_symbol_refuses_both_the_exit_and_the_entry_with_zero_posts(
         _assert_entry_denied_over_the_held_position(
             tenant, halted_entry, posts_before=posts
         )
-        # 정지 사유는 진입에 적히지 않는다 — 원장이 먼저 거부해 전송 경계까지 가지 않는다.
         assert len(_rows(tenant.runtime, "SEND_REFUSED")) == refusals_before
         assert tenant.broker.pending(Call.FACTS_QUOTE) == ()
 
-        # 풀리는 조건: 정지가 풀린 다음 봉에 같은 청산 규칙이 전송된다.
         tenant.broker.temporarily_halted(halted=False)
         tenant.next_bar()
         assert tenant.close_fills(seq=4, held=opened) == opened

@@ -29,19 +29,12 @@ STRATEGY_FILE_NAME = "position_setup_d.strategy.yaml"
 
 OCP_FILE_NAME = "order_construction_policy.yaml"
 
-#: The admitted field a ``sizing: "field"`` tree reads its risk unit from (P4 S5).
 RISK_UNIT_FIELD = "risk_unit_x100"
 
-#: That tree's authored risk budget, in the same integer scale as the field.
 RISK_BUDGET = 1000
 
-#: The quantity ceiling a ``sizing: "field"`` tree authors. The shipped tree's own
-#: ceiling is ``1``, which would DENY 1000 / 100 = 10 — the derivation live runs is
-#: bounded, so a fixture that wants the quantity admitted must author room for it.
 FIELD_MAX_QUANTITY = 10
 
-#: The shipped stock OCP is the only loadable one in the repo, so the fixtures
-#: re-author ITS sizing block rather than hand-rolling a second OCP document.
 _SHIPPED_OCP = (
     Path(__file__).resolve().parents[4]
     / "config"
@@ -50,9 +43,6 @@ _SHIPPED_OCP = (
     / OCP_FILE_NAME
 )
 
-#: The two deployment coordinates the committed tree leaves operator-fill. The
-#: loader refuses ``"TBD"``, so an unfilled copy would load as "no policy" and
-#: the fixtures would silently fall back to the replay default unit.
 _OCP_COORDINATES: tuple[tuple[str, str], ...] = (
     (r'^(\s*accounts:) \["TBD"\]$', rf'\g<1> ["{ACCOUNT}"]'),
     (r'^(\s*instruments:) \["TBD"\]$', rf'\g<1> ["{INSTRUMENT}"]'),

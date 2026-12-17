@@ -49,20 +49,11 @@ from tools.broker_probes.probes_order import (
     snap_to_tick,
 )
 from tools.broker_probes.registry import get
-
-# The ONE reading of «does this row still have quantity that can fill». It lives in
-# mock_flat_check because that is the tool the operator runs to declare the account flat;
-# importing it here keeps this probe from growing a second, looser interpretation of
-# cncl_yn (#1158 리뷰 · #948). That module's own imports are stdlib-only, so this does not
-# pull the ops stack into the probe.
 from tools.tos_cp3.ops.mock_flat_check import (
     cancel_confirmed_qty,
     cancel_parent_odnos,
     row_has_working_quantity,
 )
-
-# The same cross-process window the CP-3 ops tools take their slots from (#1161);
-# stdlib-only at import time, like the module above.
 from tools.tos_cp3.ops.shared_pace import (
     TRANSPORT_YAML_ENV,
     SharedPaceUnavailable,
@@ -129,10 +120,6 @@ _REAL_MARKET_ENV = ("KIS_STOCK_MARKET", "KIS_FUTURES_MARKET")
 _REAL_TRADING_ENV = "KIS_REAL_TRADING"
 _TRUTHY = {"1", "true", "yes", "on"}
 
-# The day's KIS 개장일여부 answer is cached where the CP-3 cron tenant gate caches
-# it (tools/tos_cp3/runners/cp3_tenant_daily.sh:394 and its `STATE` default), so a
-# P-SC run on a morning the cron already asked costs no second broker call — KIS
-# asks for 「가급적 1일 1회 호출」 and this host answers that per host, not per tool.
 _MARKET_OPEN_CACHE_ENV = "CP3_DAILY_MARKET_OPEN_CACHE"
 _MARKET_OPEN_STATE_ENV = "CP3_DAILY_STATE"
 _MARKET_OPEN_STATE_DEFAULT = "~/.local/state/tos"
@@ -231,10 +218,6 @@ def _ladder_cell(row: object, key: str) -> int | None:
     return value
 
 
-# The KRX stock tick ladder lives in ONE place in this repo — a tenant tree's
-# `venue_constraint_policy.yaml::_model_view.shape_constraints.price_band_ticks`
-# (`config/execution.yaml::stock_contract_spec` says so in as many words). This
-# reads those rows; it keeps no table of its own.
 # SAFETY: 그 행들을 tools/tos_cp3/live_producer/band_line.load_tick_ladder 로 읽지 않는 이유는 그 패키지의 __init__ 이 produce_fields 를 거쳐 동결된 Setup D 증인과 pandas·talib 까지 주문 프로브의 수입 폐쇄로 끌어오기 때문이다 — 두 판독기가 같은 파일에서 같은 사다리를 읽는다는 것은 tests/tools 의 동등성 테스트가 지킨다
 def load_tick_ladder(path: Path) -> TickLadder:
     """The ladder rows a tenant venue-constraint policy declares, or a refusal."""
@@ -262,28 +245,18 @@ def load_tick_ladder(path: Path) -> TickLadder:
     return TickLadder(path=path, price_scale=scale, rows=tuple(rows))
 
 
-# Which ``--trial`` selectors run which trial. ONE table: the late-window time
-# budget and the per-trial skip reasons must not disagree about what a run will
-# attempt. A selector can only narrow — trials B and S also need their own
-# `enabled` key.
 _TRIAL_SELECTORS: dict[str, tuple[str, ...]] = {
     "a": ("both", "a", "all"),
     "b": ("both", "b", "all"),
     "s": ("s", "all"),
 }
 
-# Paced calls this probe makes at its own call sites, OUTSIDE the observation
-# windows. These are facts about this module's code, not limits an operator
-# tunes: every one of them waits `limits.pace_s`, so their number is wall time
-# the late-window gate has to leave room for. Leaving the term out is what
-# admitted a trial-A run 66s before the close that was still cancelling and
-# selling back after it (#1269).
 # SAFETY: leaving these paced calls out of the late-window term is what admitted a trial-A run 66s before the close that was still cancelling and selling back after it (#1269)
-_TOKEN_SLOT_CALLS = 2  # _token_within_slot: 헤더 1회 + 만료 임박 시 재발급 1회
-_TRIAL_CALLS = 4  # _trial: 시세 · 취소 전 조회 · 신규 POST · 취소 POST
-_SELL_TRIAL_CALLS = 4  # _sell_trial: 자금 매수 · 체결 조회 · 체결건 취소 · 사후 조회
-_WINDOW_TAIL_CALLS = 1  # 관측 창의 마지막 폴은 창이 닫힌 뒤에 끝난다
-_CLEANUP_TAIL_CALLS = 2  # _cleanup: _own_filled_qty · 마지막 주문 조회
+_TOKEN_SLOT_CALLS = 2
+_TRIAL_CALLS = 4
+_SELL_TRIAL_CALLS = 4
+_WINDOW_TAIL_CALLS = 1
+_CLEANUP_TAIL_CALLS = 2
 
 
 @dataclass(frozen=True)
@@ -312,48 +285,26 @@ class Config:
         )
 
     def observation_windows(self, selector: str) -> int:
-        """Observation windows a run of ``selector`` can sit through.
-
-        One per selected trial, and trial S has a second: while it waits for its
-        funding buy to fill it polls the holding on the same cadence.
-        """
+        """Observation windows a run of ``selector`` can sit through."""
         trials = self.selected_trials(selector)
         return len(trials) + ("s" in trials)
 
     def paced_calls(self, selector: str) -> int:
-        """Paced calls a run of ``selector`` can make outside those windows.
-
-        Counted at this module's call sites rather than estimated: the flat check
-        walks ``flat_check.balance_max_pages`` pages of two surfaces, each trial
-        sends a quote, a pre-cancel read, a submit and a cancel, and the cleanup
-        reads, cancels and sells back what filled, then re-reads the balance
-        ``flat_check.settle_reads`` more times while the sell-back settles.
-        """
+        """Paced calls a run of ``selector`` can make outside those windows."""
         trials = self.selected_trials(selector)
         pages = self.flat_check.balance_max_pages
-        walk = 2 * pages  # assert_flat_start: 잔고 한 바퀴 + 주문체결 한 바퀴
+        walk = 2 * pages
         own_orders = len(trials) + ("s" in trials)
         calls = _TOKEN_SLOT_CALLS + walk
         calls += len(trials) * (_TRIAL_CALLS + _WINDOW_TAIL_CALLS)
         if "s" in trials:
-            # 시행 S 는 평탄을 한 번 더 확인하고, 자금 매수 뒤 보유를 폴한다 — 그
-            # 창이 닫힌 뒤 끝나는 폴은 조회 하나가 아니라 잔고 한 바퀴다.
             calls += _SELL_TRIAL_CALLS + walk + pages
         calls += self.limits.cleanup.cancel_attempts * (1 + own_orders)
         settle = self.flat_check.settle_reads * pages
         return calls + _CLEANUP_TAIL_CALLS + walk + settle + self.flatten_reserve
 
     def run_duration_s(self, selector: str) -> float:
-        """An upper bound on the wall time a ``--trial selector`` run still needs.
-
-        Four terms, all from this config: the observation window every SELECTED
-        trial may sit through, the cleanup's own retries, the waits between the
-        sell-back's settle re-reads, and ``limits.pace_s`` for each paced call
-        around them. Deliberately loose, and deliberately NOT the session window:
-        this is what the late-window gate subtracts from
-        ``session.window.late_end`` to decide whether a run has room to finish
-        before the close.
-        """
+        """An upper bound on the wall time a ``--trial selector`` run still needs."""
         return (
             self.observation_windows(selector) * self.observation.cancel_window_s
             + self.limits.cleanup.cancel_attempts * self.limits.cleanup.retry_s
@@ -363,22 +314,11 @@ class Config:
 
     @property
     def settle_wait_s(self) -> float:
-        """Wall time the cleanup can spend WAITING between its settle re-reads.
-
-        The reads themselves are paced calls; this is only the sleeping. The
-        late-window gate has to leave room for it or a run that is still
-        confirming the sell-back runs past the close.
-        """
+        """Wall time the cleanup can spend WAITING between its settle re-reads."""
         return self.flat_check.settle_reads * self.flat_check.settle_interval_s
 
     def max_run_duration_s(self, selector: str) -> float:
-        """An upper bound on one live run's wall time, from these limits alone.
-
-        The session gate admits a live run only inside ``[start, end]``, so the
-        window bounds everything up to the close; what can still be running
-        after it is :meth:`run_duration_s`. Deliberately loose — it is read to
-        refuse a token that could expire mid-run, never to end a run.
-        """
+        """An upper bound on one live run's wall time, from these limits alone."""
         window = (
             datetime.combine(date.min, self.session.end)
             - datetime.combine(date.min, self.session.start)
@@ -717,13 +657,7 @@ def _market_open_cache_dir() -> Path:
 
 
 def _ask_kis_open(cfg: Config, day: date) -> tuple[str | None, str]:
-    """*day*'s ``opnd_yn`` (``"Y"``/``"N"``) and its source, or ``(None, why not)``.
-
-    The one broker call this probe's day gate makes, and it is not this module's:
-    ``tools/tos_cp3/ops/market_open.py`` (#1143) owns the KIS 국내휴장일조회 read,
-    its allowlist assertion, its once-a-day cache and its credential handling.
-    GET only, REAL key, no order path — nothing here sends anything.
-    """
+    """*day*'s ``opnd_yn`` (``"Y"``/``"N"``) and its source, or ``(None, why not)``."""
     from tools.tos_cp3.ops import market_open as mo
 
     # SAFETY: `market_open.fetch_opnd_yn` builds its credential object straight
@@ -744,9 +678,6 @@ def _ask_kis_open(cfg: Config, day: date) -> tuple[str | None, str]:
             timeout_s=mo.DEFAULT_TIMEOUT_S,
         )
     except (mo.MarketOpenUnreadable, OSError) as exc:
-        # A cache dir that cannot be made or locked is the same kind of «could not
-        # ask» as a broker that did not answer: never a silent admit, never a
-        # traceback — the calendar rule decides, and the record says it did.
         # SAFETY: a cache dir that cannot be made or locked is «could not ask», never a silent admit and never a traceback — the calendar rule decides and the record says it did
         return None, f"KIS unreadable ({type(exc).__name__}: {exc})"
     finally:
@@ -759,11 +690,7 @@ _LATE_WINDOW_TRIAL = "a"
 
 
 def assert_late_window(cfg: Config, trial: str, now: datetime) -> dict[str, Any]:
-    """Refuse a ``--late-window`` run that is not trial A, or has no room left.
-
-    Both refusals are local — no broker call, nothing sent. They run BEFORE
-    :func:`assert_session_window`, which is the gate that spends a credential.
-    """
+    """Refuse a ``--late-window`` run that is not trial A, or has no room left."""
     kst = now.astimezone(KST)
     if trial != _LATE_WINDOW_TRIAL:
         raise ProbeError(
@@ -806,13 +733,7 @@ def assert_late_window(cfg: Config, trial: str, now: datetime) -> dict[str, Any]
 
 
 def assert_session_window(cfg: Config, now: datetime) -> dict[str, Any]:
-    """Refuse outside the configured KRX window, and on a non-trading day.
-
-    A non-trading day is two things: one the calendar lists (or a weekend), and
-    one only the broker knows — KIS 국내휴장일조회 (#1149). When KIS cannot be read
-    the calendar rule alone decides, exactly as it did before, and the returned
-    record says which of the two answered.
-    """
+    """Refuse outside the configured KRX window, and on a non-trading day."""
     from tools.tos_cp3 import session_day as sd
     from tools.tos_cp3.ops import market_open as mo
 
@@ -834,11 +755,6 @@ def assert_session_window(cfg: Config, now: datetime) -> dict[str, Any]:
             f"{cfg.session.start:%H:%M}-{cfg.session.end:%H:%M}. P-SC sends orders, "
             "so the window is a refusal and not a warning"
         )
-    # The calendar lists the holidays somebody wrote down; KIS knows the ones
-    # nobody did (#1149 — 2027-01-01 is the example). Asked LAST, after the three
-    # local refusals: those cost no broker call, and a run that is refused anyway
-    # must not spend a credential. The answer is the cron tenant gate's, cached in
-    # the same directory, so the two gates on this host cannot disagree.
     # SAFETY: KIS is asked LAST, after the three local refusals — a run that is refused anyway must not spend a credential, and the answer is the cron tenant gate's own cache so the two gates on this host cannot disagree (#1149)
     answer, source = _ask_kis_open(cfg, kst.date())
     if answer == mo.OPEN_NO:
@@ -1150,13 +1066,7 @@ def read_order_rows(
 
 
 class FlatStartUnanswered(ProbeError):
-    """A flat-start read did not answer. Refuses the same, records differently.
-
-    «The account is not flat» and «the account could not be asked» are both
-    refusals, and both must stop a trial from placing an order on top of an
-    unknown state. They are not the same finding, and a run that wrote one
-    reason code for both could not tell them apart afterwards (#1269).
-    """
+    """A flat-start read did not answer. Refuses the same, records differently."""
 
 
 def assert_flat_start(
@@ -1362,8 +1272,6 @@ def classify_cancel_confirmed(
         if not row:
             continue
         rows_seen += 1
-        # The same read's own parent set, so «confirmed» here and «live» in `live_rows`
-        # cannot disagree about a shortfall another row of that read explains (#948 리뷰 M1).
         # SAFETY: the parent set comes from the same read, so «confirmed» here and «live» in `live_rows` cannot disagree about a shortfall another row of that read explains (#948 리뷰 M1)
         parents = frozenset(snapshot.get("cancel_parent_odnos") or ())
         if not row_has_working_quantity(row, cancel_parents=parents):
@@ -1727,10 +1635,7 @@ def _own_filled_qty(
 def _settle_polls(
     client: MockTradingClient, symbol: str, cfg: Config
 ) -> list[dict[str, Any]]:
-    """Read the holding after the sell-back until it reads flat, or reads run out.
-
-    Returns every read, newest last; the caller judges from the last one.
-    """
+    """Read the holding after the sell-back until it reads flat, or reads run out."""
     # SAFETY: 접수된 되팔기(rt_cd=0) 뒤 잔고 조회 **한 번**으로 판정하면 체결 반영이 그 조회보다 늦은 날 보유가 남은 것으로 적힌다 — 2026-12-03 시행 S 가 그렇게 PSC_FLAT_AT_END=no · SHARES_STILL_HELD 로 끝났고(살아 있는 주문 0, 1분 뒤 GET 전용 mock_flat_check 는 flat), 운영자가 손으로 확인할 일이 아닌 것을 확인 대상으로 만들었다
     polls: list[dict[str, Any]] = []
     for attempt in range(1 + cfg.flat_check.settle_reads):
@@ -1951,11 +1856,7 @@ def _flatten(
 def _band_tick(
     broker_tick: Tick, target: Decimal, cfg: Config, *, at_price: float
 ) -> Tick | None:
-    """The tick for ``target``: the coarser of the broker's and the ladder's rung.
-
-    ``None`` when the ladder establishes no rung for ``target``, which is a
-    refusal and never a guessed tick.
-    """
+    """The tick for ``target``: the coarser of the broker's and the ladder's rung."""
     # SAFETY: a target the ladder establishes no rung for is a refusal, never a guessed tick
     ladder_tick = cfg.tick_ladder.tick_for(target)
     if ladder_tick is None:
@@ -2004,11 +1905,7 @@ def _buy_price(
 def _sell_price(
     client: MockTradingClient, symbol: str, offset_pct: float, cfg: Config
 ) -> tuple[TickPrice | None, float, float, str | None]:
-    """A resting SELL on the tick of the band the RESULTING price lands in.
-
-    Returns ``(price, last, upper, why_not)``; ``price`` is ``None`` exactly
-    when ``why_not`` names why no sendable price exists.
-    """
+    """A resting SELL on the tick of the band the RESULTING price lands in."""
     quote = client.quote_call(
         _STOCK_PRICE_PATH,
         "FHKST01010100",
@@ -2027,8 +1924,6 @@ def _sell_price(
             "trial S has no resting sell price above the last price and within the upper limit"
         )
     broker_tick = _stock_tick(out, symbol)
-    # Capped at 상한가 FIRST and snapped DOWN after: the snap can only lower the
-    # price, so the result is <= stck_mxpr by construction.
     target = Decimal(str(min(last * (1 + offset_pct / 100), upper)))
     tick = _band_tick(broker_tick, target, cfg, at_price=last)
     if tick is None:
@@ -2410,14 +2305,7 @@ def _dry_run(run: ProbeRun, args: argparse.Namespace, cfg: Config) -> None:
 def _token_within_slot(
     client: MockTradingClient, cfg: Config, selector: str
 ) -> dict[str, Any]:
-    """Hold a shared slot, and leave the run holding a token that outlives it.
-
-    ``MockTradingClient._request`` builds its headers BEFORE taking a slot, so a
-    token the auth manager refreshes mid-run leaves through its own socket,
-    outside this app key's window. Both halves of the fix are here: the issue
-    happens inside a slot held on purpose, and a token too short-lived to last
-    the run is refused rather than carried into one.
-    """
+    """Hold a shared slot, and leave the run holding a token that outlives it."""
     buffer_s = float(client.auth.config.token_expiry_buffer_seconds)
     max_run_s = cfg.max_run_duration_s(selector)
     needed_s = max_run_s + buffer_s
@@ -2457,12 +2345,7 @@ def _attach_shared_pace(
     transport_yaml: str | None,
     selector: str,
 ) -> None:
-    """Put the mock app key's cross-process window in front of every call this run makes.
-
-    The 모의 app key this probe sends on is the one the CP-3 stock tenant
-    sessions trade through. Without this the probe's calls are spent on top of
-    theirs and the pair goes over 초당 2건 — the 2026-11-23 EGW00201 (#1161).
-    """
+    """Put the mock app key's cross-process window in front of every call this run makes."""
     # SAFETY: without the shared pace this probe's calls are spent on top of the CP-3 stock tenant sessions' — the same 모의 app key — and the pair goes over 초당 2건 (the 2026-11-23 EGW00201, #1161)
     try:
         pace_file = attach_shared_pace(client, transport_yaml)

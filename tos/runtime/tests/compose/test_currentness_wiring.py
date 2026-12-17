@@ -158,7 +158,6 @@ def test_environment_scope_reader_is_none_before_the_cell_is_filled() -> None:
 @pytest.mark.parametrize(
     ("active_scope", "positively_established"),
     [
-        # A SYNTHETIC/NONE endpoint-class scope has no environment-binding evidence to
         pytest.param(
             _synthetic_scope(), True, id="vacuously_true_for_a_non_broker_scope"
         ),
@@ -178,7 +177,6 @@ def test_environment_scope_reader_is_none_before_the_cell_is_filled() -> None:
             False,
             id="instance_disagrees_with_the_binding",
         ),
-        # A broker-reaching scope with no instance binding is a genuine gap — never
         pytest.param(
             _broker_reaching_scope(instance=None),
             False,

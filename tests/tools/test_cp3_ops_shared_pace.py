@@ -83,9 +83,6 @@ def _yaml(tmp_path: Path, **overrides: Any) -> Path:
     return path
 
 
-# ── the terms come off the tenant's own transport yaml ─────────────────────
-
-
 def test_the_terms_come_off_the_tenants_transport_yaml(tmp_path: Path) -> None:
     terms = load_shared_pace_terms(_yaml(tmp_path, shared_window_margin_s=0.4))
     assert terms.path == Path(_PACE_FILE)
@@ -147,9 +144,6 @@ def test_the_transport_yaml_comes_from_the_flag_or_the_env(
     assert resolve_transport_yaml("/tmp/from-flag.yaml") == Path("/tmp/from-flag.yaml")
 
 
-# ── the window rule, identical to tos_runtime's SharedAppKeyGate ───────────
-
-
 def test_the_second_call_waits_out_the_first_calls_slot(tmp_path: Path) -> None:
     clock, path = _Clock(), tmp_path / "pace" / "stock-mock.pace"
     _pace(path, clock).acquire()
@@ -189,11 +183,7 @@ def test_a_slot_further_away_than_the_app_keys_budget_refuses(tmp_path: Path) ->
 def test_a_margin_past_the_app_keys_budget_refuses_instead_of_sleeping(
     tmp_path: Path,
 ) -> None:
-    """The failing input: a 9 s margin would sleep ~10 s while holding the lock.
-
-    The runtime refuses such a slot rather than parking every other tenant process
-    behind the lock, and `app_key_request_wait_budget_ms` is the bound it uses.
-    """
+    """The failing input: a 9 s margin would sleep ~10 s while holding the lock."""
     clock, path = _Clock(), tmp_path / "stock-mock.pace"
     for _ in range(2):
         _pace(path, clock, margin=9.0, slot_budget_s=4.0).acquire()
@@ -229,8 +219,6 @@ def test_a_grant_dated_in_the_future_is_not_trusted(tmp_path: Path) -> None:
     assert clock.slept == []
 
 
-# ── the cross-implementation pin (issue #1161) ────────────────────────────
-#
 # SAFETY: 이 픽스처는 tos_runtime 의 SharedAppKeyGate 와 공유하는 유일한 계약이다 — 방화벽 때문에 이 파일은 그 코드를 import 할 수 없으므로, 한쪽 형식만 바꾸면 여기와 tos/runtime/tests/transport/kis_mock/test_shared_pacer.py 중 하나가 깨져야 한다 (#1166 리뷰 LOW 3)
 
 _GRANTS_FIXTURE = (
@@ -275,9 +263,6 @@ def test_this_tool_reads_the_shared_grant_fixture(tmp_path: Path) -> None:
     assert clock.slept == [pytest.approx(0.25)]
 
 
-# ── the file and lock contract the tenant processes read ───────────────────
-
-
 def test_the_grant_file_is_the_format_the_runtime_writes(tmp_path: Path) -> None:
     """One `%.6f` epoch second per line, oldest first, at most `int(max_rps)` lines."""
     clock, path = _Clock(), tmp_path / "stock-mock.pace"
@@ -319,9 +304,6 @@ def test_the_lock_is_the_flock_the_runtime_takes(tmp_path: Path) -> None:
     finally:
         os.close(fd)
     assert not path.exists()
-
-
-# ── what the probe client's call path does with it ─────────────────────────
 
 
 class _InnerPacer:

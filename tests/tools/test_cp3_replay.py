@@ -19,8 +19,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FUTURES_TREE = "cp3-setup-d-long"
 FUTURES_SYMBOL = "A05610"
 
-#: 렌더 테스트가 쓰는 가짜 계좌가 적혀 있는 파일. 리플레이의 상수는 그 관례를 따르므로,
-#: 그쪽이 값을 바꾸면 이 파일의 핀이 빨갛게 된다.
 RENDER_TEST_PATH = (
     REPO_ROOT / "tests" / "unit" / "scripts" / "test_render_paper_config.py"
 )
@@ -62,11 +60,6 @@ def replayed() -> rp.ReplayResult:
         bars=_frame(),
         min_bars_per_day=0,
     )
-
-
-# ---------------------------------------------------------------------------
-# 저널 모양
-# ---------------------------------------------------------------------------
 
 
 def test_journal_rows_carry_exactly_the_keys_the_kernel_requires() -> None:
@@ -123,15 +116,9 @@ def _declaration() -> tuple[Any, dict[str, Any]]:
     return document, record
 
 
-# ---------------------------------------------------------------------------
-# 생략 봉
-# ---------------------------------------------------------------------------
-
-
 def test_an_unusable_bar_is_omitted_with_a_reason_and_never_journalled() -> None:
     """종가 0 인 봉은 발행되지 않고, 사유와 함께 생략으로 센다."""
     document, _record = _declaration()
-    # 둘째 세션의 한 봉 — 첫 세션은 전부 웜업이라 결정 대상이 아니다.
     index = BARS_PER_SESSION + 30
     produced = rp.produce_bars_declarative(
         _frame(zero_close_at=index), symbol=FUTURES_SYMBOL, document=document
@@ -164,11 +151,6 @@ def _with_omitted(result: rp.ReplayResult) -> rp.ReplayResult:
     return dataclasses.replace(
         result, omitted=((f"{FUTURES_SYMBOL}:1m:20260915T094500+0900", "close <= 0"),)
     )
-
-
-# ---------------------------------------------------------------------------
-# 결정 구간표
-# ---------------------------------------------------------------------------
 
 
 def test_runs_fold_consecutive_bars_with_the_same_decision() -> None:
@@ -257,11 +239,6 @@ def test_the_golden_diff_names_the_bar_and_both_decisions() -> None:
     assert "+2026-09-15T09:05\t2026-09-15T09:08\t4\tACTION\tR1-ENTRY" in diff
 
 
-# ---------------------------------------------------------------------------
-# 출하 트리 렌더 — 「그대로는 로드되지 않는다」
-# ---------------------------------------------------------------------------
-
-
 def test_the_shipped_tree_still_ships_with_tbd_coordinates() -> None:
     """리플레이가 렌더를 부르는 이유 — 출하 트리의 계좌·종목은 ``TBD`` 다."""
     tree = rp.TENANT_ROOT / FUTURES_TREE
@@ -305,11 +282,6 @@ def test_the_replay_reads_no_env_file() -> None:
     source = (REPO_ROOT / "tools" / "tos_cp3" / "replay.py").read_text("utf-8")
     assert ".env" not in source
     assert "environ" not in source
-
-
-# ---------------------------------------------------------------------------
-# 점검으로 넘어가는 경계
-# ---------------------------------------------------------------------------
 
 
 def test_every_bar_is_evaluated_from_the_journal_alone(
@@ -368,11 +340,6 @@ def test_the_json_output_carries_the_runs_and_the_inspection(
     assert len(document["decision_runs"]) == len(replayed.runs)
     assert document["inspection"]["bars"]
     assert document["not_an_order"] == rp.NOT_AN_ORDER
-
-
-# ---------------------------------------------------------------------------
-# 거부
-# ---------------------------------------------------------------------------
 
 
 def test_a_synthetic_journal_tree_is_refused() -> None:
@@ -444,11 +411,6 @@ def test_an_anchor_the_declaration_does_not_count_from_is_refused() -> None:
         )
 
 
-# ---------------------------------------------------------------------------
-# 고정본 CSV
-# ---------------------------------------------------------------------------
-
-
 def test_bars_csv_round_trips_the_frame_exactly(tmp_path: Path) -> None:
     """고정본은 값을 그대로 들고 간다 — 가격 한 자리가 바뀌면 결정이 바뀐다."""
     frame = _frame()
@@ -490,11 +452,6 @@ def test_a_csv_window_outside_the_fixture_is_refused(tmp_path: Path) -> None:
         rp.load_bars_csv(path, start=date(2026, 1, 2), end=date(2026, 1, 3))
 
 
-# ---------------------------------------------------------------------------
-# 개장 앵커
-# ---------------------------------------------------------------------------
-
-
 def test_the_stock_anchor_comes_from_the_market_schedule_config() -> None:
     assert rp.configured_open("stock") == (9, 0)
     facts = rp.tenant_facts("cp3-setup-d-stock-005930")
@@ -522,11 +479,6 @@ def test_the_futures_anchor_comes_from_the_era_rule() -> None:
 def test_an_unknown_market_schedule_key_is_refused() -> None:
     with pytest.raises(rp.ReplayError, match="regular.open"):
         rp.configured_open("crypto")
-
-
-# ---------------------------------------------------------------------------
-# 정답 설정
-# ---------------------------------------------------------------------------
 
 
 def test_the_golden_config_resolves_a_fixture_and_a_golden_for_every_run() -> None:
@@ -561,11 +513,6 @@ def test_a_golden_config_without_a_synthetic_block_is_refused(tmp_path: Path) ->
     path.write_text(f"schema: {rp.GOLDEN_SCHEMA}\nruns: []\n", encoding="utf-8")
     with pytest.raises(rp.ReplayError, match="synthetic"):
         rp.synthetic_specs(path)
-
-
-# ---------------------------------------------------------------------------
-# 합성 분봉
-# ---------------------------------------------------------------------------
 
 
 def _spec(**overrides: Any) -> sb.SyntheticSpec:

@@ -812,11 +812,7 @@ class MockTradingClient:
     def stock_balance_verbose(
         self, *, fk: str = "", nk: str = ""
     ) -> tuple[int, dict[str, Any], str, float]:
-        """Mirror of ``shared/kis/client.py:920-933`` params, mock TR.
-
-        That module was removed 2026-11-13; see git history for the mirrored
-        params.
-        """
+        """Mirror of ``shared/kis/client.py:920-933`` params, mock TR."""
         tr_id = "VTTC8434R"
         assert_mock_trading_tr(tr_id)
         params = {
@@ -1205,12 +1201,7 @@ def _stock_ccld_params(
 def _stock_ccld_walk(
     client: MockTradingClient, symbol: str, *, max_pages: int
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Today's 주식일별주문체결조회 rows for ``symbol``, ended where the BROKER ends it.
-
-    ``evidence["complete"]`` is the only licence to read an absent row as absent;
-    anything else leaves the question unanswered, with the shared reader's verbatim
-    reason in ``not_readable_because``.
-    """
+    """Today's 주식일별주문체결조회 rows for ``symbol``, ended where the BROKER ends it."""
     budget = max(int(max_pages), 1)
     day = _today_kst()
     requested: list[str] = []
@@ -1316,11 +1307,7 @@ def _ccld_row_key(row: dict[str, Any]) -> str | None:
 
 
 def _comparable_key(placed: Placed) -> str | None:
-    """``placed``'s ODNO as a row key, or ``None`` when it is not comparable at all.
-
-    An accept whose ODNO cannot be canonicalised leaves an unanswerable question,
-    not a failure: the caller must still cancel what it placed and close its client.
-    """
+    """``placed``'s ODNO as a row key, or ``None`` when it is not comparable at all."""
     try:
         return placed.key
     except SafetyViolation:
