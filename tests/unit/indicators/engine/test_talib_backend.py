@@ -186,7 +186,6 @@ def test_apo_ppo_match_only_the_sma_variant(
     assert (got == pytest.approx(expected, rel=tolerance)) is matches
 
 
-
 def test_apo_ppo_pass_matype_explicitly_whatever_talib_defaults_to() -> None:
     """Catches the regression directly: the argument must be SENT, not inherited."""
     from shared.indicators.engine import talib_backend as tb

@@ -85,7 +85,6 @@ def test_compute_many_dedups_identical_specs(
     assert len(backend.calls) == expected_count
 
 
-
 def test_flat_panel_merges_canonical_keys(window: OHLCVWindow) -> None:
     backend = CountingBackend("a", {"rsi", "atr"}, value=5.0)
     engine = IndicatorEngine([backend])

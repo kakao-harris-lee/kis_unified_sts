@@ -135,12 +135,8 @@ class TestDailyCandleSeedingAndRetrieval:
     @pytest.mark.parametrize(
         ("candle_count", "limit", "expected_opens"),
         [
-            pytest.param(
-                50, 10, [140.0 + i for i in range(10)], id="limit"
-            ),
-            pytest.param(
-                30, 0, [100.0 + i for i in range(30)], id="limit-zero"
-            ),
+            pytest.param(50, 10, [140.0 + i for i in range(10)], id="limit"),
+            pytest.param(30, 0, [100.0 + i for i in range(30)], id="limit-zero"),
         ],
     )
     def test_get_daily_candles_limit(self, candle_count, limit, expected_opens):
@@ -161,7 +157,6 @@ class TestDailyCandleSeedingAndRetrieval:
 
         assert len(result) == len(expected_opens)
         assert [candle["open"] for candle in result] == expected_opens
-
 
     def test_get_daily_candles_nonexistent_symbol(self):
         """get_daily_candles should return empty list for non-existent symbol."""

@@ -306,7 +306,13 @@ class TestStreamingIndicatorEngineMTF:
                 5,
                 10,
                 (datetime(2026, 3, 7, 9, 40, 30),),
-                {"open": 100.0, "high": 105.0, "low": 99.0, "close": 104.0, "volume": 5100},
+                {
+                    "open": 100.0,
+                    "high": 105.0,
+                    "low": 99.0,
+                    "close": 104.0,
+                    "volume": 5100,
+                },
                 id="5m",
             ),
             pytest.param(
@@ -350,7 +356,6 @@ class TestStreamingIndicatorEngineMTF:
         assert len(candles) == 1
         for field, value in expected.items():
             assert candles[0][field] == value
-
 
     def test_get_mtf_candles_limit(self):
         """get_mtf_candles should respect limit parameter."""
@@ -671,7 +676,6 @@ class TestMTFEdgeCases:
         assert result is not None
         for field, value in expected.items():
             assert getattr(result, field) == value
-
 
 
 def _seed_minutes(

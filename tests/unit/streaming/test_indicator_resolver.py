@@ -123,7 +123,6 @@ def test_collect_entry_indicators_skips_unavailable_recent_range(engine_factory)
     assert "last_15min_low" not in indicators
 
 
-
 def test_collect_entry_indicators_no_range_call_when_keys_not_required():
     """Strategies without range keys never trigger a get_recent_range call."""
     engine = _RangeEngine(recent_range=(100.0, 99.0))
