@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from services.dashboard.routes import tos_bars
+from services.dashboard.routes import _documents, tos_bars
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_bars.py"
@@ -618,7 +618,7 @@ def test_the_listing_opens_no_document(
         raise AssertionError("the listing opened a document")
 
     monkeypatch.setattr(Path, "open", refuse)
-    monkeypatch.setattr(tos_bars.json, "load", refuse)
+    monkeypatch.setattr(_documents.json, "load", refuse)
     body = _list(client)
     assert [item["session"] for item in body["sessions"]] == [
         "long-20261125",
@@ -1235,7 +1235,9 @@ def _positioned(**overrides: Any) -> dict[str, Any]:
     }
 
 
-def test_each_bars_position_reaches_the_body(client: TestClient, bars_dir: Path) -> None:
+def test_each_bars_position_reaches_the_body(
+    client: TestClient, bars_dir: Path
+) -> None:
     """held · flat · absent 세 상태가 모두 선택 필드 하나로 실려 온다."""
     _write(bars_dir, SESSION, _positioned())
     document = _get(client)["document"]
@@ -1265,7 +1267,10 @@ def test_the_declared_stop_and_target_reach_the_body(
     assert document["bindings"]["stop_loss_bp"] == -100
     assert document["bindings"]["take_profit_bp"] == 150
     # The binding values themselves are untouched beside the head keys.
-    assert document["bindings"]["values"] == {"stop_loss_bp": -100, "take_profit_bp": 150}
+    assert document["bindings"]["values"] == {
+        "stop_loss_bp": -100,
+        "take_profit_bp": 150,
+    }
     assert document["price_scale"] == 100
 
 
