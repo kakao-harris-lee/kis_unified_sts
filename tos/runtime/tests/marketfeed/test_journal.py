@@ -158,90 +158,110 @@ def test_null_field_value_refuses_the_whole_poll(tmp_path: Path) -> None:
         journal.poll(instrument="005930", after_as_of_ms=None)
 
 
-def test_line_is_a_json_array_not_an_object_refuses_the_whole_poll(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("lines", "message"),
+    [
+        # Covers the ``not isinstance(payload, dict)`` refusal (``journal.py``'s
+        pytest.param(
+            [_observation(raw_event_id="e-1"), [1, 2, 3]],
+            r"journal\.jsonl:2.*not a JSON object",
+            id="line_is_a_json_array_not_an_object",
+        ),
+        # A journal is one shared fault domain — a malformed line for an instrument NOT being
+        pytest.param(
+            [
+                _observation(raw_event_id="e-1", instrument="005930"),
+                "{not valid json for 000660",
+            ],
+            "not valid JSON",
+            id="malformed_line_for_a_different_instrument",
+        ),
+        # Pins the module docstring's explicit decision: a malformed LAST line (the shape a
+        pytest.param(
+            [
+                _observation(raw_event_id="e-1"),
+                _observation(raw_event_id="e-2"),
+                '{"raw_event_id": "e-3", "instrument": "005930", "as_of_ms": 3000,'
+                ' "fields": {',
+            ],
+            r"journal\.jsonl:3.*not valid JSON",
+            id="malformed_trailing_line_is_not_treated_specially",
+        ),
+    ],
+)
+def test_a_malformed_line_refuses_the_whole_poll(
+    tmp_path: Path, lines: list[object], message: str
 ) -> None:
-    """Covers the ``not isinstance(payload, dict)`` refusal (``journal.py``'s"""
     path = tmp_path / "journal.jsonl"
-    _write_lines(path, [_observation(raw_event_id="e-1"), [1, 2, 3]])
+    _write_lines(path, lines)
     journal = JsonLinesObservationJournal(path=path)
 
-    with pytest.raises(JournalError, match=r"journal\.jsonl:2.*not a JSON object"):
+    with pytest.raises(JournalError, match=message):
         journal.poll(instrument="005930", after_as_of_ms=None)
 
 
-@pytest.mark.parametrize("field", ["raw_event_id", "instrument", "source_id"])
-def test_blank_required_string_field_refuses_the_whole_poll(
-    tmp_path: Path, field: str
+@pytest.mark.parametrize(
+    ("field", "bad_value", "message"),
+    [
+        # Covers ``_require_nonblank_str``'s refusal for each of its three call sites.
+        pytest.param(
+            "raw_event_id",
+            "  ",
+            "'raw_event_id' must be a non-blank string",
+            id="blank_raw_event_id",
+        ),
+        pytest.param(
+            "instrument",
+            "  ",
+            "'instrument' must be a non-blank string",
+            id="blank_instrument",
+        ),
+        pytest.param(
+            "source_id",
+            "  ",
+            "'source_id' must be a non-blank string",
+            id="blank_source_id",
+        ),
+        # The same ``_require_nonblank_str`` refusal, triggered by the wrong TYPE rather than a
+        pytest.param(
+            "instrument",
+            5930,
+            "'instrument' must be a non-blank string",
+            id="non_string_required_field",
+        ),
+        # Covers ``_require_int``'s refusal via the required ``as_of_ms`` call site.
+        pytest.param(
+            "as_of_ms",
+            "1700000000000",
+            "'as_of_ms' must be an int",
+            id="non_int_as_of_ms",
+        ),
+        # The same ``_require_int`` refusal via the OPTIONAL ``received_ms`` call site — proves
+        pytest.param(
+            "received_ms",
+            12.5,
+            "'received_ms' must be an int",
+            id="non_int_received_ms",
+        ),
+        # Covers ``_require_fields``'s "not a JSON object" refusal — ``fields`` present but a
+        pytest.param(
+            "fields",
+            [1, 2, 3],
+            "'fields' must be a JSON object",
+            id="fields_value_is_not_a_json_object",
+        ),
+    ],
+)
+def test_an_unusable_field_refuses_the_whole_poll(
+    tmp_path: Path, field: str, bad_value: object, message: str
 ) -> None:
-    """Covers ``_require_nonblank_str``'s refusal for each of its three call sites."""
     path = tmp_path / "journal.jsonl"
     bad = _observation(raw_event_id="e-2")
-    bad[field] = "  "
+    bad[field] = bad_value
     _write_lines(path, [_observation(raw_event_id="e-1"), bad])
     journal = JsonLinesObservationJournal(path=path)
 
-    with pytest.raises(
-        JournalError, match=rf"journal\.jsonl:2.*{field!r} must be a non-blank string"
-    ):
-        journal.poll(instrument="005930", after_as_of_ms=None)
-
-
-def test_non_string_required_field_refuses_the_whole_poll(tmp_path: Path) -> None:
-    """The same ``_require_nonblank_str`` refusal, triggered by the wrong TYPE rather than a"""
-    path = tmp_path / "journal.jsonl"
-    bad = _observation(raw_event_id="e-2")
-    bad["instrument"] = 5930
-    _write_lines(path, [_observation(raw_event_id="e-1"), bad])
-    journal = JsonLinesObservationJournal(path=path)
-
-    with pytest.raises(
-        JournalError, match=r"journal\.jsonl:2.*'instrument' must be a non-blank string"
-    ):
-        journal.poll(instrument="005930", after_as_of_ms=None)
-
-
-def test_non_int_as_of_ms_refuses_the_whole_poll(tmp_path: Path) -> None:
-    """Covers ``_require_int``'s refusal via the required ``as_of_ms`` call site."""
-    path = tmp_path / "journal.jsonl"
-    bad = _observation(raw_event_id="e-2")
-    bad["as_of_ms"] = "1700000000000"
-    _write_lines(path, [_observation(raw_event_id="e-1"), bad])
-    journal = JsonLinesObservationJournal(path=path)
-
-    with pytest.raises(
-        JournalError, match=r"journal\.jsonl:2.*'as_of_ms' must be an int"
-    ):
-        journal.poll(instrument="005930", after_as_of_ms=None)
-
-
-def test_non_int_received_ms_refuses_the_whole_poll(tmp_path: Path) -> None:
-    """The same ``_require_int`` refusal via the OPTIONAL ``received_ms`` call site — proves"""
-    path = tmp_path / "journal.jsonl"
-    bad = _observation(raw_event_id="e-2")
-    bad["received_ms"] = 12.5
-    _write_lines(path, [_observation(raw_event_id="e-1"), bad])
-    journal = JsonLinesObservationJournal(path=path)
-
-    with pytest.raises(
-        JournalError, match=r"journal\.jsonl:2.*'received_ms' must be an int"
-    ):
-        journal.poll(instrument="005930", after_as_of_ms=None)
-
-
-def test_fields_value_is_not_a_json_object_refuses_the_whole_poll(
-    tmp_path: Path,
-) -> None:
-    """Covers ``_require_fields``'s "not a JSON object" refusal — ``fields`` present but a"""
-    path = tmp_path / "journal.jsonl"
-    bad = _observation(raw_event_id="e-2")
-    bad["fields"] = [1, 2, 3]
-    _write_lines(path, [_observation(raw_event_id="e-1"), bad])
-    journal = JsonLinesObservationJournal(path=path)
-
-    with pytest.raises(
-        JournalError, match=r"journal\.jsonl:2.*'fields' must be a JSON object"
-    ):
+    with pytest.raises(JournalError, match=rf"journal\.jsonl:2.*{message}"):
         journal.poll(instrument="005930", after_as_of_ms=None)
 
 
@@ -255,41 +275,6 @@ def test_blank_field_key_refuses_the_whole_poll(tmp_path: Path) -> None:
     with pytest.raises(
         JournalError, match=r"journal\.jsonl:2.*'fields' key must be a non-blank string"
     ):
-        journal.poll(instrument="005930", after_as_of_ms=None)
-
-
-def test_malformed_line_for_a_different_instrument_still_refuses(
-    tmp_path: Path,
-) -> None:
-    """A journal is one shared fault domain — a malformed line for an instrument NOT being"""
-    path = tmp_path / "journal.jsonl"
-    _write_lines(
-        path,
-        [
-            _observation(raw_event_id="e-1", instrument="005930"),
-            "{not valid json for 000660",
-        ],
-    )
-    journal = JsonLinesObservationJournal(path=path)
-
-    with pytest.raises(JournalError, match="not valid JSON"):
-        journal.poll(instrument="005930", after_as_of_ms=None)
-
-
-def test_malformed_trailing_line_is_not_treated_specially(tmp_path: Path) -> None:
-    """Pins the module docstring's explicit decision: a malformed LAST line (the shape a"""
-    path = tmp_path / "journal.jsonl"
-    _write_lines(
-        path,
-        [
-            _observation(raw_event_id="e-1"),
-            _observation(raw_event_id="e-2"),
-            '{"raw_event_id": "e-3", "instrument": "005930", "as_of_ms": 3000, "fields": {',
-        ],
-    )
-    journal = JsonLinesObservationJournal(path=path)
-
-    with pytest.raises(JournalError, match=r"journal\.jsonl:3.*not valid JSON"):
         journal.poll(instrument="005930", after_as_of_ms=None)
 
 
