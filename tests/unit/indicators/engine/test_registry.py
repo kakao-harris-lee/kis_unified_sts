@@ -67,29 +67,23 @@ def test_unsupported_indicator_raises() -> None:
         engine.resolve("vwap")
 
 
-def test_compute_many_dedups_identical_specs(window: OHLCVWindow) -> None:
+@pytest.mark.parametrize(
+    ("periods", "expected_count"),
+    [
+        pytest.param((14, 14, 14), 1, id="identical"),
+        pytest.param((14, 21), 2, id="distinct"),
+    ],
+)
+def test_compute_many_dedups_identical_specs(
+    window: OHLCVWindow, periods, expected_count
+) -> None:
     backend = CountingBackend("a", {"rsi"})
     engine = IndicatorEngine([backend])
-    specs = [
-        IndicatorSpec.create("rsi", {"period": 14}),
-        IndicatorSpec.create("rsi", {"period": 14}),
-        IndicatorSpec.create("rsi", {"period": 14}),
-    ]
+    specs = [IndicatorSpec.create("rsi", {"period": period}) for period in periods]
     results = engine.compute_many(specs, window)
-    assert len(results) == 1
-    assert len(backend.calls) == 1
+    assert len(results) == expected_count
+    assert len(backend.calls) == expected_count
 
-
-def test_compute_many_keeps_distinct_params(window: OHLCVWindow) -> None:
-    backend = CountingBackend("a", {"rsi"})
-    engine = IndicatorEngine([backend])
-    specs = [
-        IndicatorSpec.create("rsi", {"period": 14}),
-        IndicatorSpec.create("rsi", {"period": 21}),
-    ]
-    results = engine.compute_many(specs, window)
-    assert len(results) == 2
-    assert len(backend.calls) == 2
 
 
 def test_flat_panel_merges_canonical_keys(window: OHLCVWindow) -> None:
