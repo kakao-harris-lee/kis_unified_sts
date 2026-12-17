@@ -404,7 +404,7 @@ offset=…`)로 남긴다. `offset_ms` 는 **로컬 − 서버**다(양수 = 호
 ```bash
 cd /home/deploy/project/kis_unified_sts && git fetch -q origin
 tools/tos_cp3/ops/session_pin.sh show                            # 지금 고정이 무엇인가
-tools/tos_cp3/ops/session_pin.sh set <40자 sha>                  # 고정 (머지된 커밋만 받는다)
+tools/tos_cp3/ops/session_pin.sh set <40자 sha>                  # 고정 (머지됐고 지문이 맞는 커밋만 받는다)
 ~/.config/kis-probes/run-cp3-tenant-daily.sh LONG --preflight    # 어느 판으로 뜰 것인가 (읽기 전용)
 tools/tos_cp3/ops/session_pin.sh clear                           # 해제 — 다음 세션부터 origin/main
 ```
@@ -1291,7 +1291,12 @@ cp ~/.local/state/tos/account-risk/stock-mock.jsonl{,.bak-$(date +%F)}   # 먼�
 ```bash
 python tools/tos_redigest.py --write    # 재도출 (세 사본)
 python tools/tos_redigest.py --check    # 낡았으면 exit 1 — tos-firewall CI 가 같은 걸 돌린다
+python tools/tos_merge_main.py --push   # main 병합 → 핀만 해소 → 재도출 → 두 검사 → 커밋 → push
 ```
+
+`tos_merge_main.py` 는 머지 전에 main 을 들이는 그 일 전부를 한 번에 한다 — 핀 밖에서
+충돌하면 병합을 되돌리고 그 파일들을 적으며, 리뷰된 내용이 그대로인지를
+`git patch-id --verbatim` 으로 보이고(달라지면 exit 1), `--push` 는 전부 통과했을 때만 민다.
 
 빠뜨려도 CI 가 잡지만, 그 전에 머지되면: 상주 래퍼가 매일 아침 같은 비교를 하고(이력 §7.3 5)
 어긋나면 부팅 전에 ABORT 하며, **tenant 트리는 부팅 레인이 없어** 낡은 핀이 첫 부팅에서 터진다.

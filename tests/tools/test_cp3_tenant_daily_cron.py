@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
@@ -229,19 +230,6 @@ sys.stdout.write(os.environ.get("FAKE_DAYS_READ_STDOUT", ""))
 sys.exit(int(os.environ.get("FAKE_DAYS_READ_RC", "0")))
 """
 
-_STUB_COMPOSE_CLI = '''"""Test stub of tos_runtime.compose.cli."""
-
-import os
-import pathlib
-
-
-def main(argv):
-    out = os.environ.get("FAKE_APPROVAL_OUT")
-    if out:
-        pathlib.Path(out).write_text("\\n".join(argv) + "\\n", encoding="utf-8")
-    return int(os.environ.get("FAKE_APPROVAL_RC", "0"))
-'''
-
 _FAKE_CRONTAB = """#!/bin/bash
 # Test stub: `crontab -l` prints $FAKE_CRONTAB_FILE, `crontab FILE` replaces it.
 # FAKE_CRONTAB_LIST_ERR makes -l fail with that stderr; every write is counted.
@@ -312,7 +300,7 @@ def _write(path: Path, text: str, mode: int | None = None) -> None:
 class Env:
     """One hermetic world: origin, MAIN clone, HOME, STATE, fake crontab."""
 
-    def __init__(self, tmp: Path) -> None:
+    def __init__(self, tmp: Path, digest_world: Callable[..., None]) -> None:
         self.tmp = tmp
         seed = tmp / "seed"
         for rel in (_WRAPPER_REL, _INSTALLER_REL, _PIN_TOOL_REL):
@@ -347,12 +335,18 @@ class Env:
             "tools/tos_cp3/runners/setup_stock_mock_once.sh",
         ):
             shutil.copy(_REPO_ROOT / rel, seed / rel)
-        for rel in (
-            "tos/runtime/src/tos_runtime/__init__.py",
-            "tos/runtime/src/tos_runtime/compose/__init__.py",
-        ):
-            _write(seed / rel, "")
-        _write(seed / "tos/runtime/src/tos_runtime/compose/cli.py", _STUB_COMPOSE_CLI)
+        # What `session_pin.sh set` measures at the candidate revision: the two
+        # source roots, a `print-digests` over their bytes, the pins, and that
+        # revision's own `tools/tos_redigest.py`.
+        digest_world(
+            seed,
+            trees=(
+                "paper",
+                "cp3-setup-d-long",
+                "cp3-setup-d-short",
+                *(f"cp3-setup-d-stock-{symbol}" for symbol in _STOCK_SYMBOLS),
+            ),
+        )
         # The gate's own modules, with their `__init__.py` files: `$MAIN` is on the
         # interpreter's path (editable install), so without them PEP 420 hands
         # `tools.tos_cp3` to the real checkout and the wrapper would not be reading
@@ -448,8 +442,8 @@ class Env:
 
 
 @pytest.fixture
-def env(tmp_path: Path) -> Env:
-    return Env(tmp_path)
+def env(tmp_path: Path, digest_world: Callable[..., None]) -> Env:
+    return Env(tmp_path, digest_world)
 
 
 def _data_parents(env: Env) -> None:
@@ -2491,6 +2485,74 @@ def test_session_pin_tool_refuses_what_the_wrapper_would_refuse(env: Env) -> Non
     r = env.pin_tool("set", _sha(env))
     assert r.returncode == 2, r.stdout + r.stderr
     assert "조상이 아니다" in r.stderr
+    assert not _pin_path(env).exists()
+
+
+def _push_main(
+    env: Env, rel: str, text: str, *, redigest: Callable[[Path], None] | None
+) -> str:
+    """One commit on origin/main, with the pins re-derived or not — its sha."""
+    _write(env.main / rel, text)
+    if redigest is not None:
+        redigest(env.main)
+    _git("add", "-A", cwd=env.main)
+    _git("commit", "-qm", f"main: {rel}", cwd=env.main)
+    _git("push", "-q", "origin", "main", cwd=env.main)
+    return _sha(env)
+
+
+def test_the_pin_tool_writes_a_revision_that_carries_its_own_code_digest(
+    env: Env, redigest: Callable[[Path], None]
+) -> None:
+    """A main commit of the ordinary shape: runtime bytes moved, the pins with them."""
+    sha = _push_main(
+        env,
+        "tos/runtime/src/tos_runtime/__init__.py",
+        "MAIN = 1\n",
+        redigest=redigest,
+    )
+    scratch = env.tmp / "pin-tmp"
+    scratch.mkdir()
+
+    r = env.pin_tool("set", sha, TMPDIR=str(scratch))
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _pin_path(env).read_text(encoding="utf-8").splitlines()[-1] == sha
+    assert env.daily("--session-ref").stdout.strip() == sha
+    # Measuring the candidate unpacks a copy of it; the run leaves nothing behind.
+    assert list(scratch.iterdir()) == []
+
+
+def test_the_pin_tool_refuses_a_revision_whose_committed_digest_is_stale(
+    env: Env,
+) -> None:
+    """⛔ The failure this guard exists for: pinned, every tenant session would be
+
+    refused at the next morning's boot, and that morning is when it would be found.
+    """
+    stale = _push_main(
+        env, "tos/runtime/src/tos_runtime/__init__.py", "MAIN = 1\n", redigest=None
+    )
+    kept = _write_pin(env, f"{_sha(env, 'origin/main~1')}\n").read_text(
+        encoding="utf-8"
+    )
+
+    r = env.pin_tool("set", stale)
+
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert _pin_path(env).read_text(encoding="utf-8") == kept
+    assert env.daily("--session-ref").stdout.strip() != stale
+
+
+def test_the_pin_tool_refuses_a_revision_it_cannot_measure(env: Env) -> None:
+    """Fail-closed: a revision with no re-derivation tool is not «digest ok»."""
+    (env.main / "tools/tos_redigest.py").unlink()
+    _git("commit", "-aqm", "main: without the re-derivation tool", cwd=env.main)
+    _git("push", "-q", "origin", "main", cwd=env.main)
+
+    r = env.pin_tool("set", _sha(env))
+
+    assert r.returncode == 2, r.stdout + r.stderr
     assert not _pin_path(env).exists()
 
 

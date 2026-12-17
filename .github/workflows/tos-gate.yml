@@ -11,8 +11,12 @@
 # a check that never arrives. The name stays and the content becomes a LIVE
 # gate: `tools/tos_redigest.py --check` re-derives `release.yaml`'s
 # `expected_code_digest` from the two installed package roots and fails if any
-# tenant tree's pin is stale — the pin whose staleness ABORTs the resident
-# paper session at the next 08:45 (PR #814). It also runs as a step in
+# tenant tree's pin is stale. A stale pin is refused at boot
+# (`ReleaseAdmissionRefused`): the resident paper wrapper ABORTs before booting,
+# and a tenant tree — which has no boot lane of its own — breaks at its first
+# boot. PR #814 is why the check exists: it changed 24 runtime `.py` files
+# (comments only) without re-deriving and, there being no such check then, left
+# main stale for ~32h until a hand-written fix. It also runs as a step in
 # `tos-firewall`; running it here too is deliberate, so the required check
 # means something on its own rather than being a tautology.
 name: tos-gate
