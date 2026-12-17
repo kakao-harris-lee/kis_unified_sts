@@ -1110,6 +1110,66 @@ def test_send_and_handling_kinds_mirror_the_runtime_constants():
     assert f'_HANDLING_STARTED_KIND = "{sb.HANDLING_STARTED_KIND}"' in src
 
 
+def _halted_consumed(event_id: str) -> dict:
+    """래치에 거부된 결정 틱의 영수증 — 런타임 ``EngineDriver._record_consumed`` 의 모양."""
+    return {
+        "event_id": event_id,
+        "payload_digest": "d",
+        "outcome_digest": None,
+        "halt_reason": sb.NEW_RISK_HALT_REASON,
+        "flow_fingerprint": None,
+    }
+
+
+def _coupling_violation(seq: int) -> tuple[int, str, dict]:
+    return (
+        seq,
+        sb.NEW_RISK_LATCH_KINDS[0],
+        {"attempt_id": "attempt-x", "violations": ["CPL-5"], "composite": {}},
+    )
+
+
+@pytest.mark.parametrize("latch_seq", [131430, 113000], ids=["same-day", "earlier-day"])
+def test_a_latched_new_risk_halt_blocks_and_names_the_latching_row(
+    state: Path, cfg: sb.BoardConfig, latch_seq: int
+):
+    """래치는 재부팅을 넘어 살아남으므로 앞날(113000 — 10-22 구간)에 걸린 잎도 막힘이다."""
+    _insert(
+        state / LEAVES["long-A05611"] / "evidence.sqlite3",
+        [
+            _coupling_violation(latch_seq),
+            (131440, sb.EVENT_CONSUMED_KIND, _halted_consumed("e1")),
+            (131441, sb.EVENT_CONSUMED_KIND, _halted_consumed("e2")),
+        ],
+    )
+    board = _board(cfg, D1023)
+    assert _session(board, "long-20261023")["store"]["new_risk_halt"] == {
+        "halted_ticks": 2,
+        "latched_kind": sb.NEW_RISK_LATCH_KINDS[0],
+        "latched_seq": latch_seq,
+        "violations": ["CPL-5"],
+    }
+    blocked = [
+        i["where"]
+        for i in board["issues"]
+        if i["level"] == sb.BLOCK and f"seq {latch_seq}" in i["text"]
+    ]
+    assert blocked == ["long-20261023"]
+
+
+def test_a_violation_row_without_a_halted_tick_is_not_a_block(
+    state: Path, cfg: sb.BoardConfig
+):
+    """세는 것은 거부된 틱이다 — 운영자가 재무장한 뒤에도 위반 행은 잎에 남아 있다."""
+    _insert(
+        state / LEAVES["long-A05611"] / "evidence.sqlite3",
+        [_coupling_violation(131430)],
+    )
+    board = _board(cfg, D1023)
+    assert _session(board, "long-20261023")["store"]["new_risk_halt"] is None
+    assert not [i for i in _issues(board) if sb.NEW_RISK_HALT_REASON in i]
+
+
 def test_history_label_column_fits_a_two_digit_stock_run():
     row = {
         "day": "20261026",
