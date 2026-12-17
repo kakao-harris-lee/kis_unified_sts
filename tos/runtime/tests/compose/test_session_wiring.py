@@ -136,8 +136,19 @@ def test_fixed_weekday_admits_step3_and_satisfies_item12(
     runtime.evidence_store.close()
 
 
-def test_after_hours_instant_denies_step3_and_sends_nothing(
-    config_dir: Path, data_dir: Path, custody_root: Path, tmp_path: Path
+@pytest.mark.parametrize(
+    "instant_unix_ms",
+    [
+        pytest.param(_MONDAY_2026_09_14_22_00_KST_UNIX_MS, id="after_hours_instant"),
+        pytest.param(_SATURDAY_2026_09_19_10_00_KST_UNIX_MS, id="weekend_instant"),
+    ],
+)
+def test_a_closed_instant_denies_step3_and_sends_nothing(
+    config_dir: Path,
+    data_dir: Path,
+    custody_root: Path,
+    tmp_path: Path,
+    instant_unix_ms: int,
 ) -> None:
     _write_narrow_calendar(config_dir)
     runtime = _compose(
@@ -145,31 +156,7 @@ def test_after_hours_instant_denies_step3_and_sends_nothing(
         config_dir,
         data_dir,
         custody_root,
-        wall_clock=FixedWallClockReference(_MONDAY_2026_09_14_22_00_KST_UNIX_MS),
-    )
-    _reach_trusted(runtime)
-    assert runtime.session_facts.phase_for_step3(fx.INSTRUMENT_CLASS) == "CLOSED"
-
-    result = _drive_crossing_tick(runtime, custody_root)
-    assert result.flow is not None
-    verdict_by_step = {v.step.value: v for v in result.flow.verdicts}
-    assert verdict_by_step["VENUE_ADMISSIBILITY_DECISION"].outcome.value != "ADMIT"
-    assert runtime.transport.requests == ()
-
-    runtime.rcl_log.close()
-    runtime.evidence_store.close()
-
-
-def test_weekend_instant_denies_step3_and_sends_nothing(
-    config_dir: Path, data_dir: Path, custody_root: Path, tmp_path: Path
-) -> None:
-    _write_narrow_calendar(config_dir)
-    runtime = _compose(
-        tmp_path,
-        config_dir,
-        data_dir,
-        custody_root,
-        wall_clock=FixedWallClockReference(_SATURDAY_2026_09_19_10_00_KST_UNIX_MS),
+        wall_clock=FixedWallClockReference(instant_unix_ms),
     )
     _reach_trusted(runtime)
     assert runtime.session_facts.phase_for_step3(fx.INSTRUMENT_CLASS) == "CLOSED"
