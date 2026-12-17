@@ -506,9 +506,8 @@ def session_ended(session_dir: Path | None) -> bool:
     ``<session.log>.run-rc`` once its child exits
     (``run_tenant_session.sh``'s ``RECORD_CHILD_RC``), and ``status_board``
     reads the matching ``session.log`` stamp to call the session ENDED.
-
-    SAFETY: unknown is NOT ended — a session dir this cannot read leaves an open position marked rather than closed at a bar that is not the day's last
     """
+    # SAFETY: unknown is NOT ended — a session dir this cannot read leaves an open position marked rather than closed at a bar that is not the day's last
     if session_dir is None:
         return False
     try:

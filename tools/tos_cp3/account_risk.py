@@ -765,9 +765,8 @@ def _unmatched_closes(
 
     그 lot 이 원장에서 이미 사라진 경우(``still`` 이 0)는 표지가 아니다 — 원장이 뒤늦게
     같은 lot 을 닫은 기록은 틀린 줄이 아니라 지난 줄이다.
-
-    SAFETY: 열린 채 남은 lot 의 금액을 조용히 세면 한도가 그만큼 틀어진 채 판정이 통과한다
     """
+    # SAFETY: 열린 채 남은 lot 의 금액을 조용히 세면 한도가 그만큼 틀어진 채 판정이 통과한다
     named: dict[tuple[str, date], int] = {}
     for record in records:
         if not isinstance(record, OffLedgerClose) or record.trading_date < epoch_start:
@@ -816,10 +815,8 @@ def _unpriced_closes(
     limits: account_risk_config.AccountLimits,
     epoch_start: date,
 ) -> tuple[Incompleteness, ...]:
-    """실현 손익을 적지 않은 «원장 밖 청산» — ``REALIZED`` 계좌에서 그 날은 모름이다.
-
-    SAFETY: 금액 없는 기록을 0 으로 읽으면 원장 밖에서 난 손실이 사라져 한도가 조용히 넓어진다
-    """
+    """실현 손익을 적지 않은 «원장 밖 청산» — ``REALIZED`` 계좌에서 그 날은 모름이다."""
+    # SAFETY: 금액 없는 기록을 0 으로 읽으면 원장 밖에서 난 손실이 사라져 한도가 조용히 넓어진다
     if limits.pnl_basis != account_risk_config.REALIZED:
         return ()
     return tuple(

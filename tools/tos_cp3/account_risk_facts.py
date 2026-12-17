@@ -139,10 +139,8 @@ class SessionFacts:
     holding_qty: int | None = None
 
     def ended_by(self, moment: datetime) -> bool:
-        """그 판정 시각에 이 세션은 이미 끝났나.
-
-        SAFETY: 끝난 시각을 읽지 못한 세션은 끝난 것으로 본다 — 안 끝난 것으로 보면 그 세션의 종료 점검을 아예 보지 않는다
-        """
+        """그 판정 시각에 이 세션은 이미 끝났나."""
+        # SAFETY: 끝난 시각을 읽지 못한 세션은 끝난 것으로 본다 — 안 끝난 것으로 보면 그 세션의 종료 점검을 아예 보지 않는다
         return self.ended_unknown or (
             self.ended_at is not None and self.ended_at <= moment
         )
@@ -433,9 +431,8 @@ def _unmeasured_days(
     날로 세면 재시작한 날 먼저 돈 세션의 문서가 뒤 세션의 없는 문서를 가린다(2차 리뷰
     Q1) — 그 세션이 본 종가는 어디에도 없는데 그 날은 «쟀다» 로 읽힌다. 아직 끝나지
     않은 세션은 묻지 않는다(문서는 세션이 끝날 때 나온다 — 묻는 것은 lookahead 다).
-
-    SAFETY: 그 세션을 빼고 넘기면 그 사이 닫힌 손실이 사라지거나 다음 봉에 붙어 일 손실 한도를 비껴간다
     """
+    # SAFETY: 그 세션을 빼고 넘기면 그 사이 닫힌 손실이 사라지거나 다음 봉에 붙어 일 손실 한도를 비껴간다
     named: set[date] = set()
     for session in sorted(
         tenant.sessions, key=lambda entry: (entry.trading_date, entry.name)
@@ -1434,10 +1431,8 @@ def read_bar_days(
 def sessions_by_tenant(
     cfg: status_board.BoardConfig,
 ) -> dict[str, tuple[SessionFacts, ...]]:
-    """세션 뿌리를 **한 번** 훑어 tenant 마다의 세션 사실로 가른다.
-
-    SAFETY: 계좌의 tenant 마다 이 뿌리를 다시 훑으면 읽기가 (세션 디렉터리 수 × tenant 수) 가 되어 세션 종료 내보내기가 자기 제한시간에 잘린다 — 잘리면 낡은 문서가 자기 ``evaluated_at`` 을 단 채 남는다(#1333)
-    """
+    """세션 뿌리를 **한 번** 훑어 tenant 마다의 세션 사실로 가른다."""
+    # SAFETY: 계좌의 tenant 마다 이 뿌리를 다시 훑으면 읽기가 (세션 디렉터리 수 × tenant 수) 가 되어 세션 종료 내보내기가 자기 제한시간에 잘린다 — 잘리면 낡은 문서가 자기 ``evaluated_at`` 을 단 채 남는다(#1333)
     root = cfg.state_dir / cfg.tenant_sessions_subdir
     out: dict[str, list[SessionFacts]] = {}
     for path in sorted(root.iterdir()) if root.is_dir() else []:
@@ -1498,10 +1493,8 @@ def _kst_stamp(value: str) -> datetime | None:
 
 
 def session_shift_s(calendar: Mapping[str, Any], day: date) -> int:
-    """그 날 세션 시작이 밀린 초 — 모든 세션 · 국면에서 **가장 작은** 값(설계 §9-6).
-
-    SAFETY: 가장 큰 값을 쓰면 밀리지 않은 세션의 청산 마감이 뒤로 가 초과가 늦게 걸린다
-    """
+    """그 날 세션 시작이 밀린 초 — 모든 세션 · 국면에서 **가장 작은** 값(설계 §9-6)."""
+    # SAFETY: 가장 큰 값을 쓰면 밀리지 않은 세션의 청산 마감이 뒤로 가 초과가 늦게 걸린다
     sessions = calendar.get("sessions")
     if not isinstance(sessions, Mapping):
         return 0
@@ -1904,10 +1897,8 @@ def _board(state_dir: Path, board_config: Path) -> status_board.BoardConfig:
 
 
 def _rooted(cfg: status_board.BoardConfig, state_dir: Path) -> status_board.BoardConfig:
-    """주어진 상태판 설정의 상태 뿌리를 이 호출의 것으로 바꾼다(기록 쪽과 같은 방법).
-
-    SAFETY: 주어진 설정의 다른 뿌리를 그대로 쓰면 잎을 읽는 자리와 세션 · 종료 점검을 찾는 자리가 갈린다 — 한쪽이 비어 있어도 그 계좌는 «거래가 없었다» 로 보인다
-    """
+    """주어진 상태판 설정의 상태 뿌리를 이 호출의 것으로 바꾼다(기록 쪽과 같은 방법)."""
+    # SAFETY: 주어진 설정의 다른 뿌리를 그대로 쓰면 잎을 읽는 자리와 세션 · 종료 점검을 찾는 자리가 갈린다 — 한쪽이 비어 있어도 그 계좌는 «거래가 없었다» 로 보인다
     return replace(cfg, state_dir=state_dir)
 
 

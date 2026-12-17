@@ -195,10 +195,8 @@ def _broker_flat_release(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _without_account(value: Any, account: str | None) -> str | None:
-    """런타임 식별자에서 계좌 번호를 뺀다 — 그 행이 적은 값 그대로.
-
+    """런타임 식별자에서 계좌 번호를 뺀다 — 그 행이 적은 값 그대로."""
     # SAFETY: 문서를 걷는 redactor 는 이름표 없는 8자리 계좌를 패턴으로 가리지 못하고 값 규칙은 그 과정의 ``*ACCOUNT*`` 환경변수에 기댄다 — 읽는 자리에서 빼지 않으면 공개 저장소·외부 접속 화면에 계좌 번호가 그대로 실린다
-    """
     text = _text(value)
     if text is None or account is None:
         return text

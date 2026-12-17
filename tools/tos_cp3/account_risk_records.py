@@ -669,9 +669,8 @@ def ledger_lots(
     lot 을 통째로만 닫으므로(#1327) 운영자가 그 경계를 봐야 한다(#1331 MEDIUM-2).
     사실의 ``open_lots`` 는 원장 그대로이므로 이미 쓰인 «원장 밖 청산» 을 A2 와 같은
     규칙 · 같은 창으로 뺀다(:func:`account_risk.off_ledger_closed`).
-
-    SAFETY: 이미 닫은 lot 을 다시 이름 붙이면 아무것도 닫지 않는 기록이 남고 운영자는 닫혔다고 읽는다
     """
+    # SAFETY: 이미 닫은 lot 을 다시 이름 붙이면 아무것도 닫지 않는 기록이 남고 운영자는 닫혔다고 읽는다
     still = account_risk.still_open_lots(
         [lot for lot in facts.open_lots if lot.instrument == instrument],
         account_risk.off_ledger_closed(
@@ -709,9 +708,8 @@ def _whole_lots(
     A2 의 :func:`account_risk.still_open_lots` 는 수량을 다 덮지 못한 lot 을 열린 채
     둔다. 그런 기록은 아무 lot 도 닫지 않으면서 금액만 누적 실현에 넣어, 열린 lot 의
     미실현과 그 금액이 함께 세어진다 — 쓰기 전에 막는다.
-
-    SAFETY: 통째로 닫지 못하는 수량을 받으면 그 lot 은 열린 채 남고 그 손익만 두 번 센다
     """
+    # SAFETY: 통째로 닫지 못하는 수량을 받으면 그 lot 은 열린 채 남고 그 손익만 두 번 센다
     lots = [
         account_risk.OpenLot(
             instrument=instrument, entry_trading_date=day, quantity=quantity
@@ -964,10 +962,8 @@ def _required(value: Decimal | None, *, where: str) -> Decimal:
 
 
 def _measured(value: Decimal | None, *, where: str) -> Decimal:
-    """도구가 **재서 준** 금액 — 비용 율 때문에 원 아래가 남는다.
-
-    SAFETY: 여기서 원 단위로 끊으면 기록의 축이 봉 경로와 갈려 해제 뒤의 낙폭이 그만큼 틀린다
-    """
+    """도구가 **재서 준** 금액 — 비용 율 때문에 원 아래가 남는다."""
+    # SAFETY: 여기서 원 단위로 끊으면 기록의 축이 봉 경로와 갈려 해제 뒤의 낙폭이 그만큼 틀린다
     if value is None:
         raise RecordRefused(f"{where} 값이 없다 — 다시 재서 준다")
     if not value.is_finite():
