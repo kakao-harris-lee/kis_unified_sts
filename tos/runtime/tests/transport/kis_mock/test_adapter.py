@@ -448,7 +448,6 @@ def test_reject_path_with_msg_cd(server: FakeKisServer) -> None:
             {"status": 503},
             id="5xx_maps_to_unknown_never_reject",
         ),
-        # #1155: a 500 whose body is EGW00201 stays UNKNOWN, but says so in the evidence.
         pytest.param(
             "5xx-egw",
             {
@@ -484,7 +483,6 @@ def test_reject_path_with_msg_cd(server: FakeKisServer) -> None:
             {"reason": "malformed_json"},
             id="malformed_json_maps_to_unknown",
         ),
-        # (review F4) A 200 response whose JSON body is a well-formed dict but carries no
         pytest.param(
             "no-rtcd-1",
             {"status": 200, "body": {"some_other_field": "x"}},

@@ -55,14 +55,12 @@ def _valid_marketfeed_raw(*, journal_path: Path) -> dict[str, Any]:
     [
         pytest.param(("intake_kind",), {}, "intake_kind", id="missing"),
         pytest.param((), {"intake_kind": None}, "intake_kind", id="null"),
-        # ``journal_path`` is deliberately OMITTED from ``raw`` (not merely left at its valid
         pytest.param(
             ("journal_path",),
             {"intake_kind": "kis_quote"},
             "is not one of",
             id="unknown",
         ),
-        # ``match`` is narrowed to ``"required when intake_kind"`` — the fragment unique to
         pytest.param(
             ("journal_path",), {}, "required when intake_kind", id="journal_path_absent"
         ),

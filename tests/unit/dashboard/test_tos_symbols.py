@@ -19,10 +19,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ROUTE_MODULE = _REPO_ROOT / "services" / "dashboard" / "routes" / "tos_symbols.py"
 _REASONS_FIXTURE = _REPO_ROOT / "tests" / "fixtures" / "tos" / "symbols-reasons.json"
 
-#: The shape ``tools/tos_cp3/export_symbols.py`` writes, as measured on the host
-#: on 2026-11-22 against the 2026-11-20 sessions (the round trips recorded in the
-#: usage plan §1). `test_cp3_export_symbols.py` builds the same shape from a
-#: fixture leaf, so the two sides cannot drift without one of them going red.
 _VALID_DOCUMENT: dict[str, Any] = {
     "schema_version": 1,
     "date": "2026-11-20",
@@ -200,7 +196,6 @@ _VALID_DOCUMENT: dict[str, Any] = {
             "buy": {"fills": 0, "quantity": "0", "last": None},
             "sell": {"fills": 0, "quantity": "0", "last": None},
             "holding": {"quantity": None, "lots": None, "basis": None},
-            # A leaf that could not be read has UNKNOWN PnL, never zero.
             "pnl": None,
             "halt": {
                 "error": "OperationalError",
@@ -211,9 +206,6 @@ _VALID_DOCUMENT: dict[str, Any] = {
             "ticks": None,
             "error": "OperationalError",
         },
-        # The two decision-only futures tenants, as measured on the host on
-        # 2026-11-25. Their fill/holding fields are null — never zero — and they
-        # carry no `pnl` at all: entries stop at an independent approval step.
         {
             "symbol": "A05612",
             "tree_id": "cp3-setup-d-long",
@@ -326,8 +318,6 @@ def test_a_valid_document_is_served_with_every_row(
         "000660",
         "005380",
         "A05612",
-        # The futures tenant that did not run names no contract: the month rolls,
-        # so a derived one could silently be the previous month's.
         None,
     ]
     assert [row["kind"] for row in served["symbols"]] == [
@@ -369,12 +359,7 @@ def test_a_traded_row_keeps_its_fills_prices_and_last_halt(
 def test_a_symbol_with_no_session_today_still_has_a_row(
     client: TestClient, document: Path
 ) -> None:
-    """ "Not started today" is a null status, never a missing symbol.
-
-    The acceptance is "all three symbols are visible on one screen", so a tenant
-    that did not run must still be a row — dropping it would turn a quiet
-    failure into an invisible one.
-    """
+    '"Not started today" is a null status, never a missing symbol.'
     _write(document, _VALID_DOCUMENT)
     row = _get(client)["document"]["symbols"][1]
     assert row["symbol"] == "000660"
@@ -547,11 +532,7 @@ def test_an_unresolved_attempt_reaches_the_body_in_the_clis_own_words(
 def test_a_decision_only_row_serves_nulls_not_zeros(
     client: TestClient, document: Path
 ) -> None:
-    """선물 줄의 체결·보유·손익은 ``null`` 이다.
-
-    ``0`` 으로 보내면 페이지가 «오늘 아무 것도 안 샀다» 를 그린다. 그 tenant 는
-    애초에 주문을 낼 수 없다(운영자 결정 2026-11-05) — 둘은 다른 사실이다.
-    """
+    """선물 줄의 체결·보유·손익은 ``null`` 이다."""
     _write(document, _VALID_DOCUMENT)
     row = _get(client)["document"]["symbols"][3]
     assert row["decision_only"] is True
@@ -560,7 +541,6 @@ def test_a_decision_only_row_serves_nulls_not_zeros(
     assert row["sell"]["quantity"] is None
     assert row["holding"]["quantity"] is None
     assert row["pnl"] is None
-    # …while what it DOES know still arrives.
     assert row["ticks"] == 409
     assert row["halt"]["flow_counts"] == {"STAGE_DENIED": 36, "STAGE_UNKNOWN": 1}
 
@@ -568,12 +548,7 @@ def test_a_decision_only_row_serves_nulls_not_zeros(
 def test_a_document_without_the_new_fields_still_reads(
     client: TestClient, document: Path
 ) -> None:
-    """현장 호환: 아직 옛 내보내기가 쓴 문서여도 줄은 그대로 나온다.
-
-    내보내기는 origin/main 워크트리에서 매일 아침 새로 뜨지만 대시보드 컨테이너는
-    손으로 다시 빌드한다. 두 쪽이 한동안 어긋나므로, 새 키가 없는 문서가 빈 화면이
-    되면 안 된다 — 그래서 스키마 판은 1 그대로다.
-    """
+    """현장 호환: 아직 옛 내보내기가 쓴 문서여도 줄은 그대로 나온다."""
     legacy = json.loads(json.dumps(_VALID_DOCUMENT))
     legacy["symbols"] = legacy["symbols"][:1]
     for key in ("kind", "direction", "decision_only", "pnl"):
@@ -592,11 +567,7 @@ def test_a_document_without_the_new_fields_still_reads(
 def test_an_unresolved_attempt_sentence_carrying_a_path_does_not_pass_through(
     client: TestClient, document: Path
 ) -> None:
-    """``reason``/``observation`` 은 런타임이 쓴 **자유 텍스트**다.
-
-    ``perf`` 가 골라 오기만 할 뿐 내용을 통제하지 않으므로, 언제든 경로를 물고 올
-    수 있다. #1179 에서 자매 라우트(상태판)가 바로 그렇게 샜다.
-    """
+    """``reason``/``observation`` 은 런타임이 쓴 **자유 텍스트**다."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     attempt = payload["symbols"][0]["pnl"]["unresolved"]["attempts"][0]
     attempt["reason"] = (
@@ -613,7 +584,6 @@ def test_an_unresolved_attempt_sentence_carrying_a_path_does_not_pass_through(
     rendered = json.dumps(body, ensure_ascii=False)
     for needle in ("/home", "~/", "state/tos"):
         assert needle not in rendered, needle
-    # 사유는 남는다.
     assert "미전송 종료" in rendered
     assert "OperationalError" in rendered
 
@@ -621,11 +591,7 @@ def test_an_unresolved_attempt_sentence_carrying_a_path_does_not_pass_through(
 def test_a_broker_order_number_still_reaches_the_body(
     client: TestClient, document: Path
 ) -> None:
-    """``broker_execution_id`` 는 주문번호다 — 가리면 브로커에서 찾을 길이 없다.
-
-    10자리라 계좌 패턴에 걸리지만, 구조화된 그 키에서는 패턴 추측을 적용하지
-    않는다. 같은 숫자가 **문장 안**에 있으면 그때는 지운다.
-    """
+    """``broker_execution_id`` 는 주문번호다 — 가리면 브로커에서 찾을 길이 없다."""
     _write(document, _VALID_DOCUMENT)
     body = _get(client)
     assert body["redacted"] is False
@@ -644,12 +610,7 @@ def test_the_route_imports_nothing_from_tos() -> None:
 
 
 def test_the_web_tier_never_reaches_a_broker() -> None:
-    """No KIS call from the web tier — the holding is TOS's ledger, not a balance.
-
-    Stated as a test rather than only as prose because the tempting next edit is
-    "the page should show the real position too", which would put a broker read
-    behind a browser poll.
-    """
+    """No KIS call from the web tier — the holding is TOS's ledger, not a balance."""
     source = _ROUTE_MODULE.read_text(encoding="utf-8").lower()
     for forbidden in ("shared.kis", "import requests", "import httpx", "aiohttp"):
         assert forbidden not in source, forbidden

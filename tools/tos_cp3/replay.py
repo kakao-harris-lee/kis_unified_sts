@@ -123,9 +123,6 @@ FAKE_ACCOUNT = "9999999999"
 # 커밋마다 달라져 결정이 바뀐 것과 구별되지 않는다
 FAKE_REVISION = "0" * 40
 
-#: 저널 라벨의 모양. 커널 측(``tos/runtime/cp3/inspect_session.py``)과
-#: ``produce_fields.derive_raw_event_id`` 가 쓰는 같은 모양을 다시 적는다 — 방화벽상
-#: 그 모듈을 import 할 수 없다.
 BAR_KEY_SEPARATOR = ":1m:"
 BAR_KEY_STAMP_FORMAT = "%Y%m%dT%H%M%S%z"
 
@@ -135,24 +132,13 @@ BARS_CSV_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
 GOLDEN_COLUMNS = ("first_kst", "last_kst", "bars", "decision_kind", "rule_id")
 MISSING = "-"
 
-#: 점검이 증거 없이 돈 봉의 평가 출처. 정답 머리에 적어 둬서, 이 값이 바뀌면(증거가
-#: 섞이면) 정답 diff 가 먼저 말한다.
 JOURNAL_ONLY = "journal_only"
 
-#: 점검이 «리플레이에서 시뮬레이션한 포지션» 에 쓰는 토큰. 방화벽상 그 모듈
-#: (``tos/runtime/cp3/position_sim.py::POSITION_MODE_SIMULATED``)을 import 할 수 없어
-#: 여기 다시 적는다.
 SIMULATED_MODE = "simulated"
 
-#: 점검이 내는 «라이브가 재현하지 못할 수 있는 결정» 두 수의 키. 같은 이유로(방화벽상
-#: ``tos/runtime/cp3/position_sim.py`` 를 import 할 수 없어) 여기 다시 적는다.
 GAP_REENTRY_NEXT_BAR = "reentry_next_bar"
 GAP_EXIT_FIRST_VISIBLE_BAR = "exit_first_visible_bar"
 
-#: 점검이 내는 «라이브의 수량 도출이 거부해 열지 않은 진입» 두 수의 키. 같은 이유로
-#: 여기 다시 적는다. ``entry_unit_unavailable`` 은 그 봉이 리스크 단위 자체를 인정하지
-#: 못한 것(없음 · 정수 아님 · 양수 아님)이고, ``entry_size_denied`` 는 단위는 읽혔지만
-#: 그 수량을 저작된 lot 정책 · 수량 상·하한 · 명목 한도가 거부한 것이다.
 ENTRY_UNIT_UNAVAILABLE = "entry_unit_unavailable"
 ENTRY_SIZE_DENIED = "entry_size_denied"
 
@@ -164,11 +150,7 @@ NO_POSITION = (
     "포지션을 모른다 — 청산 규칙은 보유 여부와 무관하게 발화하고, 가상 손익이 "
     "진입-청산을 짝짓는다."
 )
-#: 포지션을 켠 트리에서 :data:`NO_POSITION` 자리에 들어가는 문장. 체결 모델 한 줄과
-#: «세션을 넘어 유지된다» 는 점검이 낸 문서에서 그대로 읽어 붙인다.
 SIMULATED_POSITION = "포지션을 시뮬레이션한다"
-#: 두 수가 세는 것 — 시뮬레이션에는 없고 라이브에는 있는 공백(:data:`SIMULATED_POSITION`
-#: 줄의 체결 모델 문장이 그 공백을 말한다).
 LIVE_GAP_LABEL = "라이브가 재현하지 못할 수 있는 결정"
 
 ENTRY_REFUSED_LABEL = "라이브의 수량 도출이 거부해 열지 않은 진입"

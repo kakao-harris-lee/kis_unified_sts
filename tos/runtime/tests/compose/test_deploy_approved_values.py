@@ -1,11 +1,4 @@
-"""What the REAL deployed files under ``config/tos_runtime/paper/`` must MEAN — loaders,
-
-refusals, cross-file agreement, and the bootproof fixture's own pins. The
-``file::key -> literal`` register that used to sit here was retired (operator decision
-2026-12-03): 55 of its 57 leaves are files the tenant trees copy byte-identically
-(``test_tenant_tree_copies.py``), and the two that are not now have named assertions of
-their own below.
-"""
+"""What the REAL deployed files under ``config/tos_runtime/paper/`` must MEAN — loaders,"""
 
 from __future__ import annotations
 
@@ -339,12 +332,7 @@ def test_replay_window_covers_the_whole_inbox() -> None:
 
 
 def test_only_one_send_may_be_unresolved_per_scope() -> None:
-    """One outstanding send per scope — the shipped bound, asserted on the deploy file.
-
-    ``engine.yaml`` is the one adopted file the tenant trees do NOT copy byte-identically
-    (``test_tenant_tree_copies.py`` lists it as a declared divergence), so a silent edit
-    here is caught by nothing else.
-    """
+    """One outstanding send per scope — the shipped bound, asserted on the deploy file."""
     # SAFETY: raising this admits a second unresolved send in the same scope, which is
     # how one decision becomes two live orders at the broker.
     assert _mapping("engine.yaml")["max_unresolved_send_per_scope"] == 1
@@ -358,10 +346,7 @@ def test_the_dsl_evaluation_budget_is_the_shipped_bound() -> None:
 
 
 def test_an_outstanding_send_becomes_unresolved_after_two_seconds() -> None:
-    """``engine/_timeout_tracker.py`` marks a pending send timed out once this much has
-
-    passed since it started (``now_ms - started_at_ms >= max_send_result_wait_ms``).
-    """
+    """``engine/_timeout_tracker.py`` marks a pending send timed out once this much has"""
     # SAFETY: raising this leaves a send the broker may already have filled counted as
     # still in flight for longer, and the scope stays occupied by an attempt whose
     # result nobody has demanded yet.
@@ -369,22 +354,14 @@ def test_an_outstanding_send_becomes_unresolved_after_two_seconds() -> None:
 
 
 def test_a_critical_input_is_stale_at_the_consumer_after_one_second() -> None:
-    """``marketfeed/time_projection.py`` passes this as ``maximum_consumer_age_ms`` — the
-
-    ceiling on a critical input's age measured where it is CONSUMED, not where it was
-    produced.
-    """
+    """``marketfeed/time_projection.py`` passes this as ``maximum_consumer_age_ms`` — the"""
     # SAFETY: raising this admits an older critical input as fresh, so a decision is
     # taken on a price the market has already left.
     assert _mapping("time.yaml")["MAX_critical_input_consumer_receipt_age_ms"] == 1000
 
 
 def test_the_clock_trust_bounds_are_the_shipped_three() -> None:
-    """The three bounds ``time/service.py`` judges a clock by — disagreement between
-
-    sources, how far ahead of now a timestamp may sit, and how long this process may
-    have been suspended. ``authority/iap.py`` reads the latter two as well.
-    """
+    """The three bounds ``time/service.py`` judges a clock by — disagreement between"""
     time_cfg = _mapping("time.yaml")
     # SAFETY: each of these is a ceiling above which the time owner STOPS trusting the
     # clock. Raising any of them makes it keep trusting a worse one, and every
@@ -395,11 +372,7 @@ def test_the_clock_trust_bounds_are_the_shipped_three() -> None:
 
 
 def test_the_capsule_digest_binds_both_the_account_and_the_instrument() -> None:
-    """``compose/_request_digest.py``'s default stand-in digests exactly these
-
-    construction fields (``{name: getattr(construction, name) for name in
-    capsule_terminus_fields}``), so the list IS the digest's preimage.
-    """
+    """``compose/_request_digest.py``'s default stand-in digests exactly these"""
     # SAFETY: dropping "instrument" leaves the synthetic capsule's request digest equal
     # for two different instruments, so a duplicate check that compares digests stops
     # telling one instrument's send from another's.
@@ -437,10 +410,7 @@ def test_required_dimensions_is_the_whole_mandated_floor() -> None:
 
 
 def test_a_claimed_capability_may_be_sent_with_for_half_a_second() -> None:
-    """``currentness/config.py`` reads this key as ``max_claim_to_send_bound_ms`` — the
-
-    window between claiming a transmission capability and actually sending with it.
-    """
+    """``currentness/config.py`` reads this key as ``max_claim_to_send_bound_ms`` — the"""
     # SAFETY: raising this lets a capability claimed on facts that have since changed
     # still carry a send, which is the stale-claim path currentness exists to close.
     assert _mapping("currentness.yaml")["B_capability_claim_to_send"] == 500
@@ -580,11 +550,7 @@ def test_critical_input_policy_loads_as_committed() -> None:
 
 
 def test_the_bootproof_critical_input_policy_declares_paper_and_entry_use() -> None:
-    """What the boot-proof critical-input policy says it is FOR. Nothing else reads these
-
-    three leaves: the loader validates shape, and the tenant trees carry their own
-    ``critical_input_policy.yaml``, so a change here is invisible to every other test.
-    """
+    """What the boot-proof critical-input policy says it is FOR. Nothing else reads these"""
     policy = _mapping("critical_input_policy.yaml")
     # SAFETY: "paper" is this fixture's own claim about which environment it belongs to.
     # A fixture that says "live" is a paper artefact asserting live provenance, and the
@@ -607,10 +573,7 @@ def test_every_bootproof_critical_input_field_carries_the_same_staleness_bound()
 
 
 def test_the_bootproof_marketfeed_derives_its_size_from_risk() -> None:
-    """``marketfeed.yaml``'s own sizing basis — not the strategy's, which
-
-    ``test_bootproof_strategy_quantity_basis_equals_the_ocp_admitted_set`` covers.
-    """
+    """``marketfeed.yaml``'s own sizing basis — not the strategy's, which"""
     # SAFETY: the basis decides how a quantity is derived at all. ZERO_POSITION here
     # would size the boot proof's proposal off a flat-exit rule instead of off risk.
     assert _mapping("marketfeed.yaml")["quantity_basis"] == "RISK"
@@ -629,12 +592,7 @@ def test_the_bootproof_marketfeed_snapshot_window_is_the_shipped_pair() -> None:
 def test_the_bootproof_strategy_acts_below_the_band_and_otherwise_does_nothing() -> (
     None
 ):
-    """The boot-proof rule's comparison and its default decision. The strategy file is
-
-    only ever loaded far enough to hit the named-TBD walk (see
-    ``test_unrendered_fixtures_refuse_through_their_own_loaders_naming_the_key``), so
-    nothing else reads its decision shape at all.
-    """
+    """The boot-proof rule's comparison and its default decision. The strategy file is"""
     policy = _mapping("strategies/bootproof_band.strategy.yaml")["policy"]
     (rule,) = policy["rules"]
     (comparison,) = rule["all_of"]

@@ -1541,9 +1541,7 @@ def test_red_consumed_ids_without_a_boot_snapshot_is_refused(
 @pytest.mark.parametrize(
     ("missing_key", "match"),
     [
-        # Guard: field_evaluations 항목에 state 가 없으면 silent undercount 를 거부한다.
         pytest.param("state", "silent undercount", id="missing-state"),
-        # Guard: UNKNOWN evaluation 에 field_ref 가 없으면 거부한다.
         pytest.param("field_ref", "field_ref", id="missing-field-ref"),
     ],
 )

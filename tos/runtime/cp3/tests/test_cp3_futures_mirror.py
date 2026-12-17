@@ -26,9 +26,6 @@ from ..position_sim import (
 )
 from ..strategy import load_strategy_content
 
-#: A KOSPI200 futures-shaped (합성) code — the ``101`` prefix is the regular
-#: KOSPI200 futures form, not the mini one. This file sends nothing and reads no
-#: market data: the digits are a shape, not an observed contract.
 _INSTRUMENT = "101S6000"
 
 _ACCOUNT = "9999999999"
@@ -57,15 +54,10 @@ _BINDINGS_FILE_NAME = "strategy_bindings.yaml"
 
 _OCP_FILE_NAME = "order_construction_policy.yaml"
 
-#: Every mirrored price column reflects through this one price, and every entry in
-#: those columns fills at it — see :func:`_mirrored` for why the pivot matters.
 _PIVOT_PRICE = 100_000
 
 _BASE_AS_OF_MS = 1_794_268_800_000
 
-#: The shipped FUTURES order construction policy, read-only. The fixture re-uses it
-#: rather than hand-rolling a second document so the draft tree's sizing envelope is
-#: the one a futures tenant actually carries (CONTRACTS, risk_budget 1 / per_unit 1).
 _SHIPPED_FUTURES_OCP = (
     Path(__file__).resolve().parents[4]
     / "config"
@@ -74,9 +66,6 @@ _SHIPPED_FUTURES_OCP = (
     / _OCP_FILE_NAME
 )
 
-#: The two deployment coordinates the shipped document leaves operator-fill. The
-#: loader refuses ``"TBD"``, so an unfilled copy would load as "no policy" and the
-#: fixture would silently stand in the replay default unit instead of the declared one.
 _OCP_COORDINATES: tuple[tuple[str, str], ...] = (
     (r'^(\s*accounts:) \["TBD"\]$', rf'\g<1> ["{_ACCOUNT}"]'),
     (r'^(\s*instruments:) \["TBD"\]$', rf'\g<1> ["{_INSTRUMENT}"]'),
@@ -116,9 +105,6 @@ policy:
   rules:
 """
 
-#: The exit guard carries NO direction: ``side NE "FLAT"`` admits LONG and SHORT
-#: alike, and ``unrealized_bp`` already arrives with the holding's own sign
-#: (tos/src/tos/dsl/position_context.py::project_position_context).
 _EXIT_RULE = """    - all_of:
         - left:
             ref: [capsule, position, side]
@@ -448,8 +434,6 @@ def test_the_unrealized_figure_already_carries_the_holdings_own_sign() -> None:
     assert short_figures == (-500, _STOP_LOSS_BP)
 
 
-#: Entry prices the mirror identity is swept over: two tiny ones, where the bp
-#: quotient truncates hardest, and three around the bar columns' own pivot.
 _SWEEP_ENTRY_PRICES: tuple[int, ...] = (3, 7, 99_000, 100_000, 101_000)
 
 

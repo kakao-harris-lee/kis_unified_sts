@@ -201,7 +201,6 @@ class _ReachesBrokerOnly:
             "capability_tuples_not_mock_simulation",
             id="condition3_real_order_tuple",
         ),
-        # EVERY tuple must qualify — one REAL tuple alongside a MOCK one refuses.
         pytest.param(
             "active_scope",
             _mock_scope(
@@ -210,7 +209,6 @@ class _ReachesBrokerOnly:
             "capability_tuples_not_mock_simulation",
             id="condition3_one_real_tuple_among_mock_tuples",
         ),
-        # An empty tuple set is never vacuously admitted by ``all()`` over nothing.
         pytest.param(
             "active_scope",
             _mock_scope(capability_tuples=()),

@@ -1,7 +1,4 @@
-"""운영자 기록 — 쓰기 · 읽기 · 판정 반영과 거부 경우(지시 §5 의 A4).
-
-값은 모두 합성이고 파일은 ``tmp_path`` 안에만 쓴다. 계좌는 별칭으로만 부른다.
-"""
+"""운영자 기록 — 쓰기 · 읽기 · 판정 반영과 거부 경우(지시 §5 의 A4)."""
 
 from __future__ import annotations
 
@@ -60,7 +57,6 @@ FUTURES_LIMITS = replace(
     flat_by_deadline_daily=True,
 )
 
-#: D3(12-14) 세션이 평탄으로 끝났다는 증명 — 기록은 그 날까지만 닫을 수 있다.
 FLAT = arr.BrokerFlat(True, "stock-r1-20261214 종료 점검 flat", trading_day=D3)
 
 
@@ -124,7 +120,6 @@ def _off_ledger(**overrides: Any) -> ar.OffLedgerClose:
         "trading_date": D3,
         "reason": "mock_flatten — 합성",
         "instrument": INSTRUMENT,
-        # 청산의 순간 — 쓰는 순간(NOW 10:00) 전에 닫힌 봉이다(#1331 HIGH).
         "bar_time": time(9, 0),
         "lots": [(D1, 1)],
         "realized_krw": D(0),
@@ -148,9 +143,6 @@ def _ack(**overrides: Any) -> ar.PastDayAck:
     }
     kwargs.update(overrides)
     return arr.build_past_day_ack(**kwargs)
-
-
-# --- 왕복: 쓰기 → 읽기 → 판정 반영 -------------------------------------------
 
 
 def test_mdd_release_round_trip_reseeds_the_peak(tmp_path: Path) -> None:
@@ -286,9 +278,6 @@ def test_all_four_kinds_survive_one_file(tmp_path: Path) -> None:
 
     assert found.faults == ()
     assert [record.KIND for record in found.records] == list(arr.KINDS)
-
-
-# --- 거부 -------------------------------------------------------------------
 
 
 def test_a_missing_file_is_no_records_and_no_fault(tmp_path: Path) -> None:
@@ -431,12 +420,7 @@ def test_two_lots_of_the_same_entry_day_are_closed_by_one_merged_row() -> None:
 
 
 def test_a_partial_lot_is_refused_even_though_the_ledger_holds_enough() -> None:
-    """#1331 MEDIUM-2 — 수량이 lot 을 통째로 덮지 못하면 닫히는 것은 0 개다.
-
-    그런 기록은 ``still_open_lots`` 가 그 lot 을 열린 채 두므로(#1327) 아무것도 닫지
-    않으면서 금액만 누적 실현에 들어간다 — 열린 lot 의 미실현과 그 손익이 함께 세어진다.
-    이전 라운드까지는 «원장에 2 개 있으니 1 개는 닫을 수 있다» 로 받아들였다.
-    """
+    """#1331 MEDIUM-2 — 수량이 lot 을 통째로 덮지 못하면 닫히는 것은 0 개다."""
     with pytest.raises(arr.RecordRefused, match="통째로 닫지 않는다") as refused:
         _off_ledger(lots=[(D1, 1)], realized_krw=D(-5_000), ledger=[(D1, 2), (D2, 1)])
 
@@ -445,11 +429,7 @@ def test_a_partial_lot_is_refused_even_though_the_ledger_holds_enough() -> None:
 
 
 def test_a_stored_partial_lot_leaves_the_account_unknown() -> None:
-    """손으로 고친 줄 — 금액은 세어 두고 그 계좌를 ``UNKNOWN`` 에 둔다(MEDIUM-2 읽기 쪽).
-
-    쓰기를 막아도 파일은 손으로 고칠 수 있다. lot 이 열린 채 남는데 −5,000 이 조용히
-    세어지면 한도가 그만큼 틀어진 채 판정이 통과한다.
-    """
+    """손으로 고친 줄 — 금액은 세어 두고 그 계좌를 ``UNKNOWN`` 에 둔다(MEDIUM-2 읽기 쪽)."""
     partial = ar.OffLedgerClose(
         account_alias=ALIAS,
         trading_date=D1,
@@ -471,7 +451,6 @@ def test_a_stored_partial_lot_leaves_the_account_unknown() -> None:
 
     assert _codes(verdict.incompleteness_reasons) == [ar.OFF_LEDGER_LOTS_UNMATCHED]
     assert "005930 2026-12-10 진입" in verdict.incompleteness_reasons[0].detail
-    # 금액은 지우지 않는다 — 원장 밖의 손실을 0 으로 읽지 않는다.
     assert verdict.numbers.drawdown_path_max == D(5_000)
     assert verdict.numbers.oldest_open_lot_holding_days == 3
     assert verdict.state == ar.UNKNOWN
@@ -490,11 +469,7 @@ def test_a_stored_close_of_a_lot_the_ledger_no_longer_holds_is_not_a_flag() -> N
 
 
 def test_the_ledger_lots_drop_what_an_earlier_record_already_closed() -> None:
-    """``--from-ledger`` 가 읽는 목록 — 이미 쓴 기록을 A2 와 같은 규칙으로 뺀다.
-
-    lot 마다 한 줄이다(#1331 MEDIUM-2): 같은 날 진입한 lot 이 둘이면 운영자가 그 경계를
-    봐야 한다. 판정 시각보다 뒤의 청산은 아직 일어나지 않았으므로 빼지 않는다.
-    """
+    """``--from-ledger`` 가 읽는 목록 — 이미 쓴 기록을 A2 와 같은 규칙으로 뺀다."""
     facts = _facts(
         open_lots=(
             ar.OpenLot(INSTRUMENT, D1, 2),
@@ -583,9 +558,6 @@ def test_an_ack_for_another_reason_on_the_same_day_is_accepted(tmp_path: Path) -
     record = _ack(existing=found.records, flag_reason=ar.SESSION_END_CHECK_MISSING)
 
     assert record.flag_reason == ar.SESSION_END_CHECK_MISSING
-
-
-# --- 읽지 못한 줄 → 불완전 표지 → UNKNOWN -----------------------------------
 
 
 def _line(**overrides: Any) -> str:
@@ -683,9 +655,6 @@ def test_an_unreadable_file_is_a_fault(tmp_path: Path) -> None:
     assert "파일을 읽지 못했다" in found.faults[0].detail
 
 
-# --- 추가 전용 · dry-run ----------------------------------------------------
-
-
 def test_dry_run_writes_nothing(tmp_path: Path) -> None:
     path = arr.records_path(ALIAS, state_dir=tmp_path)
 
@@ -768,9 +737,6 @@ def test_no_record_line_carries_an_account_number(tmp_path: Path) -> None:
     assert "account_no" not in text
     assert STOCK_LIMITS.account_env_key not in text
     assert all(line.count('"account_alias"') == 1 for line in text.splitlines())
-
-
-# --- 브로커 평탄 게이트 -----------------------------------------------------
 
 
 def _tenant_tree(tmp_path: Path) -> Path:
@@ -940,9 +906,6 @@ def test_an_unreadable_sessions_root_is_refused(tmp_path: Path) -> None:
         )
 
 
-# --- CLI --------------------------------------------------------------------
-
-
 def test_the_cli_lists_an_empty_account(tmp_path: Path) -> None:
     from click.testing import CliRunner
 
@@ -1085,9 +1048,6 @@ def test_the_cli_past_day_ack_prints_the_multi_reason_note(tmp_path: Path) -> No
     assert arr.MULTI_ACK_NOTE in result.output
 
 
-# --- 1차 리뷰(PR #1328) 회귀 -------------------------------------------------
-
-
 def test_off_ledger_close_dated_after_today_is_refused() -> None:
     """HIGH-1 입력 A — 아직 열리지도 않은 lot 을 미리 닫는 기록(오늘 12-14)."""
     with pytest.raises(arr.RecordRefused, match=r"오늘\(2026-12-14\) 뒤다"):
@@ -1172,11 +1132,7 @@ def test_a_hypothetical_account_still_refuses_a_future_date() -> None:
 
 
 def test_the_cli_refuses_a_future_dated_off_ledger_close(tmp_path: Path) -> None:
-    """HIGH-1 의 CLI 경로 — futures-synthetic 은 대조가 없어도 날짜로 막힌다.
-
-    #1331 뒤로는 «청산의 순간» 을 재는 자리가 먼저 거부한다(앞날에는 닫힌 봉이 없다).
-    막는 것은 같다 — 그 날짜의 기록은 쓰이지 않는다.
-    """
+    """HIGH-1 의 CLI 경로 — futures-synthetic 은 대조가 없어도 날짜로 막힌다."""
     from click.testing import CliRunner
 
     from cli.main import cli
@@ -1250,15 +1206,9 @@ def test_a_release_on_a_minute_that_is_still_open_is_refused(
 
 
 def test_a_release_takes_the_path_maximum_not_the_recovered_point_value() -> None:
-    """#1330 2 번: 준 시점 값이 회복돼도 한 번 잠긴 계좌는 풀 수 있다.
-
-    12-14 09:05 에 미실현 −3,100,000(낙폭 3,100,000 ≥ 한도 3,000,000)으로 잠겼고 15:20
-    봉에서 평가가 0 으로 돌아왔다. 준 시점 값만 보면 «풀 것이 없다» 가 되어 그 계좌는
-    영구히 잠긴다 — :func:`release_inputs` 가 판정의 봉 경로 최대값을 준다.
-    """
+    """#1330 2 번: 준 시점 값이 회복돼도 한 번 잠긴 계좌는 풀 수 있다."""
     facts = _facts(
         evaluated_at=time(15, 30),
-        # 그날 시작부터 들고 있던 평가 손실이다 — 그 날 손실은 0 이고 낙폭만 남는다.
         unrealized_at_day_start=D(-3_100_000),
         bars=(_bar(D3, "09:05", 0, -3_100_000), _bar(D3, "15:20", 0, 0)),
     )
@@ -1284,7 +1234,6 @@ def test_a_release_takes_the_path_maximum_not_the_recovered_point_value() -> Non
         now=written,
     )
     assert record.reseed_peak_krw == D(0)
-    # 같은 값을 준 시점 값으로만 재면 거부다 — 그것이 영구 잠금이었다.
     with pytest.raises(arr.RecordRefused, match="풀 것이 없다"):
         _release(
             trading_date=anchor.trading_date,
@@ -1312,8 +1261,6 @@ def test_a_release_on_facts_with_a_gap_is_refused() -> None:
 def test_a_release_timed_after_the_write_would_have_hidden_the_drawdown() -> None:
     """HIGH-2 거부가 막는 것 — 11:30 에 쓰고 15:30 을 적으면 11:00 의 낙폭이 가려진다."""
     bars = (
-        # U₀ 는 직전 거래일 마지막 봉의 미실현이다(설계 §4.2) — 어제 이미 −7,000,000 을
-        # 들고 있었으므로 그 날의 일 손실은 0 이고 이 시험은 낙폭만 본다.
         _bar(D2, "15:20", 0, -7_000_000),
         _bar(D3, "10:00", 0, -3_100_000),
         _bar(D3, "11:00", 0, -7_000_000),
@@ -1342,13 +1289,7 @@ def test_a_release_timed_after_the_write_would_have_hidden_the_drawdown() -> Non
 def test_a_release_amount_keeps_what_is_under_one_won(
     field: str, value: Decimal
 ) -> None:
-    """#1330 2 번으로 **바뀐 기대값**: 해제 금액은 도구가 재서 준다.
-
-    봉 경로의 누적 실현은 비용 율을 뺀 값이라 원 단위가 아니다(예: −2,156.7). 여기서
-    원 단위로 끊으면 기록의 축이 그 경로와 갈려 해제 뒤의 낙폭이 그만큼 틀린다. 운영자가
-    타이프하는 금액(``PAST_DAY_ACK --realized``)은 그대로 원 단위 정수다 —
-    :func:`test_an_ack_whose_value_is_not_whole_won_is_refused`.
-    """
+    """#1330 2 번으로 **바뀐 기대값**: 해제 금액은 도구가 재서 준다."""
     record = _release(**{field: value})
 
     assert getattr(record, field) == value

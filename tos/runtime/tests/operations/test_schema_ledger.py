@@ -104,7 +104,6 @@ def test_reopening_a_store_at_the_current_version_passes_silently(
 @pytest.mark.parametrize(
     ("stamped", "expected"),
     [
-        # (M3) If the ``user_version`` check were removed, a file stamped at a version BEHIND the
         pytest.param(0, "BEHIND", id="behind"),
         pytest.param(EVIDENCE_SCHEMA_VERSION + 1, "AHEAD", id="ahead"),
     ],

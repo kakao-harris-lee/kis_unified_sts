@@ -126,8 +126,6 @@ def test_the_shipped_held_position_bounds_clear_the_boot_floors() -> None:
         )
 
 
-#: The app-key pacing every stock tenant actually boots with
-#: (``tools/tos_cp3/runners/setup_stock_mock_once.sh::min_send_interval_ms``).
 _APPROVED_MIN_SEND_INTERVAL_MS = 2_000
 
 

@@ -93,14 +93,12 @@ def test_null_leaf_at_top_level_refuses_naming_the_field(tmp_path: Path) -> None
             ("threshold", "still null (named-TBD)"),
             id="null_leaf_in_bindings",
         ),
-        # The null-only leaf walk must also catch the literal placeholder
         pytest.param(
             {"bindings": {"threshold": "TBD"}},
             ("threshold", "template placeholder"),
             id="named_tbd_placeholder_in_bindings",
         ),
         pytest.param({"not_a_real_field": "x"}, ("shape",), id="unrecognized_key"),
-        # ``bindings`` is flat scalar leaves only (module docstring) — a nested
         pytest.param(
             {"bindings": {"nested": {"a": 1}}},
             ("shape",),

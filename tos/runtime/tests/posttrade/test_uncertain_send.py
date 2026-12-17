@@ -927,12 +927,7 @@ def _measured_cancel_row() -> KisOrderRow:
 def test_a_cancel_row_is_never_a_candidate_for_an_uncertain_send(
     store: SqliteEvidenceStore,
 ) -> None:
-    """#1169: the measured 매수취소 row carries the same 종목·수량·side CODE as the order it
-
-    cancels — only ``sll_buy_dvsn_cd_name`` differs, which nothing reads. Left as a
-    candidate it binds the send to the CANCEL's ODNO, and the fill observer then polls an
-    order that was never ours.
-    """
+    """#1169: the measured 매수취소 row carries the same 종목·수량·side CODE as the order it"""
     reconciler = _reconciler(store)
     send = reconciler.due(_T0)
     assert send is not None

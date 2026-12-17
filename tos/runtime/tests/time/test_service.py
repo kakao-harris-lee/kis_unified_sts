@@ -371,11 +371,9 @@ def test_single_reader_reaches_trusted_unchanged_control() -> None:
 @pytest.mark.parametrize(
     ("common_mode_groups", "expected_independent_count"),
     [
-        # Two readers sharing ONE common_mode_group
         pytest.param(
             ("LOCAL_SYSTEM_CLOCK", "LOCAL_SYSTEM_CLOCK"), 1, id="two_same_clock_readers"
         ),
-        # Two readers with genuinely DISTINCT common_mode_group values
         pytest.param(("SOURCE_A", "SOURCE_B"), 2, id="two_distinct_group_readers"),
     ],
 )

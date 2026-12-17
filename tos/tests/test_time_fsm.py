@@ -39,10 +39,7 @@ def test_only_the_seven_transitions_allowed(frm: HealthState, to: HealthState) -
 
 
 def test_exactly_the_named_transitions_are_allowed() -> None:
-    """The deterministic companion to the property above: every ordered pair of states is
-
-    enumerated, and the allowed ones are exactly the named set — no sampling involved.
-    """
+    """The deterministic companion to the property above: every ordered pair of states is"""
     assert set(HealthState) == {
         HealthState.UNINITIALIZED,
         HealthState.SYNCHRONIZING,

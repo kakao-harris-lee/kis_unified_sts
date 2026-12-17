@@ -144,11 +144,7 @@ def _install_stock_recorder(
     cancel_exc_on: int | None = None,
     ccld_exc: BaseException | None = None,
 ) -> list[dict[str, Any]]:
-    """Serve a stock quote, order accepts, 주식일별주문체결조회 pages and cancels.
-
-    The inquiry answers through ``http_json_with_headers``, because the walk's
-    end-of-set rule is the broker's ``tr_cont`` RESPONSE header.
-    """
+    """Serve a stock quote, order accepts, 주식일별주문체결조회 pages and cancels."""
     calls: list[dict[str, Any]] = []
     reads = {"newest_page": 0, "cancels": 0}
 
@@ -742,12 +738,7 @@ def test_a_safety_gate_refusal_at_any_surface_reaches_the_runner(
     unpaced_clock: None,
     surface: str,
 ) -> None:
-    """No ``except`` in the stock arm may turn an interlock refusal into a soft error.
-
-    `SafetyViolation` subclasses `ProbeError`, so every clause that catches the
-    parent — and the two that catch `Exception` — would otherwise swallow it and
-    exit 0 on a run the gates refused.
-    """
+    """No ``except`` in the stock arm may turn an interlock refusal into a soft error."""
     refusal = SafetyViolation(f"{surface} gate refused this call")
     _install_stock_recorder(
         monkeypatch,
@@ -782,7 +773,7 @@ def test_a_safety_gate_refusal_on_a_trial_cancel_cleans_up_then_propagates(
         probe_p5(_args(samples=2))
 
     cancels = _of_kind(calls, "cancel")
-    assert len(cancels) == 2  # the refused trial cancel, then the cleanup's retry
+    assert len(cancels) == 2
     assert cancels[1]["body"]["ORGN_ODNO"] == _ACCEPT_ODNO
     assert closed == ["closed"]
 

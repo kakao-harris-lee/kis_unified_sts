@@ -66,8 +66,6 @@ def server() -> Iterator[FakeKisServer]:
         instance.stop()
 
 
-#: The app-key pacing a module opts into with ``usefixtures("_short_app_key_interval")``.
-#: Tests that exercise the pacer itself pin their own value instead.
 SHORT_APP_KEY_INTERVAL_MS = 50
 
 

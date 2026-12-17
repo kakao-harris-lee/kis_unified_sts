@@ -1,10 +1,4 @@
-"""``tools/tos_cp3/bars_explain.py`` — 규칙 문장과 필드 정의를 바 문서에 싣는다.
-
-두 가지를 본다. 하나는 **저장소의 진짜 tenant 콘텐츠**로 — 규칙 id 도출이 커널의
-것과 같은지, 프로브 표와 손절 표가 실제 tenant 의 규칙을 빠짐없이 담는지(두 표가
-같은 파일 ``config/tos_bars_explain.yaml`` 에 있고, 손절 쪽은 `sts tos day` 가
-읽는다). 다른 하나는 손으로 쓴 작은 전략·필드 문서로 — 사슬 추적과 거부 경계.
-"""
+"""``tools/tos_cp3/bars_explain.py`` — 규칙 문장과 필드 정의를 바 문서에 싣는다."""
 
 from __future__ import annotations
 
@@ -20,7 +14,6 @@ from tools.tos_cp3 import day_report
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TENANT_ROOT = REPO_ROOT / "config" / "tos_runtime"
 
-#: 저장소가 실제로 들고 있는 tenant 전략 파일 전부.
 TENANT_STRATEGIES = sorted(TENANT_ROOT.glob("cp3-setup-d-*/strategies/*.yaml"))
 
 
@@ -40,11 +33,7 @@ def test_the_repo_actually_has_tenant_strategies_to_check() -> None:
 
 
 def test_the_rule_id_is_the_token_before_the_colon() -> None:
-    """커널의 ``cp3/strategy.py::_rule_id`` 와 **같은** 도출이어야 한다.
-
-    두 쪽이 어긋나면 설명이 엉뚱한 규칙에 붙는다. 저쪽을 import 할 수 없으므로
-    (레거시 측이고 커널은 별 프로세스다) 규약을 여기서 못 박는다.
-    """
+    """커널의 ``cp3/strategy.py::_rule_id`` 와 **같은** 도출이어야 한다."""
     assert be.rule_id_of("R1-ENTRY-LONG: entry window open, …") == "R1-ENTRY-LONG"
     assert be.rule_id_of("  R3-EXIT-EOD : trailing space  ") == "R3-EXIT-EOD"
     assert be.rule_id_of("no colon here") == "no colon here"
@@ -53,13 +42,7 @@ def test_the_rule_id_is_the_token_before_the_colon() -> None:
 
 
 def test_every_probe_rule_in_the_repo_is_declared_in_the_map() -> None:
-    """tenant 에 프로브 규칙을 넣고 표에 적지 않으면 화면이 그것을 신호로 그린다.
-
-    프로브 규칙은 자기 id 에 ``PROBE`` 를 달고 있다(``R4-M2-PROBE-ENTRY-LONG``).
-    새 프로브를 넣고 ``config/tos_bars_explain.yaml`` 을 잊으면 여기서 빨개진다 —
-    런타임 가드가 아니라 테스트다(CLAUDE.md R5: 새 검사기는 실제 사고가 있어야
-    한다. 이것은 검사기가 아니라 저장소 사실의 대조다).
-    """
+    """tenant 에 프로브 규칙을 넣고 표에 적지 않으면 화면이 그것을 신호로 그린다."""
     declared = be.load_probe_rule_ids()
     found: set[str] = set()
     for path in TENANT_STRATEGIES:
@@ -76,14 +59,6 @@ def test_the_map_declares_nothing_that_no_tenant_has() -> None:
     assert declared <= everything, sorted(declared - everything)
 
 
-# --------------------------------------------------------------------------- #
-# 손절 규칙 표 — `sts tos day` 의 STOP_EXECUTION 이 이것으로 발화를 가린다
-# --------------------------------------------------------------------------- #
-
-#: 손절 규칙이 비교하는 바인딩. 「손절인가」를 id 의 글자(``STOP``)가 아니라
-#: **구조**로 가린다 — 규칙 이름은 tenant 가 정하고 바뀔 수 있지만, 손절은 그 트리의
-#: ``strategy_bindings.yaml`` 이 선언한 이 값과 비교해야 손절이다(목표 청산은
-#: ``take_profit_bp`` 를 본다).
 STOP_BINDING = "stop_loss_bp"
 TARGET_BINDING = "take_profit_bp"
 
@@ -118,12 +93,7 @@ def _rules_bound_to(binding: str) -> set[str]:
 
 
 def test_every_stop_rule_in_the_repo_is_declared_in_the_map() -> None:
-    """손절을 넣고 표에 적지 않으면 그 날의 ``STOP_EXECUTION`` 이 영원히 ``null`` 이다.
-
-    게이트 문서 §3 의 판정이 그 표를 딛는다 — 빠진 손절은 「발화 없음」이 아니라
-    「가릴 수 없다」로 나오고 게이트는 열리지 않는다. 런타임 가드가 아니라 저장소
-    사실의 대조다(CLAUDE.md R5).
-    """
+    """손절을 넣고 표에 적지 않으면 그 날의 ``STOP_EXECUTION`` 이 영원히 ``null`` 이다."""
     found = _rules_bound_to(STOP_BINDING)
     assert found, "출하 트리에 손절 규칙이 하나도 없다 — 이 검사는 공허하다"
     declared = day_report.load_stop_rule_ids()
@@ -147,10 +117,6 @@ def test_the_stop_map_does_not_catch_the_target_rule() -> None:
     declared = day_report.load_stop_rule_ids() or frozenset()
     assert not (declared & targets), sorted(declared & targets)
 
-
-# --------------------------------------------------------------------------- #
-# 손으로 쓴 전략·필드 — 사슬 추적과 거부 경계
-# --------------------------------------------------------------------------- #
 
 STRATEGY: dict[str, Any] = {
     "policy": {
@@ -260,7 +226,6 @@ def test_a_published_name_resolves_to_its_catalog_definition_and_scale() -> None
 def test_the_chain_is_followed_all_the_way_down() -> None:
     """«반전 확인이 참» 만으로는 왜 그런지 말할 수 없다 — 딛고 선 필드까지 싣는다."""
     fields = be.build_explain(STRATEGY, FIELDS, probe_rule_ids=PROBES)["fields"]
-    # z_x1000 → z → close·vwap·atr, entry_window → mso.
     for name in ("z_x1000", "close", "vwap", "atr", "entry_window", "mso"):
         assert name in fields, name
     assert fields["atr"]["params"] == {"period": 14}
@@ -335,10 +300,7 @@ def test_the_explain_block_carries_no_path(tmp_path: Path) -> None:
 def test_an_unreadable_probe_map_is_a_refusal_not_an_empty_set(
     tmp_path: Path,
 ) -> None:
-    """표를 못 읽은 것과 «프로브가 하나도 없다» 는 다른 사실이다.
-
-    빈 집합으로 떨어지면 프로브 규칙이 조용히 신호로 그려진다.
-    """
+    """표를 못 읽은 것과 «프로브가 하나도 없다» 는 다른 사실이다."""
     broken = tmp_path / "probe.yaml"
     broken.write_text("probe_rule_ids: not-a-list\n", encoding="utf-8")
     with pytest.raises(be.ExplainRefusal):
@@ -409,7 +371,6 @@ POSITION_NAMESPACE_SRC = (
     REPO_ROOT / "tos" / "src" / "tos" / "dsl" / "position_context.py"
 )
 
-#: 포지션을 읽는 두 규칙 — 그 봉에 포지션 값이 없으면 둘 다 평가 자체가 불가다.
 POSITION_STRATEGY: dict[str, Any] = {
     "policy": {
         "rules": [
@@ -462,7 +423,6 @@ def test_a_rule_that_reads_the_position_says_which_fields_it_reads() -> None:
     assert stop["rule_id"] == "R5-EXIT-STOP-LOSS"
     assert stop["position_fields"] == ["side", "unrealized_bp"]
     assert stop["bindings"] == ["stop_loss_bp"]
-    # 포지션 필드는 카탈로그 필드가 아니다 — ``fields`` 를 오염시키지 않는다.
     assert stop["fields"] == []
     assert entry["position_fields"] == []
     assert entry["fields"] == ["entry_window"]
@@ -477,7 +437,6 @@ def test_the_shipped_trees_that_read_the_position_are_all_listed() -> None:
             if rule["position_fields"]:
                 seen[str(rule["rule_id"])] = rule["position_fields"]
     assert seen, "출하 트리에 포지션을 읽는 규칙이 하나도 없다 — 이 검사는 공허하다"
-    # 진입 가드도 포지션을 읽는다(``side EQ "FLAT"``) — 그 봉에서는 그것도 거짓이다.
     for rule_id, fields in seen.items():
         assert "side" in fields, (rule_id, fields)
     assert [

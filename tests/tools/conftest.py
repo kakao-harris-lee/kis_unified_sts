@@ -50,7 +50,6 @@ def _materialize_status_state(tmp_path: Path, *, paper: bool = False) -> Path:
     if paper:
         from tools.tos_cp3 import status_board as sb
 
-        #: 상주 paper 잎의 빈 evidence 저장소(픽스처는 paper 잎을 담지 않는다 — 실 호스트엔 늘 있다).
         leaf = state / "paper-data/A05611"
         leaf.mkdir(parents=True)
         conn = sqlite3.connect(leaf / "evidence.sqlite3")
@@ -66,8 +65,6 @@ def status_state_materializer() -> Callable[..., Path]:
     return _materialize_status_state
 
 
-#: The real CLI folds the ``.py`` bytes under both installed package roots; this stub
-#: folds the same bytes, so a source change moves the digest the way it really does.
 STUB_COMPOSE_CLI = '''"""Test stub of tos_runtime.compose.cli."""
 
 import hashlib
@@ -106,13 +103,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def _seed_digest_world(root: Path, *, trees: tuple[str, ...]) -> None:
-    """Everything ``tools/tos_redigest.py`` measures and pins, in a scratch tree.
-
-    The two measured source roots, a ``print-digests`` that folds their bytes, the
-    real re-derivation tool, and one ``release.yaml`` per tree — pins current.
-    """
-    # Measuring imports the two packages, so the interpreter drops bytecode beside
-    # them; the real repo ignores it and the fold skips it.
+    """Everything ``tools/tos_redigest.py`` measures and pins, in a scratch tree."""
     _write(root / ".gitignore", "__pycache__/\n")
     for rel in _SOURCE_PACKAGES:
         _write(root / rel, "")

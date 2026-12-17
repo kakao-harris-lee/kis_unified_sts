@@ -250,11 +250,7 @@ def test_filled_real_policies_carry_exactly_the_adopted_values(tmp_path: Path) -
 
 
 def test_tenant_venue_policy_is_its_own_policy_at_the_same_generation() -> None:
-    """The tenant tree carries a policy id of its own, distinct from the resident paper tree's,
-
-    at the same first generation -- so a tenant document can never be mistaken for the
-    resident one by id, and neither tree silently advances its generation alone.
-    """
+    """The tenant tree carries a policy id of its own, distinct from the resident paper tree's,"""
     tenant_raw = yaml.safe_load(_TENANT_VENUE_POLICY.read_text(encoding="utf-8"))
     resident_raw = yaml.safe_load(_REAL_VENUE_POLICY.read_text(encoding="utf-8"))
     assert tenant_raw["policy_id"] == _TENANT_VENUE_POLICY_ID

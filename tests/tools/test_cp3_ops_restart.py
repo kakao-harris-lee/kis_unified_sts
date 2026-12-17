@@ -458,33 +458,13 @@ def test_a_pin_the_wrapper_refuses_stops_the_restart_before_the_worktree(
     assert "40자 hex" in result.stdout
     assert not stage.worktree_rev.exists()
     assert stage.sessions() == []
-    # The gate is in step 1: nothing was stopped, archived or moved.
     assert stage.leaf.is_dir()
     assert stage.archived() == []
     assert stage.approval.is_file()
 
 
-# ------------------- 재시작 세션의 종료 점검 대기자 (#1214) --
-# This script starts its session in the BACKGROUND and returns, so the wrapper's
-# tail — the §7.2-f-2 end-of-session check — never ran for an r2… session: nobody
-# asked whether that symbol was flat that evening and `sts tos day` left the day
-# at `end_check: null`. It now leaves a waiter behind that runs the wrapper's own
-# block, so the verdict has ONE author.
-
-
 def _wait_for(path: Path, *, carries: str | None = None, seconds: float = 60.0) -> Path:
-    """그 파일이 생기기를 기다린다 — `carries` 를 주면 그 글이 **적히기까지** 기다린다.
-
-    대기자의 로그에는 「있다」가 「읽을 것이 있다」가 아니다: 그 파일은
-    `restart_stock_tenant.sh` 의 `>>` 리다이렉션이 러너를 exec 하기 전에 만들고, 안의
-    래퍼는 bash 기동 · 인자 해석 · `resolve_session_ref` 를 지나 첫 줄을 나중에 쓴다.
-    생긴 것만 기다리면 그 사이에 빈 파일을 읽는다 (#1404 CI · 실측은 PR 본문).
-    `session_end_check.json` 에는 그 경합이 없다 — `write_session_end_check` 가 `.tmp`
-    에 쓰고 `mv -f` 로 옮기므로 그 이름이 보이면 내용은 다 있다.
-
-    찾는 것은 바이트다: 쓰이는 중인 UTF-8 로그를 디코드하면 잘린 멀티바이트에서
-    터진다. 덜 쓰인 글은 다음 폴링으로 넘어간다.
-    """
+    """그 파일이 생기기를 기다린다 — `carries` 를 주면 그 글이 **적히기까지** 기다린다."""
     needle = None if carries is None else carries.encode("utf-8")
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -501,8 +481,7 @@ def _wait_for(path: Path, *, carries: str | None = None, seconds: float = 60.0) 
 def test_1214_the_restart_marks_the_session_it_will_have_checked(
     stage: _Stage,
 ) -> None:
-    """`.end_check_expected` — «a wrapper will check this session» (§7.2-f-2). Without
-    it a restart cut down by a reboot would stay unreported, as it was before."""
+    """`.end_check_expected` — «a wrapper will check this session» (§7.2-f-2). Without"""
     result = stage.run(STUB_RUNNER_SLEEP_S="1")
     assert result.returncode == 0, result.stdout + result.stderr
     session = stage.sessions()[0]
@@ -513,8 +492,7 @@ def test_1214_the_restart_marks_the_session_it_will_have_checked(
 def test_1214_the_waiter_runs_the_wrappers_own_check_when_the_session_ends(
     stage: _Stage,
 ) -> None:
-    """The record is the wrapper's: same schema, same fail-closed 모름 when the
-    session worktree carries no check tool (this stage's fake git makes none)."""
+    """The record is the wrapper's: same schema, same fail-closed 모름 when the"""
     result = stage.run(
         STUB_RUNNER_SLEEP_S="1",
         CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
@@ -523,8 +501,6 @@ def test_1214_the_waiter_runs_the_wrappers_own_check_when_the_session_ends(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     session = stage.sessions()[0]
-    # 대기자가 마지막으로 쓰는 줄까지 기다린다 — 추가만 되는 로그라, 그 줄이 있으면
-    # 그 앞의 두 줄도 있다.
     log = _wait_for(
         session / "session-end-check.log",
         carries="세션 종료 점검 — 돌리지 못했다 (모름)",
@@ -537,7 +513,6 @@ def test_1214_the_waiter_runs_the_wrappers_own_check_when_the_session_ends(
     assert record["trading_date"] == datetime.now(ZoneInfo("Asia/Seoul")).strftime(
         "%Y-%m-%d"
     )
-    # 모름, not «평탄»: no tool in that tree is exactly the case that must alert.
     assert record["outcome"] == "unknown" and record["reason"] == "tool_absent"
     body = log.read_text(encoding="utf-8")
     assert "END-CHECK 대기" in body
@@ -567,9 +542,7 @@ def test_1214_the_waiter_is_told_this_sessions_run_number_and_date(
 def test_1214_the_waiter_waits_for_the_runner_pid_to_exec_first(
     stage: _Stage,
 ) -> None:
-    """`$!` is the forked child before `nohup` execs into the runner. A waiter whose
-    first look landed in that window would read «already finished», run the flat
-    check mid-session and write the record that suppresses the evening one."""
+    """`$!` is the forked child before `nohup` execs into the runner. A waiter whose"""
     result = stage.run(
         STUB_RUNNER_SLEEP_S="1",
         CP3_DAILY_END_CHECK_WAIT_POLL_S="1",
@@ -581,8 +554,6 @@ def test_1214_the_waiter_waits_for_the_runner_pid_to_exec_first(
     started = next(i for i, ln in enumerate(lines) if "시작: stock r1" in ln)
     waiter = next(i for i, ln in enumerate(lines) if "종료 점검 대기자 pid" in ln)
     assert started < waiter
-    # The confirmation is what the waiter line follows, so the check it runs is
-    # the end-of-session one and not a mid-session read.
     session = stage.sessions()[0]
     body = _wait_for(
         session / "session-end-check.log", carries="END-CHECK 대기"
@@ -594,12 +565,7 @@ def test_1214_the_waiter_waits_for_the_runner_pid_to_exec_first(
 def test_1214_no_waiter_when_the_runner_pid_is_never_confirmed(
     stage: _Stage,
 ) -> None:
-    """Bound 0 = no confirmation, so nothing is confirmed and no waiter is left.
-
-    Fail-closed on purpose: a waiter that cannot tell the exec window from «the
-    session ended» would write the record that hides the evening's verdict. The
-    session still carries `.end_check_expected`, so the next regular run reports
-    it as interrupted (§7.2-f-2)."""
+    """Bound 0 = no confirmation, so nothing is confirmed and no waiter is left."""
     result = stage.run(
         STUB_RUNNER_SLEEP_S="1",
         CP3_DAILY_END_CHECK_EXEC_WAIT_S="0",
@@ -619,8 +585,7 @@ def test_1214_no_waiter_when_the_runner_pid_is_never_confirmed(
 def test_1214_a_leading_zero_exec_wait_cannot_abort_the_restart(
     stage: _Stage, knob: str
 ) -> None:
-    """`$((08 * 5))` is «value too great for base», which aborts this script — with
-    the runner already up and no waiter left behind (#1352 review round 2)."""
+    """`$((08 * 5))` is «value too great for base», which aborts this script — with"""
     result = stage.run(
         STUB_RUNNER_SLEEP_S="1",
         CP3_DAILY_END_CHECK_EXEC_WAIT_S=knob,
@@ -635,9 +600,7 @@ def test_1214_a_leading_zero_exec_wait_cannot_abort_the_restart(
 
 
 def test_1353_a_leading_zero_approval_wait_still_ends_as_rc_4(stage: _Stage) -> None:
-    """rc 4 는 «세션은 떴고 승인이 없다 = 송신 0» 이다 — `$((08 * 10))` 의 중단은 그 rc 와
-    복구 한 줄을 셸 오류로 바꾼다. 러너는 살아 있고 승인은 없는 채로 남는다 (#1353).
-    """
+    """rc 4 는 «세션은 떴고 승인이 없다 = 송신 0» 이다 — `$((08 * 10))` 의 중단은 그 rc 와"""
     result = stage.run(
         STUB_RUNNER_RENDER_OK="0",
         STUB_RUNNER_SLEEP_S="30",
@@ -648,6 +611,5 @@ def test_1353_a_leading_zero_approval_wait_still_ends_as_rc_4(stage: _Stage) -> 
     )
     assert result.returncode == 4, result.stdout + result.stderr
     assert "value too great for base" not in result.stdout + result.stderr
-    # 8 진수로 읽혔다면 이 메시지를 짓다가 셸이 끝났다 — rc 는 4 가 아니고 복구 줄도 없다.
     assert "8s 안에 'render ok' 가 없다" in result.stdout
     assert "write-standing-approval" not in stage.py_log.read_text(encoding="utf-8")

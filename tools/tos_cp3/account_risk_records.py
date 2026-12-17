@@ -1,29 +1,4 @@
-"""운영자 기록을 쓰는 명령과 읽는 쪽, 그리고 판정 하나를 내는 자리 — A4.
-
-설계 ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.4 · §6, 작업 지시
-``docs/plans/2026-12-05-tos-r2-3-briefs.md`` §4-5 · §4-6.
-
-:func:`evaluate` 이 **하나의 합성 자리**다 — 설정 · 기록 · 사실 · 판정을 한 번에 꿰어
-``(AccountFacts, AccountVerdict, RecordsRead)`` 를 낸다. 표면(A5)과 ``verdict`` 명령이
-그것을 부르고, 값을 재서 쓰는 기록(``MDD_RELEASE`` · ``OFF_LEDGER_CLOSE --from-ledger``)도
-같은 판정에서 수치를 가져온다 — 운영자가 손으로 옮겨 적는 수치는 없다.
-
-기록은 **추가 전용 JSON Lines** 다 — 계좌 별칭마다 한 파일, 기록마다 한 줄,
-``O_APPEND`` 로 한 번에 쓴다. 지난 줄은 다시 쓰지 않는다: 판정은 과거의 기록을
-그대로 읽어야 하고(지시 §4-3 «기록된 값을 쓴다»), 두 명령이 겹쳐도 줄이 섞이지
-않아야 한다. 계좌 번호는 적지 않는다 — 별칭과 그때의 수치뿐이다.
-
-읽는 쪽은 **줄을 조용히 건너뛰지 않는다**. 읽지 못한 줄 · 모르는 종류 · 다른 계좌의
-줄 · 스키마 불일치는 모두 :class:`Fault` 로 나오고, 호출자가 그것을
-:data:`account_risk.OPERATOR_RECORD_UNREADABLE` 표지로 바꿔 그 계좌를 ``UNKNOWN``
-으로 만든다(:attr:`RecordsRead.incompleteness`). 파일이 없는 것은 fault 가 아니다 —
-기록이 없는 계좌다.
-
-쓰기는 기본 dry-run 이고 ``--write`` 로만 덧붙인다(``ingest-bars`` 와 같은 규약).
-전제가 깨지면 쓰지 않고 :class:`RecordRefused` 로 사유를 말한다.
-
-Firewall: legacy side (``tools/``). ``tos`` / ``tos_runtime`` import 없음.
-"""
+"""운영자 기록을 쓰는 명령과 읽는 쪽, 그리고 판정 하나를 내는 자리 — A4."""
 
 from __future__ import annotations
 
@@ -81,12 +56,8 @@ __all__ = [
 
 SCHEMA: Final = "tos-account-risk-records/1"
 
-#: ``verdict`` 가 ``--json`` 으로 내는 문서의 스키마.
 VERDICT_SCHEMA: Final = "tos-account-risk-verdict/1"
 
-#: 상태마다의 종료 코드 — ``status`` 의 «막힘 → 1» 규약과 같은 방향이다
-#: (``tools/tos_cp3/status_board.py`` 의 ``run``: ``1 if blocked else 0``).
-#: 거부는 2 다(:func:`main`).
 VERDICT_EXIT_CODES: Mapping[str, int] = {
     account_risk.OPEN_ALLOWED: 0,
     account_risk.NOT_CONFIGURED: 0,
@@ -94,8 +65,6 @@ VERDICT_EXIT_CODES: Mapping[str, int] = {
     account_risk.UNKNOWN: 1,
 }
 
-#: 상태 루트(``config/tos_status_board.yaml::state_dir``) 아래의 자리. 호스트 경로를
-#: 코드에 박지 않는다 — 루트는 상태판 설정이 말하고 ``--state-dir`` 가 덮는다.
 RECORDS_SUBDIR: Final = "account-risk"
 RECORD_FILE_SUFFIX: Final = ".jsonl"
 
@@ -109,13 +78,11 @@ KINDS: tuple[str, ...] = (
     account_risk.PastDayAck.KIND,
 )
 
-#: 명령줄의 종류 이름 — ``record <이름>`` 과 :func:`_record` 의 분기가 같은 글자를 쓴다.
 MDD_RELEASE_OPTION: Final = "mdd-release"
 OFF_LEDGER_CLOSE_OPTION: Final = "off-ledger-close"
 EPOCH_RESET_OPTION: Final = "epoch-reset"
 PAST_DAY_ACK_OPTION: Final = "past-day-ack"
 
-#: 별칭이 파일 이름이다 — 경로가 될 수 있는 글자를 받지 않는다.
 _ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 _COMMON_KEYS: frozenset[str] = frozenset(
@@ -142,9 +109,6 @@ _LOT_KEYS: frozenset[str] = frozenset({"entry_trading_date", "quantity"})
 
 _ZERO = Decimal(0)
 
-#: ``PAST_DAY_ACK`` 을 쓸 때 늘 함께 적는 말 — 하루에 사유가 둘이면 값이 **더해진다**.
-#: 한 사유에 붙은 승인 하나는 그 날의 **같은 사유 표지를 모두** 지운다(사실이 낸 것과
-#: 기록에서 나온 것 모두) — 그래서 금액은 그 날 모르는 손익의 **합계**여야 한다.
 MULTI_ACK_NOTE: Final = (
     "같은 날의 다른 사유에 붙은 승인은 각각 그 값을 더한다"
     "(같은 날 · 같은 사유에 둘이면 그 계좌는 UNKNOWN 이다)."
@@ -193,11 +157,7 @@ class RecordsRead:
 
 @dataclass(frozen=True)
 class BrokerFlat:
-    """그 종목의 마지막 종료 점검이 말하는 것(지시 §4-6). ``flat`` 이 아니면 거부한다.
-
-    ``trading_day`` 는 **그 평탄을 증명한 세션의 거래일**이다. 기록은 그 날까지만
-    증명된다 — 그 뒤에 진입한 lot 을 닫으면 그 lot 의 보유 기한이 사라진다.
-    """
+    """그 종목의 마지막 종료 점검이 말하는 것(지시 §4-6). ``flat`` 이 아니면 거부한다."""
 
     flat: bool
     detail: str
@@ -264,22 +224,7 @@ def evaluate(
     day_closed: bool = False,
     execution_config: Path | None = None,
 ) -> tuple[account_risk.AccountFacts, account_risk.AccountVerdict, RecordsRead]:
-    """계좌 하나의 판정을 **한 명령으로** 다시 낸다 — 설정 · 기록 · 사실 · 판정의 합성.
-
-    순서는 설정 읽기 · 그 계좌 풀기(A1) → 운영자 기록 읽기(:func:`read`) → 그 기록을
-    넘겨 사실 수집(A3 의 ``collect_account``, 설정은 그쪽이 같은 로더로 다시 읽는다) →
-    :func:`account_risk.verdict`. **읽지 못한 줄은 불완전 표지로 사실에 실린다** —
-    건너뛰면 해제 · 승인을 못 본 판정이 «한도 안» 으로 읽힌다.
-
-    자료의 어떤 문제에도 예외를 올리지 않는다 — 읽지 못한 설정 · 못 읽은 잎 · 없는 봉
-    뿌리는 모두 ``UNKNOWN`` 과 사유다(A1 의 ``ConfigLoad.unreadable`` · A3 의
-    ``COLLECT_FAILED``). :class:`RecordRefused` 는 자료가 아닌 **부름의 잘못**(별칭이
-    파일 이름 모양이 아니다)일 때만 나온다.
-
-    A3 는 이 모듈을 import 하지 않는다(사실 수집은 운영자 기록 IO 와 무관하다). 그래서
-    합성은 여기 한 방향으로만 서고, 수입은 부를 때 늦게 한다 — 기록을 읽기만 하는 쪽이
-    일지 · 상태판 리더 전부를 끌지 않는다(:func:`broker_flat_state` 와 같은 규약).
-    """
+    """계좌 하나의 판정을 **한 명령으로** 다시 낸다 — 설정 · 기록 · 사실 · 판정의 합성."""
     from tools.tos_cp3 import account_risk_facts
 
     found = read(alias, state_dir=state_dir)
@@ -444,26 +389,9 @@ def build_mdd_release(
     drawdown_krw: Decimal | None = None,
     now: datetime | None = None,
 ) -> account_risk.MddRelease:
-    """운영자 MDD 해제 — 그때의 수치와 다시 잡은 고점을 스스로 적는다(지시 §4-3).
-
-    고점은 **그 시점의 누적 실현 + min(미실현, 0)** 으로 다시 잡는다(설계 §4.4).
-    지금 잠겨 있지 않은 계좌는 풀 것이 없으므로 거부한다 — 해제 한 번은 기준 자본의
-    10% 를 다시 여는 행위다(설계 §4.4 마지막 문단).
-
-    ``bar_time`` 은 **필수**다. A2 는 해제 뒤의 봉에서만 낙폭을 다시 세므로, 시각이
-    없으면 그 날 첫 봉부터 다시 세어 곧바로 다시 걸린다. 그리고 ``(거래일, 봉 시각)``
-    은 그 봉이 **닫힌 뒤**여야 한다 — 아직 열린 분이나 앞선 시각을 적으면 그 사이의
-    낙폭이 해제에 가려진다.
-
-    금액은 **원 아래를 끊지 않는다**: 봉 경로의 누적 실현은 비용 율을 뺀 값이라 원 단위가
-    아니고, 여기서 끊으면 기록의 축이 그 경로와 갈린다(운영자가 타이프하는
-    ``PAST_DAY_ACK`` 금액은 그대로 원 단위 정수다).
-
-    *drawdown_krw* 는 잠금을 가를 낙폭이다. 명령은 :func:`account_risk.verdict` 가 낸
-    **봉 경로 최대값**을 준다 — 그러지 않으면 한 번 잠긴 계좌가 준 시점 값이 회복되는
-    것만으로 «풀 것이 없다» 가 되어 영구히 잠긴다(#1330). 값을 주지 않으면 준 시점
-    값(``고점 − (누적 + 미실현)``)으로만 재므로, 시험이 손으로 센 값을 그대로 쓸 수 있다.
-    """
+    """운영자 MDD 해제 — 그때의 수치와 다시 잡은 고점을 스스로 적는다(지시 §4-3)."""
+    # SAFETY: 낙폭은 A2 의 봉 경로 최대값이어야 한다 — 준 시점 값만 보면 한 번 잠긴 계좌가 그 값이 회복되는 것만으로 «풀 것이 없다» 가 되어 영구히 잠긴다(#1330)
+    # SAFETY: ``bar_time`` 은 필수이고 그 봉이 닫힌 뒤여야 한다 — 아직 열린 분이나 앞선 시각을 적으면 그 사이의 낙폭이 해제에 가려진다
     cumulative = _measured(cumulative_realized_krw, where="cumulative_realized_krw")
     unrealized = _measured(unrealized_krw, where="unrealized_krw")
     previous_peak = _measured(previous_peak_krw, where="previous_peak_krw")
@@ -507,17 +435,8 @@ def release_inputs(
     *,
     trading_date: date,
 ) -> tuple[account_risk.ReleaseAnchor, Decimal]:
-    """``MDD_RELEASE`` 가 적을 값과 잠금을 가를 낙폭 — 쓰기 전에 세 가지를 가른다(#1330).
-
-    1. **불완전한 사실 위에는 쓰지 않는다.** 낙폭을 못 믿을 계좌의 해제는 기준 자본의
-       10% 를 모르고 다시 여는 것이다. 사유 코드를 메시지에 적어 무엇을 고칠지 말한다.
-    2. **판정이 낙폭 한도에 닿아 있어야 한다** — 그 판정은 A2 의 **봉 경로 최대값**이다.
-       준 시점 값만 보면 한 번 잠긴 계좌가 그 값이 회복되는 것만으로 «풀 것이 없다» 가
-       되어 영구히 잠긴다.
-    3. **마지막 닫힌 봉이 판정일의 봉이어야 한다.** 그 날 봉이 없으면(휴일 · 첫 봉이
-       닫히기 전) 해제가 딛을 자리가 없다 — 지난 날의 봉에 걸면 그 뒤의 낙폭이 가려진다.
-       장 마감 뒤에는 그 날 **마지막 닫힌 봉**이 그 자리다(그 뒤로 봉이 없다).
-    """
+    """``MDD_RELEASE`` 가 적을 값과 잠금을 가를 낙폭 — 쓰기 전에 세 가지를 가른다(#1330)."""
+    # SAFETY: 불완전한 사실 위의 해제는 기준 자본의 10% 를 모르고 다시 여는 것이고, 준 시점 값만 보면 한 번 잠긴 계좌가 그 값이 회복되는 것만으로 영구히 잠기며, 지난 날의 봉에 걸면 그 뒤의 낙폭이 가려진다
     gaps = sorted({reason.code for reason in judged.incompleteness_reasons})
     if gaps:
         # SAFETY: 못 잰 사실 위의 해제는 낙폭을 모르는 채 기준 자본의 10% 를 다시 연다
@@ -556,12 +475,8 @@ def release_inputs(
 
 
 def close_moment(facts: account_risk.AccountFacts, trading_date: date) -> time:
-    """«원장 밖 청산» 이 적을 순간 — 그 거래일의 **마지막 닫힌 봉**(#1331 HIGH).
-
-    그 날 봉이 없으면 거부한다: 딛을 자리가 없고, 0 시로 두면 그 날 봉들의 미실현이
-    통째로 사라져 잠금이 해제 없이 풀린다. 휴일 · 첫 봉이 닫히기 전 · 시작일 앞의
-    날짜가 그 경우다.
-    """
+    """«원장 밖 청산» 이 적을 순간 — 그 거래일의 **마지막 닫힌 봉**(#1331 HIGH)."""
+    # SAFETY: 그 날 봉이 없으면 거부한다 — 0 시로 두면 그 날 봉들의 미실현이 통째로 사라져 잠금이 해제 없이 풀린다
     at = account_risk.last_bar_time(facts, trading_date)
     if at is None:
         raise RecordRefused(
@@ -586,30 +501,9 @@ def build_off_ledger_close(
     today: date | None = None,
     now: datetime | None = None,
 ) -> account_risk.OffLedgerClose:
-    """브로커가 평탄할 때만 받는 «원장 밖 청산»(지시 §4-6).
-
-    ``REALIZED`` 계좌는 그 종목의 마지막 종료 점검이 ``flat`` 이어야 하고, 기록은
-    **그 증명 세션의 거래일까지만** 닫을 수 있다: 모든 lot 의 진입 거래일 ≤ 증명일
-    ≤ 오늘. 증명 뒤에 열린 lot 을 닫으면 그 lot 의 보유 기한 · 청산 마감이 사라진다.
-    브로커가 없는 ``HYPOTHETICAL`` 계좌는 받되 ``reconciled=False`` 로 적어
-    화면이 «대조 없음» 을 드러내게 하고, 거래일 · 진입일이 오늘 뒤인 것만 막는다.
-
-    ``bar_time`` 은 그 청산의 **순간**이다 — 명령은 기록 거래일의 마지막 닫힌 봉을
-    판정의 사실에서 재서 준다(:func:`account_risk.last_bar_time`). 그 봉은 쓰는 순간
-    전에 닫혀 있어야 한다(:func:`_closed_bar`): 날짜만 가진 기록은 그 날 0 시부터 lot 을
-    지워 그 날의 낙폭 · 일 손실 잠금을 ``MDD_RELEASE`` 없이 푼다(#1331 HIGH).
-
-    *ledger* 를 주면 이름 붙인 lot 이 모두 **원장에 그 수량만큼 열려 있어야** 하고,
-    그 수량이 원장의 lot 을 **통째로** 닫아야 한다(:func:`ledger_lots` 가 그 목록을
-    판정의 사실에서 lot 마다 한 줄로 읽는다). 명령은 늘 그것을 준다 — 원장에 없는 lot 을
-    적으면 아무것도 닫지 않는 기록이 남고, 운영자는 닫혔다고 읽는다.
-
-    *realized_krw* 는 그 청산이 원장 밖에서 실현한 손익(원 단위 정수)이다. ``REALIZED``
-    계좌는 **필수**다 — 금액 없는 기록은 그 날을 ``PNL_UNKNOWN_DAY`` 로 두므로
-    (``AccountVerdict`` 가 UNKNOWN 이 된다) 쓰는 자리에서 받는 쪽이 맞다. 손익을 정말
-    모르면 그 사실을 운영자가 ``PAST_DAY_ACK`` 로 따로 말한다. ``HYPOTHETICAL`` 계좌는
-    비워도 된다(가상 손익은 봉에서 다시 난다).
-    """
+    """브로커가 평탄할 때만 받는 «원장 밖 청산»(지시 §4-6)."""
+    # SAFETY: 증명 뒤에 열린 lot 을 닫으면 그 lot 의 보유 기한 · 청산 마감이 사라진다
+    # SAFETY: 날짜만 가진 기록은 그 날 0 시부터 lot 을 지워 그 날의 낙폭 · 일 손실 잠금을 ``MDD_RELEASE`` 없이 푼다(#1331 HIGH)
     if not instrument.strip():
         raise RecordRefused("종목이 비어 있다")
     day = _today(today, now)
@@ -663,15 +557,8 @@ def ledger_lots(
     *,
     instrument: str,
 ) -> tuple[tuple[date, int], ...]:
-    """그 종목의 **지금 열려 있는** lot — (진입 거래일, 수량), **lot 마다 한 줄**.
-
-    같은 날 진입한 lot 이 둘이면 두 줄이다 — :func:`account_risk.still_open_lots` 는
-    lot 을 통째로만 닫으므로(#1327) 운영자가 그 경계를 봐야 한다(#1331 MEDIUM-2).
-    사실의 ``open_lots`` 는 원장 그대로이므로 이미 쓰인 «원장 밖 청산» 을 A2 와 같은
-    규칙 · 같은 창으로 뺀다(:func:`account_risk.off_ledger_closed`).
-
-    SAFETY: 이미 닫은 lot 을 다시 이름 붙이면 아무것도 닫지 않는 기록이 남고 운영자는 닫혔다고 읽는다
-    """
+    """그 종목의 **지금 열려 있는** lot — (진입 거래일, 수량), **lot 마다 한 줄**."""
+    # SAFETY: 이미 닫은 lot 을 다시 이름 붙이면 아무것도 닫지 않는 기록이 남고 운영자는 닫혔다고 읽는다
     still = account_risk.still_open_lots(
         [lot for lot in facts.open_lots if lot.instrument == instrument],
         account_risk.off_ledger_closed(
@@ -704,14 +591,8 @@ def _whole_lots(
     named: Sequence[tuple[date, int]],
     ledger: Sequence[tuple[date, int]],
 ) -> None:
-    """이름 붙인 수량이 원장의 lot 을 **통째로** 닫는지(#1331 MEDIUM-2).
-
-    A2 의 :func:`account_risk.still_open_lots` 는 수량을 다 덮지 못한 lot 을 열린 채
-    둔다. 그런 기록은 아무 lot 도 닫지 않으면서 금액만 누적 실현에 넣어, 열린 lot 의
-    미실현과 그 금액이 함께 세어진다 — 쓰기 전에 막는다.
-
-    SAFETY: 통째로 닫지 못하는 수량을 받으면 그 lot 은 열린 채 남고 그 손익만 두 번 센다
-    """
+    """이름 붙인 수량이 원장의 lot 을 **통째로** 닫는지(#1331 MEDIUM-2)."""
+    # SAFETY: 통째로 닫지 못하는 수량을 받으면 그 lot 은 열린 채 남고 그 손익만 두 번 센다
     lots = [
         account_risk.OpenLot(
             instrument=instrument, entry_trading_date=day, quantity=quantity
@@ -813,13 +694,7 @@ def broker_flat_state(
     cfg: status_board.BoardConfig,
     config_dir: Path,
 ) -> BrokerFlat:
-    """그 종목의 tenant 가 **마지막으로 연** 세션의 종료 점검(런북 §7.2-f-2).
-
-    기록은 ``day_report.read_end_check`` 로 읽는다 — 상태판 · 일지와 같은 리더다.
-    마지막 세션에 기록이 **없으면** 평탄이 아니다: 그 세션이 그 뒤에 샀을 수 있고,
-    없는 기록은 일치가 아니다(설계 §4.2 · §9-7).
-    """
-    # 두 모듈은 이 한 길에서만 쓴다 — 읽는 쪽(A3 · A5)이 일지 전체를 끌지 않게 늦게 들인다.
+    """그 종목의 tenant 가 **마지막으로 연** 세션의 종료 점검(런북 §7.2-f-2)."""
     from tools.tos_cp3 import day_report, export_symbols
 
     trees = {
@@ -892,10 +767,8 @@ def broker_flat_state(
     )
 
 
-#: 세션 디렉터리 이름의 날짜 부분(``status_board._SESSION_DIR_RE`` 의 ``day``).
 _SESSION_DAY_FORMAT: Final = "%Y%m%d"
 
-#: 세션 이름표 끝의 재시작 번호(``stock-r10`` 의 10). 없으면 첫 판으로 센다.
 _SESSION_RUN_RE: Final = re.compile(r"(?:^|-)r(?P<index>\d+)$")
 
 
@@ -964,10 +837,8 @@ def _required(value: Decimal | None, *, where: str) -> Decimal:
 
 
 def _measured(value: Decimal | None, *, where: str) -> Decimal:
-    """도구가 **재서 준** 금액 — 비용 율 때문에 원 아래가 남는다.
-
-    SAFETY: 여기서 원 단위로 끊으면 기록의 축이 봉 경로와 갈려 해제 뒤의 낙폭이 그만큼 틀린다
-    """
+    """도구가 **재서 준** 금액 — 비용 율 때문에 원 아래가 남는다."""
+    # SAFETY: 여기서 원 단위로 끊으면 기록의 축이 봉 경로와 갈려 해제 뒤의 낙폭이 그만큼 틀린다
     if value is None:
         raise RecordRefused(f"{where} 값이 없다 — 다시 재서 준다")
     if not value.is_finite():
@@ -976,12 +847,8 @@ def _measured(value: Decimal | None, *, where: str) -> Decimal:
 
 
 def _closed_bar(day: date, at: time, now: datetime | None) -> datetime:
-    """``(거래일, 봉 시각)`` 의 1 분봉이 쓰는 순간 전에 **닫혔음**을 확인한다.
-
-    봉은 시각 + 60 초에 닫힌다(``status_board.bar_close_ms`` 와 같은 규칙). 아직 열린
-    분을 적으면 그 분의 나머지와 그 뒤의 낙폭이 해제에 가려진다 — 1 분이라도 열어
-    두면 그 봉이 그려질 때의 값으로 적은 셈이 된다(#1330).
-    """
+    """``(거래일, 봉 시각)`` 의 1 분봉이 쓰는 순간 전에 **닫혔음**을 확인한다."""
+    # SAFETY: 아직 열린 분을 적으면 그 분의 나머지와 그 뒤의 낙폭이 해제에 가려진다 — 1 분이라도 열어 두면 그 봉이 그려질 때의 값으로 적은 셈이다(#1330)
     moment = datetime.combine(day, at, tzinfo=status_board.KST)
     written = _now() if now is None else now
     if written.tzinfo is None:
@@ -998,13 +865,8 @@ def _closed_bar(day: date, at: time, now: datetime | None) -> datetime:
 
 
 def _now() -> datetime:
-    """쓰는 쪽의 시계 — KST 의 지금.
-
-    **명령줄에는 이 시계를 미는 손잡이가 없다**(#1331 MEDIUM-3): ``--at`` 로 값을 재는
-    시각을 고를 수 있으면 운영자가 그 날의 **이른 봉**이나 전날 종가에 해제 · 청산을
-    걸어, 그 사이 회복된 평가 손실만큼 한도를 넓힐 수 있다. 시험은 Python 에서 이
-    함수를 갈아 끼운다(``monkeypatch.setattr``) — 합성 호스트의 날짜로 가드를 지난다.
-    """
+    """쓰는 쪽의 시계 — KST 의 지금."""
+    # SAFETY: 명령줄에 이 시계를 미는 손잡이를 두지 않는다 — 값을 재는 시각을 고를 수 있으면 운영자가 그 날의 이른 봉이나 전날 종가에 해제 · 청산을 걸어 그 사이 회복된 평가 손실만큼 한도를 넓힐 수 있다(#1331 MEDIUM-3)
     return datetime.now(status_board.KST)
 
 
@@ -1472,11 +1334,7 @@ def _text(value: Decimal | int | None) -> str:
 
 
 def _at(value: str | None) -> datetime:
-    """``verdict`` 의 판정 시각 — 기본은 지금(KST), 지난 시각은 그때의 판정을 다시 낸다.
-
-    읽기 전용 명령에만 있다. **앞날의 시각은 거부한다** — 아직 닫히지 않은 봉 · 오지
-    않은 거래일의 판정은 «한도 안» 으로 보이고, 그것을 운영자가 근거로 삼는다.
-    """
+    """``verdict`` 의 판정 시각 — 기본은 지금(KST), 지난 시각은 그때의 판정을 다시 낸다."""
     now = _now()
     if value is None:
         return now
@@ -1506,12 +1364,7 @@ def _code(found: RecordsRead) -> int:
 def _numbers(
     args: argparse.Namespace, cfg: status_board.BoardConfig
 ) -> tuple[account_risk.AccountFacts, account_risk.AccountVerdict, RecordsRead]:
-    """값을 재서 쓰는 기록이 딛는 판정 — 수치를 읽는 시각은 **늘 지금**이다.
-
-    쓰는 명령에는 시각 손잡이가 없다(#1331 MEDIUM-3): 지난 시각을 고를 수 있으면 그 날의
-    이른 봉에 해제 · 청산을 걸어 그 사이 회복된 평가 손실만큼 한도를 넓힐 수 있다.
-    날짜 가드와 ``written_at`` 도 같은 시계를 쓴다(:func:`_now`).
-    """
+    """값을 재서 쓰는 기록이 딛는 판정 — 수치를 읽는 시각은 **늘 지금**이다."""
     return evaluate(
         str(args.account),
         evaluated_at=_now(),
@@ -1530,11 +1383,7 @@ def _named_lots(
     instrument: str,
     ledger: Sequence[tuple[date, int]],
 ) -> list[tuple[date, int]]:
-    """닫을 lot — ``--from-ledger`` 면 원장이 그대로 이름이 된다(#1330).
-
-    기록의 ``lots`` 는 진입일마다 한 줄이고 원장은 lot 마다 한 줄이므로, 같은 날 진입한
-    lot 이 둘이면 수량을 합쳐 한 줄로 적는다 — 그 수량이 두 lot 을 통째로 닫는다.
-    """
+    """닫을 lot — ``--from-ledger`` 면 원장이 그대로 이름이 된다(#1330)."""
     named = list(args.lots or ())
     if not args.from_ledger:
         return named
@@ -1598,7 +1447,6 @@ def _record(args: argparse.Namespace) -> tuple[str, int]:
             else None
         )
         facts, _judged, _again = _numbers(args, cfg)
-        # 기록은 위에서 결함을 가른 그 읽기를 쓴다 — `found` 가 그 한 벌이다.
         ledger = ledger_lots(facts, found.records, instrument=instrument)
         bar_time = close_moment(facts, day)
         built = build_off_ledger_close(
@@ -1645,11 +1493,7 @@ def _dispatch(args: argparse.Namespace) -> tuple[str, int]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """성공 ``0``, 막힌 판정 · 읽지 못한 줄은 ``1``, 거부 ``2``.
-
-    ``verdict`` 의 ``1`` 은 ``NEW_RISK_DENIED`` · ``UNKNOWN`` 이다
-    (:data:`VERDICT_EXIT_CODES` — ``status`` 의 «막힘 → 1» 과 같은 방향).
-    """
+    """성공 ``0``, 막힌 판정 · 읽지 못한 줄은 ``1``, 거부 ``2``."""
     args = _parser().parse_args(argv)
     try:
         text, code = _dispatch(args)

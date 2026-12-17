@@ -33,9 +33,6 @@ from tools.tos_cp3.produce_fields import (  # noqa: E402
     assert_publish_matches_critical_inputs,
 )
 
-#: The tree file whose ``price_band_ticks`` IS the venue tick ladder — the
-#: runtime enforces this same table, so the declaration snaps to the grid the
-#: order will be judged against rather than to a second copy of it.
 VENUE_POLICY_NAME = "venue_constraint_policy.yaml"
 
 
@@ -45,11 +42,7 @@ def fields_yaml_of(tenant_tree: Path) -> Path:
 
 
 def tenant_grids(tenant_tree: Path, document: FieldsDocument) -> dict[str, PriceGrid]:
-    """The price grid behind every name *document* snaps to, read from the tree.
-
-    Empty when the declaration snaps to nothing, so a tenant without a ladder
-    (the futures trees carry one ``tick_size``, not a table) never reads one.
-    """
+    """The price grid behind every name *document* snaps to, read from the tree."""
     names = {entry.snap.grid for entry in document.publish if entry.snap is not None}
     if not names:
         return {}

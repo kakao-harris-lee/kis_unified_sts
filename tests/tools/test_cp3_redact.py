@@ -1,9 +1,4 @@
-"""``tools/tos_cp3/redact.py`` — 내보내는 문서에서 경로와 계좌를 지운다.
-
-사례는 ``tests/fixtures/tos/redaction-cases.json`` 하나를 양쪽(내보내기 · 웹)이
-함께 본다. ``services/`` 는 ``tools/`` 를 import 할 수 없으므로 구현이 둘인데,
-**사례표는 하나**여야 두 쪽이 갈라지는 것을 테스트가 잡는다.
-"""
+"""``tools/tos_cp3/redact.py`` — 내보내는 문서에서 경로와 계좌를 지운다."""
 
 from __future__ import annotations
 
@@ -65,7 +60,6 @@ def test_configured_account_values_are_removed_even_when_the_pattern_misses() ->
     values = r.account_values_from_env(env)
     assert values == {"50205915"}
     assert "50205915" not in r.redact_text("acct 50205915", account_values=values)
-    # …그리고 계좌와 무관한 변수의 값은 건드리지 않는다.
     assert r.account_values_from_env({"HOME": "/home/deploy"}) == frozenset()
 
 
@@ -107,12 +101,7 @@ def test_the_walk_reaches_every_string_including_keys_and_nested_lists() -> None
 
 
 def test_an_extra_path_that_is_a_substring_of_a_key_renames_nothing() -> None:
-    """키는 스키마가 정한 이름이다 — 부분 일치로 바꾸면 그 필드가 문서에서 사라진다.
-
-    ``extra_paths`` 는 통째 치환이라, 호출자가 건넨 상대 경로가 키의 부분 문자열이면
-    키가 자리 표시로 바뀐다(#1306: ``CP3_DAILY_SESSION_REF=tax_krw``). 값은 그대로
-    지운다 — 중첩 아래까지.
-    """
+    """키는 스키마가 정한 이름이다 — 부분 일치로 바꾸면 그 필드가 문서에서 사라진다."""
     out = r.redact_document(
         {"tax_krw": "under tax_krw", "nested": {"tax_krw": ["under tax_krw"]}},
         extra_paths=["tax_krw"],
@@ -132,11 +121,7 @@ def test_the_pattern_and_configured_account_rules_still_reach_keys() -> None:
 
 
 def test_a_broker_order_number_survives_but_the_same_digits_in_prose_do_not() -> None:
-    """``broker_execution_id`` 는 주문번호다 — 가리면 브로커에서 찾을 길이 없다.
-
-    그 키에서 빠지는 것은 「10자리니까 계좌일 것」 이라는 **추측**뿐이고, 같은
-    숫자가 자유 텍스트에 있으면 그대로 지운다.
-    """
+    """``broker_execution_id`` 는 주문번호다 — 가리면 브로커에서 찾을 길이 없다."""
     out = r.redact_document(
         {"broker_execution_id": "0000027053", "reason": "odno 0000027053 미접수"}
     )
@@ -153,11 +138,7 @@ def test_a_real_account_value_is_removed_even_from_an_identifier_key() -> None:
 
 
 def test_a_policy_can_leave_the_schema_names_alone_and_still_redact_values() -> None:
-    """키를 **이름으로 대조하는** 문서는 키가 하나 바뀌면 통째로 거부된다.
-
-    설정된 계좌 값이 그 이름 중 하나와 같으면(``…ACCOUNT…=tax_krw``) 그 필드가
-    사라진다. 그래서 그런 문서를 닫는 자리는 키를 그대로 두고 — 값은 그대로 다 지운다.
-    """
+    """키를 **이름으로 대조하는** 문서는 키가 하나 바뀌면 통째로 거부된다."""
     out = r.redact_document(
         {
             "tax_krw": "/home/deploy/x",
@@ -173,11 +154,7 @@ def test_a_policy_can_leave_the_schema_names_alone_and_still_redact_values() -> 
 
 
 def test_a_declared_vocabulary_is_exempt_only_when_the_value_has_its_shape() -> None:
-    """닫힌 어휘는 비밀이 무엇이든 그 자리에 있는 낱말이다 — 가리면 뜻만 잃는다.
-
-    면제는 **값의 모양**까지 본다(:data:`SHA_KEYS` 와 같은 규칙). 같은 키에 든 다른
-    값은 전과 같이 지운다 — 키 이름만으로 면제하면 그 자리에 든 경로가 그대로 나간다.
-    """
+    """닫힌 어휘는 비밀이 무엇이든 그 자리에 있는 낱말이다 — 가리면 뜻만 잃는다."""
     policy = r.DocumentPolicy(vocabulary={"role": re.compile("strategy|canary")})
     out = r.redact_document(
         {"role": "strategy", "label": "strategy", "note": ["strategy"]},
@@ -197,12 +174,7 @@ def test_a_declared_vocabulary_is_exempt_only_when_the_value_has_its_shape() -> 
 
 
 def test_a_count_map_has_its_data_keys_redacted_and_merged() -> None:
-    """키가 **자료**인 셈 매핑은 키도 지운다 — 같아진 칸은 더해서 합친다.
-
-    ``exits_by_rule`` 의 규칙 id 는 선언에서, ``impossible_by_reason`` 의 사유 코드는
-    런타임 기록에서 온다. 그 키를 그대로 내보내면 그 안의 계좌가 공개 표면으로 나가고,
-    지운 뒤 같아진 두 칸 중 하나를 버리면 그 날의 건수가 줄어든다.
-    """
+    """키가 **자료**인 셈 매핑은 키도 지운다 — 같아진 칸은 더해서 합친다."""
     out = r.redact_document(
         {
             "exits_by_rule": {"R-50205915-A": 2, "R-50205915-B": 3, "R-OTHER": 1},

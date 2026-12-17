@@ -1,8 +1,4 @@
-"""가격 필드를 쓸 수 없는 봉 — R2.2 시나리오 1 의 동작을 관측한 대로 고정한다.
-
-이 파일은 출하 트리에서 포지션 가드 규칙만 옮긴 축소 전략으로 부팅한 tenant 를 만든다 —
-시나리오 2(저장소 읽기 실패)가 같은 틀을 import 해서 쓴다.
-"""
+"""가격 필드를 쓸 수 없는 봉 — R2.2 시나리오 1 의 동작을 관측한 대로 고정한다."""
 
 from __future__ import annotations
 
@@ -46,15 +42,12 @@ from .test_kis_mock_fill_finality_e2e import _close, _rows
 
 pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write_guard")
 
-#: 손절 임계값(bp)과 그 임계값을 넘기는 봉 가격. 진입가는 ``fx.CROSSING_CLOSE`` 다.
 _STOP_LOSS_BP = -50
 _STOP_LOSS_CLOSE = 4_476_000
 _STOP_LOSS_BP_AT_THAT_CLOSE = -51
 
-#: 봉 하나를 1 로 센다 — ``fx.crossing_event`` 의 ``as_of`` 가 봉 번호 그대로이기 때문이다.
 _BAR_INTERVAL_MS = 1
 
-#: 가격 필드가 정수가 아닌 봉. 문자열은 ``admitted_shape_price_from_view`` 가 거부하는 모양이다.
 _UNUSABLE_CLOSE = str(_STOP_LOSS_CLOSE)
 
 _DECISION_KIND = "DECISION_OUTCOME_EMITTED"
@@ -63,12 +56,7 @@ _HOLD_RATIONALE = "neither the entry guard nor the stop fired — hold, no propo
 
 
 def enable_position_context(config_dir: Path) -> None:
-    """이 트리가 포지션 값을 켠다고 선언한다 — 켜지 않으면 부팅이 포지션 참조를 거부한다.
-
-    ``marketfeed.yaml`` 이 있으면 부팅이 그 문서 전체와 ``critical_input_policy.yaml`` 을
-    요구하므로, 이 스위트는 marketfeed 틀의 기존 작성자들로 완전한 문서를 쓴다. 봉은
-    여기서도 ``fx.crossing_event`` 로 몰기 때문에 일지(journal)는 비워 둔다.
-    """
+    """이 트리가 포지션 값을 켠다고 선언한다 — 켜지 않으면 부팅이 포지션 참조를 거부한다."""
     journal_path = config_dir.parent / "r2-scenario-journal.jsonl"
     mfw._write_journal(journal_path, [])
     mfw._write_critical_input_policy(config_dir)
@@ -82,11 +70,7 @@ def enable_position_context(config_dir: Path) -> None:
 
 
 def _position_guarded_mapping() -> dict[str, object]:
-    """출하 트리에서 **포지션 가드 규칙만 옮긴 축소 모양** — 진입 ``side EQ FLAT``, 손절 ``side EQ LONG``.
-
-    출하 트리(``config/tos_runtime/cp3-setup-d-stock-000660/strategies/``)의 R1 · R5 · R6 만
-    닮았고, 그 트리의 나머지 규칙은 여기 없다.
-    """
+    """출하 트리에서 **포지션 가드 규칙만 옮긴 축소 모양** — 진입 ``side EQ FLAT``, 손절 ``side EQ LONG``."""
     return {
         "dsl_version": "dsl-compose-position",
         "config_binding_version": "cfg-bind-compose-position",
@@ -374,7 +358,6 @@ def test_an_unusable_price_field_leaves_a_held_position_with_no_exit_evaluation(
             tenant, unusable, posts_before=posts, decisions_before=decisions
         )
 
-        # 풀리는 조건: 가격 필드가 다시 정수인 봉에서 같은 손절이 평가되고 전송된다.
         tenant.next_bar()
         assert exit_fills(tenant, seq=3, held=opened, close=_STOP_LOSS_CLOSE) == opened
         held = readings[-1]
@@ -419,7 +402,6 @@ def test_an_unusable_price_field_refuses_new_risk_on_a_bar_that_would_enter(
         opened = tenant.open_fills(seq=2)
         assert tenant.order_posts() == posts + 1
 
-        # 같은 투영기가 다음 봉에서는 보유를 낸다 — 앞 봉의 부재가 전략의 결손이 아니었음을 못박는다.
         tenant.next_bar()
         fx.crossing_event(seq=3, close=_STOP_LOSS_CLOSE)
         _assert_held_long(readings, quantity=opened)

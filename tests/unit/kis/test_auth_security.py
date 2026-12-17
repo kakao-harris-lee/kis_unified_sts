@@ -81,10 +81,7 @@ def test_auth_config_uses_env_token_cache_dir(monkeypatch):
 def test_token_issue_refuses_a_response_without_expires_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``expires_in`` is in KIS's documented auth_token response; a body without it is a
-
-    failed issue, not a 24h assumption that silently outlives the real token.
-    """
+    """``expires_in`` is in KIS's documented auth_token response; a body without it is a"""
     import requests
 
     from shared.kis.auth import KISAuthConfig, KISAuthManager

@@ -62,14 +62,7 @@ def test_the_deferred_item_is_live_scope() -> None:
 
 
 def test_each_disposition_holds_exactly_the_items_it_is_shipped_with() -> None:
-    """Which item carries which disposition, by member — not by how many.
-
-    The partition test above proves the three sets tile the list disjointly, which a
-    SWAP between two of them satisfies: move
-    ``ALLOWED_ACCOUNT_INSTRUMENT_ACTION_AND_MAX_QUANTITY`` into ``REALIZED_ITEMS`` and
-    ``VALID_UNUSED_TRANSMISSION_CAPABILITY`` into ``PROVISIONAL_ITEMS`` and the counts
-    stay 4/2/1 and every other egressgw test still passes.
-    """
+    """Which item carries which disposition, by member — not by how many."""
     # SAFETY: the disposition is the honesty marker each verify verdict record
     # carries — calling a PROVISIONAL_STAND_IN item REALIZED_STRUCTURAL claims a
     # send was structurally verified when it was only stood in for.

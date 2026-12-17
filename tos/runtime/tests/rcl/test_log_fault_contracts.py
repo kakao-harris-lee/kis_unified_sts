@@ -262,13 +262,11 @@ def test_evidence_over_records_but_never_under_records_on_post_evidence_rollback
 @pytest.mark.parametrize(
     ("tamper_sql", "tamper_value"),
     [
-        # Regression guard: a REAL disagreement (the held ``reservations`` row
         pytest.param(
             "UPDATE reservations SET state = ? WHERE reservation_id = ?",
             CapacityState.QUARANTINED_UNKNOWN.value,
             id="fault_5_replay_mismatch",
         ),
-        # (laneO port-fix round, design #40 runtime slice #2 §5, 2026-09-08) A
         pytest.param(
             "UPDATE reservations SET scope_account = ? WHERE reservation_id = ?",
             "acct-tampered",

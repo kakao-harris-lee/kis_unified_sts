@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""A recorded session's PUBLISHED journal vs. re-running its declaration.
-
-The legacy-driven half of this harness (P2-b: the frozen Setup D witness
-against the declarative evaluator) retired with the witness itself in Y2 of
-``docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md``. What is
-left is the half that never had a legacy side: take a session the live
-producer wrote, run that tenant's ``fields.yaml`` over the SAME frozen frame,
-and check every published cell of every journal row against it. It answers one
-question the golden replay cannot — golden replay checks DECISIONS on
-synthetic bars, not the field rows a real session actually published.
-"""
+"""A recorded session's PUBLISHED journal vs. re-running its declaration."""
 
 from __future__ import annotations
 
@@ -485,8 +475,6 @@ def _compare_journal(
         theirs = row["fields"]
         for name in published_fields:
             if name not in theirs:
-                # A snapping publish entry has no value on a bar whose price is
-                # off the grid's table, so BOTH sides omit the key and agree.
                 if name not in mine:
                     continue
                 missing_fields.append((raw_event_id, name))

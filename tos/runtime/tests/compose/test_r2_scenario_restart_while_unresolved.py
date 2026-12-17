@@ -110,7 +110,6 @@ def test_a_reboot_over_an_unresolved_send_resends_nothing_and_stays_blocked(
         _assert_entry_blocked_at_the_ledger(tenant, blocked_entry, posts_before=posts)
         assert tenant.order_posts() == posts
 
-        # 풀리는 조건: 브로커 이력이 그 주문을 싣는 순간 미해결이 확정되고, 그 뒤 청산이 나간다.
         tenant.broker_filled(odno, quantity)
         tenant.broker_holds(quantity)
         faults._reconciled(tenant, BOUND)
@@ -157,7 +156,6 @@ def test_a_reboot_over_an_unresolved_send_the_broker_never_took_releases_it_once
             tenant.runtime.core.ledger.outstanding(fx.instrument_key()) is not None
         ), "the reboot alone does not release an unresolved send"
 
-        # 미해결은 재부팅이 아니라 브로커 이력에 대한 조정이 푼다 — 그 조정은 재부팅 뒤 새로 돈다.
         tenant.next_bar()
         faults._reconciled(tenant, NEVER_ACCEPTED)
         faults._assert_recovers_to_trading(tenant, first_seq=2)

@@ -115,7 +115,6 @@ def _render_dir(session_dir: Path) -> Path:
     if rendered:
         return rendered[0]
     if len(present) == 1:
-        # One candidate and no manifest: _read_manifest names the missing file.
         return present[0]
     raise InspectRefusal(
         f"{session_dir}: the session kept no rendered tenant tree under any of "

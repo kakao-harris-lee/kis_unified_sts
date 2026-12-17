@@ -34,7 +34,6 @@ pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write
 
 _CONSUMED_KIND = "EGRESS_RESULT_CONSUMED"
 _PROOF_ACCEPTED = "PROOF_ACCEPTED"
-# 전송이 떠 있는 동안의 거부 사유.
 _NOT_SOLE_CONSUMED = "ENTRY_NOT_SOLE_CONSUMED_POSITION"
 
 _OVERDUE_AFTER_MS = 500
@@ -256,7 +255,6 @@ def test_an_acked_exit_limit_is_not_cancelled_and_resends_once_the_cancel_settle
         ], faults._diagnose(tenant)
         assert int(overdue[-1]["waited_ms"]) >= _OVERDUE_AFTER_MS, overdue[-1]
 
-        # 브로커가 그 주문을 정리한다 — 자본은 돌아오지만 그것이 청산을 풀어 주지는 않는다.
         _broker_settles_the_cancel(
             tenant,
             odno=exit_odno,
@@ -324,7 +322,6 @@ def test_a_cancel_the_broker_stops_reporting_lets_the_next_exit_send(
             "the cancelled exit never gave its reservation back",
         )
 
-        # 그 취소 행이 조회 응답에서 사라진다 — 보유 증명은 다시 만들어진다.
         _drop_rows_for(tenant, exit_odno)
         tenant.broker_holds(opened)
         tenant.next_bar()
@@ -361,7 +358,6 @@ def test_the_position_the_blocked_exit_last_saw_is_not_read_again(
         publishes = len(tenant.published)
         faults._poll_the_observer(tenant)
 
-        # 주문조회는 계속 돌지만 잔고(포지션)는 다시 읽히지 않는다 — 증명도 발행되지 않는다.
         assert tenant.broker.calls(Call.DAILY_CCLD) > ccld_reads
         assert tenant.broker.calls(Call.WITNESS_BALANCE) == balance_reads
         _assert_no_new_holdings_snapshot(tenant, publishes)

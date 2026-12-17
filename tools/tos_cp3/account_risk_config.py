@@ -1,20 +1,4 @@
-"""계좌 위험 한도 설정과 계좌 ↔ tenant 검증 — A1.
-
-설계 ``docs/plans/2026-12-05-tos-account-risk-design.md`` §5 의 문서를 읽어, 비율을
-기준 자본에 곱한 **한도 금액까지 굳힌** 표현으로 돌려주고 그 계좌 목록이 실제 tenant
-트리와 맞는지 확인한다.
-
-«읽지 못한 설정» 과 «항목이 없는 계좌» 는 서로 **다른 결과**다(설계 §4.1): 앞은 모든
-계좌가 ``UNKNOWN`` 이고 뒤만 ``NOT_CONFIGURED`` 다. 그래서 이 모듈은 설정의 문제를
-호출자에게 예외로 올리지 않고 :class:`ConfigLoad` 로 돌려준다.
-
-``account.env_key`` 블록이 없는 트리의 기본값은 렌더러의 것과 같은 값이다
-(``scripts/tos/render_paper_config.py`` ``ACCOUNT_ENV_KEY`` · 같은 파일의
-``raw.get("account", {"env_key": ACCOUNT_ENV_KEY})``). 방화벽 때문에 그 스크립트를
-import 하지 않고 값과 출처를 함께 적는다.
-
-Firewall: legacy side (``tools/``). ``tos`` / ``tos_runtime`` import 없음.
-"""
+"""계좌 위험 한도 설정과 계좌 ↔ tenant 검증 — A1."""
 
 from __future__ import annotations
 
@@ -56,18 +40,11 @@ SCHEMA: Final = "tos-account-risk/1"
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "tos_account_risk.yaml"
 DEFAULT_TENANT_CONFIG_DIR = REPO_ROOT / "config" / "tos_runtime"
 
-#: CP-3 tenant 트리만 — ``perf.TENANT_TREE_GLOB`` 과 같은 다섯이다. 같은 디렉터리의
-#: ``paper`` 트리는 CP-3 tenant 가 아니므로 계좌 목록의 대상이 아니다.
 TENANT_TREE_GLOB: Final = "cp3-setup-d-*"
 RENDER_MANIFEST_NAME: Final = "RENDER.yaml"
 
-#: ``account:`` 블록이 없는 트리가 가리키는 env 키 — 렌더러의 기본값과 같은 값
-#: (``scripts/tos/render_paper_config.py::ACCOUNT_ENV_KEY``).
 DEFAULT_ACCOUNT_ENV_KEY: Final = "KIS_FUTURES_ACCOUNT_NO"
 
-#: 설정의 ``pnl_basis`` 두 값(설계 §5). ``REALIZED`` 는 브로커 체결, ``HYPOTHETICAL``
-#: 은 주문이 나가지 않는 tenant 의 «체결됐다면» 손익이다. 글자는 여기 한 자리에 둔다 —
-#: 판정 · 사실 · 기록이 같은 값을 보고 가른다.
 REALIZED: Final = "REALIZED"
 HYPOTHETICAL: Final = "HYPOTHETICAL"
 

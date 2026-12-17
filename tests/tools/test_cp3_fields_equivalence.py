@@ -298,7 +298,7 @@ class TestVerdictGating:
         ).passed
 
     def test_a_session_that_compared_no_journal_row_fails(self) -> None:
-        """ "Nothing was compared" is not a pass."""
+        '"Nothing was compared" is not a pass.'
         assert not _result(journal_rows=0, journal_compared=0).passed
 
     def test_a_declared_only_journal_bar_is_reported_but_not_fatal(self) -> None:

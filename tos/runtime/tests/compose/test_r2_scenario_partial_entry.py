@@ -33,12 +33,10 @@ _DISCARD_KIND = "RESERVATION_DISCARDED_UNSENT"
 _PROOF_UNAVAILABLE = "PROOF_UNAVAILABLE"
 _PROOF_ACCEPTED = "PROOF_ACCEPTED"
 
-#: 브로커가 진입 주문의 일부만 체결한 수량 — 전송 수량보다 작기만 하면 된다.
 _PARTIAL_FILLED = Decimal(4)
 
 _NOT_SOLE_CONSUMED = CloseBoundRefusal.ENTRY_NOT_SOLE_CONSUMED_POSITION.value
 
-#: 실측 모양(#1169)의 별도 취소 행이 쓰는 ODNO · 주문시각. 원주문과 겹치지 않기만 하면 된다.
 _CANCEL_ODNO = "0000005201"
 _CANCEL_ORD_TMD = "124900"
 
@@ -106,12 +104,7 @@ def _cancel_as_a_separate_row(
     ord_tmd: str | None,
     held: Decimal,
 ) -> None:
-    """실측 모양(#1169, ``tests/recon/_measured_cancel.py``): 원주문 행은 ``cncl_yn=N`` 으로 남고 취소는 별도 행이다.
-
-    실측된 것은 **미체결** 주문의 취소다(원주문 ``rmn_qty=0`` · 취소확인수량이 전량).
-    부분 체결된 주문의 원주문 행 잔량이 어떻게 보이는지는 실측된 바 없으므로, 여기서는
-    수량이 서로 맞는 모양(체결 + 잔량 = 주문)을 그대로 두고 취소 행의 유무만 실측을 따른다.
-    """
+    """실측 모양(#1169, ``tests/recon/_measured_cancel.py``): 원주문 행은 ``cncl_yn=N`` 으로 남고 취소는 별도 행이다."""
     tenant.rows[:] = [row for row in tenant.rows if row["odno"] != odno]
     tenant.rows.append(
         _row(
@@ -257,8 +250,6 @@ def test_a_partially_filled_entry_blocks_new_risk_and_cannot_be_exited_that_day(
             tenant, blocked_exit, posts_before=posts
         )
 
-        # 브로커가 잔량을 정리해도 체결분이 있는 그 행은 취소로 읽히지 않는다 — `_classify` 가
-        # 먼저 부르는 `_cancel_reason` 이 보류 사유를 내고, 그 시도는 그대로 묶인다.
         report_cancel(  # type: ignore[operator]
             tenant,
             odno=odno,
@@ -400,7 +391,6 @@ def test_the_remainder_filling_later_is_what_lets_the_partial_entry_be_exited(
         assert tenant.order_posts() == posts, "observing the rest sent an order"
 
         tenant.next_bar()
-        # 청산 수량은 전송 수량 전체이고, 위험 단계가 증명한 보유 수량은 브로커가 들고 있는 전량이다.
         assert tenant.close_fills(seq=2, held=quantity) == quantity
         assert tenant.order_posts() == posts + 1
         effect = _close_effect(tenant)

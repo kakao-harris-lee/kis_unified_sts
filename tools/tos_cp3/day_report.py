@@ -1,47 +1,5 @@
 #!/usr/bin/env python3
-"""`sts tos day` — tenant·날짜별 진입·청산·손익·보유·미해결을 한 표로(읽기 전용).
-
-계획 ``docs/plans/2026-11-29-tos-full-loop-trial-plan.md`` §4 A3. 세는 규칙은 새로
-만들지 않는다 — 체결·FIFO 손익·집계 밖은 :mod:`tools.tos_cp3.perf`, 부팅 결과와
-포지션 값 부재는 :mod:`tools.tos_cp3.status_board`, 역할과 종목명은
-``config/tos_stock_tenants/TENANTS.yaml``, 리비전은 세션의 ``finality.yaml``
-(``source_revision``)이다. ``--json`` 은 ``tos-days/1`` 계약
-(``docs/plans/2026-11-29-kimi-ux-briefs.md`` K1)이다.
-
-읽기 전용이다. sqlite 는 ``perf``/``status_board`` 의 리더(``file:…?mode=ro``)로만
-열고, 쓰는 것은 ``sts tos export-days`` 의 목적지 문서 하나뿐이다.
-
-잎은 **세대**로 읽는다. 규칙을 바꿔 잎을 새로 열면 이전 세대는
-``<tree>-data/archive/<종목>.<꼬리표>`` 로 옮겨지고 새 잎이 **같은 자리**에 생기므로,
-세션이 적은 잎 경로만 믿으면 그 전 날들이 «거래 0 · 손익 0 · 깨끗» 으로 읽힌다. 세대
-마다 자기 기록이 말하는 날을 모아 그 날의 수를 그 세대에서 읽고, FIFO 와 보유는 세대를
-넘지 않는다(새 잎은 빈 장부로 시작한다). 셀 수 없는 날은 0 이 아니라 **모름**이다.
-
-판정(``clean``)은 **구간과 무관**하고 **잎을 보관해도 지난 날이 바뀌지 않는다** — 같은
-날은 어떤 ``--from``/``--to`` 로 봐도, 그 잎이 지금 어느 자리에 있어도 같은 값이어야
-한다. 라이브 세대의 미해결 주문은 그 날과 그 **뒤의 모든 날**을 더럽히고(아직 체결될
-수 있다), 보관된 세대의 미해결은 그 세대가 **마지막으로 선 날**까지 더럽히고(살아 있던
-동안 그렇게 났다 — 뒤의 세대는 자기 장부로 판정한다), 런타임이 비체결로 닫은 주문은
-자기 날만 더럽힌다(:func:`_taint_span` · :func:`_still_open`). 그 날의 잔고 평탄 해제
-시도가 원장의 거부로 끝났으면(``broker_flat_release_refusals``) 그 날도 깨끗한 날이
-아니다 — 뒤에 그 예약이 어떻게 됐는지는 이 도구가 읽지 않는다. 상태판의 «깨끗한
-거래일 누적» 도 이 판정을 그대로 센다(:func:`tree_day_verdicts`) — 깨끗한 하루의
-규칙은 저장소에 이 한 자리뿐이다.
-
-그 저녁의 **종료 점검**(세션 디렉터리의 ``session_end_check.json`` · cron 래퍼가 쓰고
-런북 §7.2-f-2 가 설명한다)도 날짜 행에 실린다(:func:`read_end_check`). 기록이 없으면
-(이 점검 전의 날 · 브로커가 없는 선물 tenant) 판정은 그대로이고, ``not_flat`` 과
-「모름」은 그 날을 깨끗한 날에서 뺀다. 증거의 마감 보유와 브로커 조회가 갈린 날은
-어느 쪽이 맞는지 모른다는 것이 발견이므로, 역시 깨끗한 날이 아니다.
-
-R2.1(설계 ``docs/plans/2026-12-01-tos-r2-measurement-and-failure-design.md`` §1)이
-같은 표에 더한 것: **출처**(``source`` — 전송이 말한다), **비용**(율은
-``config/execution.yaml``, 계산은 :mod:`tools.tos_cp3.costs`), **위험**(세대마다
-``risk`` — :mod:`tools.tos_cp3.risk_stats`), **미해결 대기의 하한**, 그리고 봉마다의
-**청산 평가 가능 여부**와 위험 단계 보유 증명(:func:`status_board.exit_evaluability` ·
-:func:`status_board.risk_stage_proof`). 율이 설정에 없으면 그 칸은 0 이 아니라
-``null`` 이고, 그 사실은 문서 머리의 ``cost_assumptions`` 가 적는다.
-"""
+"""`sts tos day` — tenant·날짜별 진입·청산·손익·보유·미해결을 한 표로(읽기 전용)."""
 
 from __future__ import annotations
 
@@ -153,68 +111,41 @@ __all__ = [
     "tree_rule_ids",
 ]
 
-#: 화면 작업자와 같은 글을 본다 — K1 블록의 계약 이름.
 DAYS_SCHEMA = "tos-days/1"
 
-#: ``export_bars`` 가 정한 목적지 규약(``$TOS_OPERATOR_PROJECTION_DIR`` 아래 하위
-#: 디렉터리 하나)을 그대로 쓴다. 파일 이름은 고정이라 route 에 경로 조각이 없다.
 DAYS_SUBDIR = "days"
 DOCUMENT_NAME = "window.json"
 
-#: 손익에 늘 붙는 말. 증거에 수수료·세금·슬리피지가 없다(``perf`` 의 집계 규칙).
 PNL_BASIS_NOTE = "수수료·세금·슬리피지 전"
 
-#: 계약의 ``source`` — 그 수가 **실제 브로커(모의 계좌)의 체결**에서 온 것인가,
-#: 합성 전송에서 온 것인가. 출처가 다른 수는 한 합계에 넣지 않는다(설계 §1.2).
 SOURCE_REAL = "real"
 SOURCE_SYNTHETIC = "synthetic"
 
-#: 전송 이름 → 출처. 모르는 전송은 ``None`` 이다 — 「실제」로 둘러대지 않는다.
 SOURCE_BY_TRANSPORT: dict[str, str] = {
     "KIS_MOCK": SOURCE_REAL,
     "SYNTHETIC": SOURCE_SYNTHETIC,
 }
 
-#: 비용 가정을 읽는 설정 파일. 값은 코드가 아니라 이 파일이 말한다.
 EXECUTION_CONFIG = REPO_ROOT / "config" / "execution.yaml"
 
-#: 설정에 값이 없는 율. 그 칸은 0 이 아니라 이 말이다.
 COST_UNSET = "미설정"
 
-#: 그 tenant 의 계약 규격을 고르지 못했을 때의 말. 다른 tenant 가 율을 읽었더라도
-#: 이 tenant 의 비용 칸은 전부 «미설정» 이고, 그 이유는 머리의 비용 가정 블록이
-#: 아니라 **이 tenant** 에 있다.
 COST_CONTRACT_UNRESOLVED = f"비용 가정 없음 — 이 tenant 의 계약 규격을 고르지 못했다(비용 칸은 전부 {COST_UNSET})"
 
-#: 비용 후 손익이 **빼지 않은** 비용. 관측된 체결에는 슬리피지 가정을 더하지
-#: 않는다(설계 §1.2) — 결정가와 체결가의 차이가 이미 관측값이다.
 SLIPPAGE_NOT_APPLIED = (
     "슬리피지 가정 — 관측된 체결에는 적용하지 않는다"
     "(결정가·전송가·체결가의 차이가 이미 관측값이다)"
 )
 
-#: 위험 통계가 딛고 선 열. 세대를 넘겨 더하지 않는다(새 잎은 빈 장부다).
 RISK_BASIS_NOTE = "이 세대의 구간 내 날짜별 비용 후 손익"
 
-#: 어느 규칙 id 가 «손절» 인가를 **설정**이 말한다 — 규칙 이름을 파이썬에 적지
-#: 않는다(비협상 규칙 «Configuration-driven only»). 자리는 이미 규칙 id 분류를
-#: 담고 있는 ``config/tos_bars_explain.yaml`` 이고, 선언이 없으면 손절 발화를
-#: 가릴 수 없으므로 집행 판정은 ``null`` 이다(«발화 없음» 이 아니다).
 STOP_RULE_IDS_KEY = "stop_rule_ids"
 
-#: 시각의 정밀도(설계 §1.4 의 안 «가» — 도구만). 결정과 체결 관측은 **봉**(1분)이고
-#: 전송만 초다. 증거에 브로커 체결 시각이 없어 그 이상은 만들지 않는다.
 PRECISION_BAR = "bar_1m"
 PRECISION_SECOND = "second"
 
-#: 게이트 문서(``docs/plans/2026-12-01-tos-risk-first-gates.md`` §3)의 값들.
-#: 하루의 판정을 접을 때 «앞의 발화가 전부 미체결이거나 미전송» 인지를 이것으로 본다
-#: — 그 문서의 UNFILLED 는 «재지정 · 다음 봉 포함해 그날 닫히지 않음» 이고,
-#: NOT_SENT 는 «발화했으나 주문이 나가지 않음» 이다. 둘 다 그 발화가 포지션을 닫지
-#: 않았다는 뜻이므로 뒤의 발화가 그 날의 결과를 말한다.
 STOP_UNFILLED = "UNFILLED"
 STOP_NOT_SENT = "NOT_SENT"
-#: 부분 체결 — 접는 규칙 밖이다. 앞쪽에 끼면 그 날은 접지 않는다(``_stop_verdict``).
 STOP_PARTIAL = "PARTIAL"
 
 
@@ -222,8 +153,6 @@ ROLE_STRATEGY = "strategy"
 ROLE_CANARY = "canary"
 ROLE_SIGNAL_ONLY = "signal_only"
 
-#: ``TENANTS.yaml::roles`` 의 역할 이름 중 판정 밖인 것. 그 밖의 주식 역할은
-#: 전략이고, 주식이 아닌 트리는 주문을 내지 않으므로 «신호만» 이다.
 CANARY_ROLE_NAME = "canary"
 
 TENANTS_FILE = REPO_ROOT / "config" / "tos_stock_tenants" / "TENANTS.yaml"
@@ -231,57 +160,35 @@ TENANTS_FILE = REPO_ROOT / "config" / "tos_stock_tenants" / "TENANTS.yaml"
 BOOT_OK = "ok"
 BOOT_REFUSED = "refused"
 BOOT_NOT_RUN = "not_run"
-#: 아직 끝나지 않은 세션의 날. 판정하지 않는다 — «깨끗» 도 «더럽» 도 아니다.
 BOOT_RUNNING = "running"
 
-#: 라이브 자리에 있는 잎의 세대 이름. 보관된 세대는 디렉터리 이름의 꼬리표를 쓴다.
 LIVE_GENERATION = "live"
 
-#: 계약의 ``generation_state`` — 그 미해결·체결이 **지금 도는 잎**의 것인가, 보관된 잎의
-#: 것인가. 판정은 이 둘을 가른다: 라이브의 미해결 주문은 아직 체결될 수 있고, 보관된
-#: 잎의 것은 그 세대가 살아 있던 날까지만 더럽힌다(:func:`_taint_span`).
 GENERATION_LIVE = "live"
 GENERATION_ARCHIVED = "archived"
 
-#: 보관 디렉터리 이름 — 이전 세대의 잎이 옮겨지는 자리(``perf`` 와 같은 규약).
 ARCHIVE_DIRNAME = perf.ARCHIVE_DIRNAME
 
-#: 집계 밖 attempt 에 붙는 **내부** 표식(:func:`_still_open`). 계약에 없는 키이므로
-#: :func:`_public` 이 문서로 나가기 전에 벗긴다.
 STILL_OPEN_KEY = "_still_open"
 
-#: 구간 밖 미해결 주문이 왜 날짜 행에 없는지. 「없다」 가 아니라 이 사유로 적는다.
 OUTSIDE_BEFORE = "구간 이전부터 열려 있다"
 OUTSIDE_AFTER = "구간 뒤의 날이다"
 OUTSIDE_NO_ROW = "구간 안이지만 그 tenant 의 거래일 행이 아니다"
 OUTSIDE_UNDATED = "날짜를 정할 수 없다"
 
-#: 짝 없는 매도가 집계 밖인 사유 — ``perf`` 의 같은 문장.
 UNMATCHED_SELL_REASON = "이 잎에 대응하는 매수 체결이 없다"
 
-#: 잔고 평탄 해제가 적힌 증거 행의 종류(``flat_release`` 가 읽는 그 이름). 원장의 전이
-#: 원인은 ``FINAL_QUANTITY_PROOF`` 하나뿐이라, 이 해제를 체결로 증명된 해제와 가르는
-#: 것은 이 종류 이름 하나다 — 그래서 줄에 그대로 적는다(결정 기록 DR-0006 §4-2).
 BROKER_FLAT_RELEASE_KIND = flat_release.BROKER_FLAT_RELEASE_KIND
 
-#: 해제 줄의 머리. «왜 이것이 체결 증명이 아닌가» 를 매번 적는다 — 원장을 따로 읽은
-#: 사람이 같은 행을 주문별 증명으로 읽지 않게. 상태판도 **같은 문장**을 쓴다.
 FLAT_RELEASE_NOTE = flat_release.FLAT_RELEASE_NOTE
 
-#: 거부 줄의 머리. 아는 것만 적는다 — 그 시도가 어떻게 끝났는지와 그 날의 판정이다.
-#: 「예약이 남아 있다」 고는 말하지 않는다: 그 예약은 뒤에 체결 증명으로 풀렸을 수
-#: 있고, 이 도구는 원장을 열지 않아 그것을 모른다.
 FLAT_RELEASE_REFUSED_NOTE = (
     "그 날의 마지막 시도가 거부로 끝났다"
     "(뒤의 원장 상태는 이 도구가 읽지 않는다 · 그 날은 깨끗한 날이 아니다)"
 )
 
-#: 예약 식별자 안에 있던 계좌 번호의 자리 표시(``flat_release._without_account``).
 ACCOUNT_IN_ID_PLACEHOLDER = flat_release.ACCOUNT_IN_ID_PLACEHOLDER
 
-#: 세션 디렉터리의 종료 점검 기록 — 그 저녁에 cron 래퍼가 모의 계좌를 조회한 결과다
-#: (``tools/tos_cp3/runners/cp3_tenant_daily.sh`` step 6c · 런북 §7.2-f-2). 이 도구는
-#: **읽기만** 한다.
 END_CHECK_FILE = "session_end_check.json"
 END_CHECK_SCHEMA = "tos-cp3-session-end-check/1"
 END_CHECK_FLAT = "flat"
@@ -289,11 +196,8 @@ END_CHECK_NOT_FLAT = "not_flat"
 END_CHECK_UNKNOWN = "unknown"
 _END_CHECK_OUTCOMES = frozenset({END_CHECK_FLAT, END_CHECK_NOT_FLAT, END_CHECK_UNKNOWN})
 
-#: 읽을 수 없거나 모르는 스키마의 기록에 붙는 ``reason``. 그런 기록은 「모름」이다.
 END_CHECK_UNREADABLE = "unreadable_record"
 
-#: 증거(원장 FIFO)와 브로커 조회가 «마감에 주식이 남았는가» 에서 갈릴 때의 말. 어느
-#: 쪽이 맞는지 이 도구는 모른다 — **갈렸다는 것 자체가 발견**이다.
 END_CHECK_DISAGREEMENT = "증거와 브로커 조회가 어긋난다"
 
 STOP_EXECUTION_VERDICTS = (
@@ -339,22 +243,16 @@ BROKER_SCOPES_FILE = "broker_scopes.yaml"
 CALENDAR_FILE = "calendar.yaml"
 FINALITY_FILE = "finality.yaml"
 
-#: 세션이 그날 렌더한 트리가 놓이는 자리 — ``finality.yaml::source_revision`` 이
-#: 여기 있다(러너 로그가 같은 값을 적는다).
 SESSION_RENDER_SUBDIR = "render"
 
-#: ``broker_scopes.yaml`` 의 활성 scope 가 말하는 환경 → 계약의 transport 이름.
-#: 모르는 환경은 그 토큰을 그대로 내보낸다 — 「모의」로 둘러대지 않는다.
 TRANSPORT_BY_ENVIRONMENT: dict[str, str] = {
     "MOCK_VTS": "KIS_MOCK",
     "SYNTHETIC": "SYNTHETIC",
 }
 
-#: 운영 구간의 고정 리비전을 담은 호스트 파일. 경로는 환경변수로 덮을 수 있다.
 SESSION_REF_ENV = "CP3_DAILY_SESSION_REF"
 SESSION_REF_DEFAULT = "~/.config/kis-probes/tos-session-ref"
 
-#: ``--from`` 을 주지 않았을 때 보는 달력일 수(거래일 다섯 날이 들어가는 창).
 DEFAULT_WINDOW_DAYS = 7
 
 ExportRefusal = export_bars.ExportRefusal
@@ -362,13 +260,7 @@ ExportRefusal = export_bars.ExportRefusal
 
 @dataclass(frozen=True)
 class Note:
-    """읽지 못한 것 하나. ``blocking`` 이면 그 수를 셀 수 없다는 뜻이다.
-
-    둘을 가른다 — 체결을 읽지 못하면 그 tenant 의 손익·왕복이 **모르는 수**이므로
-    종료코드로 올린다. 결정 기록만 읽지 못한 경우(규칙을 바꿔 **새로 연 잎**은 첫 봉
-    전까지 스냅샷이 없어 결정 리더가 거부한다)는 체결 쪽 수가 그대로 참이므로
-    사유만 적는다. 그것으로 매일 1 을 내면 구간 경계마다 종료코드를 못 쓴다.
-    """
+    """읽지 못한 것 하나. ``blocking`` 이면 그 수를 셀 수 없다는 뜻이다."""
 
     text: str
     # SAFETY: 결정 기록만 못 읽은 잎을 blocking 으로 올리면 잎을 새로 여는 날마다 종료코드가 1 이 되어 아무도 그 코드를 보지 않게 된다 — blocking 은 체결을 못 읽은 경우만이다
@@ -382,7 +274,6 @@ class _Leaf:
     path: Path
     report: perf.LeafReport
     facts: status_board.LeafFacts
-    #: ``attempt_id`` → 그 주문의 ``SEND_SEALED`` evidence seq.
     sealed_seq: dict[str, int] = field(default_factory=dict)
 
     @property
@@ -392,11 +283,7 @@ class _Leaf:
 
 @dataclass(frozen=True)
 class _Index:
-    """한 잎을 **한 번만** 훑어 만든 색인 — 날짜별 결정 기록과 seq 로 찾는 봉·사유.
-
-    색인이 없으면 날마다·주문마다 잎의 모든 기록을 다시 훑는다(그 잎이 한 달을 쌓으면
-    날짜 행 하나가 수만 줄을 다시 읽는다).
-    """
+    """한 잎을 **한 번만** 훑어 만든 색인 — 날짜별 결정 기록과 seq 로 찾는 봉·사유."""
 
     records_by_day: dict[str, list[dict[str, Any]]]
     seqs: list[int]
@@ -421,11 +308,7 @@ class _Index:
 
 @dataclass(frozen=True)
 class _Generation:
-    """한 잎 세대 — 그 잎 자기 기록이 말하는 날과, 그 날들의 체결 집계.
-
-    세대가 둘 이상인 이유: 규칙을 바꿔 잎을 새로 열면 이전 잎은 보관으로 가고 새 잎이
-    같은 자리에 생긴다. 그 둘은 **다른 장부**다.
-    """
+    """한 잎 세대 — 그 잎 자기 기록이 말하는 날과, 그 날들의 체결 집계."""
 
     tag: str
     leaf: _Leaf
@@ -437,31 +320,18 @@ class _Generation:
     unmatched: list[dict[str, Any]]
     sends_by_day: dict[str, int]
     days: frozenset[str]
-    #: 날짜별 닫힌 왕복의 매수·매도 금액 — 비용은 왕복마다 걸린다(:func:`_round_trips`).
     round_trips: dict[str, list[_RoundTrip]] = field(default_factory=dict)
-    #: 날짜별 최대 미해결 대기(ms). 하한이다 — 재시작하면 0 에서 다시 센다.
     waited_ms: dict[str, int] = field(default_factory=dict)
-    #: 날짜별 잔고 평탄 해제(:data:`BROKER_FLAT_RELEASE_KIND`), 그리고 그 행의
-    #: 거래일을 정할 수 없어 어느 날짜 행에도 설 수 없는 것들.
     flat_releases: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     flat_releases_undated: list[dict[str, Any]] = field(default_factory=list)
-    #: 같은 모양으로, 원장이 거부해 **풀리지 않은** 해제 시도.
     flat_refusals: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     flat_refusals_undated: list[dict[str, Any]] = field(default_factory=list)
-    #: 날짜별 **모든** attempt, 봉인 seq 순(= 전송 시간순). ``perf --json`` 은
-    #: 운영자가 볼 것만 싣는다 — 전건은 ``read_leaf`` 의 ``attempts`` 다.
     attempts_by_day: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    #: ``attempt_id`` → 그 주문의 전량 체결.
     fills_by_attempt: dict[str, perf.Fill] = field(default_factory=dict)
-    #: 봉 id → 그 봉에서 나간 주문(여러 건이면 첫 전송).
     sends_by_bar: dict[str, dict[str, Any]] = field(default_factory=dict)
-    #: 결정 리더까지 읽었나 — 구간에 닿지 않는 세대는 체결 쪽만 읽는다.
     decisions_read: bool = True
-    #: 보관 디렉터리 아래 있나. 보관은 **이력**이다 — 런타임은 그 잎을 더 추적하지 않는다.
     archived: bool = False
-    #: 이 세대의 첫 봉 시각(ms). 한 날에 걸친 세대들의 순서가 이것으로 정해진다.
     started_ms: int | None = None
-    #: 그 잎 디렉터리의 mtime — 첫 봉을 읽지 못한 세대의 차선 순서(보관으로 옮겨진 때).
     moved_ms: float = 0.0
 
     @property
@@ -537,11 +407,7 @@ def _role_of(tenant: export_symbols.Tenant, roles: dict[str, dict[str, str]]) ->
 def _role_undeclared(
     tenant: export_symbols.Tenant, roles: dict[str, dict[str, str]]
 ) -> bool:
-    """역할표가 이 주식 트리의 역할을 말하지 않나 — 역할표를 읽지 못한 경우를 포함한다.
-
-    :func:`_role_of` 는 그런 트리를 «전략» 으로 낸다. 주식이 아닌 트리는 역할표를
-    보지 않으므로 여기서도 묻지 않는다.
-    """
+    """역할표가 이 주식 트리의 역할을 말하지 않나 — 역할표를 읽지 못한 경우를 포함한다."""
     # SAFETY: 역할을 모르는 주식 트리를 «전략» 과 구별하지 않으면 선언상 카나리아의 실적이 전략 합계에 들어간다
     return tenant.market == export_symbols.KIND_STOCK and not roles.get(
         tenant.symbol or "", {}
@@ -557,11 +423,7 @@ def _label_of(
 
 
 def transport_of(tree_dir: Path) -> str | None:
-    """그 트리의 활성 scope 가 말하는 전송 — ``KIS_MOCK`` 이거나 ``SYNTHETIC``.
-
-    값은 코드가 아니라 ``broker_scopes.yaml`` 이 말한다(비협상 규칙
-    «Configuration-driven only»). 읽지 못하면 ``None`` 이다.
-    """
+    """그 트리의 활성 scope 가 말하는 전송 — ``KIS_MOCK`` 이거나 ``SYNTHETIC``."""
     import yaml
 
     try:
@@ -588,21 +450,14 @@ def transport_of(tree_dir: Path) -> str | None:
 
 
 def source_of(transport: str | None) -> str | None:
-    """그 전송이 말하는 출처 — ``real``(모의 계좌의 실제 체결) · ``synthetic``.
-
-    모르는 전송은 ``None`` 이다. 「실제」로 둘러대면 합성 수가 실체결 합계에 섞인다.
-    """
+    """그 전송이 말하는 출처 — ``real``(모의 계좌의 실제 체결) · ``synthetic``."""
     return None if transport is None else SOURCE_BY_TRANSPORT.get(transport)
 
 
 def cost_contract(
     symbol: str | None, *, market: str, config_path: Path = EXECUTION_CONFIG
 ) -> str | None:
-    """그 종목의 계약 규격 이름 — 생산자와 **같은 방법**(``symbol_prefix`` 접두 일치).
-
-    읽지 못하거나 등록되지 않은 종목이면 ``None`` 이고, 그러면 비용 칸은 모두
-    «미설정» 이다(:func:`load_assumptions`).
-    """
+    """그 종목의 계약 규격 이름 — 생산자와 **같은 방법**(``symbol_prefix`` 접두 일치)."""
     if not symbol:
         return None
     import yaml
@@ -642,12 +497,7 @@ def load_assumptions(
 def load_stop_rule_ids(
     path: Path = bars_explain.PROBE_CONFIG_PATH,
 ) -> frozenset[str] | None:
-    """«이 규칙은 손절이다» 로 선언된 규칙 id 들. 선언이 **없으면** ``None``.
-
-    ``None`` 과 빈 집합은 다르다 — ``None`` 은 「어느 규칙이 손절인지 모른다」이고,
-    빈 집합은 「손절 규칙이 하나도 선언되지 않았다」다. 둘 다 발화를 가릴 수 없으므로
-    집행 판정은 ``null`` 이지만, 전자는 설정이 빠진 것이고 후자는 운영자의 선언이다.
-    """
+    """«이 규칙은 손절이다» 로 선언된 규칙 id 들. 선언이 **없으면** ``None``."""
     # SAFETY: 규칙 id 를 파이썬에 적으면 tenant 가 규칙 이름을 바꾼 날 손절 집행이 조용히 «발화 없음» 이 된다 — 그것이 게이트가 기다리는 바로 그 값이다
     import yaml
 
@@ -662,16 +512,7 @@ def load_stop_rule_ids(
 
 
 def tree_rule_ids(tree_dir: Path) -> frozenset[str] | None:
-    """그 트리의 전략이 선언한 규칙 id 전부. 읽지 못하면 ``None``(빈 집합이 아니다).
-
-    전략 파일을 고르는 것은 :func:`inspect_session._sole_strategy_file`, 규칙 id
-    도출은 :func:`bars_explain.rule_id_of` — 둘 다 이미 있는 것을 쓴다(커널의
-    ``cp3/strategy.py::_rule_id`` 와 어긋나면 엉뚱한 규칙을 가린다).
-
-    세 자리를 다 모은다 — 커널 ``cp3/strategy.py::_rule_index`` 가 등록하는 자리와
-    같다: 규칙의 ``decision.rationale`` · 그 ``decision.target.rationale`` ·
-    ``policy.default.rationale``. 봉마다 실리는 id 는 그 색인에서 나온다.
-    """
+    """그 트리의 전략이 선언한 규칙 id 전부. 읽지 못하면 ``None``(빈 집합이 아니다)."""
     import yaml
 
     try:
@@ -711,12 +552,7 @@ def tree_rule_ids(tree_dir: Path) -> frozenset[str] | None:
 
 
 def _price_field_of(tree_dir: Path) -> tuple[str | None, int | None]:
-    """그 트리가 가격으로 쓰는 **발행 필드 이름과 배수** — 내보내기와 같은 도출.
-
-    값은 ``construction.yaml::price_field_key`` 와 ``fields.yaml::publish`` 가
-    말한다(:func:`export_bars._price_field`). 읽지 못하면 ``(None, None)`` 이고,
-    그러면 결정가를 모르므로 가격 차이 칸이 ``null`` 이다.
-    """
+    """그 트리가 가격으로 쓰는 **발행 필드 이름과 배수** — 내보내기와 같은 도출."""
     import yaml
 
     try:
@@ -744,7 +580,6 @@ def _cost_block(contract: str | None, a: costs.CostAssumptions) -> dict[str, Any
     }
     unset = [name for name, value in sorted(rates.items()) if value is None]
     if not a.sell_tax_applicable:
-        # 선물 계약의 거래세는 **해당 없음**이다 — 「값을 정하지 않았다」가 아니다.
         unset = [name for name in unset if name != "sell_tax_rate"]
     return {
         "contract": contract,
@@ -818,24 +653,15 @@ def _booted(session: status_board.TenantSession | None) -> bool:
 
 
 def _bars_ran(session: status_board.TenantSession | None) -> bool:
-    """그 날 **봉이 돌았나** — 러너가 BOOT 까지 갔으면 참이다.
-
-    :func:`_booted` 과 다른 점: 부팅 **뒤** 에 적힌 ABORT 도 봉이 돈 날로 센다.
-    ``run_tenant_session.sh`` 는 producer 가 장중에 멎은 날의 ABORT 를 BOOT 뒤에
-    적는다 — 그것을 「잎을 열지 않았다」로 읽으면 그 날 집행된 손절의 판정이 사라진다.
-    """
+    """그 날 **봉이 돌았나** — 러너가 BOOT 까지 갔으면 참이다."""
     return session is not None and session.runner.boot_at is not None
 
 
 def _ongoing(
     session: status_board.TenantSession | None, today: _dt.date | None
 ) -> bool:
-    """아직 끝나지 않은 날인가 — **오늘(또는 그 뒤)**의 세션이고 상태가 종료 상태가 아닐 때.
-
-    지난 날짜의 비종료 상태는 «도는 중» 이 아니라 그때 죽은 세션이다(지난 날짜에는
-    생존 확인을 하지 않는다 — ``_sessions_by_tenant``). 그것을 진행 중으로 적으면 그
-    날이 영원히 판정 밖에 남는다.
-    """
+    """아직 끝나지 않은 날인가 — **오늘(또는 그 뒤)**의 세션이고 상태가 종료 상태가 아닐 때."""
+    # SAFETY: 지난 날짜의 비종료 상태를 «도는 중» 으로 적으면 그 날이 영원히 판정 밖에 남는다 — 그것은 그때 죽은 세션이다
     if session is None or _settled(session):
         return False
     return today is None or session.day >= today.strftime("%Y%m%d")
@@ -902,14 +728,7 @@ def _index_leaf(leaf: _Leaf) -> _Index:
 def _day_facts(
     gen: _Generation, day_key: str
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """그날 그 세대의 «청산 평가 가능 여부» 와 위험 단계 보유 증명 — 상태판과 같은 도출.
-
-    사유 행은 **변할 때만** 기록되고 런타임은 부팅마다 ``PRESENT`` 에서 다시
-    시작하므로, 앞 부팅의 사유를 뒤 부팅의 봉에 물려주면 평가된 봉이 「손절 꺼짐」
-    으로 읽힌다. 이 도구가 따로 세지 않고 M5 의
-    :func:`status_board.exit_evaluability` 하나에 묻는 이유가 그것이다 — 그 함수가
-    부팅 경계에서 ``PRESENT`` 로 되돌린다.
-    """
+    """그날 그 세대의 «청산 평가 가능 여부» 와 위험 단계 보유 증명 — 상태판과 같은 도출."""
     # SAFETY: 부팅 행을 넘기지 않거나 구간을 날의 모든 부팅으로 잡지 않으면 같은 날 재시작 뒤의 봉이 앞 부팅의 사유를 물려받아, 포지션을 실은 봉이 「청산 평가 불가」로 적힌다(#1241 의 3)
     records = gen.index.records_by_day.get(day_key, [])
     span = status_board.day_seq_span(gen.leaf.facts, records)
@@ -1038,17 +857,7 @@ class _RoundTrip:
 
 
 def _round_trips(report: perf.LeafReport) -> dict[str, list[_RoundTrip]]:
-    """그 잎의 체결을 ``perf`` 와 **같은 순서·같은 FIFO** 로 짝지어 날짜별 왕복.
-
-    비용은 왕복마다 「매수 금액 + 매도 금액」 에 걸리는데 ``perf`` 의 날짜 줄은 그
-    금액을 싣지 않는다(짝지은 수량·가격은 :func:`perf._fifo` 안에만 있다). 그래서
-    같은 입력을 같은 순서로 다시 짝짓는다 — 순서가 어긋나면 그 금액으로 뺀 비용이
-    화면의 비용 전 손익과 **다른 왕복**의 것이 된다. :func:`_after_costs` 가 왕복
-    수를 ``perf`` 의 것과 맞춰 보는 이유도 그것이다.
-
-    가격을 모르는 체결은 왕복으로 세지 않는다 — ``perf`` 가 그 날을 「손익 모름」
-    으로 적고(:attr:`perf._DayRow.pnl_known`), 그 날의 비용 칸도 ``None`` 이다.
-    """
+    """그 잎의 체결을 ``perf`` 와 **같은 순서·같은 FIFO** 로 짝지어 날짜별 왕복."""
     lots: deque[list[Any]] = deque()
     out: dict[str, list[_RoundTrip]] = {}
     for fill in sorted(
@@ -1077,11 +886,7 @@ def _round_trips(report: perf.LeafReport) -> dict[str, list[_RoundTrip]]:
 
 
 def _waited_by_day(leaf: _Leaf, index: _Index) -> dict[str, int]:
-    """날짜별 최대 ``unresolved_waited_ms`` — 그 잎의 **모든** attempt 에서.
-
-    ``perf`` 의 종목 문서는 운영자가 볼 attempt 만 싣는다
-    (:func:`perf._needs_an_operators_eye`) — 전건은 ``read_leaf`` 의 ``attempts`` 다.
-    """
+    """날짜별 최대 ``unresolved_waited_ms`` — 그 잎의 **모든** attempt 에서."""
     out: dict[str, int] = {}
     for attempt in leaf.report.attempts:
         waited = attempt["unresolved_waited_ms"]
@@ -1098,11 +903,7 @@ def _waited_by_day(leaf: _Leaf, index: _Index) -> dict[str, int]:
 def _attempts_by_day(
     leaf: _Leaf, index: _Index
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
-    """``(날짜별 attempt(전송 시간순), 봉 id → 그 봉에서 나간 주문)``.
-
-    날은 그 주문의 거래일이고, 거래일이 없으면 그 주문을 낸 봉의 날이다
-    (:func:`_unresolved_by_day` 와 같은 귀속).
-    """
+    """``(날짜별 attempt(전송 시간순), 봉 id → 그 봉에서 나간 주문)``."""
     by_day: dict[str, list[tuple[int, dict[str, Any]]]] = {}
     by_bar: dict[str, dict[str, Any]] = {}
     for attempt in leaf.report.attempts:
@@ -1145,11 +946,8 @@ def _sum_costs(
 def _after_costs(
     gen: _Generation, day_key: str, assumptions: costs.CostAssumptions
 ) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
-    """그 세대가 그날 닫은 왕복의 ``(수수료, 세금, 비용 후 손익)``.
-
-    왕복이 없는 날은 ``(0, 0, 0)`` 이다 — 「뺄 비용이 없다」 와 「비용률을 모른다」
-    를 한 칸으로 그리면 둘 다 거짓이 된다(``hypothetical_pnl`` 의 같은 이유).
-    """
+    """그 세대가 그날 닫은 왕복의 ``(수수료, 세금, 비용 후 손익)``."""
+    # SAFETY: 왕복이 없는 날은 ``(0, 0, 0)`` 이다 — 「뺄 비용이 없다」 와 「비용률을 모른다」 를 한 칸으로 그리면 둘 다 거짓이 된다
     row = gen.rows.get(day_key)
     gross = Decimal(0) if row is None else _amount(row["pnl_krw"])
     # SAFETY: 손익을 모르는 날의 비용 후 손익은 셀 수 없다 — 비용 전 손익이 None 인 칸 옆에 수를 적으면 그 수가 그 날의 결과로 읽힌다
@@ -1212,10 +1010,7 @@ def _generation_risk(
     countable: Mapping[str, bool],
     assumptions: costs.CostAssumptions,
 ) -> dict[str, Any]:
-    """그 세대의 날짜별 비용 후 손익으로 낙폭 통계 — 세대를 넘겨 더하지 않는다.
-
-    손익을 모르는 날이 하나라도 끼면 셋 다 ``None`` 이다(:func:`risk_stats.drawdown_stats`).
-    """
+    """그 세대의 날짜별 비용 후 손익으로 낙폭 통계 — 세대를 넘겨 더하지 않는다."""
     # SAFETY: risk_stats 에는 Decimal 과 None 만 넘긴다 — int·float 를 섞으면 누적에서 타입이 섞이거나 예외가 난다
     days = [key for key in day_keys if key in gen.days]
     series: list[Decimal | None] = [
@@ -1236,11 +1031,7 @@ def _generation_risk(
 def _unresolved_by_day(
     leaf: _Leaf, index: _Index, symbols: Sequence[dict[str, Any]]
 ) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
-    """집계 밖 attempt 를 ``(날짜별, 날짜를 정할 수 없는 것)`` 으로.
-
-    거래일이 없는 attempt 는 그 주문을 낸 봉의 날로 떨어뜨리고, 그래도 날을 모르면
-    **버리지 않고** 두 번째 목록으로 낸다.
-    """
+    """집계 밖 attempt 를 ``(날짜별, 날짜를 정할 수 없는 것)`` 으로."""
     # SAFETY: 날을 정할 수 없는 미해결 주문을 버리면 브로커에 살아 있을 수 있는 주문이 어느 표에도 없이 사라진다
     out: dict[str, list[dict[str, Any]]] = {}
     undated: list[dict[str, Any]] = []
@@ -1270,13 +1061,7 @@ def _unresolved_by_day(
 def _flat_releases_by_day(
     items: list[dict[str, Any]],
 ) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
-    """해제(또는 거부된 해제)를 ``(날짜별, 날짜를 정할 수 없는 것)`` 으로.
-
-    날은 그 행의 ``trading_date`` 다 — 해제를 낸 폴이 그 거래일 안에서 잔고를 두 번
-    읽은 것이 인식 조건이므로(결정 기록 DR-0006 §4-1), 다른 날의 봉으로 떨어뜨릴
-    근거가 없다. 거부 항목의 ``trading_date`` 도 그 시도의 해제 행이 적은 값이다
-    (:func:`flat_release.outcomes` 가 ``(거래일, command_id)`` 로 가른다).
-    """
+    """해제(또는 거부된 해제)를 ``(날짜별, 날짜를 정할 수 없는 것)`` 으로."""
     # SAFETY: 날을 정할 수 없는 해제를 버리면 예약이 풀린 사실이 어느 표에도 없이 사라지고, 원장에는 FINAL_QUANTITY_PROOF 만 남아 체결로 증명된 해제처럼 읽힌다
     out: dict[str, list[dict[str, Any]]] = {}
     undated: list[dict[str, Any]] = []
@@ -1290,14 +1075,7 @@ def _flat_releases_by_day(
 
 
 def _still_open(attempt: dict[str, Any]) -> bool:
-    """그 주문이 **아직 체결될 수 있나** — 뒷날의 판정을 바꾸는 것은 이것뿐이다.
-
-    런타임이 «브로커가 받지 않았다» 로 닫은 attempt(:func:`perf._never_sent`)는
-    미해결이 아니라 비체결 종료다 — 다시 채워지지 않는다. 다만 런타임 자신이 그
-    판정을 더 믿지 않는 자리가 있고(포지션 리더의 ``_read_never_accepted``), 그 네
-    경우는 :func:`perf._never_sent_retraction` 하나가 말한다 — ``perf`` 의 ``status``
-    와 라벨도 같은 함수를 읽으므로 CLI 와 일지가 같은 주문을 서로 다르게 적지 않는다.
-    """
+    """그 주문이 **아직 체결될 수 있나** — 뒷날의 판정을 바꾸는 것은 이것뿐이다."""
     # SAFETY: 런타임이 그 판정을 되돌리는 경우를 여기서 보지 않으면 브로커에 살아 있는 수량이 일지에서 «없던 일» 로 읽힌다
     if not perf._never_sent(attempt):
         return True
@@ -1312,11 +1090,7 @@ def _public(entry: dict[str, Any]) -> dict[str, Any]:
 def _stray_entries(
     symbols: Sequence[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """``perf`` 가 집계에 넣지 못한 체결 — ``(방향 모름·날 모름, 짝 없는 매도)``.
-
-    ``perf`` 는 이것들을 종목 문서에만 적는다. 날짜 행까지 오지 않으면 그 날이
-    «왕복 0 · 깨끗» 으로 읽히는데, 실제로는 세지 못한 체결이 있었던 날이다.
-    """
+    """``perf`` 가 집계에 넣지 못한 체결 — ``(방향 모름·날 모름, 짝 없는 매도)``."""
     unattributed = [
         {
             "date": _iso(stray["trading_date"]),
@@ -1341,11 +1115,7 @@ def _stray_entries(
 
 
 def _stray_taints_every_day(entry: Mapping[str, Any]) -> bool:
-    """이 집계 밖 체결이 그 tenant 의 **모든 날**을 빼나 — 날짜 행과 ``taints`` 가 읽는 한 자리.
-
-    날을 모르는 체결은 라이브 세대에서 어느 날의 것일 수도 있다. 보관된 세대의 것은
-    어느 날도 빼지 않는다 — 날을 모르고 그 잎은 더 자라지 않는다.
-    """
+    """이 집계 밖 체결이 그 tenant 의 **모든 날**을 빼나 — 날짜 행과 ``taints`` 가 읽는 한 자리."""
     return entry["date"] is None and entry["generation_state"] == GENERATION_LIVE
 
 
@@ -1375,11 +1145,7 @@ def _iso(day_key: Any) -> str | None:
 
 
 def _generation_tag(path: Path, bases: Sequence[str], live_name: str | None) -> str:
-    """그 잎 디렉터리의 세대 이름 — 보관이면 꼬리표, 지금 쓰는 잎이면 :data:`LIVE_GENERATION`.
-
-    보관이 아닌 잎이 둘 이상일 수 있다 — 선물 트리는 월물마다 잎이 하나이고 롤 뒤에도
-    지난 월물의 잎이 그 자리에 남는다.
-    """
+    """그 잎 디렉터리의 세대 이름 — 보관이면 꼬리표, 지금 쓰는 잎이면 :data:`LIVE_GENERATION`."""
     if path.parent.name != ARCHIVE_DIRNAME:
         # SAFETY: 월물이 구른 선물 트리의 잎 둘을 다 `live` 로 적으면 두 세대가 같은 이름으로 서서 어느 쪽 수인지 가릴 수 없다
         return LIVE_GENERATION if path.name == live_name else path.name
@@ -1401,11 +1167,7 @@ def _candidate_leaves(
     state_dir: Path,
     live_name: str | None,
 ) -> tuple[list[tuple[str, Path]], list[Note]]:
-    """이 tenant 의 잎 세대 전부 — 라이브 자리와 러너가 말한 자리, 그리고 보관된 것 전부.
-
-    세션이 적은 잎 경로만 모으면 **재창세 전의 날**이 새 잎에서 읽힌다(그 잎에는 그 날의
-    기록이 없으니 «거래 0 · 손익 0 · 깨끗» 으로 읽힌다). 보관 디렉터리를 같이 찾는다.
-    """
+    """이 tenant 의 잎 세대 전부 — 라이브 자리와 러너가 말한 자리, 그리고 보관된 것 전부."""
     named: list[Path] = []
     for day_key in sorted(sessions):
         leaf = sessions[day_key].runner.data_leaf
@@ -1448,11 +1210,7 @@ def _candidate_leaves(
 
 
 def _snapshot_facts(path: Path) -> tuple[frozenset[str] | None, int | None]:
-    """그 잎이 가진 봉의 날과 **첫 봉의 시각(ms)** — 시세 저장소만 읽는 싼 질의.
-
-    시각은 한 날에 걸친 세대들의 순서다(꼬리표 이름은 순서가 아니다). 읽지 못하면
-    ``(None, None)`` 이고 그때 순서는 디렉터리 mtime 으로 내려간다.
-    """
+    """그 잎이 가진 봉의 날과 **첫 봉의 시각(ms)** — 시세 저장소만 읽는 싼 질의."""
     try:
         snapshots = si.read_snapshots(path)
     except Exception:  # noqa: BLE001 — 사유는 결정 리더가 다시 말한다
@@ -1623,12 +1381,7 @@ def _generations(
 
 
 def _generation_order(gen: _Generation) -> tuple[Any, ...]:
-    """세대의 순서 — 날, 그리고 한 날에 걸친 것은 **첫 봉의 시각**이 가른다.
-
-    꼬리표 이름은 순서가 아니다(사람이 붙인 말이다) — 이름으로 세우면 장중 재창세에서
-    «이전 세대 X 는 여기서 끝난다» 가 엉뚱한 세대를 가리킨다. 첫 봉을 읽지 못한 세대는
-    디렉터리 mtime(보관으로 옮겨진 때)으로, 그것도 같으면 꼬리표로 내려간다.
-    """
+    """세대의 순서 — 날, 그리고 한 날에 걸친 것은 **첫 봉의 시각**이 가른다."""
     return (
         gen.first_day or "99999999",
         gen.last_day or "99999999",
@@ -1683,13 +1436,7 @@ def _merged_row(
 
 
 def _boundary_notes(generations: Sequence[_Generation]) -> dict[str, dict[str, Any]]:
-    """세대가 끝난 날 → 그 사실과 이전 세대가 남긴 미청산. 새 잎은 빈 장부로 시작한다.
-
-    한 세대의 끝은 **그 세대가 끝난 뒤에 처음 시작한 세대**의 첫 날이다. 한 날에 둘 이상이
-    끝났으면(장중에 잎을 여러 번 새로 연 날) 그 날에서 **더한다** — 날마다 덮어쓰면 미청산을
-    남긴 세대가 겹친 세대에 가려진다(A 가 미청산으로 끝나고 B 가 다음 날 하루만 돌고 같은
-    날 또 새 잎이 열리면, (A,B) 가 (B,새 잎) 에 덮여 A 의 미청산이 사라졌다).
-    """
+    """세대가 끝난 날 → 그 사실과 이전 세대가 남긴 미청산. 새 잎은 빈 장부로 시작한다."""
     # SAFETY: 한 날의 경계를 덮어쓰면 미청산을 남긴 세대가 겹친 세대에 가려져 그 날이 «깨끗» 으로 세어진다
     out: dict[str, dict[str, Any]] = {}
     for index, older in enumerate(generations):
@@ -1718,21 +1465,13 @@ def _boundary_notes(generations: Sequence[_Generation]) -> dict[str, dict[str, A
     return out
 
 
-#: 끝이 없는 구간의 끝 — 어떤 ``YYYYMMDD`` 보다 크다(라이브 세대의 미해결).
 _OPEN_END = "99999999"
 
 
 def _taint_span(
     gen: _Generation, day_key: str | None, *, forward: bool
 ) -> tuple[str, str] | None:
-    """이 한 건이 «깨끗한 날» 에서 빼는 날들 — 닫힌 구간. 빼지 않으면 ``None``.
-
-    라이브 세대의 미해결 주문은 브로커에 아직 살아 있을 수 있어 **뒷날에도** 체결될 수
-    있다 — 그 날부터 끝이 없다(잎이 그 주문을 해결로 적으면 그때부터 빠진다). 날을
-    정할 수 없으면 모든 날이다. 보관된 세대의 미해결은 그 세대가 **마지막으로 선
-    날**까지다. 런타임이 비체결로 닫은 것(:func:`_still_open` 이 거짓)과 이미 관측된
-    체결은 자기 날만이다.
-    """
+    """이 한 건이 «깨끗한 날» 에서 빼는 날들 — 닫힌 구간. 빼지 않으면 ``None``."""
     # SAFETY: 런타임이 «브로커가 받지 않았다» 로 닫은 주문을 아직 열린 주문처럼 다루면 그 날 뒤의 모든 날이 영영 깨끗한 날에서 빠진다 — 그 주문은 다시 채워지지 않는다
     if not forward:
         return None if day_key is None else (day_key, day_key)
@@ -1748,12 +1487,7 @@ def _taint_span(
 
 @dataclass(frozen=True)
 class _Taints:
-    """미해결 주문이 더럽히는 날 — **구간과 무관하게** 정해진다.
-
-    같은 날은 어떤 ``--from``/``--to`` 로 봐도 같은 판정이어야 하고, 그 잎이 지금 라이브
-    자리에 있든 보관으로 옮겨졌든 같아야 한다. 그래서 판정의 입력은 구간도 자리도 아니라
-    세대와 날이다(:func:`_taint_span`).
-    """
+    """미해결 주문이 더럽히는 날 — **구간과 무관하게** 정해진다."""
 
     spans: tuple[tuple[str, str], ...]
 
@@ -1790,16 +1524,9 @@ def _taints_entry(
 
 @dataclass(frozen=True)
 class _BarFacts:
-    """내보낸 봉 문서가 아는 것 — 봉마다 발화한 규칙 id 와 그 봉의 가격.
+    """내보낸 봉 문서가 아는 것 — 봉마다 발화한 규칙 id 와 그 봉의 가격."""
 
-    ``read`` 와 ``bars`` 가 따로 있는 이유: 규칙 id 가 **없다**는 것은 「그 봉은
-    손절이 아니었다」 와 「그 봉이 이 문서에 없다」 둘 다이고, 뒤쪽을 앞쪽으로 읽으면
-    손절이 실제로 닫은 날이 «발화 없음»(``UNOBSERVED``)으로 보고된다.
-    """
-
-    #: 문서를 **읽었나**. 거짓이면 ``bars`` 는 비어 있고 그 날에 대해 아무것도 모른다.
     read: bool = False
-    #: 그 문서가 담은 봉 id 전부 — 규칙이 발화하지 않은 봉도 담는다.
     bars: frozenset[str] = frozenset()
     rules: dict[str, str] = field(default_factory=dict)
     prices: dict[str, Decimal] = field(default_factory=dict)
@@ -1812,13 +1539,7 @@ def _bar_facts(
     price_field: str | None = None,
     price_scale: int | None = None,
 ) -> _BarFacts:
-    """내보낸 봉 문서의 봉 → 발화한 규칙 id, 그리고 그 봉의 **결정가**.
-
-    규칙 id 는 durable evidence 에 **없다**(``session_inputs.build_live_lineage``
-    의 ``rule_id``: always null) — 유일하게 그것을 아는 기록이 이 문서다. 봉의
-    가격도 증거에 없다(발행 필드 값은 봉 문서에만 있다). 없으면 빈 매핑이고,
-    그때 청산은 규칙별로 갈리지 않고 결정가는 ``null`` 이다(지어내지 않는다).
-    """
+    """내보낸 봉 문서의 봉 → 발화한 규칙 id, 그리고 그 봉의 **결정가**."""
     if bars_dir is None or not session_name:
         return _BarFacts()
     try:
@@ -1927,11 +1648,7 @@ def _quantities(
 
 
 def _never_received(attempt: Mapping[str, Any]) -> bool:
-    """브로커가 그 주문을 **받지 않았다** — 미체결 전송이 아니다.
-
-    런타임 자신이 그 판정을 되돌리는 자리가 있고(:func:`_still_open`), 되돌린
-    주문은 브로커에 살아 있을 수 있으므로 여기서도 전송으로 센다.
-    """
+    """브로커가 그 주문을 **받지 않았다** — 미체결 전송이 아니다."""
     # SAFETY: 되돌려진 판정까지 「받지 않았다」로 세면 브로커에 남은 수량이 집행 통계에서 빠져, 그 날의 체결 상태 합이 실제 전송보다 작아진다
     return perf._never_sent(dict(attempt)) and not _still_open(dict(attempt))
 
@@ -1939,15 +1656,7 @@ def _never_received(attempt: Mapping[str, Any]) -> bool:
 def _fill_states(
     generations: Sequence[_Generation], day_key: str
 ) -> dict[str, int | None]:
-    """그날 전송의 체결 상태별 건수와, 같은 방향 재시도의 **추정** 건수.
-
-    재지정 사건은 증거에 없다 — 재시도는 «앞 전송이 비체결로 끝난 뒤 같은 방향의
-    새 전송» 으로 추정한 수이고, 키 이름이 그것을 말한다
-    (:func:`execution_stats.same_side_retry_count_estimated`).
-
-    브로커가 받지 않은 주문은 넷 중 어디에도 들어가지 않는다 — 그것은 «미체결 전송»
-    이 아니라 나가지 않은 주문이고, ``never_sent`` 로 따로 센다.
-    """
+    """그날 전송의 체결 상태별 건수와, 같은 방향 재시도의 **추정** 건수."""
     pairs: list[tuple[int, int | None]] = []
     retries = 0
     unreadable = 0
@@ -1980,12 +1689,7 @@ def _fill_states(
 def _price_paths(
     generations: Sequence[_Generation], day_key: str, prices: Mapping[str, Decimal]
 ) -> list[dict[str, Any]]:
-    """그날 전송마다 결정가 → 전송가 → 체결가의 **불리한 쪽이 양수**인 차이.
-
-    결정가는 그 전송을 낸 봉의 가격 필드다(전송 seq → 봉 연결은 이미 있다). 봉을
-    못 찾거나 봉 문서가 없으면 ``null`` 이다. 브로커가 받지 않은 주문은 줄이 나지
-    않는다 — 집행된 가격이 없으므로 가격 차이도 없다.
-    """
+    """그날 전송마다 결정가 → 전송가 → 체결가의 **불리한 쪽이 양수**인 차이."""
     out: list[dict[str, Any]] = []
     for gen in generations:
         for attempt in gen.attempts_by_day.get(day_key, []):
@@ -2028,23 +1732,7 @@ def _stop_execution(
     no_records: bool,
     unreadable: bool,
 ) -> dict[str, Any]:
-    """``null`` 판정의 사유가 여럿이므로 옆 키들이 그것을 가른다 — 한 칸으로 읽지 말 것.
-
-    어느 규칙이 손절인지는 **설정**이 말하고(:func:`load_stop_rule_ids`), 그 규칙이
-    이 트리에 있는지는 트리의 전략이, 어느 봉이 그것을 발화했는지는 내보낸 봉
-    문서만 안다. 판정이 ``null`` 인 사유는 서로 다른 뜻이다:
-    ``rule_ids_declared`` 거짓(설정에 목록이 없거나 비었다) · ``stop_rule_in_tree``
-    가 거짓(이 트리에 손절 규칙이 없다)이나 ``null``(트리의 규칙이나 그 선언을 읽지
-    못했다) · ``decision_bars_covered`` 거짓(그 날의 결정 봉을 봉 문서가 다 담지
-    않았다 · 그 날의 기록을 읽지 못했다 · 봉이 돌았는데 그 날의 기록이 없다 · 그 날 뒤에
-    트리의 규칙이 바뀌었다 · 봉인 행을
-    다 읽지 못한 세대가 그 날의 기록을 갖는다) · 그 날 **봉이 돌지 않았다**(세션이
-    없다 · BOOT 전에 끝났다 — 봉이 돈 뒤 장중에 죽거나 producer 가 멎거나 ``rc`` 가
-    불량한 날은 판정한다) · 그 날이 아직 진행 중이다 · 발화마다의 ``verdict`` 가 ``null``
-    (전송됐는데 체결 수량을 모르거나, 체결은 있고 주문 수량을 몰라 부분·전량을 가를 수
-    없거나, 전송이 있었는지 자체를 모른다) · ``firings`` 가 여러
-    세대에 걸치거나 섞인 결과여서 하루로 접을 수 없는 날.
-    """
+    """``null`` 판정의 사유가 여럿이므로 옆 키들이 그것을 가른다 — 한 칸으로 읽지 말 것."""
     # SAFETY: 선언이 빈 목록인 것과 없는 것을 「발화 없음」으로 읽지 않는다 — 어느 규칙이 손절인지 모르는 날이 UNOBSERVED 로 보고되면 게이트가 열리지 않는 사실이 열린 것처럼 보인다
     declared = bool(stop_rule_ids)
     declared_ids = stop_rule_ids or frozenset()
@@ -2098,10 +1786,7 @@ def _stop_execution(
         covered = False
     return {
         "rule_ids_declared": declared,
-        # 선언된 손절 규칙이 **이 트리의 전략에** 있나. 없으면(카나리아 · 선물)
-        # 그 날은 «발화 없음» 이 아니다 — 발화할 규칙 자체가 없다.
         "stop_rule_in_tree": in_tree,
-        # 그 날의 결정 봉이 **전부** 봉 문서에 있고 그 날을 셀 수 있나.
         "decision_bars_covered": covered,
         "verdict": _stop_verdict(
             firings,
@@ -2124,13 +1809,7 @@ def _stop_verdict(
     running: bool,
     covered: bool,
 ) -> str | None:
-    """그 날 그 tenant 의 ``STOP_EXECUTION`` — 접을 수 없으면 ``null`` 이다.
-
-    ``bars_ran`` 은 그 날 **봉이 돌았나**(:func:`_bars_ran` — 러너가 BOOT 까지
-    갔다)다. 부팅 결과가 «거부» 인 날은 두 가지다: BOOT 전에 끝난 날(봉이 돌지
-    않았다)과, 봉이 돈 뒤 장중에 죽거나 producer 가 멎거나 ``rc`` 가 불량해 깨끗하지
-    않은 날. 뒤쪽은 판정한다 — 그 날 실제로 집행된 손절의 판정을 지우지 않는다.
-    """
+    """그 날 그 tenant 의 ``STOP_EXECUTION`` — 접을 수 없으면 ``null`` 이다."""
     # SAFETY: 손절 규칙이 없는 트리(카나리아 · 선물)와 봉이 돌지 않은 날(세션 없음 · BOOT 전 종료)과 진행 중인 날을 UNOBSERVED 로 적으면 「손절 규칙이 있는데 한 번도 발화하지 않았다」로 읽힌다 — 게이트 문서의 UNOBSERVED 는 그 뜻이다. 진행 중인 날은 뒤에 발화가 더 올 수 있으므로 날 판정만 접지 않고 발화별 판정은 그대로 둔다
     if not declared or in_tree is not True or not bars_ran or running or not covered:
         return None
@@ -2166,12 +1845,7 @@ def _last_decision_bar(generations: Sequence[_Generation], day_key: str) -> str 
 def _stop_firing(
     gen: _Generation, *, bar: str, rule_id: str, send_unknown: bool
 ) -> dict[str, Any]:
-    """손절 발화 하나 — 그 봉에서 나간 주문과 그 결과.
-
-    ``send_unknown`` 은 «이 봉의 전송이 있었는지 알 수 없다» 다(봉인 행을 다 읽지 못한
-    세대 · 진행 중인 날의 마지막 봉). 봉인을 **읽었으면** 전송은 사실이므로 그 발화의
-    판정은 그대로다 — 모르는 것은 봉인이 없는 경우뿐이다.
-    """
+    """손절 발화 하나 — 그 봉에서 나간 주문과 그 결과."""
     attempt = gen.sends_by_bar.get(bar)
     fill = (
         None
@@ -2212,11 +1886,7 @@ def _stop_firing(
 
 
 def _decisions(generations: Sequence[_Generation], day_key: str) -> dict[str, Any]:
-    """그날 **결정된 제안**과 **봉인된 주문**의 수, 그리고 마지막 흐름 정지.
-
-    둘을 따로 낸다 — 제안이 있고 전송이 0 인 tenant(선물 두 트리)는 «거래가 없었다»
-    가 아니라 «주문에 이르지 못했다» 이고, 한 수로 합치면 그 사실이 사라진다.
-    """
+    """그날 **결정된 제안**과 **봉인된 주문**의 수, 그리고 마지막 흐름 정지."""
     proposals = 0
     sends = 0
     halt: dict[str, Any] | None = None
@@ -2270,9 +1940,7 @@ def _resolve_symbol(
     sessions: dict[str, status_board.TenantSession],
     day_keys: Sequence[str],
 ) -> str | None:
-    """그 tenant 의 종목. 선물 트리는 계약 코드를 선언하지 않는다(월물이 구른다) —
-    그날 돈 세션이 말한 월물을 쓰고, 세션이 없으면 비운다(``export_symbols`` 와 같은 규칙).
-    """
+    """그 tenant 의 종목. 선물 트리는 계약 코드를 선언하지 않는다(월물이 구른다) —"""
     symbol = tenant.symbol
     for day_key in day_keys:
         session = sessions.get(day_key)
@@ -2287,13 +1955,7 @@ def _outside_days(
     rendered: frozenset[str],
     day_keys: Sequence[str],
 ) -> list[dict[str, Any]]:
-    """날짜 행에 설 수 없는 미해결 주문 — 날을 모르는 것과 구간 밖의 날에 열린 것.
-
-    행이 없는 날의 미해결을 조용히 버리면 «구간 전부 미해결 0» 이 된다. 이 목록에
-    있다는 것이 곧 «이 구간의 판정을 바꾼다» 는 뜻은 아니다 — 그것은 ``taints`` 가
-    말한다(구간 뒤의 날에 열린 것과, 그 세대가 산 날이 구간에 닿지 않는 보관 세대의
-    것은 바꾸지 않는다).
-    """
+    """날짜 행에 설 수 없는 미해결 주문 — 날을 모르는 것과 구간 밖의 날에 열린 것."""
     start_key = day_keys[0] if day_keys else None
     end_key = day_keys[-1] if day_keys else None
     out: list[dict[str, Any]] = []
@@ -2392,14 +2054,8 @@ def _end_check_int(value: Any) -> int | None:
 def read_end_check(
     session: status_board.TenantSession | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """그 세션의 종료 점검 기록과, 온전히 읽지 못했을 때의 사유 한 문장.
-
-    ``None`` 은 «기록이 없다» 다 — 이 점검 전의 날이거나, 물어볼 브로커가 없는 선물
-    tenant 다. 그 날의 판정은 전과 같다(지난 날들을 뒤늦게 더럽히지 않는다).
-
-    파일이 **있는데** 아는 스키마·결과가 아니면 「모름」으로 읽고 사유를 적는다.
-    SAFETY: 모양을 모르는 기록을 「평탄」으로 읽지 않는다 — 그러면 깨뜨린 기록 하나가 남은 보유를 지우고, 이 점검이 있는 이유가 없어진다
-    """
+    """그 세션의 종료 점검 기록과, 온전히 읽지 못했을 때의 사유 한 문장."""
+    # SAFETY: 모양을 모르는 기록을 「평탄」으로 읽지 않는다 — 그러면 깨뜨린 기록 하나가 남은 보유를 지우고, 이 점검이 있는 이유가 없어진다
     if session is None:
         return None, None
     path = session.path / END_CHECK_FILE
@@ -2438,11 +2094,7 @@ def read_end_check(
 
 
 def _end_check_disagrees(end_check: dict[str, Any] | None, holding: int) -> bool:
-    """증거의 마감 보유와 브로커 조회가 «주식이 남았는가» 에서 갈리는가.
-
-    미체결 주문만 남은 ``not_flat``(보유 0)은 어긋남이 **아니다** — 두 기록이 「주식은
-    없다」로 같은 말을 한다. 그 날은 ``not_flat`` 자체로 이미 깨끗한 날이 아니다.
-    """
+    """증거의 마감 보유와 브로커 조회가 «주식이 남았는가» 에서 갈리는가."""
     if end_check is None:
         return False
     if end_check["outcome"] == END_CHECK_FLAT:
@@ -2538,8 +2190,6 @@ def tenant_block(
     bars_by_session: dict[str, _BarFacts] = {}
     price_field, price_scale = _price_field_of(tree_dir)
     stop_rule_ids = load_stop_rule_ids(stop_rules_config)
-    # 선언된 손절 규칙이 **이 트리에** 있나. 트리의 규칙을 읽지 못하면 ``None``
-    # 이고, 그때 그 날의 손절 판정은 «발화 없음» 이 아니라 모름이다.
     tree_rules = tree_rule_ids(tree_dir)
     # SAFETY: 선언이 비었을 때 「이 트리에 손절이 없다」로 단정하지 않는다 — 어느 id 가 손절인지 모르는 채로 트리를 가릴 수는 없다
     stop_in_tree = (
@@ -2574,7 +2224,6 @@ def tenant_block(
             entry for gen in mine for entry in gen.unresolved.get(day_key, [])
         ]
         holding = _holding(generations, day_key)
-        # 그 저녁 브로커가 말한 것. 기록이 없으면(이 점검 전의 날 · 선물) 판정은 그대로다.
         # SAFETY: 구간과 무관하다 — 그 날 세션의 성질이므로 --from/--to 를 어떻게 잡아도 같은 값이어야 한다
         end_check, end_check_error = read_end_check(session)
         if end_check_error is not None:
@@ -2633,11 +2282,8 @@ def tenant_block(
                     exit_side=exit_side,
                     rule_by_bar=bar_facts.rules,
                 ),
-                # 전송마다 결정가 → 전송가 → 체결가(불리한 쪽이 양수).
                 "price_paths": _price_paths(mine, day_key, bar_facts.prices),
-                # 그날 전송의 체결 상태 건수와 같은 방향 재시도의 **추정** 건수.
                 "fill_states": _fill_states(mine, day_key),
-                # 손절 집행 — 판정이 ``null`` 인 사유는 옆 키들이 가른다.
                 "stop_execution": _stop_execution(
                     mine,
                     day_key,
@@ -2653,22 +2299,14 @@ def tenant_block(
                 "holding_at_close": holding,
                 "end_check": end_check,
                 "unresolved": [_public(entry) for entry in day_unresolved],
-                # 하한이다 — 키 이름에 적는다. 그 날 어느 attempt 도 대기 행을
-                # 남기지 않았으면 ``None`` 이고, 0 은 「0ms 기다렸다」 다.
                 "unresolved_waited_ms_max_lower_bound": (
                     max(waited) if waited else None
                 ),
-                # 그 날 잔고 평탄으로 **푼** 예약. 빈 목록은 «읽었고 한 건도
-                # 없었다» 다 — 원장 원인이 체결 증명과 같은 값이므로, 센 건수가
-                # 둘을 가른다. 거부로 풀리지 않은 시도는 들어오지 않는다: 섞으면
-                # 이 길이가 해제 건수가 아니게 되고 화면이 다시 세야 한다.
                 "broker_flat_releases": [
                     entry
                     for gen in mine
                     for entry in gen.flat_releases.get(day_key, [])
                 ],
-                # 그 날의 마지막 시도가 원장의 거부로 끝난 예약. 해제가 아니라 사고
-                # 쪽 사실이고 사유(``detail``)가 붙는다 — 그 날을 깨끗한 날에서 뺀다.
                 "broker_flat_release_refusals": flat_refusals,
                 "position_absent": [
                     {"reason": reason, "bars": bars}
@@ -2676,8 +2314,6 @@ def tenant_block(
                         exit_eval["impossible_by_reason"] if exit_eval else {}
                     ).items()
                 ],
-                # M5 와 같은 두 블록 — 봉마다 청산을 평가할 수 있었나, 위험 단계에서
-                # 멎은 봉의 보유 증명은 무엇이었나. 사유 행이 없는 날은 ``None`` 이다.
                 "exit_evaluability": exit_eval,
                 "risk_stage_proof": risk_proof,
                 "decisions": _decisions(mine, day_key),
@@ -2721,11 +2357,7 @@ def tenant_block(
             "label": _label_of(tenant, roles),
             "role": role,
             "transport": transport,
-            # 그 수가 실체결인가 합성인가. 전송이 말한다(코드가 정하지 않는다).
             "source": source_of(transport),
-            # 이 tenant 의 비용률이 어느 계약 규격에서 왔나 — 율 자체는 문서
-            # 머리의 ``cost_assumptions`` 에 있다. 모르면 ``None`` 이고 그때
-            # 비용 칸은 전부 «미설정» 이다.
             "cost_contract": contract,
             "error": unreadable,
             "generations": [
@@ -2737,8 +2369,6 @@ def tenant_block(
                     "fills": len(gen.leaf.report.fills),
                     "open_quantity_end": gen.end_open_quantity,
                     "decisions_read": gen.decisions_read,
-                    # 세대마다 따로 — 새 잎은 빈 장부로 시작하므로 낙폭을 세대
-                    # 경계로 이어 세면 없던 손실이 생긴다.
                     "risk": _generation_risk(
                         gen,
                         day_keys=day_keys,
@@ -2800,13 +2430,7 @@ def _sessions_by_tenant(
 
 
 def count_days(days: Iterable[Mapping[str, Any]]) -> dict[str, int]:
-    """«깨끗한 날 n / m (진행 중 k일 제외)» — 행들을 **날짜로** 센다.
-
-    tenant 마다의 수를 더하면 세 tenant 가 도는 날이 세 날로 세어진다. 판정은 구간의
-    **날**에 대한 것이므로(계획 §0-1), 그 날의 행이 전부 깨끗해야 한다. 깨끗/더럽의
-    판정은 날짜 행의 ``clean`` 이고(``None`` 은 아직 판정할 수 없는 날), 이미 더러운
-    날이 섞여 있으면 그 날은 «진행 중» 이 아니라 더러운 날이다.
-    """
+    """«깨끗한 날 n / m (진행 중 k일 제외)» — 행들을 **날짜로** 센다."""
     by_date: dict[str, list[bool | None]] = {}
     for day in days:
         by_date.setdefault(day["date"], []).append(day["clean"])
@@ -2837,19 +2461,12 @@ def clean_days(
     return counts["clean"], counts["total"], counts["pending"]
 
 
-#: 아직 끝나지 않은 날 — 러너가 사유를 적지 않았을 때의 말.
 CLEAN_REASON_RUNNING = "진행 중 — 이 날은 판정하지 않는다"
 
-#: 그 날 세션 디렉터리가 아예 없었다.
 CLEAN_REASON_NOT_RUN = "세션이 돌지 않았다"
 
-#: 부팅이 거부됐는데 러너가 사유를 적지 않았을 때. :func:`boot_result` 는 늘 사유를
-#: 내지만, 비어 있다면 「이유가 없었다」가 아니라 「적히지 않았다」다.
 CLEAN_REASON_REFUSED = "부팅 거부 — 사유 모름"
 
-#: 깨끗한 날이 아닌데 **날짜 행이 적은 것 중에는** 그 날을 뺀 사실이 없을 때의 말.
-#: 판정은 날짜 행 밖의 사실(앞선 날의 미해결 주문 · 세대 사이의 미청산 …)로도
-#: 갈린다. 그때 사유를 지어내지 않고 어디를 읽어야 하는지만 적는다.
 CLEAN_REASON_ELSEWHERE = (
     "일지가 이 날을 깨끗한 날로 세지 않았다"
     " — 사유는 날짜 행 밖에 있다(`sts tos day` 의 그 tenant 절)"
@@ -2858,25 +2475,14 @@ CLEAN_REASON_ELSEWHERE = (
 
 @dataclass(frozen=True)
 class DayVerdict:
-    """한 거래일에 대한 일지의 판정과, 깨끗한 날이 아닌 이유 한 줄.
-
-    ``clean`` 은 날짜 행의 ``clean`` **그대로**다 — ``None`` 은 아직 판정할 수 없는
-    날이고, 깨끗한 날이 아니다. 상태판의 누적 절이 이 값을 그대로 세므로 «깨끗한
-    하루» 의 규칙은 :func:`tenant_block` 한 자리뿐이다.
-    """
+    """한 거래일에 대한 일지의 판정과, 깨끗한 날이 아닌 이유 한 줄."""
 
     clean: bool | None
     reason: str | None
 
 
 def _verdict_reason(day: Mapping[str, Any], tenant: Mapping[str, Any]) -> str | None:
-    """그 날이 깨끗한 날이 **아닌** 이유 — 문서가 이미 적은 사실만 읽어 옮긴다.
-
-    판정을 다시 하지 않는다. ``clean`` 은 :func:`tenant_block` 이 이미 낸 값이고 이
-    함수는 그것이 참이 아닌 날에 **보일 말**을 만들 뿐이다. 그래서 판정 조건이 늘어도
-    수는 움직이지 않는다 — 여기서 이름 붙이지 못한 사유는
-    :data:`CLEAN_REASON_ELSEWHERE` 한 문장으로 떨어진다.
-    """
+    """그 날이 깨끗한 날이 **아닌** 이유 — 문서가 이미 적은 사실만 읽어 옮긴다."""
     if day["clean"] is True:
         return None
     if day["boot"] == BOOT_RUNNING:
@@ -2891,7 +2497,6 @@ def _verdict_reason(day: Mapping[str, Any], tenant: Mapping[str, Any]) -> str | 
     if day["boot"] == BOOT_NOT_RUN:
         parts.append(CLEAN_REASON_NOT_RUN)
     elif day["boot"] == BOOT_REFUSED:
-        # 러너·세션이 적은 말 그대로다 — 「부팅 거부」를 앞에 덧대면 세 겹 대시가 된다.
         parts.append(str(day["boot_reason"] or CLEAN_REASON_REFUSED))
     if day["unresolved"]:
         parts.append(f"미해결 주문 {len(day['unresolved'])}건")
@@ -2941,16 +2546,7 @@ def tree_day_verdicts(
     stop_rules_config: Path = bars_explain.PROBE_CONFIG_PATH,
     leaves: dict[str, status_board.LeafFacts] | None = None,
 ) -> dict[str, DayVerdict]:
-    """누적이 세는 트리의 날마다 일지의 판정 — 상태판이 부르는 **그 한 자리**.
-
-    트리의 tenant 는 누적 설정이 이미 가리키고 있다: 세는 트리의 ``calendar_yaml``
-    이 놓인 디렉터리가 그 tenant 트리이고, 그 트리의 이름은 ``RENDER.yaml`` 의
-    ``tree_id`` 가 말한다(:func:`export_symbols.discover_tenants` — 이름표를 코드에
-    적지 않는다). 세션은 상태판이 그 label 로 **이미 읽은** 것을 그대로 받는다.
-
-    ``bars_dir`` 를 주지 않는다: 내보낸 봉 문서는 규칙 id 와 결정가만 말하고
-    ``clean`` 에 들어가지 않는다 — 판 하나에 쓸모없는 파일 읽기를 늘리지 않는다.
-    """
+    """누적이 세는 트리의 날마다 일지의 판정 — 상태판이 부르는 **그 한 자리**."""
     tree_dir = tree.calendar_yaml.parent
     tenants = export_symbols.discover_tenants(
         config_dir=tree_dir.parent, tree_glob=tree_dir.name
@@ -2988,36 +2584,21 @@ def _sum_cell(tenants: Sequence[dict[str, Any]], key: str) -> int | float | None
     return _cell(sum((Decimal(str(value)) for value in values), Decimal(0)))
 
 
-#: 역할을 모르는 주식 tenant 가 있어 전략 합계를 내지 않았다는 말. CLI 의 머리 줄과
-#: 전략 합계 자리가 같은 말을 쓴다.
 _SUMMARY_UNJUDGEABLE = "판정 불가 — 역할표가 어떤 주식 tenant 의 역할을 말하지 않는다"
 
-#: 묶음의 금액 칸. 출처를 확인할 수 없는 묶음에서는 더하지 않는다.
 _AMOUNT_CELLS = ("pnl_krw", "commission_krw", "tax_krw", "pnl_after_costs_krw")
 
-#: 더하지 않은 금액 자리에 수 대신 나는 말(CLI).
 _AMOUNTS_NOT_SUMMED = "출처를 확인할 수 없어 더하지 않는다"
 
 
 def _amounts_not_summed(source: str | None, tenants: int) -> bool:
-    """그 묶음의 금액을 더하지 않는가 — 출처가 갈리거나 모르는 tenant 가 둘 이상일 때.
-
-    ``broker_scopes.yaml`` 을 읽지 못해 전송이 ``None`` 인 묶음과, 가린 뒤 이름이
-    같아져 실제 전송이 서로 다른 채 한 줄로 묶인 묶음이 모두 여기로 온다
-    (:func:`_bucket_source`). 둘 다 그 tenant 들의 실제 전송이 같다고 말할 수 없다.
-    """
+    """그 묶음의 금액을 더하지 않는가 — 출처가 갈리거나 모르는 tenant 가 둘 이상일 때."""
     # SAFETY: 출처가 서로 다를 수 있는 손익을 수 하나로 내면 운영자가 섞인 수로 운영 구간의 계속/중단을 정한다
     return source is None and tenants > 1
 
 
 def _bucket_source(bucket: Sequence[dict[str, Any]]) -> str | None:
-    """그 묶음이 공개할 출처 — 구성원이 모두 같은 출처를 말할 때만 그 값이다.
-
-    전송 **이름**으로 되묻지 않는다: 가린 이름은 :data:`SOURCE_BY_TRANSPORT` 에
-    없으므로, 이름에서 구하면 가려진 구간의 멀쩡한 묶음이 전부 «출처 모름» 이 되고
-    tenant 행의 ``source``(가리기 전 이름에서 구한 값)와 갈린다. 읽는 쪽도 같은
-    규칙으로 대조한다(``services/dashboard/routes/tos_days.py``).
-    """
+    """그 묶음이 공개할 출처 — 구성원이 모두 같은 출처를 말할 때만 그 값이다."""
     sources = {tenant["source"] for tenant in bucket}
     return sources.pop() if len(sources) == 1 else None
 
@@ -3047,15 +2628,7 @@ SUMMARY_LABELS = ("transport", "source", "cost_contract")
 
 
 def strategy_summary(tenants: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """전략 tenant 만의 합계 — 카나리아 · 신호만은 빼고, 전송별로 따로 더한다.
-
-    tenant 블록만의 순수 함수다. CLI 텍스트와 화면이 같은 값을 읽도록 문서에 한 번 싣는다.
-
-    :data:`SUMMARY_LABELS` 는 읽는 쪽이 tenant 행과 합계 줄 사이에서 **같은 값인지
-    대조하는** 이름표다(``services/dashboard/routes/tos_days.py::_check_transports``).
-    합계는 그 셋을 건네받은 블록에서 그대로 베끼고 다시 가리지 않으므로, 호출자가
-    **가린 뒤의 값**을 건네야 한다.
-    """
+    """전략 tenant 만의 합계 — 카나리아 · 신호만은 빼고, 전송별로 따로 더한다."""
     strategy = [tenant for tenant in tenants if tenant["role"] == ROLE_STRATEGY]
     by_transport: dict[str | None, list[dict[str, Any]]] = {}
     for tenant in strategy:
@@ -3163,8 +2736,6 @@ def build_document(
             "unreadable_sessions": unreadable_sessions,
         },
         "pnl_basis_note": PNL_BASIS_NOTE,
-        # 쓰인 율과 그 설정 경로, 그리고 «미설정» — 비용 후 칸이 null 인 이유가
-        # 「계산하지 않았다」가 아니라 「율이 설정에 없다」임을 여기서 읽는다.
         "cost_assumptions": {
             "contracts": [
                 _cost_block(contract, load_assumptions(contract, execution_config))
@@ -3181,9 +2752,6 @@ def build_document(
         "strategy_summary": None,
         "tenants": tenants,
     }
-    # 마지막에 문서를 통째로 걸어 경로·계좌를 지운다 — 집계 밖 사유와 부팅 거부 사유는
-    # 런타임·러너가 적은 자유 텍스트라 언제든 호스트 경로를 물고 올 수 있고, 이 문서는
-    # 대시보드가 그대로 브라우저에 보낸다(``export_symbols`` 의 같은 이유).
     account_values = redact.account_values_from_env()
     extra_paths = [str(cfg.state_dir), str(pin_path)]
     # SAFETY: 이 문서의 이름과 닫힌 어휘는 읽는 쪽이 대조하는 공개 계약이다 — 설정된 계좌 값이 키 이름이나 `schema` · `role` · 날짜와 같아져 그것이 바뀌면 그 구간의 일지가 통째로 «일지 없음» 이 된다
@@ -3232,10 +2800,8 @@ _HEADERS: tuple[tuple[str, int], ...] = (
     ("미해결", 7),
 )
 
-#: 거래세가 그 계약에 없을 때의 말 — «미설정» 과 다르다(설정할 값이 없다).
 TAX_NOT_APPLICABLE = "해당 없음"
 
-#: 비용 가정 줄의 율 이름 → 표시 이름.
 _RATE_LABELS: tuple[tuple[str, str], ...] = (
     ("commission_rate", "수수료(편도)"),
     ("sell_tax_rate", "거래세"),
@@ -3272,7 +2838,6 @@ ROLE_LABELS = {
     ROLE_SIGNAL_ONLY: "신호만",
 }
 
-#: 표의 부팅 칸. 계약의 값은 그대로 두고, 아직 끝나지 않은 날만 말로 적는다.
 BOOT_LABELS = {BOOT_RUNNING: "진행 중"}
 
 
@@ -3280,14 +2845,11 @@ def _cost_assumption_lines(document: dict[str, Any]) -> list[str]:
     """문서 머리의 비용 가정 — 쓰인 율마다 값(없으면 «미설정»)과 그 설정 경로."""
     block = document["cost_assumptions"]
     lines: list[str] = []
-    # 계약 규격을 고르지 못한 것은 머리가 아니라 **그 tenant** 줄이 말한다
-    # (:data:`COST_CONTRACT_UNRESOLVED`) — 어느 tenant 의 칸이 비었는지가 중요하다.
     for entry in block["contracts"]:
         lines.append(f"비용 가정 {entry['contract']}:")
         for name, label in _RATE_LABELS:
             applicable = name != "sell_tax_rate" or entry["sell_tax_applicable"]
             value = entry[name] or (COST_UNSET if applicable else TAX_NOT_APPLICABLE)
-            # 해당 없는 율에는 설정 경로를 붙이지 않는다 — 읽을 자리가 없다.
             where = entry["sources"].get(name) if applicable else None
             lines.append(f"  {label} {value}{f' — {where}' if where else ''}")
     for why in block["after_costs_excludes"]:
@@ -3306,7 +2868,6 @@ def _execution_lines(day: dict[str, Any]) -> list[str]:
     """집행에 대해 **수로는 보이지 않는** 것 — 조용한 날에는 한 줄도 나지 않는다."""
     lines: list[str] = []
     for path in day["price_paths"]:
-        # 차이가 0 인 전송은 줄을 늘리지 않는다 — 지정가 그대로 체결된 날이다.
         if not any(path[key] for key in ("decision_to_send_krw", "send_to_fill_krw")):
             continue
         lines.append(
@@ -3341,8 +2902,6 @@ def _execution_lines(day: dict[str, Any]) -> list[str]:
             f" · 체결 관측 봉 {firing['fill_observed_bar_id'] or '없음'}(1분)"
             f" · 규칙 {firing['rule_id']} · 세대 {firing['leaf_generation']}"
         )
-    # 그 날에만 있는 null 사유 — 트리에 손절 규칙이 없거나 선언이 없는 것은 그
-    # tenant 의 성질이므로 tenant 줄이 말한다(:func:`_tenant_warn_lines`).
     if (
         stop["verdict"] is None
         and stop["rule_ids_declared"]
@@ -3398,8 +2957,6 @@ def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list
             f"    {date} 결정(제안) {decisions['proposals']} · 전송 0{why}"
             f" · 전송 {transport or '모름'} · 역할 {ROLE_LABELS.get(role, role)}"
         )
-    # 왕복이 있었던 날만 — 거래가 없는 날의 «수수료 0» 은 줄만 늘린다. 율이
-    # 미설정이면 세 칸이 «—» 로 나고, 그 이유는 머리의 비용 가정 블록에 있다.
     if day["round_trips"]:
         lines.append(
             f"    {date} 수수료 {_money(day['commission_krw'])}"
@@ -3439,8 +2996,6 @@ def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list
     waited = day["unresolved_waited_ms_max_lower_bound"]
     if waited is not None:
         lines.append(f"    {date} 미해결 최대 대기 {waited}ms 이상(하한)")
-    # 포지션 값이 없는 봉은 손절·목표가 전부 거짓이 된다 — M5 의 상태판과 **같은**
-    # 문장으로 적는다(문구가 둘이면 두 화면이 서로 다른 말을 한다).
     if day["exit_evaluability"]:
         body = status_board._fmt_exit_eval(day["exit_evaluability"])
         lines.append(f"    {date} {body}")
@@ -3448,8 +3003,6 @@ def _day_notes(day: dict[str, Any], *, role: str, transport: str | None) -> list
         body = status_board._fmt_risk_proof(day["risk_stage_proof"])
         lines.append(f"    {date} {body}")
     lines.extend(f"    {date} {body}" for body in _execution_lines(day))
-    # 종료 점검은 **평탄하지 않거나 모름이거나 증거와 갈린** 날만 한 줄 난다. 평탄한
-    # 저녁은 래퍼도 조용하다(알림 없음) — 여기서도 줄을 늘리지 않는다.
     end_check = day["end_check"]
     if end_check is not None:
         split = _end_check_disagrees(end_check, day["holding_at_close"])
@@ -3474,9 +3027,6 @@ def _clean_days_label(counts: Mapping[str, int]) -> str:
     )
 
 
-#: 판정을 바꾸지 않는 집계 밖 항목에 붙는 말. 목록에 **있다**는 것과 날을 뺀다는 것은
-#: 다르다 — 보관된 세대의 미해결은 그 세대가 산 날까지만 더럽히고, 구간 뒤의 날에 열린
-#: 주문은 그 전 날을 더럽히지 않는다.
 HISTORY_NOTE = "이력 · 이 구간의 «깨끗한 날» 수에 영향이 없다"
 
 
@@ -3498,8 +3048,6 @@ def _outside_line(entry: dict[str, Any]) -> str:
     )
 
 
-#: 그 트리에 손절 규칙이 없을 때·트리의 규칙을 읽지 못했을 때의 말. 둘 다 그 날이
-#: «발화 없음»(UNOBSERVED)이 **아니라는** 뜻이다 — 발화할 규칙 자체가 없거나 모른다.
 STOP_RULE_ABSENT = (
     "손절 규칙 없음 — 이 트리의 전략에 손절 규칙이 없다(그 날의 손절 집행 판정은 null)"
 )
@@ -3522,8 +3070,6 @@ def _tenant_warn_lines(tenant: dict[str, Any]) -> list[str]:
     """그 tenant 의 날짜 행 **밖**에 있는 것 — 세대, 구간 밖 미해결, 집계 밖 체결."""
     lines: list[str] = []
     if tenant["cost_contract"] is None:
-        # 다른 tenant 는 율을 읽었는데 이 tenant 만 읽지 못한 날이 있다 — 그 비용
-        # 칸이 왜 비었는지 tenant 줄에서 읽히게 한다(JSON 은 `cost_contract: null`).
         lines.append(f"  {COST_CONTRACT_UNRESOLVED}")
     lines.extend(f"  {line}" for line in _stop_rule_lines(tenant))
     generations = tenant["generations"]
@@ -3564,10 +3110,7 @@ def _tenant_warn_lines(tenant: dict[str, Any]) -> list[str]:
 
 
 def _tenant_warned(tenant: dict[str, Any]) -> bool:
-    """그 tenant 의 «깨끗한 날» 수 옆에 경고를 붙이나 — 판정을 **바꾸는** 것이 있을 때만.
-
-    목록에 있다는 것만으로는 붙이지 않는다(이력이 영원히 경고로 남는다).
-    """
+    """그 tenant 의 «깨끗한 날» 수 옆에 경고를 붙이나 — 판정을 **바꾸는** 것이 있을 때만."""
     return bool(tenant["error"]) or any(
         entry["taints"]
         for key in (
@@ -3757,11 +3300,7 @@ def run(
     bars_dir: Path | None = None,
     as_json: bool = False,
 ) -> tuple[str, int]:
-    """(출력, 종료코드). 수를 **셀 수 없는** 것이 있으면 1 — 판정이 아니라 읽기 결과다.
-
-    셋뿐이다: 어떤 세대의 체결을 읽지 못했거나, 부팅한 날의 기록이 어느 세대에도
-    없거나, 그 날의 마감 보유가 증거와 브로커의 종료 점검에서 갈렸다.
-    """
+    """(출력, 종료코드). 수를 **셀 수 없는** 것이 있으면 1 — 판정이 아니라 읽기 결과다."""
     document, notes = day_report(
         config_path=config_path,
         state_dir=state_dir,

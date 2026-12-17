@@ -154,7 +154,6 @@ def _drive_to_trusted(
 @pytest.mark.parametrize(
     ("as_of", "field", "expected"),
     [
-        # A service that has only ``start()``-ed (never ``evaluate()``-d) stays
         pytest.param(1_700_000_000_000, "source_age", None, id="source_age"),
         pytest.param(None, "source_age", None, id="source_age_with_as_of_none"),
         pytest.param(

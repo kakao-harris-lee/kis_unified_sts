@@ -1,24 +1,5 @@
 #!/usr/bin/env python3
-"""규칙이 무엇을 말하는 규칙인지를 바 문서에 함께 싣는다 — 식별자 대신 문장으로.
-
-계획 ``docs/plans/2026-11-25-tos-operator-page-legibility-plan.md`` §4 ③: 지금
-화면은 규칙을 ``R1-ENTRY-LONG`` 같은 식별자로, 조건을 ``z_x1000 LE
-config.z_entry_max_x1000`` 같은 식으로 보여 준다. 두 문장 모두 이미 설정에 있다 —
-전략 YAML 의 ``rationale`` 과 ``fields.yaml`` 의 필드 정의다. 내보내기가 그 둘을
-바 문서에 옮겨 적으면 화면이 쉬운 말로 그릴 수 있다.
-
-**세션이 실제로 쓴 트리를 읽는다.** 저장소의 현재 tenant 설정이 아니라 그 세션
-디렉터리 안에 렌더된 사본(``inspect_session.resolve_session`` 이 고르는 그것)을
-읽는다. 규칙이 바뀐 뒤 지난 세션을 열면 그날 돌지 않은 설명이 붙는다.
-
-**프로브 표시는 tenant 콘텐츠를 건드리지 않는다.** ``config/tos_bars_explain.yaml``
-이 그 표를 들고 있고, 왜 거기인지는 그 파일의 머리말이 적는다 — 요약하면 전략 DSL
-모델이 ``extra="forbid"`` 이고 전략의 canonical digest 가 증거에 적히는 재연 입력
-이라, 전략 YAML 에 키를 하나 더하는 것은 적재 거부 아니면 영구 재연 어긋남이다.
-
-**경로는 싣지 않는다.** 이 블록은 ``export_bars`` 가 쓰는 문서에 들어가고, 그
-문서는 대시보드가 그대로 브라우저에 보낸다. 읽은 파일의 경로는 어느 키에도 없다.
-"""
+"""규칙이 무엇을 말하는 규칙인지를 바 문서에 함께 싣는다 — 식별자 대신 문장으로."""
 
 from __future__ import annotations
 
@@ -46,34 +27,19 @@ __all__ = [
     "rule_id_of",
 ]
 
-#: 이 블록의 판 이름. 바 문서 자신의 ``schema_version`` 과 별개로, 블록 하나가
-#: 바뀐 것을 읽는 쪽이 알 수 있게 블록 안에 적는다.
 EXPLAIN_SCHEMA = "tos-bars-explain/1"
 
 FIELDS_FILE_NAME = "fields.yaml"
 RENDER_MANIFEST_NAME = "RENDER.yaml"
 
-#: 프로브 표를 담은 설정. tenant 콘텐츠가 아니라 운영자 측 파일이다.
 PROBE_CONFIG_PATH = REPO_ROOT / "config" / "tos_bars_explain.yaml"
 
-#: 규칙이 필드를 가리키는 모양 — ``[capsule, resolved_values, <발행 이름>]``.
-#: 커널의 DSL 어휘이고, 이 모듈은 그것을 import 하지 못하므로(방화벽 TOS-FW-R)
-#: 여기 다시 적는다. ``export_bars`` 가 ``tos_bars`` route 와 만나는 방식과 같다.
 _CAPSULE_REF_HEAD = ("capsule", "resolved_values")
 
-#: 포지션 이름공간을 가리키는 모양 — ``[capsule, position, <필드>]``. 커널의
-#: ``tos/src/tos/dsl/position_context.py::POSITION_NAMESPACE`` 와 같은 이름이고,
-#: 방화벽(TOS-FW-R)상 그 모듈을 import 하지 못하므로 여기 다시 적는다. 이 자리를
-#: 읽는 규칙(손절 · 목표)은 포지션 값이 없는 봉에서 **평가 자체가 불가**다.
 _POSITION_REF_HEAD = ("capsule", "position")
 
-#: 설정 바인딩을 가리키는 모양 — ``[config, <키>]``. 그 값은 바 문서의
-#: ``bindings.values`` 에 이미 있으므로 여기서는 이름만 모은다.
 _CONFIG_REF_HEAD = "config"
 
-#: 필드 하나가 다른 필드를 가리키는 자리. ``inputs`` 말고 ``params.sample_when``
-#: 도 필드 이름이다(게이트된 통계가 어느 봉을 표본으로 삼는지) — 빠뜨리면 설명
-#: 사슬이 거기서 끊긴다.
 _PARAM_FIELD_KEYS = ("sample_when",)
 
 
@@ -82,13 +48,8 @@ class ExplainRefusal(Exception):
 
 
 def rule_id_of(rationale: str | None) -> str | None:
-    """규칙 id = ``rationale`` 의 콜론 앞 토큰.
-
-    ``tos/runtime/cp3/strategy.py::_rule_id`` 와 **같은** 도출이다. 그 모듈을
-    import 할 수 없으므로(이쪽은 레거시 측이고 커널은 별 프로세스다) 다시 적고,
-    두 쪽이 어긋나면 설명이 엉뚱한 규칙에 붙는다 — 테스트가 실제 바 문서의
-    ``rules[].rule_id`` 와 대조해 그것을 잡는다.
-    """
+    """규칙 id = ``rationale`` 의 콜론 앞 토큰."""
+    # SAFETY: ``tos/runtime/cp3/strategy.py::_rule_id`` 와 같은 도출이어야 한다 — 두 쪽이 어긋나면 설명이 엉뚱한 규칙에 붙는다
     if rationale is None:
         return None
     head, _, _ = rationale.partition(":")
@@ -127,12 +88,7 @@ def _catalog(fields_doc: Any) -> dict[str, dict[str, Any]]:
 
 
 def _published(fields_doc: Any) -> dict[str, dict[str, Any]]:
-    """``publish:`` 블록 — 발행 이름 → ``{field, scale}``.
-
-    규칙이 가리키는 것도, 바마다 값이 실리는 것도 **발행 이름**이다. 내부 이름과
-    같은 필드가 많지만(``entry_window``) 다른 것도 있어서(``z`` → ``z_x1000``)
-    이 표가 없으면 ``z_x1000`` 의 정의를 찾지 못한다.
-    """
+    """``publish:`` 블록 — 발행 이름 → ``{field, scale}``."""
     entries = (fields_doc or {}).get("publish") or []
     published: dict[str, dict[str, Any]] = {}
     for entry in entries:
@@ -165,12 +121,7 @@ def _closure(
     catalog: Mapping[str, dict[str, Any]],
     published: Mapping[str, dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """``seeds`` 가 가리키는 필드와 **그것이 딛고 선 필드 전부**의 정의.
-
-    사슬을 끝까지 따라가는 이유: ``reversal_ok`` 만 내면 화면은 «반전 확인» 이
-    참이었다는 것밖에 말하지 못한다. 무엇을 보고 그렇게 판정했는지는 그 입력들
-    (``improve_ok`` → ``z_improvement`` → ``abs_prev_z``…)에 있다.
-    """
+    """``seeds`` 가 가리키는 필드와 **그것이 딛고 선 필드 전부**의 정의."""
     alias_of = {spec["field"]: name for name, spec in published.items()}
     out: dict[str, dict[str, Any]] = {}
     pending = list(seeds)
@@ -182,7 +133,6 @@ def _closure(
         internal = spec["field"] if spec is not None else name
         entry = catalog.get(internal)
         if entry is None:
-            # 카탈로그가 모르는 이름 — 지어내지 않고 그 사실만 적는다.
             out[name] = {"field": internal, "op": None, "known": False}
             continue
         params = entry.get("params")
@@ -207,11 +157,7 @@ def _closure(
 def _rule_block(
     rule: Any, *, position: int, probe_rule_ids: frozenset[str]
 ) -> dict[str, Any]:
-    """한 규칙의 설명 — 식별자 · 문장 · 가리키는 필드 · 프로브 여부.
-
-    규칙이 매핑이 아니면 빈 줄을 낸다. 설명 하나가 모양이 틀렸다고 바 문서 전체를
-    잃는 것이 이 블록이 피하려는 일이다.
-    """
+    """한 규칙의 설명 — 식별자 · 문장 · 가리키는 필드 · 프로브 여부."""
     rule = rule if isinstance(rule, dict) else {}
     decision = rule.get("decision")
     decision = decision if isinstance(decision, dict) else {}
@@ -231,7 +177,6 @@ def _rule_block(
     target = decision.get("target")
     target_rationale = target.get("rationale") if isinstance(target, dict) else None
     return {
-        # 화면이 쓰는 두 이름. `label` 은 점검 보고서의 `R<n>` 과 같은 순번이다.
         "label": f"R{position}",
         "rule_id": rule_id,
         "decision_kind": decision.get("kind"),
@@ -250,12 +195,7 @@ def _rule_block(
 
 @dataclass(frozen=True)
 class TenantContent:
-    """한 세션이 **실제로 쓴** tenant 콘텐츠와, 그것이 어느 시장·방향이었나.
-
-    ``render_dir`` 은 호스트 경로다. 이 안에 머물고 내보내는 문서에는 어느 키로도
-    실리지 않는다 — 같은 디렉터리의 다른 설정(가격 필드 키)을 더 읽어야 해서
-    들고 있을 뿐이다.
-    """
+    """한 세션이 **실제로 쓴** tenant 콘텐츠와, 그것이 어느 시장·방향이었나."""
 
     strategy: dict[str, Any]
     fields_doc: dict[str, Any]
@@ -270,11 +210,7 @@ def read_tenant_content(
     config_path: Path = status_board.DEFAULT_CONFIG_PATH,
     state_dir: str | None = None,
 ) -> TenantContent:
-    """그 세션이 **실제로 쓴** 렌더 사본에서 전략 · 필드 · 시장 · 방향을.
-
-    ``with_evidence=False``: 설명은 증거를 읽지 않는다. 잎을 열지 않으므로 잎이
-    옮겨지거나 지워진 날에도 지난 세션의 규칙 설명은 그대로 나온다.
-    """
+    """그 세션이 **실제로 쓴** 렌더 사본에서 전략 · 필드 · 시장 · 방향을."""
     config = status_board.load_config(config_path)
     root = (
         status_board.expand_path(state_dir)
@@ -347,7 +283,5 @@ def build_explain(
         "fields": _closure(
             seeds, catalog=_catalog(fields_doc), published=_published(fields_doc)
         ),
-        # 프로브 표시가 어디서 왔는지 — tenant 콘텐츠가 아니라는 사실 자체가
-        # 화면이 아니라 리뷰어를 향한 정보라, 경로가 아니라 토큰으로 적는다.
         "probe_basis": "OPERATOR_RULE_MAP",
     }
