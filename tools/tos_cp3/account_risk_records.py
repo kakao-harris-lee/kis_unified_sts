@@ -464,6 +464,8 @@ def build_mdd_release(
     것만으로 «풀 것이 없다» 가 되어 영구히 잠긴다(#1330). 값을 주지 않으면 준 시점
     값(``고점 − (누적 + 미실현)``)으로만 재므로, 시험이 손으로 센 값을 그대로 쓸 수 있다.
     """
+    # SAFETY: 낙폭은 A2 의 봉 경로 최대값이어야 한다 — 준 시점 값만 보면 한 번 잠긴 계좌가 그 값이 회복되는 것만으로 «풀 것이 없다» 가 되어 영구히 잠긴다(#1330)
+    # SAFETY: ``bar_time`` 은 필수이고 그 봉이 닫힌 뒤여야 한다 — 아직 열린 분이나 앞선 시각을 적으면 그 사이의 낙폭이 해제에 가려진다
     cumulative = _measured(cumulative_realized_krw, where="cumulative_realized_krw")
     unrealized = _measured(unrealized_krw, where="unrealized_krw")
     previous_peak = _measured(previous_peak_krw, where="previous_peak_krw")
@@ -518,6 +520,7 @@ def release_inputs(
        닫히기 전) 해제가 딛을 자리가 없다 — 지난 날의 봉에 걸면 그 뒤의 낙폭이 가려진다.
        장 마감 뒤에는 그 날 **마지막 닫힌 봉**이 그 자리다(그 뒤로 봉이 없다).
     """
+    # SAFETY: 불완전한 사실 위의 해제는 기준 자본의 10% 를 모르고 다시 여는 것이고, 준 시점 값만 보면 한 번 잠긴 계좌가 그 값이 회복되는 것만으로 영구히 잠기며, 지난 날의 봉에 걸면 그 뒤의 낙폭이 가려진다
     gaps = sorted({reason.code for reason in judged.incompleteness_reasons})
     if gaps:
         # SAFETY: 못 잰 사실 위의 해제는 낙폭을 모르는 채 기준 자본의 10% 를 다시 연다
@@ -562,6 +565,7 @@ def close_moment(facts: account_risk.AccountFacts, trading_date: date) -> time:
     통째로 사라져 잠금이 해제 없이 풀린다. 휴일 · 첫 봉이 닫히기 전 · 시작일 앞의
     날짜가 그 경우다.
     """
+    # SAFETY: 그 날 봉이 없으면 거부한다 — 0 시로 두면 그 날 봉들의 미실현이 통째로 사라져 잠금이 해제 없이 풀린다
     at = account_risk.last_bar_time(facts, trading_date)
     if at is None:
         raise RecordRefused(
@@ -610,6 +614,8 @@ def build_off_ledger_close(
     모르면 그 사실을 운영자가 ``PAST_DAY_ACK`` 로 따로 말한다. ``HYPOTHETICAL`` 계좌는
     비워도 된다(가상 손익은 봉에서 다시 난다).
     """
+    # SAFETY: 증명 뒤에 열린 lot 을 닫으면 그 lot 의 보유 기한 · 청산 마감이 사라진다
+    # SAFETY: 날짜만 가진 기록은 그 날 0 시부터 lot 을 지워 그 날의 낙폭 · 일 손실 잠금을 ``MDD_RELEASE`` 없이 푼다(#1331 HIGH)
     if not instrument.strip():
         raise RecordRefused("종목이 비어 있다")
     day = _today(today, now)
@@ -978,6 +984,7 @@ def _closed_bar(day: date, at: time, now: datetime | None) -> datetime:
     분을 적으면 그 분의 나머지와 그 뒤의 낙폭이 해제에 가려진다 — 1 분이라도 열어
     두면 그 봉이 그려질 때의 값으로 적은 셈이 된다(#1330).
     """
+    # SAFETY: 아직 열린 분을 적으면 그 분의 나머지와 그 뒤의 낙폭이 해제에 가려진다 — 1 분이라도 열어 두면 그 봉이 그려질 때의 값으로 적은 셈이다(#1330)
     moment = datetime.combine(day, at, tzinfo=status_board.KST)
     written = _now() if now is None else now
     if written.tzinfo is None:
@@ -1001,6 +1008,7 @@ def _now() -> datetime:
     걸어, 그 사이 회복된 평가 손실만큼 한도를 넓힐 수 있다. 시험은 Python 에서 이
     함수를 갈아 끼운다(``monkeypatch.setattr``) — 합성 호스트의 날짜로 가드를 지난다.
     """
+    # SAFETY: 명령줄에 이 시계를 미는 손잡이를 두지 않는다 — 값을 재는 시각을 고를 수 있으면 운영자가 그 날의 이른 봉이나 전날 종가에 해제 · 청산을 걸어 그 사이 회복된 평가 손실만큼 한도를 넓힐 수 있다(#1331 MEDIUM-3)
     return datetime.now(status_board.KST)
 
 

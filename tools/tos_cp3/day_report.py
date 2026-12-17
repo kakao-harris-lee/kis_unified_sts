@@ -836,6 +836,7 @@ def _ongoing(
     생존 확인을 하지 않는다 — ``_sessions_by_tenant``). 그것을 진행 중으로 적으면 그
     날이 영원히 판정 밖에 남는다.
     """
+    # SAFETY: 지난 날짜의 비종료 상태를 «도는 중» 으로 적으면 그 날이 영원히 판정 밖에 남는다 — 그것은 그때 죽은 세션이다
     if session is None or _settled(session):
         return False
     return today is None or session.day >= today.strftime("%Y%m%d")
@@ -1150,6 +1151,7 @@ def _after_costs(
     왕복이 없는 날은 ``(0, 0, 0)`` 이다 — 「뺄 비용이 없다」 와 「비용률을 모른다」
     를 한 칸으로 그리면 둘 다 거짓이 된다(``hypothetical_pnl`` 의 같은 이유).
     """
+    # SAFETY: 왕복이 없는 날은 ``(0, 0, 0)`` 이다 — 「뺄 비용이 없다」 와 「비용률을 모른다」 를 한 칸으로 그리면 둘 다 거짓이 된다
     row = gen.rows.get(day_key)
     gross = Decimal(0) if row is None else _amount(row["pnl_krw"])
     # SAFETY: 손익을 모르는 날의 비용 후 손익은 셀 수 없다 — 비용 전 손익이 None 인 칸 옆에 수를 적으면 그 수가 그 날의 결과로 읽힌다

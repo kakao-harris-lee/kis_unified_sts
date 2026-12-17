@@ -135,6 +135,7 @@ def _num(value: Decimal) -> str:
 
 def _points(entry: Decimal, exit_price: Decimal, direction: str) -> Decimal:
     """방향을 지킨 손익(포인트). SHORT 는 부호가 뒤집힌다."""
+    # SAFETY: 한쪽 부호를 빠뜨리면 SHORT tenant 의 성적이 정확히 뒤집혀 나온다(비협상 규칙 «Futures must preserve long/short symmetry»)
     return exit_price - entry if direction == LONG else entry - exit_price
 
 

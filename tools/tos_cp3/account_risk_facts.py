@@ -525,6 +525,9 @@ def _off_ledger(
     **실현 손익은 A2 한 자리에서만 센다.** 금액은 봉의 누적 실현에 들어가는 값이고
     (``_with_record_realized``), 여기서 다시 넣으면 같은 손익이 두 번 세어진다.
     """
+    # SAFETY: 짝은 A2 와 같은 함수로 짓고 적용은 한 층뿐이다 — 두 층이 각자 적용하면 (종목, 진입일) 이 같은 lot 이 둘일 때 서로 다른 lot 을 닫는다(#1330)
+    # SAFETY: 청산은 기록의 ``(거래일, bar_time)`` 직후에 둔다 — 거래일 0 시에 두면 그 날 봉들의 미실현이 통째로 사라져 낙폭 · 일 손실 잠금이 해제 없이 풀린다(#1331 HIGH)
+    # SAFETY: 실현 손익은 A2 한 자리에서만 센다 — 여기서 다시 넣으면 같은 손익이 두 번 세어진다
     written = [
         record
         for record in records
@@ -752,6 +755,7 @@ def _fill_within(
     봉 시각을 모르는 체결은 **남긴다** — 그 날의 것일 수 있고, 빼면 그 날 닫힌 손실이
     사라진다. 남으면 :data:`DECISION_BAR_UNKNOWN` 이 계좌를 UNKNOWN 으로 둔다.
     """
+    # SAFETY: 봉 시각을 모르는 체결을 빼면 그 날 닫힌 손실이 사라진다 — 남기면 :data:`DECISION_BAR_UNKNOWN` 이 그 계좌를 UNKNOWN 으로 둔다
     iso = day_report._iso(fill.trading_date)
     if iso is None:
         return True
@@ -1040,6 +1044,7 @@ def _bar_path(
     정말 들고 있었다) 다음 날의 **시작** 미실현에는 그 lot 이 없다 — 유령을 지니고 오면
     그 몫이 다음 날의 일 손실에서 빠지거나(손실 표지) 없던 손실로 더해진다(이익 표지).
     """
+    # SAFETY: ``U₀`` 는 그 날 마지막 봉 직후의 재고로 잰다 — 그 봉의 미실현(«원장 밖 청산» 이 닫은 lot 을 아직 센다)을 그대로 지니고 오면 그 몫이 다음 날의 일 손실에서 빠지거나 없던 손실로 더해진다(#1331)
     carried: Decimal | None = None
     out: list[account_risk.BarPoint] = []
     last: dict[str, tuple[int, Decimal]] = {}
@@ -1546,6 +1551,8 @@ def _leaf_reads(path: Path) -> tuple[int | None, tuple[dict[str, Any], ...]]:
     삼킨다(상태판은 잎 하나에 죽지 않는다). 결정을 읽지 못해도 스냅숏은 따로 읽는다 —
     잎들의 FIFO 순서가 그 시각으로 정해지고, 그것을 잃으면 읽기 순서가 손익을 정한다.
     """
+    # SAFETY: 상태판이 자기 판을 세우며 읽어 둔 잎은 쓰지 않는다 — 그 읽기 뒤에 난 결정의 체결은 ``export_symbols._bar_at_or_before`` 가 아무 표지 없이 직전 결정의 봉을 돌려준다(#1334 리뷰 ②)
+    # SAFETY: 결정을 읽지 못해도 스냅숏은 따로 읽는다 — 잎들의 FIFO 순서가 그 시각으로 정해지고, 그것을 잃으면 읽기 순서가 손익을 정한다
     try:
         records, snapshots = si.live_decisions(path)
     except Exception:  # noqa: BLE001 — 상태판의 read_leaf 와 같은 폭으로 삼킨다

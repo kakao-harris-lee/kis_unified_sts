@@ -125,6 +125,7 @@ RUN_RC_FILE_NAME = "session.log.run-rc"
 #: 2026-11-05). Only these get a hypothetical PnL: on a tenant that really
 #: trades, a second "PnL" beside the realized one is an invitation to read the
 #: wrong number.
+# SAFETY: only these markets get a hypothetical PnL — on a tenant that really trades, a second "PnL" beside the realized one is an invitation to read the wrong number
 DECISION_ONLY_MARKETS = frozenset({"futures"})
 
 #: Where the contract multiplier comes from. Config, never a literal — the mini
@@ -328,6 +329,7 @@ def _price_field(render_dir: Path, fields_doc: dict[str, Any]) -> tuple[str, int
         # Raised as a refusal, not let out: `attach_explanations` must never
         # fail the export over a block the page can do without, and a bare
         # YAMLError is not in the exception set it catches.
+        # SAFETY: raised as a refusal, not let out — `attach_explanations` must never fail the export over a block the page can do without, and a bare YAMLError is not in the exception set it catches
         raise bars_explain.ExplainRefusal(
             f"{CONSTRUCTION_FILE_NAME}: {type(exc).__name__}"
         ) from exc

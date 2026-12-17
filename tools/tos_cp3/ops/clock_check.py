@@ -129,6 +129,7 @@ def offset_of(reply: bytes, *, sent_raw: int, t1: float, t4: float) -> float:
     stratum = reply[1]
     if stratum == 0 or stratum > NTP_MAX_STRATUM:
         # Stratum 0 is a kiss-of-death (RATE, DENY): a refusal, not a timestamp.
+        # SAFETY: stratum 0 is a kiss-of-death (RATE, DENY) — a refusal, not a timestamp
         raise ClockUnreadable(f"stratum {stratum} carries no usable time")
     originate, receive, transmit = struct.unpack_from(
         "!3Q", reply, NTP_TIMESTAMPS_OFFSET
@@ -199,6 +200,7 @@ def ask_bounded(
     past its own ceiling and the wrapper's `timeout` would kill it before it could
     write «unmeasured», leaving the status board with no record at all.
     """
+    # SAFETY: the work runs in a DAEMON thread that is ABANDONED rather than waited for — ``socket.settimeout`` does not bound ``getaddrinfo``, so an unreachable DNS server would make this sail past its own ceiling and the wrapper's `timeout` would kill it before it could write «unmeasured», leaving the status board with no record at all
     # SAFETY: 버려진 스레드는 이 함수 안에서만 쓰는 holder 에만 적는다 — 그 뒤에 늦게 끝나도 두 번째 기록을 쓰거나 이미 쓴 기록을 덮을 자리가 없다(기록은 main 스레드만 쓴다)
     holder: list[tuple[float | None, str | None]] = []
 
@@ -214,6 +216,7 @@ def ask_bounded(
     worker.join(wait_s)
     # `is_alive()` first: a thread that finished has already appended (join orders
     # that write before this read), and one still running must never be read.
+    # SAFETY: `is_alive()` first — a thread still running must never be read; one that finished has already appended (join orders that write before this read)
     if worker.is_alive() or not holder:
         return None, None
     return holder[0]

@@ -109,6 +109,7 @@ BUY, SELL = "BUY", "SELL"
 #: 보고서에 아예 없고, «체결이 없다» 와 «읽지도 않았다» 가 구분되지 않는다
 #: (계획 2026-11-29-tos-full-loop-trial-plan.md §4 A3). 체결이 없는 잎은
 #: :data:`SIGNALS_ONLY_NOTE` 로 표시하고 손익을 지어내지 않는다.
+# SAFETY: 주식만 훑으면 선물 두 트리의 잎이 보고서에 아예 없고 «체결이 없다» 와 «읽지도 않았다» 가 구분되지 않는다
 TENANT_TREE_GLOB = "cp3-setup-d-*"
 ARCHIVE_DIRNAME = "archive"
 UNKNOWN_SYMBOL = "종목 모름"
@@ -633,6 +634,7 @@ def _send_stamp(record: dict[str, Any]) -> tuple[str | None, int | None]:
     두 값은 **같은 행에서 한 쌍으로** 나온다 — 한 attempt 에 행이 둘 이상이면 시각을
     앞 행에서, 지연을 뒤 행에서 가져오는 섞인 쌍이 생긴다.
     """
+    # SAFETY: 두 값은 같은 행에서 한 쌍으로 나온다 — 한 attempt 에 행이 둘 이상이면 시각을 앞 행에서, 지연을 뒤 행에서 가져오는 섞인 쌍이 생긴다
     # SAFETY: 페이서가 거절한 행(sent=False)은 아무것도 보내지 않았는데 latency_ms 가 0 에 가깝다 — 실으면 나가지 않은 전송이 «0ms 에 끝난 전송» 으로 읽힌다
     if record.get("sent") is False:
         return None, None

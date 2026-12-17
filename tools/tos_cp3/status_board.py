@@ -615,6 +615,7 @@ def producer_facts(session_dir: Path, percentiles: Sequence[int]) -> dict[str, A
         "journal_rows": rows,
         # ``median`` 은 판정이 쓰는 수고, ``p…`` 는 **보여 줄** 백분위다. 둘을 한 칸으로
         # 쓰면 `latency_percentiles` 를 고치는 것만으로 #1341 의 판정이 꺼진다.
+        # SAFETY: ``median`` 은 판정이 쓰는 수고 ``p…`` 는 보여 줄 백분위다 — 둘을 한 칸으로 쓰면 ``latency_percentiles`` 를 고치는 것만으로 #1341 의 판정이 꺼진다
         "latency_ms": {f"p{p}": percentile(latencies, p) for p in percentiles}
         | {
             "median": percentile(latencies, 50),
@@ -882,6 +883,7 @@ def new_risk_halt(
     행은 거부된 첫 틱 **앞**의 가장 가까운 위반 행을 날짜로 자르지 않고 찾는다.
     거부된 틱이 없으면 ``None``: 위반 행만 있고 거부가 없으면 이미 풀린 래치다.
     """
+    # SAFETY: 래치는 재부팅을 넘어 살아남는다 — 래치를 건 행을 날짜로 자르면 앞날에 걸린 잎이 오늘 위반 행 하나 없이 하루 종일 거부되는데 그 행을 찾지 못한다
     if not halted_seqs:
         return None
     first = min(halted_seqs)
@@ -1563,6 +1565,7 @@ def _new_risk_halt_issues(block: Mapping[str, Any] | None) -> list[tuple[str, st
     틱은 계속 돌지만 그 세션은 새 위험을 하나도 열지 못한다. 거부된 틱은 결정 행을
     남기지 않으므로 판의 다른 줄에는 「틱이 적다」로만 보인다(#1412 의 12-17 사고).
     """
+    # SAFETY: 래치가 걸리면 틱은 계속 돌지만 그 세션은 새 위험을 하나도 열지 못한다 — 거부된 틱은 결정 행을 남기지 않아 판의 다른 줄에는 「틱이 적다」로만 보인다(#1412 의 12-17 사고)
     if not block:
         return []
     return [(BLOCK, f"{NEW_RISK_HALT_ISSUE} — {_fmt_new_risk_halt(block)}")]
@@ -2069,6 +2072,7 @@ def tree_streak(
     한다(2026-12-06 운영자 결정 — 판과 일지가 한 날을 다르게 말하지 않게). 일지를
     읽지 못하면 수를 내지 않고 ``error`` 한 줄을 남긴다.
     """
+    # SAFETY: 깨끗한 하루의 조건을 여기서 다시 적지 않고 일지의 판정을 받아 세기만 한다 — 판과 일지가 한 날을 다르게 말하지 않게(2026-12-06 운영자 결정)
     scfg = cfg.clean_streak
     out: dict[str, Any] = {
         "label": tree.label,

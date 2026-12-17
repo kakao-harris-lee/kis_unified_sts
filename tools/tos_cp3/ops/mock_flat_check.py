@@ -393,6 +393,7 @@ def row_has_working_quantity(
     (``KisOrderRow.cancel_withdrew_remainder``): «can this still fill» may be settled by the
     cancel flag, «may capacity be freed» needs the broker's 취소확인수량.
     """
+    # SAFETY: this is the ONE reading of «can this row still fill» for every tool on this account — ``mock_flatten``, ``mock_flat_check`` and the P-SC cancel probe — so a cancel cannot be «closed» by one and «live» by another (#948)
     ordered = int_or_none(row.get("ord_qty"))
     filled = int_or_none(row.get("tot_ccld_qty"))
     remaining = int_or_none(row.get("rmn_qty"))

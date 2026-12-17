@@ -396,6 +396,7 @@ BODY_EXCERPT_MAX_CHARS = 300
 # `body_excerpt`, the response body unparsed. No surface these probes read has
 # been observed echoing an account number back (#1269), so this is a defence:
 # runs this long are masked in both before the record is written.
+# SAFETY: `redact` masks by KEY and cannot see an account number inside `msg1` or `body_excerpt`, so unmasked digit runs this long would be written into the probe record (#1269)
 _EXCERPT_DIGIT_RUN_MIN = 8
 _LONG_DIGIT_RUN = re.compile(rf"\d{{{_EXCERPT_DIGIT_RUN_MIN},}}")
 

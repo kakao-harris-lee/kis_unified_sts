@@ -116,6 +116,7 @@ def _boot_ok(bootproof: Any) -> bool | None:
     줄이 없으면 ``None`` 이다. ``False`` 는 «줄은 있는데 OK 가 아니다» 이고, 그
     둘을 같게 그리면 «아직 안 떴다» 와 «뜨다 실패했다» 가 한 칸이 된다.
     """
+    # SAFETY: 줄이 없으면 ``None`` 이다 — ``False``(줄은 있는데 OK 가 아니다)와 같게 그리면 «아직 안 떴다» 와 «뜨다 실패했다» 가 한 칸이 된다
     if not isinstance(bootproof, str) or not bootproof:
         return None
     return BOOTPROOF_OK in bootproof
@@ -130,6 +131,7 @@ def _clock(stamp: Any) -> str | None:
     대시를 그릴지는 화면이 정할 일이다. 세션이 뜨지 못한 날 — 운영자가 가장 봐야
     하는 날 — 이 정확히 이 경우다.
     """
+    # SAFETY: ``status_board._hhmmss`` 를 쓰지 않는다 — 그 표 렌더러의 «—» 가 문서에 실리면 페이지가 그것을 시각 문자열로 받는다(세션이 뜨지 못한 날이 정확히 이 경우다)
     if not isinstance(stamp, str) or not stamp:
         return None
     rendered = status_board._hhmmss(stamp)
@@ -227,6 +229,7 @@ def build_document(
     목록이 아니라 **문서 전체**가 지워지므로, 나중에 필드를 더하는 사람이 지우는
     것을 잊어도 새지 않는다.
     """
+    # SAFETY: 마지막 줄이 :func:`redact.redact_document` 다 — 위에서 고른 키 목록이 아니라 문서 전체가 지워지므로, 나중에 필드를 더하는 사람이 지우는 것을 잊어도 새지 않는다
     issues = [dict(issue) for issue in board.get("issues") or []]
     document = _select(board, issues)
     return redact.redact_mapping(

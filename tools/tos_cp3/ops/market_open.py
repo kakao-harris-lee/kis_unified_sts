@@ -124,6 +124,7 @@ def env_file_of(producer_config: Path, *, repo_root: Path) -> Path:
     # One key read with yaml.safe_load, never the producer's own loader: that one
     # validates every producer setting, so a fault in an unrelated field would be
     # reported here as a market-open fault (run_tenant_session.sh step 5b, same rule).
+    # SAFETY: one key read with yaml.safe_load, never the producer's own loader — that one validates every producer setting, so a fault in an unrelated field would be reported here as a market-open fault
     if not isinstance(data, Mapping) or not isinstance(data.get("env_file"), str):
         raise MarketOpenUnreadable(f"{producer_config} carries no 'env_file' string")
     candidate = Path(str(data["env_file"])).expanduser()

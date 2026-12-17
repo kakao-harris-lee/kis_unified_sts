@@ -90,6 +90,7 @@ def seed_capacity(
             # with the fields BEFORE the refusing one already evaluated, which
             # is where the gate sits — so they are counted or skipped on their
             # own verdict rather than silently dropped from the seed.
+            # SAFETY: the omission gate's own bars arrive with the fields before the refusing one already evaluated, so they are counted or skipped on their own verdict rather than silently dropped from the seed
             values = exc.values
             if seed.sample_when not in values:
                 # SAFETY: a refusal BEFORE the gate was reached is a declaration the producer cannot evaluate, not an unpublishable bar — swallowing it would size a seed from a frame the session will then refuse bar by bar.

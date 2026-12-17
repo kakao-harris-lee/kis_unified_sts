@@ -222,6 +222,7 @@ def _leaf_path(state_dir: Path, tenant: Tenant) -> Path | None:
     «하나뿐이면 그것» 으로 고르지 않는다 — 월물이 구르면 자식이 둘이 되고, 그때
     고른 하나는 조용히 **지난 월물**일 수 있다.
     """
+    # SAFETY: 잎 부모의 자식을 훑어 «하나뿐이면 그것» 으로 고르지 않는다 — 월물이 구르면 자식이 둘이 되고, 그때 고른 하나는 조용히 지난 월물일 수 있다
     if tenant.symbol is None:
         return None
     return state_dir / f"{tenant.tree_id}{TENANT_DATA_PARENT_SUFFIX}" / tenant.symbol
@@ -474,6 +475,7 @@ def symbol_row(
     2026-11-05) 주문도 체결도 보유도 **없을 자리**이고, 0 으로 그리면 «오늘 아무
     것도 안 샀다» 로 읽힌다.
     """
+    # SAFETY: 판단 전용 tenant 의 체결 자리는 ``0`` 이 아니라 ``None`` 이다 — 0 으로 그리면 «오늘 아무것도 안 샀다» 로 읽힌다
     decision_only = tenant.market != KIND_STOCK
     row: dict[str, Any] = {
         "symbol": symbol if symbol is not None else tenant.symbol,
@@ -488,6 +490,7 @@ def symbol_row(
         # 읽기 전까지는 «모름» 이다. 잎을 열지 못한 줄에 0 원을 적으면 «오늘 본전»
         # 으로 읽히고, 그것은 사고를 못 본 척하는 그림이다. 판단 전용 tenant 에서는
         # 끝까지 None 이다 — 실현 손익이라는 것이 없는 자리다.
+        # SAFETY: 읽기 전까지는 «모름» 이다 — 잎을 열지 못한 줄에 0 원을 적으면 «오늘 본전» 으로 읽힌다
         "pnl": None,
         "halt": {
             "error": None,
@@ -636,6 +639,7 @@ def build_document(
     # `_attempt_observation`)은 런타임이 적은 **자유 텍스트**라 언제든 경로를 물고
     # 올 수 있고, 잎 오류 문장도 그렇다. 키를 고르는 방식은 필드가 하나 늘 때마다
     # 조용히 새는 길을 만든다(#1179 리뷰에서 상태판이 실제로 그랬다).
+    # SAFETY: 문서를 통째로 걸어 경로 · 계좌를 지운다 — 키를 고르는 방식은 필드가 하나 늘 때마다 조용히 새는 길을 만든다(#1179 리뷰에서 상태판이 실제로 그랬다)
     return redact.redact_mapping(
         document,
         account_values=redact.account_values_from_env(),

@@ -89,6 +89,7 @@ def rule_id_of(rationale: str | None) -> str | None:
     두 쪽이 어긋나면 설명이 엉뚱한 규칙에 붙는다 — 테스트가 실제 바 문서의
     ``rules[].rule_id`` 와 대조해 그것을 잡는다.
     """
+    # SAFETY: ``tos/runtime/cp3/strategy.py::_rule_id`` 와 같은 도출이어야 한다 — 두 쪽이 어긋나면 설명이 엉뚱한 규칙에 붙는다
     if rationale is None:
         return None
     head, _, _ = rationale.partition(":")

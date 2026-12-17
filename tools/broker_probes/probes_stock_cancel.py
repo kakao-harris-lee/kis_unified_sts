@@ -278,6 +278,7 @@ _TRIAL_SELECTORS: dict[str, tuple[str, ...]] = {
 # the late-window gate has to leave room for. Leaving the term out is what
 # admitted a trial-A run 66s before the close that was still cancelling and
 # selling back after it (#1269).
+# SAFETY: leaving these paced calls out of the late-window term is what admitted a trial-A run 66s before the close that was still cancelling and selling back after it (#1269)
 _TOKEN_SLOT_CALLS = 2  # _token_within_slot: 헤더 1회 + 만료 임박 시 재발급 1회
 _TRIAL_CALLS = 4  # _trial: 시세 · 취소 전 조회 · 신규 POST · 취소 POST
 _SELL_TRIAL_CALLS = 4  # _sell_trial: 자금 매수 · 체결 조회 · 체결건 취소 · 사후 조회
@@ -746,6 +747,7 @@ def _ask_kis_open(cfg: Config, day: date) -> tuple[str | None, str]:
         # A cache dir that cannot be made or locked is the same kind of «could not
         # ask» as a broker that did not answer: never a silent admit, never a
         # traceback — the calendar rule decides, and the record says it did.
+        # SAFETY: a cache dir that cannot be made or locked is «could not ask», never a silent admit and never a traceback — the calendar rule decides and the record says it did
         return None, f"KIS unreadable ({type(exc).__name__}: {exc})"
     finally:
         for key in set(os.environ) - set(saved):
@@ -837,6 +839,7 @@ def assert_session_window(cfg: Config, now: datetime) -> dict[str, Any]:
     # local refusals: those cost no broker call, and a run that is refused anyway
     # must not spend a credential. The answer is the cron tenant gate's, cached in
     # the same directory, so the two gates on this host cannot disagree.
+    # SAFETY: KIS is asked LAST, after the three local refusals — a run that is refused anyway must not spend a credential, and the answer is the cron tenant gate's own cache so the two gates on this host cannot disagree (#1149)
     answer, source = _ask_kis_open(cfg, kst.date())
     if answer == mo.OPEN_NO:
         raise ProbeError(
@@ -1160,6 +1163,7 @@ def assert_flat_start(
     client: MockTradingClient, symbol: str, cfg: Config
 ) -> dict[str, Any]:
     """Refuse unless the account provably holds none of ``symbol`` and has no open order."""
+    # SAFETY: «not flat» and «could not be asked» are both refusals that must stop a trial from placing an order on top of an unknown state, and one reason code for both leaves a run unable to tell them apart afterwards (#1269)
     holding = read_holding(client, symbol, cfg)
     orders = read_order_rows(client, symbol, cfg, walk=True)
     record: dict[str, Any] = {"holding": holding, "orders": orders}
@@ -1360,6 +1364,7 @@ def classify_cancel_confirmed(
         rows_seen += 1
         # The same read's own parent set, so «confirmed» here and «live» in `live_rows`
         # cannot disagree about a shortfall another row of that read explains (#948 리뷰 M1).
+        # SAFETY: the parent set comes from the same read, so «confirmed» here and «live» in `live_rows` cannot disagree about a shortfall another row of that read explains (#948 리뷰 M1)
         parents = frozenset(snapshot.get("cancel_parent_odnos") or ())
         if not row_has_working_quantity(row, cancel_parents=parents):
             return {
@@ -1951,6 +1956,7 @@ def _band_tick(
     ``None`` when the ladder establishes no rung for ``target``, which is a
     refusal and never a guessed tick.
     """
+    # SAFETY: a target the ladder establishes no rung for is a refusal, never a guessed tick
     ladder_tick = cfg.tick_ladder.tick_for(target)
     if ladder_tick is None:
         return None
@@ -2457,6 +2463,7 @@ def _attach_shared_pace(
     sessions trade through. Without this the probe's calls are spent on top of
     theirs and the pair goes over 초당 2건 — the 2026-11-23 EGW00201 (#1161).
     """
+    # SAFETY: without the shared pace this probe's calls are spent on top of the CP-3 stock tenant sessions' — the same 모의 app key — and the pair goes over 초당 2건 (the 2026-11-23 EGW00201, #1161)
     try:
         pace_file = attach_shared_pace(client, transport_yaml)
         credential_life = _token_within_slot(client, cfg, selector)

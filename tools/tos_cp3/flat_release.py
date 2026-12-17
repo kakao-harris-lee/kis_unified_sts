@@ -51,6 +51,7 @@ __all__ = [
 #: :data:`BROKER_FLAT_RELEASE_HELD_KIND` 에 ``RCL_REFUSED`` 를 적는다. 그래서 이
 #: 행만 세면 풀리지 않은 예약이 해제로, 거부 뒤 재시도가 해제 두 건으로 읽힌다 —
 #: :func:`outcomes` 가 두 종류를 ``(거래일, command_id)`` 로 짝지어 가른다.
+# SAFETY: 두 종류를 함께 읽는다 — 시도 행만 세면 풀리지 않은 예약이 해제로, 거부 뒤 재시도가 해제 두 건으로 읽힌다
 BROKER_FLAT_RELEASE_KIND = "BROKER_FLAT_RELEASE"
 
 #: 해제가 **일어나지 않은** 평가의 판정 한 줄. 두 부류가 섞여 있다.

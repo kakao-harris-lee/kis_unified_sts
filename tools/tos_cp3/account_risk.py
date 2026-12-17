@@ -907,6 +907,7 @@ def _daily_loss_basis(
     ``U₀`` 는 그 봉 **직후**의 재고로 재므로(A3) 초기화 전에 닫힌 lot 은 들어 있지 않고,
     정말 이월한 lot 의 밤새 움직임은 온전히 들어 있다.
     """
+    # SAFETY: 그 봉이 구간 안인데 표지를 못 읽었으면 기준은 UNKNOWN 이다 — 사실의 ``U₀`` 로 떨어지면 그 봉의 키에서 «원장 밖 청산» 이 닫은 금액이 상쇄 없이 오늘의 손실로 들어온다(#1331)
     if unrealized_at_day_start is None:
         # SAFETY: A3 가 직전 거래일의 재고를 재지 못했다(그 날 봉이 없다) — 더 앞의 봉으로 세면 빠진 날의 손익이 오늘의 일 손실로 들어온다
         return None
@@ -938,6 +939,7 @@ def _daily_loss_max(
     둘이 맞물려 다음 날에 남는 것은 실제 차이(금액 − 그 키의 미실현)뿐이다. 시작 누적에
     금액까지 넣으면 그 미실현만큼 다음 날의 일 손실이 **작게** 나온다(#1331).
     """
+    # SAFETY: «원장 밖 청산» 금액을 시작 누적에 더하면 그 키의 미실현만큼 다음 날의 일 손실이 작게 나온다(#1331)
     basis = _daily_loss_basis(bars, day, unrealized_at_day_start)
     if basis is None:
         return None
@@ -1023,6 +1025,7 @@ def _consecutive_losses(
     그 수를 지워, 잠긴 날의 다음 날이 조용히 통과한다(#1331). 집합은 한도보다 작은 수만
     담으므로 원소가 한도 개를 넘지 않는다.
     """
+    # SAFETY: 넘길 수 있는 수를 하나로 줄이면 «오늘 잠긴다» 가 그 수를 지워 잠긴 날의 다음 날이 조용히 통과한다(#1331)
     kept = sorted(
         (
             trade
@@ -1130,6 +1133,7 @@ def _bar_outcomes(
     이익을 먼저 둔 순서는 잠그지 않고 그 뒤의 손실을 다음 날로 넘기므로, 잠금만 남기면
     그 수가 사라진다(#1331). 끝 수는 (남은 손실, 남은 이익, 지금 수)를 훑어 모두 센다.
     """
+    # SAFETY: 잠그는 순서가 있어도 잠그지 않는 순서를 버리지 않는다 — 잠금만 남기면 이익을 먼저 둔 순서가 넘기는 그 수가 사라진다(#1331)
     lock = count + losses if count + losses >= limit else None
     ends: set[int] = set()
     frontier = {(losses, non_losses, count)}
@@ -1182,6 +1186,7 @@ def off_ledger_closed(
     두 벌이면 한쪽이 닫은 lot 을 다른 쪽이 들고 있다고 말한다. 그쪽은 자기 측정
     재고에만 적용하고 :attr:`AccountFacts.open_lots` 는 원장 그대로 넘긴다.
     """
+    # SAFETY: 창을 함수가 받아 부르는 쪽이 잊을 수 없게 한다 — #1331 HIGH 는 날짜만 보던 적용에서 났고, 규칙이 두 벌이면 한쪽이 닫은 lot 을 다른 쪽이 들고 있다고 말한다
     closed: dict[tuple[str, date], int] = {}
     for record in records:
         if not isinstance(record, OffLedgerClose) or _close_key(record) > as_of:
