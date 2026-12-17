@@ -19,6 +19,9 @@ from tos_runtime.calendar.ports import FixedWallClockReference
 from tos_runtime.compose import _finalize_wiring
 from tos_runtime.compose._boot_integrity import EngineReplayDiverged
 from tos_runtime.compose._transport_wiring import TransportKind
+from tos_runtime.engine.orthostate_projection import (
+    NEW_RISK_HALTED_BY_COUPLING_VIOLATION,
+)
 from tos_runtime.recon.ports import WitnessScope, WitnessUnavailable
 from tos_runtime.recon.witness_kis import KisOrderRow
 
@@ -354,6 +357,33 @@ def test_the_shipped_tree_closes_a_prior_day_unfilled_ack_on_the_next_day(
         (attempt_id, EgressResultKind.EXPIRED)
     ]
     assert observer.poll_once().emitted == ()
+    _close(runtime2)
+
+
+def test_a_restart_crossing_expiry_leaves_the_leaf_able_to_decide(
+    config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
+) -> None:
+    """#1411 at the compose boundary: the lapse of a day order is by construction observed in"""
+    runtime, _attempt_id, ack_date, qty = _acked(
+        tmp_path, config_dir, data_dir, custody_root, server, monkeypatch
+    )
+    _close(runtime)
+    runtime2 = _boot_next_day(tmp_path, config_dir, data_dir, custody_root)
+    observer = runtime2.fill_observer
+    assert observer is not None
+    _script_broker(
+        server,
+        config_dir,
+        ack_date,
+        [_row(date=ack_date, ord_qty=qty, filled=Decimal(0), remaining=qty)],
+    )
+
+    observer.poll_once()
+
+    assert _rows(runtime2, "COUPLING_VIOLATION") == []
+    assert runtime2.inbox.new_risk_halt() is None
+    next_tick = runtime2.driver.enqueue_and_run(fx.crossing_event(seq=99))
+    assert NEW_RISK_HALTED_BY_COUPLING_VIOLATION not in (next_tick.detail or "")
     _close(runtime2)
 
 

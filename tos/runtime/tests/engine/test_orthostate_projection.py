@@ -464,6 +464,44 @@ def test_restart_reconstructs_conservatively(
     assert resumed.broker_order_state is BrokerOrderState.FILLED
 
 
+def test_restart_crossing_expiry_keeps_the_expiry_s_own_knowledge(
+    projector: OrthostateProjector,
+    inbox: SqliteEventInbox,
+    evidence_store: SqliteEvidenceStore,
+) -> None:
+    """#1411: a day order's expiry is by construction first observed on a later trading day,"""
+    projector.project(
+        event=_egress_result_event(kind=EgressResultKind.ACK),
+        result=_applied_result(
+            knowledge=EgressKnowledge.ACKNOWLEDGED,
+            capacity_state=CapacityState.POTENTIALLY_LIVE,
+        ),
+    )
+
+    restarted = OrthostateProjector(
+        inbox=projector.inbox,
+        evidence_store=projector.evidence_store,
+        emergency_log=projector.emergency_log,
+        authority_epoch_current=lambda: True,
+    )
+    lapsed = restarted.project(
+        event=_egress_result_event(kind=EgressResultKind.EXPIRED),
+        result=_applied_result(
+            knowledge=EgressKnowledge.EXPIRED,
+            capacity_state=CapacityState.RELEASE_PENDING_PROOF,
+        ),
+    )
+
+    assert lapsed is not None
+    assert lapsed.knowledge_state is KnowledgeState.CONSISTENT
+    assert lapsed.broker_order_state is BrokerOrderState.EXPIRED
+    violations = evidence_store.connection.execute(
+        "SELECT COUNT(*) FROM entries WHERE kind = 'COUPLING_VIOLATION'"
+    ).fetchone()[0]
+    assert violations == 0
+    assert inbox.new_risk_halt() is None
+
+
 def test_second_call_on_the_same_instance_does_not_re_lock_knowledge(
     projector: OrthostateProjector,
 ) -> None:
