@@ -2,7 +2,8 @@
 # 운영 구간 고정 — 호스트의 고정 파일 하나를 보고 · 쓰고 · 지운다. 런북 §7.2-e-1 「운영 구간 고정」.
 #
 #   session_pin.sh show        지금 고정이 무엇인가 (없으면 그렇게 말한다)
-#   session_pin.sh set <sha>   40자 커밋 sha 로 고정 — 래퍼와 **같은** 거부를 통과해야 쓴다
+#   session_pin.sh set <sha>   40자 커밋 sha 로 고정 — 래퍼와 **같은** 거부, 그리고 그 리비전의
+#                              코드 지문 정합을 통과해야 쓴다
 #   session_pin.sh clear       고정 해제 — 다음 세션부터 origin/main
 #
 # 이 스크립트는 그 파일 **하나만** 쓴다 (0600 · 같은 디렉터리의 임시본을 `mv` 로 바꿔 쓰므로
@@ -14,7 +15,7 @@
 #   CP3_DAILY_MAIN         주 체크아웃 (기본 /home/deploy/project/kis_unified_sts)
 #   CP3_CRON_DEST_DIR      설치본이 있는 자리 (기본 $HOME/.config/kis-probes) — 설치기의 손잡이
 #
-# rc: 0 성공 · 2 거부(인자 · 래퍼가 받지 않는 sha) — 거부면 파일은 그대로다.
+# rc: 0 성공 · 2 거부(인자 · 래퍼가 받지 않는 sha · 그 리비전의 지문이 어긋남) — 거부면 파일은 그대로다.
 set -uo pipefail
 umask 077
 
@@ -28,6 +29,8 @@ RUNNER=$SCRIPT_DIR/../runners/cp3_tenant_daily.sh
 # 고정을 실제로 읽는 것은 **설치된 래퍼**다 — cron 이 부르는 그 복사본(설치기 install_tenant_cron.sh
 # 의 $DEST · 같은 이름·기본값). 저장소 복사본이 아니라 이것이 옛 판이면 고정은 cron 에 닿지 않는다.
 INSTALLED=${CP3_CRON_DEST_DIR:-$HOME/.config/kis-probes}/run-cp3-tenant-daily.sh
+PY=$MAIN/.venv/bin/python
+WORK=
 
 USAGE="사용법: $0 show | set <40자 커밋 sha> | clear"
 
@@ -35,6 +38,26 @@ USAGE="사용법: $0 show | set <40자 커밋 sha> | clear"
 resolve() {
   CP3_DAILY_MAIN=$MAIN CP3_DAILY_SESSION_REF=${1:-$REF_FILE} \
     bash "$RUNNER" --session-ref
+}
+
+# digest_check <리비전> — 그 리비전에 **커밋된** 코드 지문이 그 리비전의 트리와 맞는가.
+# 그 리비전의 사본을 꺼내 **그 사본 자신의** tos_redigest.py 로 잰다(이 체크아웃의 판도,
+# 이 체크아웃의 소스도 아니다 — 고정이 가리키는 것은 저 리비전이다).
+# stdout 은 사유. rc: 0 맞다 · 2 어긋났거나 잴 수 없다.
+digest_check() {
+  local rev=$1 out rc
+  [ -x "$PY" ] || { echo "$PY 가 없다 — 지문을 잴 수 없다"; return 2; }
+  WORK=$(mktemp -d) || { echo "임시 디렉터리를 만들지 못했다"; return 2; }
+  mkdir -p -- "$WORK/tree" || { echo "$WORK/tree 를 만들지 못했다"; return 2; }
+  if ! git -C "$MAIN" archive "$rev" tos/src tos/runtime/src config/tos_runtime \
+      tools/tos_redigest.py 2>"$WORK/archive.err" | tar -x -C "$WORK/tree"; then
+    echo "그 리비전의 트리를 꺼내지 못했다 — $(tr '\n' ' ' <"$WORK/archive.err")"
+    return 2
+  fi
+  out=$("$PY" "$WORK/tree/tools/tos_redigest.py" --check 2>&1)
+  rc=$?
+  [ "$rc" -eq 0 ] || { echo "$out"; return 2; }
+  return 0
 }
 
 # installed_warning — 설치본이 고정을 읽을 수 있는 판인가. 아니면 한 줄 경고, rc 는 그대로 0:
@@ -82,7 +105,7 @@ set)
   [ -n "$SHA" ] && [ -z "${3:-}" ] || { echo "$USAGE" >&2; exit 2; }
   tmp=$(mktemp) || exit 2
   dst=$tmp
-  trap 'rm -f -- "$tmp" "$dst"' EXIT
+  trap 'rm -f -- "$tmp" "$dst"; [ -z "$WORK" ] || rm -rf -- "$WORK"' EXIT
   # 운영자가 왜 이 구간을 고정했는지는 `#` 줄에 적는다 — 래퍼가 주석을 떼고 읽는다.
   printf '# 운영 구간 고정 — tools/tos_cp3/ops/session_pin.sh set · %s KST\n%s\n' \
     "$(TZ=Asia/Seoul date '+%F %T')" "$SHA" >"$tmp"
@@ -90,6 +113,11 @@ set)
   # 손댈 자리(`$REF_FILE`)와 혼동하지 않도록 이름을 바꿔 적는다.
   if ! out=$(resolve "$tmp"); then
     echo "ERROR: 고정하지 않았다 ($REF_FILE 은 그대로다) — ${out//$tmp/«검사한 후보»}" >&2
+    exit 2
+  fi
+  # SAFETY: 지문이 어긋난 리비전을 고정하면 tenant 세션 다섯이 다음 아침 부팅에서 ReleaseAdmissionRefused 로 전부 뜨지 않고, 그 아침이 되어서야 알게 된다
+  if ! why=$(digest_check "$out"); then
+    echo "ERROR: 고정하지 않았다 ($REF_FILE 은 그대로다) — $out 의 커밋된 코드 지문을 확인하지 못했다: $why" >&2
     exit 2
   fi
   mkdir -p "$(dirname -- "$REF_FILE")" || exit 2
