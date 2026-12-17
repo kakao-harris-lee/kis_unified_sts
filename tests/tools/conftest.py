@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import gzip
-import json
 import shutil
 import sqlite3
 import subprocess
@@ -65,34 +64,6 @@ def _materialize_status_state(tmp_path: Path, *, paper: bool = False) -> Path:
 @pytest.fixture
 def status_state_materializer() -> Callable[..., Path]:
     return _materialize_status_state
-
-
-def write_evidence_leaf(leaf: Path, rows: list[tuple[str, dict]]) -> Path:
-    from tools.tos_cp3 import session_inputs as si
-
-    leaf.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(leaf / si.EVIDENCE_FILE_NAME)
-    conn.execute(_EVIDENCE_COLUMNS_SQL)
-    conn.execute(f"PRAGMA user_version = {si.PINNED_EVIDENCE_SCHEMA_VERSION}")
-    for seq, (kind, payload) in enumerate(rows, start=1):
-        conn.execute(
-            "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                seq,
-                "segment-1",
-                kind,
-                "ENGINE",
-                None,
-                json.dumps({"masked_keys": [], "payload": payload}),
-                f"entry-{seq}",
-                f"chain-{seq}",
-                0,
-                seq * 1000,
-            ),
-        )
-    conn.commit()
-    conn.close()
-    return leaf
 
 
 #: The real CLI folds the ``.py`` bytes under both installed package roots; this stub

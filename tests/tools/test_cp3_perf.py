@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import write_evidence_leaf as _write_leaf
+from _evidence_leaf import write_evidence_leaf as _write_leaf
 
 from tools.tos_cp3 import flat_release, perf
 from tools.tos_cp3 import inspect_session as insp
