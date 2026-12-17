@@ -12,6 +12,7 @@ from tos.engine.vocabulary import EgressResultKind, EventKind, ResultDisposition
 from tos.orthostate import (
     BrokerOrderState,
     CompositeState,
+    ConservatismBasis,
     CouplingSideConditions,
     IntentState,
     KnowledgeState,
@@ -102,7 +103,10 @@ class OrthostateProjector:
             attempt_state=attempt_transition,
         )
         next_composite = self._inherit_conservative_knowledge_on_first_touch(
-            prior_composite, next_composite, attempt_id=attempt_id
+            prior_composite,
+            next_composite,
+            attempt_id=attempt_id,
+            result_kind=payload.kind,
         )
 
         self._check_ownership(
@@ -155,17 +159,24 @@ class OrthostateProjector:
         next_composite: CompositeState,
         *,
         attempt_id: str,
+        result_kind: EgressResultKind,
     ) -> CompositeState:
         """Independent review finding #5: on THIS instance's first touch of a KNOWN attempt,"""
         first_touch = attempt_id not in self._seen_attempts
         self._seen_attempts.add(attempt_id)
         if prior_composite is None or not first_touch:
             return next_composite
+        # SAFETY: 당일 주문의 소멸은 언제나 재시작을 건너 관측되므로(다음 거래일 = 새 프로세스 = 항상 first touch), 여기서 재시작으로 강등된 이전 지식을 물려받으면 EXPIRED 마다 CPL-5 가 울려 잎에 영구 정지 래치가 걸린다 — 브로커 증거 기반을 주어 결과 자신의 도출을 따르게 한다 (#1411)
+        basis = (
+            ConservatismBasis.BROKER_EVIDENCE_UNDER_PROFILE
+            if result_kind is EgressResultKind.EXPIRED
+            else None
+        )
         if conservative_direction_ok(
             StateDimension.KNOWLEDGE,
             prior_composite.knowledge_state,
             next_composite.knowledge_state,
-            None,
+            basis,
         ):
             return next_composite
         return next_composite.model_copy(
