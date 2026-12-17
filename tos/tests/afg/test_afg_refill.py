@@ -17,37 +17,19 @@ from tos.afg import (
     restart_counter_assumption_admissible,
 )
 
-
-def _refill(**overrides: object) -> ActionFlowResult:
-    """A fully-proven refill call (the clean fixture — genuinely permissible)."""
-    base: dict[str, object] = {
-        "time_valid": True,
-        "monotonic_continuity_id": "cont-1",
-        "age": Decimal("10"),
-        "reference_continuity_id": "cont-1",
-        "rcl_committed_history_present": True,
-        "wall_clock_or_recovery_or_restart_basis": False,
-        "broker_timestamp_or_new_source_basis": False,
-        "continuity_established": True,
-        "snapshot_age_admissible": True,
-    }
-    base.update(overrides)
-    time_valid = base.pop("time_valid")
-    continuity = base.pop("monotonic_continuity_id")
-    age = base.pop("age")
-    return refill_conservative(time_valid, continuity, age, **base)  # type: ignore[arg-type]
+from ._afg_strategies import refill
 
 
 def test_approved_time_plus_rcl_history_permits_refill() -> None:
     """(canary + §18:404) Trustworthy time + committed RCL history + finite age => GRANT."""
-    assert _refill() is ActionFlowResult.GRANT
+    assert refill() is ActionFlowResult.GRANT
 
 
 def test_wall_clock_recovery_or_restart_cannot_manufacture_headroom() -> None:
     """(canary 'manufacture-headroom' §18:405) A wall-clock / recovery / restart basis => DENY."""
     for value in (True, None):
         assert (
-            _refill(wall_clock_or_recovery_or_restart_basis=value)
+            refill(wall_clock_or_recovery_or_restart_basis=value)
             is ActionFlowResult.DENY
         )
 
@@ -56,57 +38,57 @@ def test_broker_timestamp_or_newly_healthy_source_cannot_refill() -> None:
     """(canary - §18:405) A broker timestamp / newly-healthy source basis => DENY."""
     for value in (True, None):
         assert (
-            _refill(broker_timestamp_or_new_source_basis=value) is ActionFlowResult.DENY
+            refill(broker_timestamp_or_new_source_basis=value) is ActionFlowResult.DENY
         )
 
 
 def test_invalid_or_unknown_time_is_restrictive() -> None:
     """(fail-closed §18:404) Time not positively valid => UNKNOWN, never a refill."""
     for value in (False, None):
-        assert _refill(time_valid=value) is ActionFlowResult.UNKNOWN
+        assert refill(time_valid=value) is ActionFlowResult.UNKNOWN
 
 
 def test_missing_rcl_history_is_restrictive() -> None:
     """(canary - §18:404) Only committed RCL history may replenish => UNKNOWN without it."""
     for value in (False, None):
-        assert _refill(rcl_committed_history_present=value) is ActionFlowResult.UNKNOWN
+        assert refill(rcl_committed_history_present=value) is ActionFlowResult.UNKNOWN
 
 
 def test_cross_host_continuity_is_never_subtracted() -> None:
     """(canary - §18:403) A different monotonic continuity => UNKNOWN (no subtraction at all)."""
-    assert _refill(monotonic_continuity_id="cont-2") is ActionFlowResult.UNKNOWN
+    assert refill(monotonic_continuity_id="cont-2") is ActionFlowResult.UNKNOWN
 
 
 def test_unestablished_or_unknown_continuity_is_restrictive() -> None:
     """(∅ §4.7) An unestablished / ``None`` continuity => UNKNOWN."""
     for value in (False, None):
-        assert _refill(continuity_established=value) is ActionFlowResult.UNKNOWN
-    assert _refill(monotonic_continuity_id=None) is ActionFlowResult.UNKNOWN
-    assert _refill(reference_continuity_id=None) is ActionFlowResult.UNKNOWN
+        assert refill(continuity_established=value) is ActionFlowResult.UNKNOWN
+    assert refill(monotonic_continuity_id=None) is ActionFlowResult.UNKNOWN
+    assert refill(reference_continuity_id=None) is ActionFlowResult.UNKNOWN
 
 
 def test_negative_age_clamps_toward_restriction() -> None:
     """(canary - §18:405) A negative age (a future issue time) => UNKNOWN, never a refill."""
-    assert _refill(age=Decimal("-1")) is ActionFlowResult.UNKNOWN
+    assert refill(age=Decimal("-1")) is ActionFlowResult.UNKNOWN
 
 
 def test_non_finite_or_missing_age_is_restrictive() -> None:
     """(fail-closed §3.1) A NaN / infinite / ``None`` age => UNKNOWN."""
-    assert _refill(age=None) is ActionFlowResult.UNKNOWN
-    assert _refill(age=Decimal("NaN")) is ActionFlowResult.UNKNOWN
-    assert _refill(age=Decimal("Infinity")) is ActionFlowResult.UNKNOWN
+    assert refill(age=None) is ActionFlowResult.UNKNOWN
+    assert refill(age=Decimal("NaN")) is ActionFlowResult.UNKNOWN
+    assert refill(age=Decimal("Infinity")) is ActionFlowResult.UNKNOWN
 
 
 def test_inadmissible_snapshot_age_is_restrictive() -> None:
     """(time seam) The injected ``snapshot_age_admissible`` verdict gates the refill."""
     for value in (False, None):
-        assert _refill(snapshot_age_admissible=value) is ActionFlowResult.UNKNOWN
+        assert refill(snapshot_age_admissible=value) is ActionFlowResult.UNKNOWN
 
 
 @given(age=st.integers(min_value=-50, max_value=50))
 def test_refill_is_granted_exactly_on_non_negative_finite_age(age: int) -> None:
     """(property) With every other premise proven, only a non-negative age refills."""
-    verdict = _refill(age=Decimal(age))
+    verdict = refill(age=Decimal(age))
     expected = ActionFlowResult.GRANT if age >= 0 else ActionFlowResult.UNKNOWN
     assert verdict is expected
 

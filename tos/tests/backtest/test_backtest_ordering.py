@@ -231,8 +231,17 @@ def test_the_trace_order_is_the_processing_order() -> None:
         )
 
 
-def test_a_trace_out_of_order_is_unconstructable() -> None:
-    """(§6.1) The trace model itself refuses a non-increasing order — the seal is structural."""
+@pytest.mark.parametrize(
+    "sequences",
+    [
+        pytest.param((2, 1), id="decreasing_coordinate"),
+        pytest.param((2, 2), id="equal_coordinate"),
+    ],
+)
+def test_a_trace_that_does_not_strictly_increase_is_unconstructable(
+    sequences: tuple[int, ...],
+) -> None:
+    """(§3.4/§6.1) The trace model refuses a non-increasing order — **equality** too; the seal is structural."""
     from tos.backtest import TraceEntry, WiringTrace
 
     def _entry(sequence: int) -> TraceEntry:
@@ -245,24 +254,7 @@ def test_a_trace_out_of_order_is_unconstructable() -> None:
         )
 
     with pytest.raises(INTEGRITY_ERRORS, match="strictly increase"):
-        WiringTrace(continuity_id="c-0", entries=(_entry(2), _entry(1)))
-
-
-def test_a_trace_with_an_equal_coordinate_is_unconstructable() -> None:
-    """(§3.4/§6.1) Two entries sharing one coordinate are refused — **equality**, not just decrease."""
-    from tos.backtest import TraceEntry, WiringTrace
-
-    def _entry(sequence: int) -> TraceEntry:
-        return TraceEntry(
-            yield_sequence=sequence,
-            event_kind=EventKind.DECISION_TICK,
-            instrument_key=instrument_key(),
-            ordering_admission=OrderingAdmission.MONOTONE,
-            reference=OrderingEvent(source_native_sequence=sequence),
-        )
-
-    with pytest.raises(INTEGRITY_ERRORS, match="strictly increase"):
-        WiringTrace(continuity_id="c-0", entries=(_entry(2), _entry(2)))
+        WiringTrace(continuity_id="c-0", entries=tuple(_entry(s) for s in sequences))
 
 
 def test_every_run_of_the_counter_advances_across_repeated_runs() -> None:

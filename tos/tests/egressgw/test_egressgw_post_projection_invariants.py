@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -188,10 +189,23 @@ def test_a_raised_transport_after_projection_leaves_the_attempt_consumed_and_res
     assert transport.calls == 1
 
 
-def test_a_result_whose_attempt_id_is_unreadable_halts_as_result_unreadable() -> None:
+@pytest.mark.parametrize(
+    "make_result",
+    [
+        pytest.param(lambda _attempt: _RaisingAttemptIdResult(), id="attempt_id"),
+        pytest.param(lambda attempt: _RaisingKindResult(attempt.attempt_id), id="kind"),
+        pytest.param(
+            lambda attempt: _RaisingFilledQuantityResult(attempt.attempt_id),
+            id="filled_quantity",
+        ),
+    ],
+)
+def test_a_result_with_an_unreadable_field_halts_as_result_unreadable(
+    make_result: Callable[[AttemptRequest], Any],
+) -> None:
     """The send already happened (send_once returned) — this is UNKNOWN-restrictive, not a lie."""
     attempt, context = happy_context()
-    transport = _FixedResultTransport(_RaisingAttemptIdResult())
+    transport = _FixedResultTransport(make_result(attempt))
     gateway, sink = build_gateway(attempt=attempt, context=context, transport=transport)
 
     handoff = gateway(attempt)
@@ -205,42 +219,6 @@ def test_a_result_whose_attempt_id_is_unreadable_halts_as_result_unreadable() ->
     assert gateway.results == ()
     assert gateway(attempt).accepted_for_transmission is None
     assert transport.calls == 1
-
-
-def test_a_result_whose_kind_is_unreadable_halts_as_result_unreadable() -> None:
-    """Identity checked out, but the outcome itself cannot be read — still fail-closed, not lied."""
-    attempt, context = happy_context()
-    transport = _FixedResultTransport(_RaisingKindResult(attempt.attempt_id))
-    gateway, sink = build_gateway(attempt=attempt, context=context, transport=transport)
-
-    handoff = gateway(attempt)
-
-    assert handoff.accepted_for_transmission is None
-    assert transport.calls == 1
-    assert gateway.ledger.attempt_consumed(attempt.attempt_id) is True
-    assert sink.records[-1].kind == "SEND_REFUSED"
-    assert sink.records[-1].halt_reason is SendHaltReason.RESULT_UNREADABLE
-    assert sink.records[-1].step is CommitmentStep.EVIDENCE_RECORD
-    assert gateway.results == ()
-
-
-def test_a_result_whose_filled_quantity_is_unreadable_halts_as_result_unreadable() -> (
-    None
-):
-    """A single unreadable magnitude field is enough to refuse building the evidence detail."""
-    attempt, context = happy_context()
-    transport = _FixedResultTransport(_RaisingFilledQuantityResult(attempt.attempt_id))
-    gateway, sink = build_gateway(attempt=attempt, context=context, transport=transport)
-
-    handoff = gateway(attempt)
-
-    assert handoff.accepted_for_transmission is None
-    assert transport.calls == 1
-    assert gateway.ledger.attempt_consumed(attempt.attempt_id) is True
-    assert sink.records[-1].kind == "SEND_REFUSED"
-    assert sink.records[-1].halt_reason is SendHaltReason.RESULT_UNREADABLE
-    assert sink.records[-1].step is CommitmentStep.EVIDENCE_RECORD
-    assert gateway.results == ()
 
 
 def test_a_result_naming_another_attempt_is_refused_without_transitioning_this_one() -> (

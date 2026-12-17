@@ -25,6 +25,7 @@ from tos.afg import (
     ProtectiveFlowReserveClaim,
     ScopeIndependenceEvidence,
     action_flow_dimension_id,
+    refill_conservative,
 )
 from tos.canonical import EV_L1_PROVISIONAL_VERSION, get_scheme
 from tos.rcl import CapacityComponent, CapacityVector
@@ -293,3 +294,23 @@ def issue_permit(**overrides: Any) -> ActionFlowPermit:
     }
     base.update(overrides)
     return ActionFlowPermit.issue(scheme=SCHEME, **base)
+
+
+def refill(**overrides: object) -> ActionFlowResult:
+    """A fully-proven refill call (the clean fixture — genuinely permissible)."""
+    base: dict[str, object] = {
+        "time_valid": True,
+        "monotonic_continuity_id": "cont-1",
+        "age": Decimal("10"),
+        "reference_continuity_id": "cont-1",
+        "rcl_committed_history_present": True,
+        "wall_clock_or_recovery_or_restart_basis": False,
+        "broker_timestamp_or_new_source_basis": False,
+        "continuity_established": True,
+        "snapshot_age_admissible": True,
+    }
+    base.update(overrides)
+    time_valid = base.pop("time_valid")
+    continuity = base.pop("monotonic_continuity_id")
+    age = base.pop("age")
+    return refill_conservative(time_valid, continuity, age, **base)  # type: ignore[arg-type]
