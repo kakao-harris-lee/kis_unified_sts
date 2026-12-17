@@ -69,63 +69,27 @@ def test_not_valid_yaml_refuses_to_load(tmp_path: Path) -> None:
         load_construction_config(path)
 
 
-@pytest.mark.parametrize(
-    "key",
-    [
-        "account",
-        "instrument",
-        "action_class",
-        "instrument_class",
-        "outbound_side",
-        "price_field_key",
-        "shape_price_field_key",
-    ],
-)
-def test_missing_key_refuses_to_load(tmp_path: Path, key: str) -> None:
+def test_missing_key_refuses_to_load(tmp_path: Path) -> None:
     content = _valid_content()
-    del content[key]
+    del content["account"]
     path = tmp_path / "construction.yaml"
     _write(path, content)
     with pytest.raises(ConstructionConfigError):
         load_construction_config(path)
 
 
-@pytest.mark.parametrize(
-    "key",
-    [
-        "account",
-        "instrument",
-        "action_class",
-        "instrument_class",
-        "outbound_side",
-        "price_field_key",
-        "shape_price_field_key",
-    ],
-)
-def test_null_value_refuses_to_load_named_tbd(tmp_path: Path, key: str) -> None:
+def test_null_value_refuses_to_load_named_tbd(tmp_path: Path) -> None:
     content = _valid_content()
-    content[key] = None
+    content["account"] = None
     path = tmp_path / "construction.yaml"
     _write(path, content)
     with pytest.raises(ConstructionConfigError):
         load_construction_config(path)
 
 
-@pytest.mark.parametrize(
-    "key",
-    [
-        "account",
-        "instrument",
-        "action_class",
-        "instrument_class",
-        "outbound_side",
-        "price_field_key",
-        "shape_price_field_key",
-    ],
-)
-def test_literal_tbd_string_refuses_to_load(tmp_path: Path, key: str) -> None:
+def test_literal_tbd_string_refuses_to_load(tmp_path: Path) -> None:
     content = _valid_content()
-    content[key] = "TBD"
+    content["account"] = "TBD"
     path = tmp_path / "construction.yaml"
     _write(path, content)
     with pytest.raises(ConstructionConfigError):

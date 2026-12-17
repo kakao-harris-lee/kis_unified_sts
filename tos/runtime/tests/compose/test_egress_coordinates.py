@@ -107,6 +107,26 @@ def test_a_still_null_field_refuses_to_load(tmp_path: Path, field: str) -> None:
         load_egress_coordinates(path, environment_label="paper-env-7")
 
 
+def test_unknown_key_refuses_to_load(tmp_path: Path) -> None:
+    """A key no coordinate reads is a misspelled leaf, not a comment — the document is closed."""
+    content = _valid_egress_coordinates()
+    content["route_identitiy"] = {"value": "synthetic-route"}
+    path = tmp_path / "egress_coordinates.yaml"
+    _write(path, content)
+    with pytest.raises(EgressCoordinateConfigError, match="route_identitiy"):
+        load_egress_coordinates(path, environment_label="paper")
+
+
+def test_quoted_number_refuses_to_load(tmp_path: Path) -> None:
+    """A quoted generation stays a string — the loader never widens a type to make a file load."""
+    content = _valid_egress_coordinates()
+    content["egress_generation"] = {"value": "1"}
+    path = tmp_path / "egress_coordinates.yaml"
+    _write(path, content)
+    with pytest.raises(EgressCoordinateConfigError, match="egress_generation"):
+        load_egress_coordinates(path, environment_label="paper")
+
+
 def test_missing_file_refuses_to_load(tmp_path: Path) -> None:
     with pytest.raises(EgressCoordinateConfigError):
         load_egress_coordinates(

@@ -165,9 +165,9 @@ def test_are_negative_effective_limit_refused(tmp_path: Path) -> None:
         load_aggregate_risk_policy(path, scheme=SCHEME)
 
 
-@pytest.mark.parametrize("value", ['"NaN"', '"Infinity"'], ids=["nan", "infinity"])
+@pytest.mark.parametrize("value", ['"NaN"', '"sNaN"'], ids=["nan", "signalling_nan"])
 def test_are_non_finite_effective_limit_refused(tmp_path: Path, value: str) -> None:
-    """A non-finite ceiling is refused AS A CONFIG ERROR — a NaN compares false against every"""
+    """A non-finite ceiling is refused AS A CONFIG ERROR, not as decimal.InvalidOperation"""
     path = _write(
         tmp_path, "are.yaml", aggregate_risk_policy_yaml(effective_limit_value=value)
     )

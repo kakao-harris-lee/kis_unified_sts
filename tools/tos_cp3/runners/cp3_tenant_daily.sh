@@ -264,6 +264,24 @@
 set -u
 umask 077
 
+# positive_int VALUE DEFAULT — VALUE as a base-10 positive integer, else DEFAULT.
+# For the knobs whose value this script does ARITHMETIC on (not just hands to a
+# command as a string). Defined HERE, before the first of them: the stock tenant's
+# boot stagger is multiplied out inside the `case` below (#1353).
+#
+# SAFETY: `10#` 이 핵심이다 — 선행 0 이 붙은 값(`08` · `09` · `018`)은 bash 산술에서 8진수로 읽혀 «value too great for base» 가 되고, 그 오류는 비대화형 셸을 그 자리에서 **중단시킨다**. 부팅 전 단계의 산술에서 그것은 그 아침 다섯 세션이 아예 뜨지 않는 것이다 (#1352 리뷰 2라운드)
+# `0` 과 `00` 도 여기서 걸러진다: `timeout 0s` 는 상한을 아예 없애고, 대기 상한 0 은 기다림을
+# 건너뛴다 — 둘 다 「손잡이를 잘못 적었다」가 조용히 다른 동작이 되는 자리다.
+positive_int() {
+  case $1 in '' | *[!0-9]*)
+    printf '%s\n' "$2"
+    return 0
+    ;;
+  esac
+  local value=$((10#$1))
+  if [ "$value" -gt 0 ]; then printf '%s\n' "$value"; else printf '%s\n' "$2"; fi
+}
+
 # The stock tenants, one per symbol (header «ONE STOCK TENANT PER SYMBOL»). This line is the
 # set: `tos/runtime/tests/compose/test_tenant_decision_generation.py` reads it together with
 # the `TREE=` assignments below, so a symbol added here without a
@@ -510,6 +528,9 @@ STOCK | STOCK:*)
   #   why 70 — one minute of KIS's own window plus 10 s for the boot itself to reach its
   #   first token use. Raise it if the token issue is ever measured slower than that.
   BOOT_OFFSET_S=${CP3_DAILY_BOOT_OFFSET_S:-70}
+  # The stagger is MULTIPLIED OUT below, so a `08` here would abort the wrapper before any
+  # tenant boots, and a 0 would put the three boots back on one token minute (#1353).
+  BOOT_OFFSET_S=$(positive_int "$BOOT_OFFSET_S" 70)
   STOCK_INDEX=0
   for _s in $STOCK_SYMBOLS; do
     [ "$_s" = "$SYMBOL" ] && break
@@ -571,23 +592,6 @@ log() { printf '%s [%s] %s\n' "$(TZ=Asia/Seoul date '+%F %T')" "$DIR" "$*"; }
 # hhmm_min HH:MM — minutes since midnight, for the `--catch-up` comparisons.
 # `10#` because `$((08))` is an invalid octal literal, and 08:38 is a real cron time.
 hhmm_min() { echo $((10#${1%%:*} * 60 + 10#${1##*:})); }
-
-# positive_int VALUE DEFAULT — VALUE as a base-10 positive integer, else DEFAULT.
-# For the knobs whose value this script does ARITHMETIC on (not just hands to a
-# command as a string).
-#
-# SAFETY: `10#` 이 핵심이다 — 선행 0 이 붙은 값(`08` · `09` · `018`)은 bash 산술에서 8진수로 읽혀 «value too great for base» 가 되고, 그 오류는 비대화형 셸을 그 자리에서 **중단시킨다**. 부팅 전 단계의 산술에서 그것은 그 아침 다섯 세션이 아예 뜨지 않는 것이다 (#1352 리뷰 2라운드)
-# `0` 과 `00` 도 여기서 걸러진다: `timeout 0s` 는 상한을 아예 없애고, 대기 상한 0 은 기다림을
-# 건너뛴다 — 둘 다 「손잡이를 잘못 적었다」가 조용히 다른 동작이 되는 자리다.
-positive_int() {
-  case $1 in '' | *[!0-9]*)
-    printf '%s\n' "$2"
-    return 0
-    ;;
-  esac
-  local value=$((10#$1))
-  if [ "$value" -gt 0 ]; then printf '%s\n' "$value"; else printf '%s\n' "$2"; fi
-}
 
 notify() {
   local tok chat
@@ -785,6 +789,10 @@ PY
 # reads the same calendar itself in step 5c and refuses the session if it cannot.
 APPROVAL_WAIT_TRIES=${CP3_DAILY_APPROVAL_WAIT_TRIES:-120}
 APPROVAL_WAIT_SLEEP_S=${CP3_DAILY_APPROVAL_WAIT_SLEEP_S:-10}
+# Both are MULTIPLIED and DIVIDED below, so a `08` would abort the wrapper between the boot
+# and the approval — the session runs and sends 0 all day, and no telegram says so (#1353).
+APPROVAL_WAIT_TRIES=$(positive_int "$APPROVAL_WAIT_TRIES" 120)
+APPROVAL_WAIT_SLEEP_S=$(positive_int "$APPROVAL_WAIT_SLEEP_S" 10)
 write_standing_approval() {
   local sl=$SESSION/session.log i=0 arc delay extra=0 tries=$APPROVAL_WAIT_TRIES
   if [ "$APPROVAL_TODAY_PRESENT" = 1 ]; then
@@ -797,8 +805,7 @@ write_standing_approval() {
     log "오늘 개장 지연을 읽지 못했다 — 상시 승인 대기는 기본 $((tries * APPROVAL_WAIT_SLEEP_S))s 그대로: $delay"
     ;;
   *)
-    # The ternary short-circuits, so a test-only _SLEEP_S=0 does not divide by zero.
-    extra=$((APPROVAL_WAIT_SLEEP_S > 0 ? delay / APPROVAL_WAIT_SLEEP_S : 0))
+    extra=$((delay / APPROVAL_WAIT_SLEEP_S))
     if [ "$extra" -gt 0 ]; then
       tries=$((tries + extra))
       log "개장이 정규보다 ${delay}s 늦다 (#924) — 상시 승인 대기를 $((tries * APPROVAL_WAIT_SLEEP_S))s 로 늘린다"
@@ -927,6 +934,18 @@ runner_alive() {
 # 기록만 없는 날(이월)은 받는다 — 이월이 바로 「마지막으로 아는 보유」다.
 # SAFETY: 세지 못한 0 을 아는 수로 적지 않는다 — 「보유 0주」 는 비었다는 보고이고, 그것이 이 알림이 막으려던 침묵과 같아진다 (#1366 리뷰 HIGH)
 #
+# AND WHEN IT ADDS «이전 잎 미청산». `_holding` 은 그 날 기록을 가진 세대를 **모두** 더하므로
+# (`_attributed`), 그 날에 기록이 있는 세대의 미청산은 이미 `holding_at_close` 안에 있다.
+# 모르는 수는 잎을 바꾼 날 **그 날 앞에서 끝난** 이전 세대의 것 하나뿐이다. 실측(실제
+# `day_report.build_document`, 합성 state, 세대 교체 시나리오):
+#   잎 교체일    generations=[{to 2026-12-04, open_quantity_end 1}, {live from 2026-12-07}]
+#                 · 2026-12-07 행 `holding_at_close` 0   → 그 1 은 어디에도 없다. 말한다.
+#   같은 날 재시작 generations=[{from·to 2026-12-03, 1}, {live from·to 2026-12-03, 1}]
+#                 · 2026-12-03 행 `holding_at_close` 2   → 그 1 은 이미 2 안에 있다. 말하지 않는다.
+# SAFETY: 그 날 기록이 있는 세대의 미청산을 다시 더하지 않는다 — 장중 재시작한 날의 알림이 원장 합의 두 배를 보유로 적고, 운영자가 있지도 않은 수량을 찾으러 간다 (#1402 리뷰 HIGH)
+# 바로 앞 세대 하나만 본다: 미청산을 남기고 보관된 옛 세대가 있으면 그 뒤로 끊긴 날마다 같은
+# 줄이 다시 붙어, 정작 그 날 생긴 미청산이 그 소음에 묻힌다 (#1402 리뷰 MEDIUM).
+#
 # The report's own rc is NOT the gate: rc 1 is «셀 수 없는 것이 하나 있다», and it
 # is raised by another tenant's day or by an end-check disagreement just as often
 # as by this one — the document is whole either way, so the tenant's own cells
@@ -936,7 +955,7 @@ HOLDING_READ_CEILING_S=${CP3_DAILY_HOLDING_READ_CEILING_S:-30}
 HOLDING_READ_CEILING_S=$(positive_int "$HOLDING_READ_CEILING_S" 30)
 
 last_known_holding() {
-  local sdir=$1 day=$2 tree out err answer qty open_n read_rc
+  local sdir=$1 day=$2 tree out err answer rest qty open_n carried read_rc
   # SAFETY: 읽지 못한 보유를 줄에서 빼지 않는다 — 끊긴 세션의 알림은 운영자가 손으로 정리할 유일한 계기이고, 침묵은 「보유 없음」으로 읽힌다 (2026-12-04 · #1359)
   LAST_HOLDING_LINE='보유를 읽지 못했다 — 계좌를 직접 확인'
   tree=$STATE/measure/wt-cp3-${sdir##*/}
@@ -954,40 +973,55 @@ last_known_holding() {
   answer=$("$PY" -P -c 'import json, sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     document = json.load(fh)
+day = sys.argv[3]
 found = [t for t in document["tenants"] if t["tenant"] == sys.argv[2]]
 tenant = found[0] if len(found) == 1 else None
-rows = [] if tenant is None else [d for d in tenant["days"] if d["date"] == sys.argv[3]]
+rows = [] if tenant is None else [d for d in tenant["days"] if d["date"] == day]
+stood = [] if tenant is None else [
+    g for g in tenant["generations"] if g.get("from") and g["from"] <= day
+]
+carried = 0
+if len(stood) > 1 and stood[-1].get("from") == day:
+    previous = stood[-2]
+    if previous.get("to") and previous["to"] < day:
+        carried = max(int(previous["open_quantity_end"]), 0)
 if tenant is None:
     print("no|문서에 이 tenant 의 항목이 하나로 있지 않다")
 elif tenant.get("error"):
     print("no|%s" % tenant["error"])
-elif not [g for g in tenant["generations"] if g.get("from") and g["from"] <= sys.argv[3]]:
+elif not stood:
     print("no|그 거래일에 선 잎 세대가 문서에 없다 — 증거를 읽지 못했다")
 elif len(rows) != 1:
     print("no|그 거래일의 행이 문서에 하나로 있지 않다")
 else:
-    print("held|%s|%s" % (rows[0]["holding_at_close"], len(rows[0]["unresolved"])))' \
+    print("held|%s|%s|%s" % (
+        rows[0]["holding_at_close"], len(rows[0]["unresolved"]), carried
+    ))' \
     "$out" "$TREE" "$day" 2>>"$err")
   case $answer in
-  held\|*\|*)
-    qty=${answer#held|}
-    open_n=${qty#*|}
-    qty=${qty%%|*}
+  held\|*\|*\|*)
+    rest=${answer#held|}
+    qty=${rest%%|*}
+    rest=${rest#*|}
+    open_n=${rest%%|*}
+    carried=${rest#*|}
     ;;
   *)
     log "SESSION-END INTERRUPTED 보유를 읽지 못했다 — ${answer#no|} (하루 보고서 rc=$read_rc · $out · $err)"
     return 0
     ;;
   esac
-  case $qty$open_n in '' | *[!0-9]*)
-    log "SESSION-END INTERRUPTED 보유를 읽지 못했다 — 수량·미해결이 수가 아니다 (하루 보고서 rc=$read_rc · $out · $err)"
+  case $qty$open_n$carried in '' | *[!0-9]*)
+    log "SESSION-END INTERRUPTED 보유를 읽지 못했다 — 수량·미해결·이전 잎 미청산이 수가 아니다 (하루 보고서 rc=$read_rc · $out · $err)"
     return 0
     ;;
   esac
-  log "SESSION-END INTERRUPTED 보유 ${qty}주 · 미해결 ${open_n}건 — 증거의 마감 보유 ($day · $out)"
+  log "SESSION-END INTERRUPTED 보유 ${qty}주 · 미해결 ${open_n}건 · 이전 잎 미청산 ${carried}주 — 증거의 마감 보유 ($day · $out)"
   LAST_HOLDING_LINE="마지막으로 아는 보유 ${qty}주"
   # 보유는 아무도 관측하지 못한 체결을 빼고 센다 — 미해결 시도가 있으면 그 수도 말한다.
   [ "$open_n" -gt 0 ] && LAST_HOLDING_LINE="$LAST_HOLDING_LINE · 미해결 ${open_n}건"
+  # SAFETY: 잎을 바꾼 날, 그 날 앞에서 끝난 이전 잎의 미청산은 그 날 행에도 새 잎 장부에도 없다 — 말하지 않으면 끊긴 세션의 「보유 0주」 가 그 수량을 비었다고 보고한다 (#1368)
+  [ "$carried" -gt 0 ] && LAST_HOLDING_LINE="$LAST_HOLDING_LINE · 이전 잎 미청산 ${carried}주"
   LAST_HOLDING_LINE="$LAST_HOLDING_LINE (세션이 끊기기 전 기록 · 브로커 조회가 아니다)"
   return 0
 }
@@ -1100,7 +1134,9 @@ FLAT_CHECK_STAGGER_S=${CP3_DAILY_FLAT_CHECK_STAGGER_S:-${BOOT_DELAY_S:-0}}
 # `timeout 0s` disables the ceiling, so 0 and non-numbers fall back to the default.
 case $FLAT_CHECK_TRIES in '' | *[!0-9]* | 0) FLAT_CHECK_TRIES=3 ;; esac
 case $FLAT_CHECK_SLEEP_S in '' | *[!0-9]*) FLAT_CHECK_SLEEP_S=70 ;; esac
-case $FLAT_CHECK_CEILING_S in '' | *[!0-9]* | 0) FLAT_CHECK_CEILING_S=600 ;; esac
+# The CEILING is the one of the four this script SUBTRACTS from, so a `08` here would abort
+# the wrapper mid-check: no record, no telegram, no day export for that evening (#1353).
+FLAT_CHECK_CEILING_S=$(positive_int "$FLAT_CHECK_CEILING_S" 600)
 case $FLAT_CHECK_STAGGER_S in '' | *[!0-9]*) FLAT_CHECK_STAGGER_S=0 ;; esac
 ACCOUNT_FP_FILE=${CP3_DAILY_ACCOUNT_FP_FILE:-$HOME/.config/kis-probes/cp3-stock-account-fp}
 FLAT_CHECK_TOKEN_CACHE=${CP3_DAILY_FLAT_CHECK_TOKEN_CACHE:-$STATE/flat-check-token}

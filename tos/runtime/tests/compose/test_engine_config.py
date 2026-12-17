@@ -51,6 +51,31 @@ def test_missing_file_refuses_to_load(tmp_path: Path) -> None:
         load_engine_config(tmp_path / "does-not-exist.yaml")
 
 
+def test_unknown_key_refuses_to_load(tmp_path: Path) -> None:
+    """A key no bound reads is a misspelled leaf, not a comment — the document is closed."""
+    path = tmp_path / "engine.yaml"
+    _write(
+        path,
+        {
+            "dsl_evaluation_budget_steps": 64,
+            "max_unresolved_send_per_scope": 1,
+            "dsl_evaluation_budget_step": 64,
+        },
+    )
+    with pytest.raises(EngineConfigError, match="dsl_evaluation_budget_step"):
+        load_engine_config(path)
+
+
+def test_quoted_number_refuses_to_load(tmp_path: Path) -> None:
+    """A quoted number stays a string — the loader never widens a type to make a file load."""
+    path = tmp_path / "engine.yaml"
+    _write(
+        path, {"dsl_evaluation_budget_steps": "64", "max_unresolved_send_per_scope": 1}
+    )
+    with pytest.raises(EngineConfigError, match="dsl_evaluation_budget_steps"):
+        load_engine_config(path)
+
+
 def test_build_engine_configuration_flows_both_values_from_config(
     tmp_path: Path,
 ) -> None:

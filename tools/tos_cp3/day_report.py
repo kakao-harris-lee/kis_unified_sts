@@ -1471,7 +1471,12 @@ def _moved_ms(path: Path) -> float:
 
 
 def _read_generation(
-    tag: str, path: Path, *, order: int, window: frozenset[str]
+    tag: str,
+    path: Path,
+    *,
+    order: int,
+    window: frozenset[str],
+    leaves: dict[str, status_board.LeafFacts] | None = None,
 ) -> _Generation:
     """한 세대 — 체결 리더는 늘, 결정 리더는 구간에 닿는 세대만."""
     archived = path.parent.name == ARCHIVE_DIRNAME
@@ -1510,7 +1515,11 @@ def _read_generation(
             for attempt in symbol["unresolved_attempts"]
         )
     )
-    facts = status_board.read_leaf(path) if full else status_board.LeafFacts()
+    facts = (
+        status_board.read_leaf_cached(path, leaves)
+        if full
+        else status_board.LeafFacts()
+    )
     leaf = _Leaf(path=path, report=report, facts=facts, sealed_seq=_sealed_seq(facts))
     index = _index_leaf(leaf)
     days |= set(index.records_by_day)
@@ -1565,6 +1574,7 @@ def _generations(
     state_dir: Path,
     live_name: str | None,
     window: frozenset[str],
+    leaves: dict[str, status_board.LeafFacts] | None = None,
 ) -> tuple[list[_Generation], list[Note], str | None]:
     """세대 전부(오래된 것부터)와, 읽지 못한 사유들, 그리고 «셀 수 없다» 한 문장."""
     candidates, notes = _candidate_leaves(
@@ -1573,7 +1583,7 @@ def _generations(
     generations: list[_Generation] = []
     unreadable: str | None = None
     for order, (tag, path) in enumerate(candidates):
-        gen = _read_generation(tag, path, order=order, window=window)
+        gen = _read_generation(tag, path, order=order, window=window, leaves=leaves)
         error = gen.leaf.report.error
         if error is not None:
             notes.append(
@@ -2472,6 +2482,7 @@ def tenant_block(
     today: _dt.date | None = None,
     execution_config: Path = EXECUTION_CONFIG,
     stop_rules_config: Path = bars_explain.PROBE_CONFIG_PATH,
+    leaves: dict[str, status_board.LeafFacts] | None = None,
 ) -> tuple[dict[str, Any], list[Note]]:
     """한 tenant 의 날짜 행과 합계, 그리고 읽지 못한 것·셀 수 없는 것의 사유들."""
     role = _role_of(tenant, roles)
@@ -2487,6 +2498,7 @@ def tenant_block(
         state_dir=state_dir,
         live_name=symbol,
         window=rendered,
+        leaves=leaves,
     )
     outside = _outside_days(generations, rendered=rendered, day_keys=day_keys)
     rendered_dates = [day.isoformat() for day in days]
@@ -2927,6 +2939,7 @@ def tree_day_verdicts(
     roles_path: Path = TENANTS_FILE,
     execution_config: Path = EXECUTION_CONFIG,
     stop_rules_config: Path = bars_explain.PROBE_CONFIG_PATH,
+    leaves: dict[str, status_board.LeafFacts] | None = None,
 ) -> dict[str, DayVerdict]:
     """누적이 세는 트리의 날마다 일지의 판정 — 상태판이 부르는 **그 한 자리**.
 
@@ -2959,6 +2972,7 @@ def tree_day_verdicts(
         today=today,
         execution_config=execution_config,
         stop_rules_config=stop_rules_config,
+        leaves=leaves,
     )
     return {
         row["date"]: DayVerdict(clean=row["clean"], reason=_verdict_reason(row, block))

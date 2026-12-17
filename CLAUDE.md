@@ -116,6 +116,19 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
   before designing, probing, or diagnosing, and put that instruction in subagent
   briefs. Measure only what the examples do not state or what 모의 answers
   differently, and record the difference beside the measurement.
+- **Reuse order (operator directive 2026-12-16).** Before adding a module, helper
+  family, tool, or check, answer in order and put the three answers in the PR body
+  under «재사용 확인»: (1) what the official KIS examples state or show
+  (`kis-code-assistant-mcp`; cite the example) — they are the contract and
+  call-shape source, never a dependency: do not build on `kis_auth.py`, run
+  `chk_*` scripts, or install the Trading MCP; (2) which already-declared
+  dependency, then which maintained library, does the job (licence, last release,
+  runtime fit, from its official docs); (3) what remains that neither provides.
+  Custom code is written only for (3). Code without a production caller is
+  deleted, not replaced by a library. Basis: the 2026-12-16 audit in the
+  [process plan](docs/plans/2026-12-16-process-improvement-plan.md) — 61% of all
+  added lines no longer exist, and 44 hand-written `_require_*` validators sat
+  beside a pinned `pydantic`.
 - Prefer a proven library over custom infrastructure, but do not add a dependency
   for a trivial standard-library composition. Declare direct dependencies and pin
   or lock them according to the owning package's conventions. TOS additions still
@@ -133,6 +146,16 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
   decisions, and guards with a recorded incident or a measured 모의 deviation; do
   not add or keep response-shape validation for what the official KIS examples
   already guarantee (operator directive 2026-12-10).
+- New validation is declared, not hand-written. A new config/YAML loader is a
+  `pydantic` model on the conventions of `venue/_policy_primitives.py`
+  (`extra='forbid'`); do not add `_require_*` shape checks. A record built only
+  inside the kernel carries its invariants in types (`Literal`, enums,
+  constrained fields); a `model_validator` belongs on records read back from a
+  store or an external boundary. Existing kernel code stays frozen — this
+  applies to new code.
+- A new test case that differs from an existing test only by input is added with
+  `pytest.mark.parametrize`; a helper two test modules need goes in the nearest
+  `conftest.py`, not a second copy.
 - Tests: one per behaviour at a boundary and one per fail-closed outcome. No
   configuration sweeps, wording or log-text asserts, source-text scans, or tests
   of test doubles; delete a test with the code it covers.
@@ -157,6 +180,13 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
   ([runbook §7.11](docs/runbooks/tos-paper-boot.md)).
 - Public repo: use synthetic committed test fixtures; real market data stays in
   gitignored `data/` on the host.
+- Run locally only the suites a change touches. The full compose and golden
+  suites run in CI on every PR head, integration-branch PRs included; a local
+  full run is for diagnosing a red CI job, one at a time (2026-12-16: local full
+  runs duplicating green CI timed out a reviewer's run twice).
+- A fix PR to `main` names its issue with `Closes #N`. After a promotion or pin
+  move, close the open issues whose fix is on `main` (2026-12-16: nine fixed
+  issues were still open).
 
 ## Review And Agent Use
 
@@ -171,8 +201,15 @@ exception needs a stated reason.
   order sending, money movement, credentials/auth, risk limits, data purge, DB
   migrations; one independent Claude-side review. B = other code and documents
   recording facts an operator decision relies on; one Claude-side review.
-  C = other docs, measurement/evidence records; author verifies cited values,
-  then may merge when CI is green. Keep review separate from authoring.
+  C = other docs, measurement/evidence records, PRs that only add tests or fix a
+  flaky test without removing or weakening an assertion or changing a committed
+  expected answer (golden decisions, snapshots), and mechanical follow-ups to an
+  already-reviewed head (merging `main`, digest re-derivation, attribution fix)
+  whose remaining content the coordinator shows byte-identical with
+  `git patch-id --verbatim` (the default patch-id ignores whitespace, so a Python
+  re-indent would pass); author verifies cited values, then may merge when CI is
+  green. Keep review separate from authoring. The next PR of a series goes to
+  the reviewer who read the previous one.
 - Codex **code review** is an additional lane for A only, with operator-approved
   scope and cost. Run scoped Codex reviews explicitly through `codex-gate`;
   plan/non-code critique is also opt-in. Review only the requested diff/plan;
@@ -187,7 +224,9 @@ exception needs a stated reason.
 - **R3 — blocking:** only HIGH or worse naming a concrete input and wrong result
   blocks. Wording, citation line numbers, and phrasing never block.
 - **R4 — plans:** at most 300 lines; split larger scopes. Operator approval,
-  not a review lane.
+  not a review lane. Write a plan document only when an operator decision or a
+  multi-PR sequence needs one place; progress and measurements live in PR bodies
+  and issues, not in new documents.
 - **R5 — new controls:** a checker/control/register needs a real incident it
   would have prevented, recorded beside it; hypothetical paths are insufficient.
 - **R6 — no recursive judging machinery:** completion is a few measurable
