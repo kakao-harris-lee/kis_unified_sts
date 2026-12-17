@@ -29,6 +29,10 @@
   세션은 아무것도 보이지 않는다(:func:`clock_check`). 셋 다 막힘이 아니다.
 * 상주 paper 세션(``paper-sessions`` · ``paper-ops`` pid) 상태와 그 세션의
   ``MARKETFEED_PASS_OVERRUN`` · 권한 행.
+* 세션마다 **신규 위험 정지 래치** — 그 부팅 구간에서 래치에 거부된 결정 틱 수와 래치를
+  건 증거 행(:func:`new_risk_halt` · #1412). 래치는 재부팅을 넘어 살아남으므로 그 행은
+  앞날의 것일 수 있다. 거부된 틱은 결정 행을 남기지 않아, 세지 않으면 「틱이 적다」로만
+  보인다.
 * 세션마다 권한 행 — ``AUTHORITY_WITNESS_LOST``(#957) 수와 standing 세션 승인
   ``APPROVAL_STANDING_BOUND/CONSUMED/REFUSED/NOT_COVERED``(#955) 수·사유.
 * 세는 트리(지금은 LONG)마다 **깨끗한 거래일 누적** 과 목표 — 창의 시작, 가장 오래된
@@ -115,6 +119,22 @@ STANDING_APPROVAL_KINDS: Mapping[str, str] = {
 }
 SEND_SEALED_KIND = "SEND_SEALED"
 HANDLING_STARTED_KIND = "EVENT_HANDLING_STARTED"
+#: 드라이버가 처리한 사건마다 남기는 영수증과, 그 영수증이 「신규 위험 정지 래치에 걸려
+#: 거부됐다」고 적는 ``halt_reason``
+#: (``tos_runtime/engine/driver.py`` · ``engine/orthostate_projection.py`` — 방화벽상 그
+#: 모듈을 import 할 수 없어 여기 다시 적는다). 그 영수증의 결정 틱은 결정 행을 아예
+#: 남기지 않으므로, 세지 않으면 판에는 「틱이 적다」로만 보인다(#1412).
+EVENT_CONSUMED_KIND = "EVENT_CONSUMED"
+NEW_RISK_HALT_REASON = "NEW_RISK_HALTED_BY_COUPLING_VIOLATION"
+#: 래치를 건 증거 행 — 둘 중 하나가 ``inbox.record_new_risk_halt`` 를 부른다.
+NEW_RISK_LATCH_KINDS: tuple[str, ...] = (
+    "COUPLING_VIOLATION",
+    "ORTHOSTATE_OWNERSHIP_VIOLATION",
+)
+NEW_RISK_HALT_ISSUE = "신규 위험 정지 래치가 결정 틱을 거부"
+#: 래치를 건 행을 날짜로 자르지 않고 찾았는데도 못 찾았을 때. 래치는 재부팅을 넘어
+#: 살아남으므로 「없었다」가 아니라 「이 잎에 그 행이 없다」다.
+NEW_RISK_LATCH_NOT_IN_LEAF = "래치를 건 행이 이 잎에 없다"
 #: 포지션 이름공간을 켠 tenant 가 포지션을 싣지 못한 **사유 변화**마다 남기는 행
 #: (``tos_runtime/marketfeed/scheduler.py::POSITION_CONTEXT_ABSENT_KIND`` — 방화벽상 그
 #: 모듈을 import 할 수 없어 여기 다시 적는다). 켜지 않은 트리에는 이 행이 아예 없다.
@@ -616,6 +636,8 @@ class LeafFacts:
     extra_rows: list[tuple[int, str, dict[str, Any]]] = field(default_factory=list)
     code_digest_by_seq: dict[int, str | None] = field(default_factory=dict)
     boot_seqs: list[int] = field(default_factory=list)
+    #: 신규 위험 정지 래치에 걸려 거부된 결정 틱의 영수증 ``seq``, 오름차순.
+    new_risk_halted_seqs: list[int] = field(default_factory=list)
     error: str | None = None
     #: 이 읽기가 시작될 때 저장소의 가장 큰 ``seq``. 그 뒤 행이 하나도 붙지 않았는지
     #: 보는 열쇠다(:func:`read_leaf_cached`). 저장소를 열지 못했으면 ``None``.
@@ -849,6 +871,36 @@ def authority_summary(
     }
 
 
+def new_risk_halt(
+    halted_seqs: Sequence[int],
+    latch_rows: Iterable[tuple[int, str, Mapping[str, Any]]],
+) -> dict[str, Any] | None:
+    """이 구간에서 신규 위험 정지 래치에 거부된 결정 틱 수와, 래치를 건 증거 행.
+
+    세는 것은 **거부된 틱**이지 위반 행이 아니다. 래치는 재부팅을 넘어 살아남으므로
+    앞날에 걸린 잎은 오늘 위반 행이 하나도 없으면서 하루 종일 거부된다 — 래치를 건
+    행은 거부된 첫 틱 **앞**의 가장 가까운 위반 행을 날짜로 자르지 않고 찾는다.
+    거부된 틱이 없으면 ``None``: 위반 행만 있고 거부가 없으면 이미 풀린 래치다.
+    """
+    if not halted_seqs:
+        return None
+    first = min(halted_seqs)
+    latch = max(
+        (row for row in latch_rows if row[0] <= first),
+        key=lambda row: row[0],
+        default=None,
+    )
+    violations = None if latch is None else latch[2].get("violations")
+    return {
+        "halted_ticks": len(halted_seqs),
+        "latched_kind": None if latch is None else latch[1],
+        "latched_seq": None if latch is None else latch[0],
+        "violations": (
+            [str(v) for v in violations] if isinstance(violations, list) else None
+        ),
+    }
+
+
 def max_evidence_seq(data_dir: Path) -> int | None:
     """그 잎 evidence 저장소의 가장 큰 ``seq``. 열지 못했거나 행이 없으면 ``None``."""
     try:
@@ -915,9 +967,20 @@ def read_leaf(data_dir: Path) -> LeafFacts:
                     RISK_STATE_OBSERVED_KIND,
                     SEND_SEALED_KIND,
                     *AUTHORITY_KINDS,
+                    *NEW_RISK_LATCH_KINDS,
                     *flat_release.KINDS,
                 ),
             )
+            # SAFETY: 거부된 틱은 payload 로만 가려낸다 — 종류로 전부 끌어오면 잎이 한 거래일마다 수백 행씩 늘어나는 영수증을 모두 파싱하게 되고, 날로 자르면 앞날에 걸린 래치가 오늘 보이지 않는다
+            facts.new_risk_halted_seqs = [
+                int(seq)
+                for (seq,) in conn.execute(
+                    "SELECT seq FROM entries WHERE kind = ?"
+                    " AND json_extract(payload_json, '$.payload.halt_reason') = ?"
+                    " ORDER BY seq",
+                    (EVENT_CONSUMED_KIND, NEW_RISK_HALT_REASON),
+                )
+            ]
             facts.boot_seqs = [
                 int(seq)
                 for (seq,) in conn.execute(
@@ -1052,12 +1115,22 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
     position_context: dict[str, Any] | None = None
     exit_eval: dict[str, Any] | None = None
     risk_proof: dict[str, Any] | None = None
+    halt_latch: dict[str, Any] | None
     if seq_range is None:
         band_rows = None
         pass_overrun = None
         authority = None
+        halt_latch = None
     else:
         lo, hi = seq_range
+        halt_latch = new_risk_halt(
+            [
+                s
+                for s in leaf.new_risk_halted_seqs
+                if lo <= s and (hi is None or s < hi)
+            ],
+            (row for row in leaf.extra_rows if row[1] in NEW_RISK_LATCH_KINDS),
+        )
         pass_overrun = pass_overrun_summary(
             (seq, p)
             for seq, kind, p in leaf.extra_rows
@@ -1195,6 +1268,8 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
         "exit_evaluability": exit_eval,
         "risk_stage_proof": risk_proof,
         "broker_flat_release": _flat_release_day(leaf.extra_rows, day),
+        # 래치에 거부된 결정 틱이 한 틱이라도 있는 세션에만 값이 있다.
+        "new_risk_halt": halt_latch,
         "authority": authority,
         "seq_range": list(seq_range) if seq_range else None,
         "code_digests": code_digests,
@@ -1482,6 +1557,32 @@ def _overrun_issues(overrun: Mapping[str, Any] | None) -> list[tuple[str, str]]:
     ]
 
 
+def _new_risk_halt_issues(block: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    """래치에 거부된 결정 틱이 있으면 «막힘» — :func:`new_risk_halt`.
+
+    틱은 계속 돌지만 그 세션은 새 위험을 하나도 열지 못한다. 거부된 틱은 결정 행을
+    남기지 않으므로 판의 다른 줄에는 「틱이 적다」로만 보인다(#1412 의 12-17 사고).
+    """
+    if not block:
+        return []
+    return [(BLOCK, f"{NEW_RISK_HALT_ISSUE} — {_fmt_new_risk_halt(block)}")]
+
+
+def _fmt_new_risk_halt(block: Mapping[str, Any]) -> str:
+    seq = block["latched_seq"]
+    where = (
+        NEW_RISK_LATCH_NOT_IN_LEAF
+        if seq is None
+        else f"래치 {block['latched_kind']} seq {seq}"
+    )
+    violations = block["violations"]
+    detail = f" ({' · '.join(violations)})" if violations else ""
+    return (
+        f"{NEW_RISK_HALT_REASON} {block['halted_ticks']}틱 · {where}{detail}"
+        " — 재부팅으로 풀리지 않는다(운영자 재무장만)"
+    )
+
+
 def _authority_issues(auth: Mapping[str, Any] | None) -> list[tuple[str, str]]:
     """장중 증인 상실은 막힘, standing 거절·미적용은 확인 — :func:`authority_summary`."""
     if not auth or "error" in auth:
@@ -1673,6 +1774,7 @@ def tenant_issues(s: TenantSession, cfg: BoardConfig) -> list[tuple[str, str]]:
                             "band 를 선언한 트리인데 이 부팅 구간에 VENUE_BAND_OBSERVED 행 없음",
                         )
                     )
+            issues.extend(_new_risk_halt_issues(st.get("new_risk_halt")))
             issues.extend(_flat_release_issues(st.get("broker_flat_release")))
             issues.extend(_overrun_issues(st["pass_overrun"]))
             issues.extend(_position_context_issues(st.get("position_context")))
@@ -2619,6 +2721,8 @@ def render_text(board: Mapping[str, Any]) -> str:
                 add("    VENUE_BAND_OBSERVED 0행 (이 트리는 band 를 끔)")
             else:
                 add("    VENUE_BAND_OBSERVED 0행")
+            if st.get("new_risk_halt"):
+                add(f"    {_fmt_new_risk_halt(st['new_risk_halt'])}")
             if st.get("exit_evaluability"):
                 add(f"    {_fmt_exit_eval(st['exit_evaluability'])}")
             if st.get("risk_stage_proof"):
