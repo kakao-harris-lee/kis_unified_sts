@@ -12,13 +12,9 @@ class TestCORSSecurity:
     @pytest.mark.parametrize(
         ("field", "expected"),
         [
+            pytest.param("allow_methods", "GET,POST,PUT,DELETE", id="methods"),
             pytest.param(
-                "allow_methods", ("GET", "POST", "PUT", "DELETE"), id="methods"
-            ),
-            pytest.param(
-                "allow_headers",
-                ("Content-Type", "Authorization", "X-API-Key"),
-                id="headers",
+                "allow_headers", "Content-Type,Authorization,X-API-Key", id="headers"
             ),
         ],
     )
@@ -29,9 +25,8 @@ class TestCORSSecurity:
             cors_config = get_cors_config({})
 
         assert cors_config[field] != ["*"]
-        for value in expected:
+        for value in expected.split(","):
             assert value in cors_config[field]
-
 
     def test_production_cors_strict(self):
         """Production mode should have strict CORS settings."""
