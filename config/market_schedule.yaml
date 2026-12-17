@@ -28,8 +28,8 @@ market_schedule:
     # 야간 거래 (KOSPI200 선물 야간세션 18:00-05:00)
     # Phase 5 정책: 명시적으로 비활성. 활성화하려면 enabled를 true로 바꾸고
     # docs/runbooks/market-structure-policy.md의 Futures Night Session Gate를
-    # 다시 검토할 것. shared/strategy/market_time.py가 이 값을 읽고, 읽기에
-    # 실패하면 비활성으로 취급한다 (fail-closed).
+    # 다시 검토할 것. 이 값을 읽던 shared/strategy/market_time.py 는 호출자가
+    # 없어 2026-12-17 에 사라졌다 — 지금 night 를 읽는 코드는 없다.
     night:
       enabled: false
       open: "18:00"

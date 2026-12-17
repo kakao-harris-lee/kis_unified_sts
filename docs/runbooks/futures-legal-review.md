@@ -6,7 +6,8 @@
 >
 > 남긴 이유는 하나다: **코드와 설정이 §3 · §4 를 인용한다.**
 > `shared/execution/tr_ids.py` · `config/kis/tr_ids.yaml` 가 §3 을,
-> `shared/strategy/market_time.py` 가 §4 의 야간세션 조항을 가리킨다. 2026-11-20 에
+> `config/market_schedule.yaml` 의 `night` 주석이 §4 의 야간세션 조항을 가리킨다
+> (그 값을 읽던 `shared/strategy/market_time.py` 는 2026-12-17 에 사라졌다). 2026-11-20 에
 > 나머지 절(ToS · 세금 · 감사 보존 · 서명란)과 그것이 가리키던 삭제된 모듈·계획 참조를
 > 지웠다 — `git log --diff-filter=D -- docs/runbooks/`.
 
@@ -26,8 +27,8 @@
 ## 4. 거래 세션
 
 - **야간 세션(18:00–05:00)은 `config/market_schedule.yaml::market_schedule.futures.night.enabled`
-  에서 명시적으로 `false` 다.** `shared/strategy/market_time.py` 가 그 값을 읽고, 읽기에
-  실패하면 **비활성으로 취급한다**(fail-closed). 켜려면
+  에서 명시적으로 `false` 다.** 그 값을 읽던 `shared/strategy/market_time.py` 는
+  2026-12-17 에 사라졌으므로 **야간 세션을 여는 코드 경로 자체가 없다**. 켜려면
   [market-structure-policy.md](market-structure-policy.md) 의 Futures Night Session Gate 를
   먼저 통과해야 한다.
 - 정규장 창은 같은 파일의 `stock.regular`(09:00–15:30) · `futures.regular`(08:45–15:45) 다.

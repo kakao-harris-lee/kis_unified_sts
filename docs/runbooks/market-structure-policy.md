@@ -11,8 +11,8 @@
 > ⚠ **TOS tenant 의 세션 창은 이 파일이 아니다.** 각 트리의 `calendar.yaml`
 > (`session_overrides` 포함)이 정하고, 절차는
 > [tos-paper-boot.md](tos-paper-boot.md) §7.2-g 다. `market_schedule.yaml` 은 그 밖의
-> 잔존 코드(`shared/strategy/market_time.py` · `shared/decision/context.py` ·
-> `shared/backtest/market_context_replay.py`)가 읽는다.
+> 잔존 코드(`shared/decision/context.py` · `tools/tos_cp3/produce_fields.py` ·
+> `tools/tos_cp3/replay.py`)가 읽는다 — 셋 다 `regular` 창만 읽는다.
 
 ## 현재 정책
 
@@ -23,8 +23,9 @@
 | 주식 venue | KRX 전용. ATS/SOR 은 운영자 승인 전까지 쓰지 않는다 | 자동 라우팅 경로는 존재하지 않는다(레거시 제거) |
 | 주식 시간외 | 자동 거래 없음 | `market_schedule.stock.extended` 는 자동화에 대해 비권위적이다 |
 
-`night.enabled` 는 `shared/strategy/market_time.py` 가 읽고, **읽기에 실패하면 비활성으로
-취급한다** — 설정 부재가 야간 거래를 여는 쪽으로 틀리지 않는다.
+`night.enabled` 를 읽던 `shared/strategy/market_time.py` 는 호출자가 없어
+2026-12-17 에 사라졌다. **지금 이 값을 읽는 코드는 없다** — 야간 세션을 여는 경로
+자체가 없다는 뜻이고, 아래 게이트는 그 경로를 다시 만들 때의 전제 조건이다.
 
 ## Futures Night Session Gate
 

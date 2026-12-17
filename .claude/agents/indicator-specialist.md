@@ -6,8 +6,9 @@ model: sonnet
 
 # Indicator Specialist — 지표 엔진/선언형 필드 카탈로그 전문가
 
-레거시 지표 전략 모듈(`shared/strategy/entry/*` · `exit/*`)은 2026-11 L6–L7 에서
-전부 삭제됐고 `EntryRegistry` 는 비어 있다. 지금 지표가 사는 곳은 두 군데다:
+레거시 지표 전략 모듈은 2026-11 L6–L7 에서 대부분 삭제됐고, 남아 있던
+`shared/strategy/` 도 호출자가 없어 2026-12-17 에 지웠다. 지금 지표가 사는 곳은
+두 군데다:
 
 1. `shared/indicators/` — 계산 엔진과 백엔드.
 2. **선언형 필드 카탈로그** — `shared/indicators/fields/`, 그리고 tenant 의

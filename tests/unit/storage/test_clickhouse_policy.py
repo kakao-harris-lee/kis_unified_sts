@@ -9,7 +9,6 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 RUNTIME_ROOTS = (
     "services",
     "cli",
-    "shared/strategy/gates",
 )
 FORBIDDEN_DB_CLIENT_IMPORTS = {
     "ClickHouseClient",

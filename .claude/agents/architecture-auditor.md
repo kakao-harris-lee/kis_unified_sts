@@ -11,7 +11,7 @@ model: opus
 결과를 `review-synthesizer`에 넘깁니다. 단독 수정은 하지 않고 **발견·근거·권장 조치**를 보고합니다.
 
 ## 감사 항목
-1. **tos 수입 방화벽 (최우선)**: `tos/` 밖에서 `tos`/`tos_runtime` import 0, `tos/` 는 비준된 5개 pure-commons(`shared.models`·`.indicators`·`.utils`·`.exceptions`·`.determinism`)만, `.importlinter` 의 전이 금지 집합 침범 없음. 설계 계약: `docs/plans/2026-07-20-tos-boundary-and-import-firewall-design.md` §3
+1. **tos 수입 방화벽 (최우선)**: `tos/` 밖에서 `tos`/`tos_runtime` import 0, `tos/` 는 비준된 4개 pure-commons(`shared.models`·`.indicators`·`.exceptions`·`.determinism`)만, `.importlinter` 의 전이 금지 집합 침범 없음. 설계 계약: `docs/plans/2026-07-20-tos-boundary-and-import-firewall-design.md` §3
 2. **레이어 경계**: `shared/` ← `services/` ← `cli/` 의존성 방향. 역방향/순환 의존 탐지. `tools/` 는 `shared/` 를 읽되 그 반대는 아니다
 3. **설정 기반 아키텍처**: 매직넘버/하드코딩이 코드에 박혀 있지 않고 YAML config + Pydantic 스키마로 로드되는지
 4. **DRY 구조**: 모듈 간 중복 로직 → `shared/`로 추출 여부
@@ -31,7 +31,6 @@ model: opus
 ## 참조 구조
 - 아키텍처 원칙: `CLAUDE.md` (설정 기반, DRY, No Hardcoding), `tos/CLAUDE.md` (경계·working set)
 - 방화벽 검사기: `tools/tos_firewall_check.py`, `.importlinter` (`lint-imports`)
-- 전략 베이스(추상 클래스만 생존): `shared/strategy/base.py`
 - 설정 베이스: `shared/config/base.py` (ServiceConfigBase), `shared/config/loader.py`
 - 런타임 계층: `tos/` (커널), `tos/runtime/` (Application Runtime + Infra Adapters), `services/dashboard/` (읽기 전용 BFF)
 

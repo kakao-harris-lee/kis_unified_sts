@@ -11,7 +11,7 @@ import 폐포 밖이었다(`docs/plans/2026-11-07-legacy-removal-plan.md` §3).
 | 파일 | 왜 남았나 |
 |------|-----------|
 | `data_classes.py` | 데이터 클래스·Enum. `market_context.py` 가 쓴다 |
-| `market_context.py` | `MarketContext`. `shared/strategy/base.py` 가 `TYPE_CHECKING` 타입 힌트로만 참조한다 |
+| `market_context.py` | `MarketContext`. 마지막 참조자였던 `shared/strategy/base.py` 는 호출자가 없어 2026-12-17 에 지웠다 — 지금은 참조자가 없다 |
 
 둘 다 **타입 표면**으로만 남아 있다. 이 패키지를 실행하는 경로는 없고,
 `config/llm.yaml` · `LLMConfig` · `KRX_API_KEY` · `OPENAI_API_KEY` 도 함께
