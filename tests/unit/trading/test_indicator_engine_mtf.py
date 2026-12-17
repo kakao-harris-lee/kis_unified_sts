@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import pytest
+
 from shared.indicators.streaming.engine import (
     Candle,
     MultiTimeframeCandleAccumulator,
@@ -297,51 +299,32 @@ class TestStreamingIndicatorEngineMTF:
         assert 5 in engine._mtf_accumulators["005930"]
         assert 15 in engine._mtf_accumulators["005930"]
 
-    def test_get_mtf_candles_5m(self):
-        """get_mtf_candles should return 5-min candles aggregated from 1-min candles."""
-        engine = StreamingIndicatorEngine(mtf_timeframes=[5], staleness_seconds=0)
-
-        cumulative = 0
-        for minute in range(10):
-            cumulative += 1000 + minute * 10
-            engine.on_tick(
-                "005930",
-                {
-                    "close": 100.0 + minute,
-                    "high": 101.0 + minute,
-                    "low": 99.0 + minute,
-                    "volume": cumulative,
-                },
-                datetime(2026, 3, 7, 9, 30 + minute, 30),
-            )
-
-        cumulative += 1100
-        engine.on_tick(
-            "005930",
-            {"close": 110.0, "high": 111.0, "low": 109.0, "volume": cumulative},
-            datetime(2026, 3, 7, 9, 40, 30),
+    @pytest.mark.parametrize(
+        ("timeframe", "minutes", "extra_tick_times", "expected"),
+        [
+            pytest.param(
+                5,
+                10,
+                (datetime(2026, 3, 7, 9, 40, 30),),
+                {"open": 100.0, "high": 105.0, "low": 99.0, "close": 104.0, "volume": 5100},
+                id="5m",
+            ),
+            pytest.param(
+                15,
+                20,
+                (),
+                {"open": 100.0, "high": 115.0, "low": 99.0, "close": 114.0},
+                id="15m",
+            ),
+        ],
+    )
+    def test_get_mtf_candles(self, timeframe, minutes, extra_tick_times, expected):
+        engine = StreamingIndicatorEngine(
+            mtf_timeframes=[timeframe], staleness_seconds=0
         )
 
-        candles_5m = engine.get_mtf_candles("005930", timeframe=5)
-
-        assert (
-            len(candles_5m) == 1
-        ), "Only bucket 930 is finalized; bucket 935 still buffered"
-
-        assert candles_5m[0]["open"] == 100.0, "First candle open from minute 930"
-        assert candles_5m[0]["high"] == 105.0, "First candle high is max(101..105)"
-        assert candles_5m[0]["low"] == 99.0, "First candle low is min(99..103)"
-        assert candles_5m[0]["close"] == 104.0, "First candle close from minute 934"
-        assert (
-            candles_5m[0]["volume"] == 5100
-        ), "First candle volume sum (1000+1010+1020+1030+1040)"
-
-    def test_get_mtf_candles_15m(self):
-        """get_mtf_candles should return 15-min candles aggregated from 1-min candles."""
-        engine = StreamingIndicatorEngine(mtf_timeframes=[15], staleness_seconds=0)
-
         cumulative = 0
-        for minute in range(20):
+        for minute in range(minutes):
             cumulative += 1000 + minute * 10
             engine.on_tick(
                 "005930",
@@ -354,14 +337,20 @@ class TestStreamingIndicatorEngineMTF:
                 datetime(2026, 3, 7, 9, 30 + minute, 30),
             )
 
-        candles_15m = engine.get_mtf_candles("005930", timeframe=15)
+        for timestamp in extra_tick_times:
+            cumulative += 1100
+            engine.on_tick(
+                "005930",
+                {"close": 110.0, "high": 111.0, "low": 109.0, "volume": cumulative},
+                timestamp,
+            )
 
-        assert len(candles_15m) == 1, "Should have 1 completed 15-min candle"
+        candles = engine.get_mtf_candles("005930", timeframe=timeframe)
 
-        assert candles_15m[0]["open"] == 100.0, "Open from minute 930"
-        assert candles_15m[0]["high"] == 115.0, "High is max of 15 candles (101+14=115)"
-        assert candles_15m[0]["low"] == 99.0, "Low is min of 15 candles"
-        assert candles_15m[0]["close"] == 114.0, "Close from minute 944 (100+14=114)"
+        assert len(candles) == 1
+        for field, value in expected.items():
+            assert candles[0][field] == value
+
 
     def test_get_mtf_candles_limit(self):
         """get_mtf_candles should respect limit parameter."""
