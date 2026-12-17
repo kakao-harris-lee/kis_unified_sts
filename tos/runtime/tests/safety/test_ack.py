@@ -6,6 +6,7 @@ import ast
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -131,7 +132,7 @@ def test_an_ack_file_the_gate_rejects_is_refused(
     tmp_path: Path,
     evidence_store: SqliteEvidenceStore,
     expected_owner_uid: int,
-    write_kwargs: dict[str, object],
+    write_kwargs: dict[str, Any],
     reason: str,
 ) -> None:
     seq = _append_stm_alert(evidence_store)

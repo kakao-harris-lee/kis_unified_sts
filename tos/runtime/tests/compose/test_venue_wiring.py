@@ -6,7 +6,7 @@ import ast
 import json
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import yaml
@@ -355,7 +355,7 @@ class TestVenueBootRefusals:
         self, tmp_path: Path, policy_overrides: dict[str, str]
     ) -> None:
         config_dir, data_dir, custody_root = _fresh_compose_dirs(tmp_path / "case")
-        policy_fields = {
+        policy_fields: dict[str, Any] = {
             "environment": _VENUE_POLICY_ENVIRONMENT,
             "account": _VENUE_POLICY_ACCOUNT,
             "instrument": _VENUE_POLICY_INSTRUMENT,

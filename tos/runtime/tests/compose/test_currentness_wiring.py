@@ -187,7 +187,7 @@ def test_environment_scope_reader_is_none_before_the_cell_is_filled() -> None:
     ],
 )
 def test_environment_scope_reader_reports_the_scopes_own_verdict(
-    active_scope: object, positively_established: bool
+    active_scope: BrokerScope | None, positively_established: bool
 ) -> None:
     state = _EnvironmentScopeDimensionState(active_scope=active_scope)
     reader = _environment_scope_dimension_reader_for("paper", state)
