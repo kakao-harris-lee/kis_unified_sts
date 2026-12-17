@@ -146,6 +146,8 @@ SingletonScopeList = Annotated[list[str], AfterValidator(_single_live_scope)]
 
 PositiveInt = Annotated[int, Field(gt=0)]
 
+NonNegativeInt = Annotated[int, Field(ge=0)]
+
 ActionClassToken = Annotated[ActionClass, enum_token(ActionClass)]
 
 TemplateRuleList = list[Any]
