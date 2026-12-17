@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import gzip
 import hashlib
 import json
 import re
@@ -22,7 +21,6 @@ from tools.tos_cp3 import day_report as dr
 from tools.tos_cp3 import session_day as sd
 from tools.tos_cp3 import status_board as sb
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "cp3_status_board"
 LEAVES = {
     "long-A05611": "cp3-setup-d-long-data/A05611",
     "short-A05611": "cp3-setup-d-short-data/A05611",
@@ -34,49 +32,7 @@ D1015, D1022, D1023 = (
 )
 
 
-def _materialize(tmp_path: Path) -> Path:
-    state = tmp_path / "state"
-    shutil.copytree(FIXTURE / "state", state)
-    for path in state.rglob("*"):
-        if path.is_file():
-            text = path.read_text(encoding="utf-8")
-            if "{STATE_DIR}" in text:
-                path.write_text(
-                    text.replace("{STATE_DIR}", str(state)), encoding="utf-8"
-                )
-    for name, leaf in LEAVES.items():
-        dest = state / leaf
-        dest.mkdir(parents=True)
-        for store in ("evidence", "inbox", "marketfeed"):
-            sql = gzip.decompress(
-                (FIXTURE / "stores" / name / f"{store}.sql.gz").read_bytes()
-            )
-            conn = sqlite3.connect(dest / f"{store}.sqlite3")
-            conn.executescript(sql.decode("utf-8"))
-            conn.commit()
-            conn.close()
-    _paper_leaf(state)
-    return state
-
-
 PAPER_LEAF = "paper-data/A05611"
-EVIDENCE_COLUMNS_SQL = (
-    "CREATE TABLE entries (seq INTEGER PRIMARY KEY, segment_id TEXT, kind TEXT NOT NULL,"
-    " record_class TEXT NOT NULL, runtime_identity_json TEXT, payload_json TEXT NOT NULL,"
-    " entry_digest TEXT NOT NULL, chain_digest TEXT NOT NULL,"
-    " key_generation INTEGER NOT NULL, appended_at_monotonic_ns INTEGER NOT NULL)"
-)
-
-
-def _paper_leaf(state: Path) -> None:
-    """상주 paper 잎의 빈 evidence 저장소(픽스처는 paper 잎을 담지 않는다 — 실 호스트엔 늘 있다)."""
-    leaf = state / PAPER_LEAF
-    leaf.mkdir(parents=True)
-    conn = sqlite3.connect(leaf / "evidence.sqlite3")
-    conn.execute(EVIDENCE_COLUMNS_SQL)
-    conn.execute(f"PRAGMA user_version = {sb.si.PINNED_EVIDENCE_SCHEMA_VERSION}")
-    conn.commit()
-    conn.close()
 
 
 def _fake_proc(tmp_path: Path, state: Path, *, alive: bool = True) -> Path:
@@ -104,8 +60,8 @@ def _fake_proc(tmp_path: Path, state: Path, *, alive: bool = True) -> Path:
 
 
 @pytest.fixture
-def state(tmp_path: Path) -> Path:
-    return _materialize(tmp_path)
+def state(tmp_path: Path, status_state_materializer) -> Path:
+    return status_state_materializer(tmp_path, paper=True)
 
 
 @pytest.fixture
