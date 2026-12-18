@@ -14,5 +14,7 @@ instrument_class: "krx-stock"
 
 outbound_side: "BUY"
 
-price_field_key: "close_x100"
-shape_price_field_key: "close_x100"
+# SAFETY: 두 칸은 함께 움직인다 — 명령 가격과 거래소 허용 판정 가격이 갈라지면 판정은 맞춘 값으로
+#         통과하고 전송은 종가로 나간다 (설계 2026-12-16 §3.2)
+price_field_key: "close_tick_x100"
+shape_price_field_key: "close_tick_x100"

@@ -14,7 +14,7 @@
 # bars_counted	4940
 # evaluation	journal_only
 # position	simulated
-# position_price_field	close_x100
+# position_price_field	close_tick_x100
 # position_bar_interval_ms	60000
 # position_held_qty	1
 # position_round_trips	10
