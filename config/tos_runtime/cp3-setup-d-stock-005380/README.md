@@ -90,7 +90,7 @@ bool 전용이다. 그래서 RSI 수치를 공개할 수 없고 비교가 선언
 
 나머지 파일은 005930 트리와 **바이트 동일**이다 — `authority.yaml` · `calendar.yaml` ·
 `broker_scopes.yaml` · `broker_facts.yaml` · `egress_coordinates.yaml` · `release.yaml` ·
-`construction.yaml`(`price_field_key: close_x100` — 전략이 바뀌어도 이 필드는 공개한다) 포함.
+`construction.yaml`(`price_field_key: close_tick_x100` — 전략이 바뀌어도 주문 가격 칸은 같다) 포함.
 이 분류는 `tos/runtime/tests/compose/test_tenant_tree_stock_siblings.py` 가 파일·키 경로
 단위로 고정한다.
 
