@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 from tos.canonical import EV_L1_PROVISIONAL_VERSION, get_scheme
+from tos.dsl import ContextValue
 from tos.dsl.serialization import parse_strategy
 from tos.dsl.vocabulary import DecisionKind, evaluate_policy
+from tos.engine import DecisionTickPayload, EngineEvent
 from tos.engine.admission import (
     AdmissionVerdict,
     policy_work_steps,
     strategy_admissible,
 )
-from tos.engine.vocabulary import CommitmentStep, StageOutcome
+from tos.engine.vocabulary import CommitmentStep, EventKind, StageOutcome
+from tos.ioc import ConformanceAxis
 from tos.venue import OrderAdmissibilityResult, OrderShapeFields
 from tos.venue.predicates import order_shape_admissible
 from tos_runtime.calendar.ports import FixedWallClockReference
+from tos_runtime.compose._construction_config import load_construction_config
 from tos_runtime.compose._transport_wiring import TransportKind
 from tos_runtime.compose._venue_wiring import VenuePolicyScopeMismatch
 from tos_runtime.compose.root import compose_paper_runtime
@@ -80,7 +87,9 @@ _DIFFERS_FROM_LONG: dict[str, frozenset[str] | None] = {
     ),
     "egress_coordinates.yaml": frozenset({"endpoint.value", "route_identity.value"}),
     "finality.yaml": frozenset({"witness"}),
-    "construction.yaml": frozenset({"instrument_class"}),
+    "construction.yaml": frozenset(
+        {"instrument_class", "price_field_key", "shape_price_field_key"}
+    ),
     "marketfeed.yaml": frozenset({"instrument_class", "unit"}),
     "aggregate_risk_policy.yaml": frozenset(
         {"policy_id", "_runtime.unit", "risk_dimensions.0"}
@@ -522,7 +531,7 @@ def test_the_stock_tree_states_the_price_scale_a_kis_mock_boot_checks(
     assert load_venue_constraint_policy(path, scheme=_SCHEME).price_scale == 100
 
 
-def _install_stock_tree(config_dir: Path) -> str:
+def _install_stock_tree(config_dir: Path, *, band_journal: Path | None = None) -> str:
     """The stock tree's calendar + its two filled venue policies over the fixture tree."""
     calendar_text = (_STOCK / "calendar.yaml").read_text(encoding="utf-8")
     (config_dir / "calendar.yaml").write_text(calendar_text, encoding="utf-8")
@@ -540,6 +549,8 @@ def _install_stock_tree(config_dir: Path) -> str:
             instrument=_VENUE_POLICY_INSTRUMENT,
             admits_flat_exit=name == "order_construction_policy.yaml",
         )
+        if band_journal is not None and name == "venue_constraint_policy.yaml":
+            raw["_runtime"]["band_source"]["band_journal_path"] = str(band_journal)
         (config_dir / name).write_text(
             yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8"
         )
@@ -555,7 +566,15 @@ def _install_stock_tree(config_dir: Path) -> str:
     return digest
 
 
-def _boot(config_dir, data_dir, custody_root, *, hour: int, minute: int):
+def _boot(
+    config_dir,
+    data_dir,
+    custody_root,
+    *,
+    hour: int,
+    minute: int,
+    construction=None,
+):
     """``test_compose_root._compose`` with the construction's class set to ``krx-stock`` and"""
     fx.write_band_strategy_file(config_dir)
     facts = _LiveRuntimeFacts()
@@ -564,7 +583,11 @@ def _boot(config_dir, data_dir, custody_root, *, hour: int, minute: int):
         data_dir,
         custody_root,
         "non-live-test",
-        construction=fx.construction_config(instrument_class="krx-stock"),
+        construction=(
+            fx.construction_config(instrument_class="krx-stock")
+            if construction is None
+            else construction
+        ),
         aggregate_risk_inputs_provider=_aggregate_inputs,
         action_flow_inputs_provider=_action_flow_inputs_for(facts),
         transport_kind=TransportKind.KIS_MOCK,
@@ -574,12 +597,14 @@ def _boot(config_dir, data_dir, custody_root, *, hour: int, minute: int):
     return runtime
 
 
-def _mock_stock_deployment(config_dir, custody_root, server, monkeypatch) -> str:
+def _mock_stock_deployment(
+    config_dir, custody_root, server, monkeypatch, *, band_journal: Path | None = None
+) -> str:
     """The fixture tree sealed to the fake KIS host (dry_run), THEN the stock tree's files."""
     _sealed_mock_deployment(
         config_dir, custody_root, server, monkeypatch, mode="dry_run"
     )
-    return _install_stock_tree(config_dir)
+    return _install_stock_tree(config_dir, band_journal=band_journal)
 
 
 def test_the_stock_tree_boots_and_a_session_attempt_sends_nothing(
@@ -711,3 +736,230 @@ def test_the_stock_trees_mock_scope_egress_and_broker_facts_agree() -> None:
 
     facts = load_broker_facts_config(_STOCK / "broker_facts.yaml")
     assert facts.balance_tr_id.startswith("V")
+
+
+_RAW_CLOSE_FIELD_KEY = "close_x100"
+_SNAPPED_CLOSE_FIELD_KEY = "close_tick_x100"
+_OFF_GRID_CLOSE_X100 = 17_935_000
+_SNAPPED_CLOSE_X100 = 17_930_000
+
+
+def _shipped_construction(tmp_path: Path):
+    """The tree's OWN ``construction.yaml``, with only its two deployment coordinates filled."""
+    raw = yaml.safe_load((_STOCK / "construction.yaml").read_text(encoding="utf-8"))
+    assert (raw["account"], raw["instrument"]) == ("TBD", "TBD")
+    raw["account"] = _VENUE_POLICY_ACCOUNT
+    raw["instrument"] = _VENUE_POLICY_INSTRUMENT
+    path = tmp_path / "shipped-construction.yaml"
+    path.write_text(
+        yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
+    return load_construction_config(path)
+
+
+def _band_journal(tmp_path: Path) -> Path:
+    """One ``cp3-band/1`` line whose bounds straddle the measured close, on the ladder."""
+    path = tmp_path / "band.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "kind": "cp3-band/1",
+                "source_id": "tos-cp3-live/0.1.0",
+                "instrument": _VENUE_POLICY_INSTRUMENT,
+                "trading_date": "20261019",
+                "tr_id": "FHKST01010100",
+                "upper": "200000.00",
+                "lower": "160000.00",
+                "basis": "180000.00",
+                "raw_payload_digest": "b" * 64,
+                "producer_continuity_id": "band-probe/1",
+                "as_of_ms": 1_760_577_960_000,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _tick_carrying_the_measured_close(*, snapped_field: bool, seq: int = 1):
+    """The suite's crossing tick, with the 12-18 journal's own off-grid close aboard."""
+    base = fx.crossing_event(seq=seq)
+    payload = base.decision_tick
+    assert payload is not None
+    published = {_RAW_CLOSE_FIELD_KEY: _OFF_GRID_CLOSE_X100}
+    if snapped_field:
+        published[_SNAPPED_CLOSE_FIELD_KEY] = _SNAPPED_CLOSE_X100
+    view = payload.value_view
+    assert view is not None
+    return EngineEvent(
+        kind=EventKind.DECISION_TICK,
+        decision_tick=DecisionTickPayload(
+            instrument_key=payload.instrument_key,
+            capsule=payload.capsule,
+            time=payload.time,
+            reference=payload.reference,
+            value_view=view.model_copy(
+                update={
+                    "values": view.values
+                    + tuple(
+                        ContextValue(
+                            field_key=field_key,
+                            value=value,
+                            as_of=seq,
+                            payload_digest=f"payload-digest-{seq}",
+                            observation_ref=f"raw-compose-{seq}",
+                        )
+                        for field_key, value in published.items()
+                    )
+                }
+            ),
+        ),
+    )
+
+
+def test_an_off_grid_close_is_constructed_and_judged_at_the_snapped_price(
+    config_dir: Path,
+    data_dir: Path,
+    custody_root: Path,
+    tmp_path: Path,
+    server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1390: the shipped tree's two price keys both read the snapped field, so the bar whose"""
+    _mock_stock_deployment(
+        config_dir,
+        custody_root,
+        server,
+        monkeypatch,
+        band_journal=_band_journal(tmp_path),
+    )
+    runtime = _boot(
+        config_dir,
+        data_dir,
+        custody_root,
+        hour=10,
+        minute=0,
+        construction=_shipped_construction(tmp_path),
+    )
+    _reach_trusted(runtime)
+    assert runtime.venue.shape_constraints.price_min == 16_000_000
+
+    results = runtime.run_once((_tick_carrying_the_measured_close(snapped_field=True),))
+    flow = results[0].flow
+    assert flow is not None
+    verdicts = {v.step: v for v in flow.verdicts}
+
+    construction = runtime.construction_stage.construction
+    assert construction is not None and construction.command is not None
+    price_axis = construction.command.axis_value(ConformanceAxis.PRICE)
+    assert price_axis is not None and Decimal(price_axis) == _SNAPPED_CLOSE_X100
+    assert runtime.venue_stage.resolved_shape is not None
+    assert runtime.venue_stage.resolved_shape.price == _SNAPPED_CLOSE_X100
+    assert verdicts[CommitmentStep.VENUE_ADMISSIBILITY_DECISION].outcome is (
+        StageOutcome.ADMIT
+    )
+    assert (
+        order_shape_admissible(
+            runtime.venue_stage.resolved_shape.model_copy(
+                update={"price": _OFF_GRID_CLOSE_X100}
+            ),
+            runtime.venue.shape_constraints,
+        )
+        is OrderAdmissibilityResult.INADMISSIBLE
+    )
+
+    runtime.rcl_log.close()
+    runtime.evidence_store.close()
+
+
+def test_a_bar_whose_snapped_field_is_absent_constructs_nothing_and_sends_nothing(
+    config_dir: Path,
+    data_dir: Path,
+    custody_root: Path,
+    tmp_path: Path,
+    server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail-closed half: the producer OMITS the key off the ladder, and an absent price is a"""
+    _mock_stock_deployment(
+        config_dir,
+        custody_root,
+        server,
+        monkeypatch,
+        band_journal=_band_journal(tmp_path),
+    )
+    runtime = _boot(
+        config_dir,
+        data_dir,
+        custody_root,
+        hour=10,
+        minute=0,
+        construction=_shipped_construction(tmp_path),
+    )
+    _reach_trusted(runtime)
+
+    results = runtime.run_once(
+        (_tick_carrying_the_measured_close(snapped_field=False),)
+    )
+    flow = results[0].flow
+    assert flow is not None
+    verdicts = {v.step: v for v in flow.verdicts}
+
+    construction = runtime.construction_stage.construction
+    assert construction is not None and construction.command is None
+    assert verdicts[CommitmentStep.CANDIDATE_COMMAND_CONSTRUCTION].outcome is (
+        StageOutcome.DENY
+    )
+    assert runtime.venue_stage.resolved_shape is None
+    assert CommitmentStep.VENUE_ADMISSIBILITY_DECISION not in verdicts
+    assert _kind_count(runtime, "SEND_SEALED") == 0
+
+    runtime.rcl_log.close()
+    runtime.evidence_store.close()
+
+
+def test_a_leaf_recorded_under_the_previous_price_key_reboots_without_diverging(
+    config_dir: Path,
+    data_dir: Path,
+    custody_root: Path,
+    tmp_path: Path,
+    server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Design §4: boot replay re-derives from the recorded inbox rows, so moving the price"""
+    _mock_stock_deployment(
+        config_dir,
+        custody_root,
+        server,
+        monkeypatch,
+        band_journal=_band_journal(tmp_path),
+    )
+    shipped = _shipped_construction(tmp_path)
+    previous = replace(
+        shipped,
+        price_field_key=_RAW_CLOSE_FIELD_KEY,
+        shape_price_field_key=_RAW_CLOSE_FIELD_KEY,
+    )
+    runtime = _boot(
+        config_dir, data_dir, custody_root, hour=10, minute=0, construction=previous
+    )
+    _reach_trusted(runtime)
+    results = runtime.run_once((_tick_carrying_the_measured_close(snapped_field=True),))
+    assert results[0].flow is not None
+    digests = [row["outcome_digest"] for row in _rows(runtime, "EVENT_CONSUMED")]
+    assert any(digests), "nothing recorded — the replay compare below would be trivial"
+    runtime.rcl_log.close()
+    runtime.evidence_store.close()
+
+    rebooted = _boot(
+        config_dir, data_dir, custody_root, hour=10, minute=1, construction=shipped
+    )
+    assert [row["outcome_digest"] for row in _rows(rebooted, "EVENT_CONSUMED")] == (
+        digests
+    )
+    *_, replayed = _rows(rebooted, "REPLAY_VERDICT_IDENTICAL")
+    assert replayed["total_compared"] == len(digests)
+    assert _kind_count(rebooted, "REPLAY_DIVERGED") == 0
+    rebooted.rcl_log.close()
+    rebooted.evidence_store.close()
