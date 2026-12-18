@@ -283,8 +283,9 @@ _BAND_LINE = {
     "producer_continuity_id": "band-probe/1",
 }
 
-#: One live-producer row (the fifteen fields) on which Setup D R1 fires: every gate true and
-#: ``z_x1000`` -2500 <= the binding's -1800. 270,000원 sits on the 500원 rung.
+#: One live-producer row (the sixteen fields) on which Setup D R1 fires: every gate true and
+#: ``z_x1000`` -2500 <= the binding's -1800. 270,000원 sits on the 500원 rung, so the tree's
+#: order-price field ``close_tick_x100`` (#1390) carries the close unchanged.
 _SIGNAL_ROW = {
     "raw_event_id": f"{_SYMBOL}:1m:20261026T100000+0900",
     "source_id": "tos-cp3-live/0.1.0",
@@ -294,6 +295,7 @@ _SIGNAL_ROW = {
         "high_x100": 27100000,
         "low_x100": 26950000,
         "close_x100": 27000000,
+        "close_tick_x100": 27000000,
         "volume": 1000,
         "session_token": "2026-10-26",
         "vwap_x100": 27500000,

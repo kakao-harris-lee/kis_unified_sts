@@ -51,7 +51,12 @@ def shipped_bindings() -> dict[str, Any]:
     return dict(document["strategies"]["setup_d_long.strategy"]["bindings"])
 
 
-def _frame(*, up: float = 50.0, down: float = 50.0) -> pd.DataFrame:
+#: 이 가격대(5,000,000~19,999,999 ×100)의 호가 단위. 기본 걸음은 이 격자 위에 있어야 한다 —
+#: 트리의 기준가 칸이 `close_tick_x100`(#1390) 이라 격자 아래 걸음은 포지션 가격에 보이지 않는다.
+TICK_WON = 100.0
+
+
+def _frame(*, up: float = TICK_WON, down: float = TICK_WON) -> pd.DataFrame:
     """합성 주식 분봉 두 세션 — 삼각파라 세션 VWAP 왕복이 생기고 값이 결정론적이다."""
     rows: list[dict[str, Any]] = []
     price = 100_000.0
@@ -234,7 +239,7 @@ def test_the_golden_header_of_an_enabled_tree_names_the_position(
     """정답 머리가 포지션 설정을 적는다 — 설정이 바뀌면 diff 가 먼저 말한다."""
     header = dict(rp.golden_header(enabled))
     assert header["position"] == rp.SIMULATED_MODE
-    assert header["position_price_field"] == "close_x100"
+    assert header["position_price_field"] == "close_tick_x100"
     assert header["position_bar_interval_ms"] == "60000"
     assert header["position_held_qty"] == "1"
     assert header["position_round_trips"] == str(len(enabled.round_trips))
