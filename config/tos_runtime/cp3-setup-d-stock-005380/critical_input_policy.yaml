@@ -86,7 +86,8 @@ intended_use: "entry-decision"
 # 필드(`z_x1000` · `hi_vol` · `stall_ok` · `reversal_ok` · `vwap_reverted`)가 빠지고 셋
 # (`rsi_oversold` · `wr_oversold` · `rsi_recovered`)이 들어와 열다섯에서 **열셋**이 됐고,
 # 호가 맞춤 칸 `close_tick_x100`(#1390) 이 더해져 **열넷**이다.
-# `close_x100` 은 전략과 무관하게 남는다 — `construction.yaml::price_field_key` 가 그것이다.
+# 주문 가격 칸은 `close_tick_x100` 이다(`construction.yaml::price_field_key` ·
+# `shape_price_field_key`, #1390). `close_x100` 은 전략과 무관하게 남는다 — 다른 독자가 읽는다.
 fields:
   - field_key: "open_x100"
     unit: "index_point"
