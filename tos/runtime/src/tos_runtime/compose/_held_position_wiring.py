@@ -96,7 +96,12 @@ class HeldPositionBridge:
             or not isinstance(result.first, WitnessSnapshot)
             or not isinstance(result.confirmation, WitnessSnapshot)
         ):
-            self.cell.reject(result.token)
+            self.cell.retain(
+                result.token,
+                scope=result.scope,
+                first=result.first,
+                confirmation=result.confirmation,
+            )
             return
         self.cell.publish(
             result.scope,

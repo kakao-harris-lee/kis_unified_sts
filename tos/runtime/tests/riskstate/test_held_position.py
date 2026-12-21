@@ -13,12 +13,14 @@ from tos_runtime.recon.ports import (
     WitnessOrderState,
     WitnessScope,
     WitnessSnapshot,
+    WitnessUnavailable,
 )
 from tos_runtime.riskstate.held_position import (
     HeldPositionCell,
     HeldPositionConfig,
     HeldPositionCurrentness,
     HeldPositionProof,
+    HeldPositionRefresh,
     PositionSide,
     RclTip,
 )
@@ -103,15 +105,18 @@ def _publish(
     rcl_tip_at_start: RclTip | None = _RCL_TIP,
 ) -> bool:
     pending_token = cell.mark_pending(scope)
-    return cell.publish(
-        scope,
-        snapshot if snapshot is not None else _snapshot(),
-        confirming_snapshot=confirming_snapshot,
-        age_origin_ms=age_origin_ms,
-        confirming_age_origin_ms=confirming_age_origin_ms,
-        trading_date=trading_date,
-        rcl_tip_at_start=rcl_tip_at_start,
-        pending_token=pending_token,
+    return (
+        cell.publish(
+            scope,
+            snapshot if snapshot is not None else _snapshot(),
+            confirming_snapshot=confirming_snapshot,
+            age_origin_ms=age_origin_ms,
+            confirming_age_origin_ms=confirming_age_origin_ms,
+            trading_date=trading_date,
+            rcl_tip_at_start=rcl_tip_at_start,
+            pending_token=pending_token,
+        )
+        is HeldPositionRefresh.PUBLISHED
     )
 
 
@@ -122,6 +127,19 @@ def _consume(
     proposal_id: str | None = _PROPOSAL_ID,
 ) -> HeldPositionProof | None:
     return cell.consume(scope, side, proposal_id=proposal_id)
+
+
+def _unread_refresh(
+    cell: HeldPositionCell,
+    first: object = None,
+    confirmation: object = None,
+    *,
+    scope: WitnessScope | None = _SCOPE,
+) -> HeldPositionRefresh:
+    """One refresh that never completed its double read; what it did to the cached proof."""
+    return cell.retain(
+        cell.mark_pending(scope), scope=scope, first=first, confirmation=confirmation
+    )
 
 
 def test_fresh_independent_complete_stock_proof_is_scoped_and_one_use() -> None:
@@ -507,12 +525,21 @@ def test_a_scheduled_refresh_keeps_the_previous_proof_until_a_newer_one_publishe
     assert replacing.age_origin_ms == 1_250
 
 
-def test_a_retained_proof_is_still_refused_once_it_is_past_max_age() -> None:
+@pytest.mark.parametrize(
+    "end_refresh",
+    [
+        pytest.param(lambda cell: cell.mark_pending(_SCOPE), id="still-in-flight"),
+        pytest.param(_unread_refresh, id="never-read"),
+    ],
+)
+def test_a_retained_proof_is_still_refused_once_it_is_past_max_age(
+    end_refresh: Callable[[HeldPositionCell], object],
+) -> None:
     """Retention is not an extension: the bound is the reading's own age origin against the"""
     cell, clock = _cell()
     assert _publish(cell)
 
-    cell.mark_pending(_SCOPE)
+    end_refresh(cell)
     clock.now = 1_401
     assert _consume(cell, _SCOPE, PositionSide.LONG) is None
 
@@ -528,19 +555,86 @@ def test_a_scheduled_refresh_keeps_a_proof_awaiting_its_commit_fence() -> None:
     assert cell.validate_consumed(proof) is not None
 
 
-def test_failed_refresh_invalidates_previous_proof() -> None:
+def test_invalidation_or_a_refused_publication_burns_the_previous_proof() -> None:
     cell, _ = _cell()
-    assert _publish(cell)
-    token = cell.mark_pending(_SCOPE)
-    assert cell.reject(token)
-    assert _consume(cell, _SCOPE, PositionSide.LONG) is None
-
     assert _publish(cell)
     cell.invalidate()
     assert _consume(cell, _SCOPE, PositionSide.LONG) is None
 
     assert _publish(cell)
     assert not _publish(cell, _snapshot(positions=()))
+    assert _consume(cell, _SCOPE, PositionSide.LONG) is None
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        pytest.param(None, id="nothing-read"),
+        pytest.param(WitnessUnavailable("balance GET timed out"), id="timed-out"),
+        pytest.param(_snapshot(positions_complete=False), id="partial-positions"),
+        pytest.param(_snapshot(independent=False), id="not-independent"),
+        pytest.param(_snapshot(), id="first-read-still-shows-the-holding"),
+    ],
+)
+def test_a_refresh_without_a_contradicting_answer_keeps_the_previous_proof(
+    first: object,
+) -> None:
+    """#1442: one timed-out balance GET burned a proof the broker had never contradicted."""
+    cell, _ = _cell()
+    assert _publish(cell)
+
+    assert _unread_refresh(cell, first) is HeldPositionRefresh.KEPT
+
+    proof = _consume(cell, _SCOPE, PositionSide.LONG)
+    assert proof is not None and proof.age_origin_ms == 900
+
+
+@pytest.mark.parametrize(
+    ("first", "confirmation", "scope"),
+    [
+        pytest.param(_snapshot(positions=()), None, _SCOPE, id="flat"),
+        pytest.param(
+            _snapshot(positions=((_INSTRUMENT, Decimal("11")),)),
+            None,
+            _SCOPE,
+            id="other-quantity",
+        ),
+        pytest.param(
+            _snapshot(
+                orders=(
+                    WitnessOrder(
+                        attempt_id=None,
+                        broker_execution_id="working-order",
+                        quantity=Decimal("1"),
+                        remaining=Decimal("1"),
+                        state=WitnessOrderState.ACKED,
+                        order_date=_DATE,
+                    ),
+                )
+            ),
+            None,
+            _SCOPE,
+            id="order-that-can-still-fill",
+        ),
+        pytest.param(
+            _snapshot(generation=_GENERATION + 1), None, _SCOPE, id="other-generation"
+        ),
+        pytest.param(
+            _snapshot(), _snapshot(positions=()), _SCOPE, id="confirming-read-is-flat"
+        ),
+        pytest.param(_snapshot(), None, None, id="no-scope-to-compare-against"),
+    ],
+)
+def test_an_answered_read_that_no_longer_shows_the_holding_burns_the_proof(
+    first: WitnessSnapshot, confirmation: object, scope: WitnessScope | None
+) -> None:
+    cell, _ = _cell()
+    assert _publish(cell)
+
+    assert (
+        _unread_refresh(cell, first, confirmation, scope=scope)
+        is HeldPositionRefresh.BURNED
+    )
     assert _consume(cell, _SCOPE, PositionSide.LONG) is None
 
 
@@ -679,45 +773,62 @@ def test_stale_fetch_token_cannot_publish_over_a_newer_pending_refresh() -> None
     old_token = cell.mark_pending(_SCOPE)
     current_token = cell.mark_pending(_SCOPE)
 
-    assert not cell.publish(
-        _SCOPE,
-        _snapshot(),
-        confirming_snapshot=_snapshot(),
-        age_origin_ms=900,
-        confirming_age_origin_ms=950,
-        trading_date=_DATE,
-        rcl_tip_at_start=_RCL_TIP,
-        pending_token=old_token,
+    assert (
+        cell.publish(
+            _SCOPE,
+            _snapshot(),
+            confirming_snapshot=_snapshot(),
+            age_origin_ms=900,
+            confirming_age_origin_ms=950,
+            trading_date=_DATE,
+            rcl_tip_at_start=_RCL_TIP,
+            pending_token=old_token,
+        )
+        is HeldPositionRefresh.SUPERSEDED
     )
-    assert cell.publish(
-        _SCOPE,
-        _snapshot(),
-        confirming_snapshot=_snapshot(),
-        age_origin_ms=900,
-        confirming_age_origin_ms=950,
-        trading_date=_DATE,
-        rcl_tip_at_start=_RCL_TIP,
-        pending_token=current_token,
+    assert (
+        cell.publish(
+            _SCOPE,
+            _snapshot(),
+            confirming_snapshot=_snapshot(),
+            age_origin_ms=900,
+            confirming_age_origin_ms=950,
+            trading_date=_DATE,
+            rcl_tip_at_start=_RCL_TIP,
+            pending_token=current_token,
+        )
+        is HeldPositionRefresh.PUBLISHED
     )
     assert _consume(cell, _SCOPE, PositionSide.LONG) is not None
 
 
-def test_rejecting_stale_worker_token_does_not_clear_newer_proof() -> None:
+def test_a_stale_worker_tokens_unread_refresh_does_not_clear_a_newer_proof() -> None:
     cell, _ = _cell()
     stale_token = cell.mark_pending(_SCOPE)
     current_token = cell.mark_pending(_SCOPE)
-    assert cell.publish(
-        _SCOPE,
-        _snapshot(),
-        confirming_snapshot=_snapshot(),
-        age_origin_ms=900,
-        confirming_age_origin_ms=950,
-        trading_date=_DATE,
-        rcl_tip_at_start=_RCL_TIP,
-        pending_token=current_token,
+    assert (
+        cell.publish(
+            _SCOPE,
+            _snapshot(),
+            confirming_snapshot=_snapshot(),
+            age_origin_ms=900,
+            confirming_age_origin_ms=950,
+            trading_date=_DATE,
+            rcl_tip_at_start=_RCL_TIP,
+            pending_token=current_token,
+        )
+        is HeldPositionRefresh.PUBLISHED
     )
 
-    assert not cell.reject(stale_token)
+    assert (
+        cell.retain(
+            stale_token,
+            scope=_SCOPE,
+            first=_snapshot(positions=()),
+            confirmation=None,
+        )
+        is HeldPositionRefresh.SUPERSEDED
+    )
     assert _consume(cell, _SCOPE, PositionSide.LONG) is not None
 
 
