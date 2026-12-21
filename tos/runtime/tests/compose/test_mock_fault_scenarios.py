@@ -14,6 +14,7 @@ import yaml
 from tos.engine.vocabulary import CommitmentStep, EgressKnowledge
 from tos.rcl import CapacityState
 from tos_runtime.calendar.ports import FixedWallClockReference
+from tos_runtime.compose._held_position_wiring import HELD_POSITION_REFRESH_KIND
 from tos_runtime.compose._transport_wiring import TransportKind
 from tos_runtime.compose._types import ComposedRuntime
 from tos_runtime.compose.root import compose_paper_runtime
@@ -29,6 +30,7 @@ from tos_runtime.posttrade.unsent_release import (
     NEVER_ACCEPTED_CAUSE,
     REFUSED_BEFORE_TRANSPORT_CAUSE,
 )
+from tos_runtime.riskstate.held_position import HeldPositionRefresh
 from tos_runtime.riskstate.service import RiskStateService
 from tos_runtime.transport.kis_mock.broker_facts import BROKER_FACTS_CONFIG_NAME
 
@@ -785,6 +787,48 @@ def test_e_recovery_an_order_post_that_answered_http_500_was_never_filled(
         _assert_recovers_to_trading(tenant, first_seq=2)
         discards = _rows(tenant.runtime, _DISCARD_KIND)
         assert [row["reason"] for row in discards] == [NEVER_ACCEPTED_CAUSE], discards
+    finally:
+        _close(tenant.runtime)
+
+
+def test_h_a_timed_out_balance_get_does_not_cost_that_bars_close(
+    config_dir_with_risk_state: Path,
+    data_dir: Path,
+    custody_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    server: FakeKisServer,
+) -> None:
+    """Issue #1442: on 2026-12-21 six CLOSE attempts in a row halted at PROOF_UNAVAILABLE"""
+    tenant = _boot_tenant(
+        config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch
+    )
+    try:
+        opened = tenant.open_fills(seq=1)
+        tenant.next_bar()
+
+        close_event = fx.crossing_event(seq=2, close=fx.UPPER_BAND + 1_000)
+        tenant.propose(close_event)
+        tenant.broker_holds(opened)
+        tenant.settle()
+
+        tenant.broker.script(Call.WITNESS_BALANCE, FaultKind.TIMEOUT)
+        tenant.settle()
+        assert tenant.broker.pending(Call.WITNESS_BALANCE) == ()
+
+        tenant.broker.order_ack(tenant.next_odno())
+        posts_before = tenant.order_posts()
+        result = tenant.transmit(close_event)
+
+        assert result.flow is not None and result.flow.handed_off is True, _diagnose(
+            tenant
+        )
+        assert tenant.order_posts() == posts_before + 1, _diagnose(tenant)
+        refreshes = [
+            (row["outcome"], row["failed_read"])
+            for row in _rows(tenant.runtime, HELD_POSITION_REFRESH_KIND)
+        ]
+        assert refreshes[-1] == (HeldPositionRefresh.KEPT.value, "first"), refreshes
+        assert (HeldPositionRefresh.PUBLISHED.value, None) in refreshes, refreshes
     finally:
         _close(tenant.runtime)
 

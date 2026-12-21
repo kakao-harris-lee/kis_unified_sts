@@ -7,6 +7,7 @@ from collections.abc import Callable
 from tos.engine.records import StageRequest
 from tos.rcl import CapacityState
 
+from tos_runtime.evidence.store import SqliteEvidenceStore
 from tos_runtime.posttrade.fill_fetch import HeldPositionSnapshot
 from tos_runtime.rcl.log import SqliteCommitLog
 from tos_runtime.recon.ports import WitnessSnapshot
@@ -14,9 +15,22 @@ from tos_runtime.riskstate.held_position import (
     HeldPositionCell,
     HeldPositionConfig,
     HeldPositionProof,
+    HeldPositionRefresh,
     PositionSide,
     RclTip,
+    complete_broker_answer,
 )
+
+HELD_POSITION_REFRESH_KIND = "HELD_POSITION_REFRESH"
+
+
+def _failed_read(result: HeldPositionSnapshot) -> str | None:
+    """Which of the refresh's two reads never came back as a complete broker answer."""
+    if not complete_broker_answer(result.first):
+        return "first"
+    if not complete_broker_answer(result.confirmation):
+        return "confirmation"
+    return None
 
 
 class _Clock:
@@ -32,11 +46,15 @@ class HeldPositionBridge:
         self,
         *,
         log: SqliteCommitLog,
+        evidence_store: SqliteEvidenceStore,
+        instrument: str,
         now: Callable[[], int],
         today: Callable[[], str | None],
         max_age_ms: int,
     ) -> None:
         self._log = log
+        self._evidence_store = evidence_store
+        self._instrument = instrument
         self.cell = HeldPositionCell(
             config=HeldPositionConfig(max_age_ms=max_age_ms),
             clock=_Clock(now, today),
@@ -89,6 +107,10 @@ class HeldPositionBridge:
         return len(rows) == 1 and rows[0][0] is CapacityState.POSITION_CONSUMED
 
     def publish(self, result: HeldPositionSnapshot) -> None:
+        self._note(result, self._apply(result))
+
+    def _apply(self, result: HeldPositionSnapshot) -> HeldPositionRefresh:
+        """Publish this refresh's double read, or end a refresh that never completed one."""
         if (
             result.scope is None
             or result.today is None
@@ -96,9 +118,13 @@ class HeldPositionBridge:
             or not isinstance(result.first, WitnessSnapshot)
             or not isinstance(result.confirmation, WitnessSnapshot)
         ):
-            self.cell.reject(result.token)
-            return
-        self.cell.publish(
+            return self.cell.retain(
+                result.token,
+                scope=result.scope,
+                first=result.first,
+                confirmation=result.confirmation,
+            )
+        return self.cell.publish(
             result.scope,
             result.first,
             confirming_snapshot=result.confirmation,
@@ -108,6 +134,30 @@ class HeldPositionBridge:
             rcl_tip_at_start=RclTip(*result.tip),
             pending_token=result.token,
         )
+
+    def _note(self, result: HeldPositionSnapshot, outcome: HeldPositionRefresh) -> None:
+        """One row per refresh: what it did to the cached proof, and when its reads ran."""
+        try:
+            self._evidence_store.append(
+                {
+                    "instrument": self._instrument,
+                    "trading_date": result.today,
+                    "outcome": outcome.value,
+                    "failed_read": _failed_read(result),
+                    "first_balance_read_started_ms": (
+                        result.first_balance_read_started_ms
+                    ),
+                    "confirmation_balance_read_started_ms": (
+                        result.confirmation_balance_read_started_ms
+                    ),
+                    "read_finished_ms": result.read_finished_ms,
+                },
+                kind=HELD_POSITION_REFRESH_KIND,
+                record_class=HELD_POSITION_REFRESH_KIND,
+            )
+        # SAFETY: 이 행은 관측일 뿐 권한을 주지 않는다 — append 가 실패해도 그 봉의 청산 패스를 끊지 않는다
+        except Exception:  # noqa: BLE001
+            return
 
     def consume(
         self, request: StageRequest, direction: str

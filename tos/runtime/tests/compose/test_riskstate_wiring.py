@@ -50,6 +50,7 @@ from tos_runtime.riskstate.held_position import (
     HeldPositionConfig,
     HeldPositionCurrentness,
     HeldPositionProof,
+    HeldPositionRefresh,
     PositionSide,
     RclTip,
 )
@@ -459,15 +460,18 @@ class TestAggregateInputsFor:
             order_inquiry_date="20261029",
         )
         token = cell.mark_pending(scope)
-        assert cell.publish(
-            scope,
-            snapshot,
-            confirming_snapshot=snapshot,
-            age_origin_ms=900,
-            confirming_age_origin_ms=950,
-            trading_date="20261029",
-            rcl_tip_at_start=tip,
-            pending_token=token,
+        assert (
+            cell.publish(
+                scope,
+                snapshot,
+                confirming_snapshot=snapshot,
+                age_origin_ms=900,
+                confirming_age_origin_ms=950,
+                trading_date="20261029",
+                rcl_tip_at_start=tip,
+                pending_token=token,
+            )
+            is HeldPositionRefresh.PUBLISHED
         )
         current_tip[0] = verified_tip
 

@@ -26,8 +26,10 @@ __all__ = [
     "HeldPositionConfig",
     "HeldPositionCurrentness",
     "HeldPositionProof",
+    "HeldPositionRefresh",
     "PositionSide",
     "RclTip",
+    "complete_broker_answer",
 ]
 
 _KIS_STOCK_PROVENANCE = "kis-mock-stock"
@@ -51,6 +53,16 @@ class PositionSide(StrEnum):
 
     LONG = "LONG"
     SHORT = "SHORT"
+
+
+class HeldPositionRefresh(StrEnum):
+    """What one refresh did to the cached CLOSE proof."""
+
+    PUBLISHED = "PUBLISHED"
+    KEPT = "KEPT"
+    BURNED = "BURNED"
+    REJECTED = "REJECTED"
+    SUPERSEDED = "SUPERSEDED"
 
 
 @dataclass(frozen=True)
@@ -248,6 +260,30 @@ def _quantity_for_snapshot(
     return held_quantity
 
 
+def complete_broker_answer(read: object) -> bool:
+    """Whether a refresh read is an answer from the broker at all, not an unfinished request."""
+    return (
+        isinstance(read, WitnessSnapshot)
+        and read.positions_complete is True
+        and read.independent_of_evidence_store is True
+    )
+
+
+def _still_shows(
+    reading: _HeldPositionReading, scope: WitnessScope | None, read: object
+) -> bool:
+    """Whether one complete broker read still proves exactly the cached reading's holding."""
+    if type(scope) is not WitnessScope or not isinstance(read, WitnessSnapshot):
+        return False
+    key = _scope_instrument(scope)
+    if key is None or not _risk_scope_matches(
+        reading.scope, account=key.account, instrument=key.instrument
+    ):
+        return False
+    quantity = _quantity_for_snapshot(scope, read)
+    return quantity is not None and quantity == reading.held_quantity
+
+
 def _same_broker_view(first: WitnessSnapshot, confirming: WitnessSnapshot) -> bool:
     """Compare complete positions and every complete order row, ignoring row ordering only."""
     first_orders = tuple(
@@ -325,26 +361,42 @@ class HeldPositionCell:
             self._consumed_proof = None
             self._revision += 1
 
-    def reject(self, pending_token: int | None) -> bool:
-        """Invalidate only the refresh identified by ``pending_token``."""
-        if type(pending_token) is not int:
-            return False
+    def retain(
+        self,
+        pending_token: int | None,
+        *,
+        scope: WitnessScope | None,
+        first: object,
+        confirmation: object,
+    ) -> HeldPositionRefresh:
+        """End a refresh that never completed its double read, keeping an uncontradicted proof."""
+        answers = tuple(
+            read for read in (first, confirmation) if complete_broker_answer(read)
+        )
+        with self._lock:
+            if type(pending_token) is not int or self._revision != pending_token:
+                return HeldPositionRefresh.SUPERSEDED
+            reading = self._proof
+            # SAFETY: 브로커가 아무 답도 하지 않은 갱신에는 새 사실이 없다 — 그래도 직전 증명을 지우면 잔고 GET 하나의 타임아웃이 그 봉의 청산을 막는다 (#1442)
+            kept = not answers or (
+                reading is not None
+                and all(_still_shows(reading, scope, read) for read in answers)
+            )
+            if not kept:
+                self._proof = None
+                self._consumed_proof = None
+            self._revision += 1
+        return HeldPositionRefresh.KEPT if kept else HeldPositionRefresh.BURNED
+
+    def _reject_refresh(self, pending_token: int) -> HeldPositionRefresh:
+        """Refuse this refresh without letting a stale worker clear newer state."""
         with self._lock:
             if self._revision != pending_token:
-                return False
+                return HeldPositionRefresh.SUPERSEDED
             self._proof = None
             self._consumed_proof = None
             self._revision += 1
-            return True
-
-    def _reject_refresh(self, pending_token: int) -> bool:
-        """Refuse this refresh without letting a stale worker clear newer state."""
-        with self._lock:
-            if self._revision == pending_token:
-                self._proof = None
-                self._consumed_proof = None
-                self._revision += 1
-        return False
+        return HeldPositionRefresh.REJECTED
 
     def _compatible_current_tip(self, origin: RclTip) -> RclTip | None:
         """Return the observed tip only when the injected verifier accepts its full gap."""
@@ -373,13 +425,13 @@ class HeldPositionCell:
         trading_date: str,
         rcl_tip_at_start: RclTip | None,
         pending_token: int | None = None,
-    ) -> bool:
+    ) -> HeldPositionRefresh:
         """Publish a validated broker snapshot and its balance-request age origin."""
         if type(pending_token) is not int:
-            return False
+            return HeldPositionRefresh.SUPERSEDED
         with self._lock:
             if self._revision != pending_token:
-                return False
+                return HeldPositionRefresh.SUPERSEDED
         instrument_key = _scope_instrument(scope)
         generation = scope.as_of_generation
         if (
@@ -443,11 +495,11 @@ class HeldPositionCell:
         )
         with self._lock:
             if self._revision != pending_token:
-                return False
+                return HeldPositionRefresh.SUPERSEDED
             self._proof = proof
             self._consumed_proof = None
             self._revision += 1
-        return True
+        return HeldPositionRefresh.PUBLISHED
 
     def consume(
         self,
