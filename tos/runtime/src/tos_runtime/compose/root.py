@@ -205,6 +205,8 @@ def compose_paper_runtime(
     ):
         posttrade.held_position_bridge = HeldPositionBridge(
             log=boot.rcl.rcl_log,
+            evidence_store=boot.infra.evidence_store,
+            instrument=construction.instrument,
             now=boot.infra.monotonic_source.now_ms,
             today=trading_date_reader,
             max_age_ms=posttrade.observer_config.held_position_max_age_ms,
