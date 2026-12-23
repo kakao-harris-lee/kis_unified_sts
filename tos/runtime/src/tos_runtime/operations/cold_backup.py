@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -19,8 +20,10 @@ from tos_runtime.operations.backup_archive import (
     archive_backup_set,
 )
 from tos_runtime.operations.backup_set import (
+    BackupSetManifest,
     BackupSetRefused,
     DurableSetPaths,
+    FileBackupEntry,
     backup_set,
     generation_number,
     manifest_path_for,
@@ -35,6 +38,7 @@ __all__ = [
     "ColdBackupFailed",
     "ColdBackupRefused",
     "ColdBackupReport",
+    "ColdBackupUnchanged",
     "FilesystemFreeSpace",
     "cold_backup",
     "load_cold_backup_config",
@@ -129,6 +133,16 @@ class ColdBackupReport(BaseModel):
     free_space_after: tuple[FilesystemFreeSpace, ...]
     minimum_free_bytes: int
     free_bytes_below_minimum_after: bool
+
+
+class ColdBackupUnchanged(BaseModel):
+    """The live durable set is provably byte-identical to ``generation``'s verified cold"""
+
+    model_config = ConfigDict(frozen=True)
+
+    generation: int
+    report_path: str
+    files_matched: tuple[str, ...]
 
 
 def _require_mapping(raw: object, path: Path) -> Mapping[str, object]:
@@ -392,6 +406,101 @@ def _refuse_existing_artifacts(config: ColdBackupConfig, generation: int) -> Non
             )
 
 
+# SAFETY: exactly the three header fields Connection.backup rewrites (file-change-counter,
+# schema-cookie, version-valid-for); widening this would hide a real content change.
+_BACKUP_REWRITTEN_HEADER_RANGES: tuple[tuple[int, int], ...] = (
+    (24, 28),
+    (40, 44),
+    (92, 96),
+)
+
+_SQLITE_HEADER_BYTES = 100
+
+_DIGEST_CHUNK_BYTES = 1 << 20
+
+_WAL_SIDECAR_SUFFIX = "-wal"
+
+
+def _source_matches_copy(source: Path, entry: FileBackupEntry) -> bool:
+    """``True`` when ``source`` differs from its recorded backup copy only in the header"""
+    # SAFETY: resolved like _backup_one_file's own open, or a symlinked store's -wal is
+    # looked for beside the link while the backup reads the real file's committed rows.
+    source = source.resolve()
+    wal = source.with_name(source.name + _WAL_SIDECAR_SUFFIX)
+    # SAFETY: committed rows can sit in a non-empty -wal while the main file is unchanged.
+    if wal.is_file() and wal.stat().st_size > 0:
+        return False
+    copy_path = Path(entry.path)
+    if copy_path.stat().st_size != source.stat().st_size:
+        return False
+    with copy_path.open("rb") as copy_handle:
+        copy_header = copy_handle.read(_SQLITE_HEADER_BYTES)
+    digest = hashlib.sha256()
+    with source.open("rb") as source_handle:
+        header = bytearray(source_handle.read(_SQLITE_HEADER_BYTES))
+        if len(header) < _SQLITE_HEADER_BYTES:
+            return False
+        for start, end in _BACKUP_REWRITTEN_HEADER_RANGES:
+            header[start:end] = copy_header[start:end]
+        digest.update(header)
+        while chunk := source_handle.read(_DIGEST_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest() == entry.file_digest
+
+
+def _matched_stores(
+    data_dir: Path, manifest: BackupSetManifest
+) -> tuple[str, ...] | None:
+    """Every store name whose live file still matches ``manifest``, or ``None`` as soon as one"""
+    paths = DurableSetPaths.from_data_dir(data_dir)
+    matched: list[str] = []
+    for name in DurableSetPaths.model_fields:
+        source: Path = getattr(paths, name)
+        entry = manifest.files.get(name)
+        if entry is None and not source.is_file():
+            continue
+        if entry is None or not source.is_file():
+            return None
+        if not _source_matches_copy(source, entry):
+            return None
+        matched.append(name)
+    return tuple(matched)
+
+
+def _unchanged_since_last_generation(
+    data_dir: Path, config: ColdBackupConfig
+) -> ColdBackupUnchanged | None:
+    """The newest generation the live set is provably identical to, or ``None`` when tonight"""
+    try:
+        generation = max(
+            next_generation(config.backup_root) - 1,
+            _highest_cold_generation(config) or 0,
+        )
+        if generation < 1:
+            return None
+        artifacts = _cold_artifacts(config, generation)
+        archive_path, report_path = artifacts[0][1], artifacts[1][1]
+        if not archive_path.is_file():
+            return None
+        report = ColdBackupReport.model_validate_json(report_path.read_text())
+        if archive_path.stat().st_size != report.archive_bytes:
+            return None
+        manifest = BackupSetManifest.model_validate_json(
+            manifest_path_for(config.backup_root, generation).read_text()
+        )
+        matched = _matched_stores(data_dir, manifest)
+    except (OSError, ValueError):
+        # SAFETY: a read error read as a match would silently skip tonight's backup entirely.
+        return None
+    if matched is None:
+        return None
+    return ColdBackupUnchanged(
+        generation=generation,
+        report_path=str(report_path),
+        files_matched=matched,
+    )
+
+
 #: ``PRAGMA user_version`` is not this code's — before a single chain row is read. So it is a
 _PASSTHROUGH_REFUSALS: tuple[type[BaseException], ...] = (
     ColdBackupRefused,
@@ -454,12 +563,16 @@ def _stage(stage: str, action: Callable[[], _T]) -> _T:
 
 def cold_backup(
     data_dir: Path, config: ColdBackupConfig, *, key_provider: KeyProvider
-) -> ColdBackupReport:
+) -> ColdBackupReport | ColdBackupUnchanged:
     """Take the next generation's durable-set snapshot, archive it, verify it, record it."""
     roots = _preflight_destinations(config, data_dir)
     free_before = _preflight_free_space(roots, config.minimum_free_bytes)
 
     _stage("custody", key_provider.current)
+
+    unchanged = _unchanged_since_last_generation(data_dir, config)
+    if unchanged is not None:
+        return unchanged
 
     generation = max(
         _stage("snapshot", lambda: next_generation(config.backup_root)),

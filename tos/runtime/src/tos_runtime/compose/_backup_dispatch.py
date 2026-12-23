@@ -27,6 +27,7 @@ from tos_runtime.operations.cold_backup import (
     COLD_BACKUP_CONFIG_NAME,
     ColdBackupFailed,
     ColdBackupRefused,
+    ColdBackupUnchanged,
     cold_backup,
     load_cold_backup_config,
 )
@@ -148,6 +149,15 @@ def dispatch_cold_backup(args: ColdBackupArgs) -> int:
     except Exception as exc:  # noqa: BLE001 - see docstring: no common base exists
         print(f"cold-backup: {_refusal_line(exc)}", file=sys.stderr)
         return 1
+
+    if isinstance(report, ColdBackupUnchanged):
+        print(
+            f"cold-backup: unchanged since gen{report.generation} — "
+            f"{len(report.files_matched)} store file(s) are byte-identical to that verified "
+            "generation, so no new generation was taken and nothing was written; its report "
+            f"is at {report.report_path}"
+        )
+        return 0
 
     print(
         f"cold-backup: archived gen{report.generation} to {report.archive_path} "
