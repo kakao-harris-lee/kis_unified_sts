@@ -41,6 +41,8 @@ pytestmark = pytest.mark.usefixtures("_hermetic_network_guard", "_hermetic_write
 
 _FLOOR = 1024
 
+_BEYOND_THE_SQLITE_HEADER = 200
+
 
 def _config(tmp_path: Path, **overrides: object) -> ColdBackupConfig:
     fields: dict[str, object] = {
@@ -214,6 +216,17 @@ def _add_a_store_that_was_absent(tmp_path: Path, live_dir: Path) -> None:
         conn.close()
 
 
+def _truncate_the_latest_archive(tmp_path: Path, live_dir: Path) -> None:
+    archive = tmp_path / "cold" / "gen1.set.tar.xz"
+    os.truncate(archive, archive.stat().st_size - 1)
+
+
+def _truncate_the_latest_uncompressed_copy(tmp_path: Path, live_dir: Path) -> None:
+    copy_path = tmp_path / "backups" / "gen1" / "evidence.sqlite3"
+    assert copy_path.stat().st_size > _BEYOND_THE_SQLITE_HEADER
+    os.truncate(copy_path, _BEYOND_THE_SQLITE_HEADER)
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -221,8 +234,17 @@ def _add_a_store_that_was_absent(tmp_path: Path, live_dir: Path) -> None:
         _delete_the_latest_report,
         _delete_the_latest_uncompressed_copy,
         _add_a_store_that_was_absent,
+        _truncate_the_latest_archive,
+        _truncate_the_latest_uncompressed_copy,
     ],
-    ids=["row-written", "report-missing", "copy-missing", "store-appeared"],
+    ids=[
+        "row-written",
+        "report-missing",
+        "copy-missing",
+        "store-appeared",
+        "archive-truncated",
+        "copy-truncated",
+    ],
 )
 def test_anything_short_of_a_proved_match_takes_a_new_generation(
     tmp_path: Path, change: Callable[[Path, Path], None]
@@ -238,21 +260,43 @@ def test_anything_short_of_a_proved_match_takes_a_new_generation(
     assert second.generation == 2
 
 
-def test_rows_committed_only_into_the_wal_take_a_new_generation(tmp_path: Path) -> None:
+def _in_place(tmp_path: Path, live_dir: Path) -> Path:
+    return live_dir / "composite_state.sqlite3"
+
+
+def _behind_a_symlink(tmp_path: Path, live_dir: Path) -> Path:
+    """The store moved out of the data directory with a symlink left in its place."""
+    link = live_dir / "composite_state.sqlite3"
+    real = tmp_path / "elsewhere" / "composite_state.sqlite3"
+    real.parent.mkdir()
+    link.rename(real)
+    link.symlink_to(real)
+    return real
+
+
+@pytest.mark.parametrize(
+    "layout", [_in_place, _behind_a_symlink], ids=["direct", "symlinked"]
+)
+def test_rows_committed_only_into_the_wal_take_a_new_generation(
+    tmp_path: Path, layout: Callable[[Path, Path], Path]
+) -> None:
     """Every durable store opens WAL + synchronous=FULL, so a committed write can sit in the"""
     live_dir = _live(tmp_path)
-    composite_state = live_dir / "composite_state.sqlite3"
+    composite_state = layout(tmp_path, live_dir)
     assert _run(tmp_path, live_dir).generation == 1
     main_file_before = composite_state.read_bytes()
 
-    writer = sqlite3.connect(str(composite_state), isolation_level=None)
+    writer = sqlite3.connect(
+        str(live_dir / "composite_state.sqlite3"), isolation_level=None
+    )
     try:
         writer.execute("PRAGMA wal_autocheckpoint=0")
         writer.execute("CREATE TABLE backup_probe (n INTEGER)")
         writer.executemany(
             "INSERT INTO backup_probe (n) VALUES (?)", [(n,) for n in range(2000)]
         )
-        assert (live_dir / "composite_state.sqlite3-wal").stat().st_size > 0
+        wal = composite_state.with_name(f"{composite_state.name}-wal")
+        assert wal.stat().st_size > 0
         assert composite_state.read_bytes() == main_file_before
 
         second = _run_either(tmp_path, live_dir)

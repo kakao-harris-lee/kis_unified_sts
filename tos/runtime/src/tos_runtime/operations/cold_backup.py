@@ -418,20 +418,23 @@ _SQLITE_HEADER_BYTES = 100
 
 _DIGEST_CHUNK_BYTES = 1 << 20
 
-_UNCOMMITTED_SIDECAR_SUFFIXES: tuple[str, ...] = ("-wal", "-journal")
+_WAL_SIDECAR_SUFFIX = "-wal"
 
 
 def _source_matches_copy(source: Path, entry: FileBackupEntry) -> bool:
     """``True`` when ``source`` differs from its recorded backup copy only in the header"""
-    for suffix in _UNCOMMITTED_SIDECAR_SUFFIXES:
-        sidecar = source.with_name(source.name + suffix)
-        # SAFETY: committed rows can sit in a non-empty -wal while the main file is unchanged.
-        if sidecar.is_file() and sidecar.stat().st_size > 0:
-            return False
-    with Path(entry.path).open("rb") as copy_handle:
-        copy_header = copy_handle.read(_SQLITE_HEADER_BYTES)
-    if len(copy_header) < _SQLITE_HEADER_BYTES:
+    # SAFETY: resolved like _backup_one_file's own open, or a symlinked store's -wal is
+    # looked for beside the link while the backup reads the real file's committed rows.
+    source = source.resolve()
+    wal = source.with_name(source.name + _WAL_SIDECAR_SUFFIX)
+    # SAFETY: committed rows can sit in a non-empty -wal while the main file is unchanged.
+    if wal.is_file() and wal.stat().st_size > 0:
         return False
+    copy_path = Path(entry.path)
+    if copy_path.stat().st_size != source.stat().st_size:
+        return False
+    with copy_path.open("rb") as copy_handle:
+        copy_header = copy_handle.read(_SQLITE_HEADER_BYTES)
     digest = hashlib.sha256()
     with source.open("rb") as source_handle:
         header = bytearray(source_handle.read(_SQLITE_HEADER_BYTES))
@@ -479,7 +482,9 @@ def _unchanged_since_last_generation(
         archive_path, report_path = artifacts[0][1], artifacts[1][1]
         if not archive_path.is_file():
             return None
-        ColdBackupReport.model_validate_json(report_path.read_text())
+        report = ColdBackupReport.model_validate_json(report_path.read_text())
+        if archive_path.stat().st_size != report.archive_bytes:
+            return None
         manifest = BackupSetManifest.model_validate_json(
             manifest_path_for(config.backup_root, generation).read_text()
         )
