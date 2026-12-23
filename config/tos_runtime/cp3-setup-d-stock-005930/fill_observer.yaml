@@ -5,7 +5,8 @@ balance_tr_id: "VTTC8434R"
 balance_path: "/uapi/domestic-stock/v1/trading/inquire-balance"
 max_pages: 10
 poll_interval_ms: 9000
-witness_request_timeout_s: 5.0
+# SAFETY: 모의 읽기(GET 두 다리)의 꼬리가 5초를 넘는다 — 짧으면 보유 증명 갱신의 절반이 읽기 실패로 끝나고 청산 첫 시도가 묵은 증명에 기댄다 (#1447)
+witness_request_timeout_s: 8.0
 loop_witness_request_timeout_s: 2.0
 loop_witness_deadline_ms: 3000
 loop_witness_deadline_max_ms: 9000
