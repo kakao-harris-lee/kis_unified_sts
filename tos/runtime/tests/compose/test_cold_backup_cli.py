@@ -18,6 +18,7 @@ from tos_runtime.operations.cold_backup import ColdBackupRefused, FilesystemFree
 from tos_runtime.operations.key_rotation import KeyContinuityRefused
 from tos_runtime.operations.schema_ledger import SchemaVersionRefused
 
+from ..conftest import commit_a_row_into_the_live_set, seed_composite_state
 from ..engine.conftest import FixedKeyProvider
 from ..operations.test_backup_set import _build_live_set
 
@@ -43,6 +44,7 @@ def _prepare(
     live_dir = tmp_path / "live"
     live_dir.mkdir()
     _build_live_set(live_dir, with_marketfeed=True)
+    seed_composite_state(live_dir)
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "evidence_cold_backup.yaml").write_text(
@@ -98,11 +100,32 @@ def test_a_second_run_needs_no_different_command_line(
     argv = _argv(tmp_path, live_dir)
 
     assert cli.main(argv) == 0
+    commit_a_row_into_the_live_set(live_dir)
     assert cli.main(list(argv)) == 0
 
     out = capsys.readouterr().out
     assert "archived gen1" in out
     assert "archived gen2" in out
+
+
+def test_a_second_run_over_an_unchanged_set_writes_no_new_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The nightly cron line's own exit code, for the leaf that was never written again:"""
+    live_dir = _prepare(tmp_path, monkeypatch)
+    argv = _argv(tmp_path, live_dir)
+
+    assert cli.main(argv) == 0
+    assert cli.main(list(argv)) == 0
+
+    assert sorted(child.name for child in (tmp_path / "cold").iterdir()) == [
+        "gen1.cold-backup.report.json",
+        "gen1.set.tar.xz",
+    ]
+    assert sorted(child.name for child in (tmp_path / "backups").iterdir()) == [
+        "gen1",
+        "gen1.set.manifest.json",
+    ]
 
 
 def test_a_missing_config_file_exits_one_and_names_it(

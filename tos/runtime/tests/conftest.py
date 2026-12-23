@@ -7,11 +7,13 @@ import os
 import pathlib
 import signal
 import socket
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from tos.staterestore import CompositeStateStore
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
 
@@ -153,3 +155,21 @@ def _stop_signal_handlers() -> Iterator[None]:
     finally:
         for sig, handler in saved:
             signal.signal(sig, handler)
+
+
+def seed_composite_state(live_dir: Path) -> Path:
+    """Leave ``composite_state.sqlite3`` as the runtime's own writer does — schema, WAL."""
+    path = live_dir / "composite_state.sqlite3"
+    CompositeStateStore(path).close()
+    return path
+
+
+def commit_a_row_into_the_live_set(live_dir: Path) -> None:
+    """Commit one row into the live composite-state store, checkpointed into its main file."""
+    path = seed_composite_state(live_dir)
+    conn = sqlite3.connect(str(path), isolation_level=None)
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS backup_probe (n INTEGER)")
+        conn.execute("INSERT INTO backup_probe (n) VALUES (1)")
+    finally:
+        conn.close()

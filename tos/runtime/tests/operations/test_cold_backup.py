@@ -24,13 +24,16 @@ from tos_runtime.operations.cold_backup import (
     ColdBackupFailed,
     ColdBackupRefused,
     ColdBackupReport,
+    ColdBackupUnchanged,
     FilesystemFreeSpace,
     cold_backup,
     load_cold_backup_config,
 )
 from tos_runtime.operations.key_rotation import KeyContinuityRefused
 from tos_runtime.operations.schema_ledger import SchemaVersionRefused
+from tos_runtime.venue_ledger.synthetic import VENUE_LEDGER_FILE_NAME
 
+from ..conftest import commit_a_row_into_the_live_set, seed_composite_state
 from .conftest import FixedKeyProvider
 from .test_backup_set import _build_live_set
 
@@ -55,6 +58,7 @@ def _live(tmp_path: Path) -> Path:
     live_dir = tmp_path / "live"
     live_dir.mkdir()
     _build_live_set(live_dir, with_marketfeed=True)
+    seed_composite_state(live_dir)
     return live_dir
 
 
@@ -70,10 +74,19 @@ def _fingerprint(directory: Path) -> dict[str, tuple[str, int]]:
     }
 
 
-def _run(tmp_path: Path, live_dir: Path, **overrides: object) -> ColdBackupReport:
+def _run_either(
+    tmp_path: Path, live_dir: Path, **overrides: object
+) -> ColdBackupReport | ColdBackupUnchanged:
     return cold_backup(
         live_dir, _config(tmp_path, **overrides), key_provider=FixedKeyProvider()
     )
+
+
+def _run(tmp_path: Path, live_dir: Path, **overrides: object) -> ColdBackupReport:
+    """A run that actually took a generation — what every case below this helper expects."""
+    result = _run_either(tmp_path, live_dir, **overrides)
+    assert isinstance(result, ColdBackupReport)
+    return result
 
 
 def test_a_cold_backup_snapshots_archives_verifies_and_reports(tmp_path: Path) -> None:
@@ -147,6 +160,7 @@ def test_consecutive_runs_take_consecutive_generations(tmp_path: Path) -> None:
     live_dir = _live(tmp_path)
 
     first = _run(tmp_path, live_dir)
+    commit_a_row_into_the_live_set(live_dir)
     second = _run(tmp_path, live_dir)
 
     assert (first.generation, second.generation) == (1, 2)
@@ -154,6 +168,99 @@ def test_consecutive_runs_take_consecutive_generations(tmp_path: Path) -> None:
     assert (tmp_path / "cold" / "gen2.cold-backup.report.json").is_file()
     assert (tmp_path / "cold" / "gen1.set.tar.xz").is_file()
     assert next_generation(tmp_path / "backups") == 3
+
+
+def test_an_unchanged_live_set_takes_no_second_generation(tmp_path: Path) -> None:
+    """Issue #1445: 93% of a night's 10.5 GiB was a byte-identical re-copy of leaves that"""
+    live_dir = _live(tmp_path)
+    first = _run(tmp_path, live_dir)
+    before = _fingerprint(live_dir)
+
+    second = _run_either(tmp_path, live_dir)
+
+    assert isinstance(second, ColdBackupUnchanged)
+    assert second.generation == 1
+    assert second.report_path == first.report_path
+    assert set(second.files_matched) == set(first.files_verified)
+    assert sorted(child.name for child in (tmp_path / "backups").iterdir()) == [
+        "gen1",
+        "gen1.set.manifest.json",
+    ]
+    assert sorted(child.name for child in (tmp_path / "cold").iterdir()) == [
+        "gen1.cold-backup.report.json",
+        "gen1.set.tar.xz",
+    ]
+    assert not (tmp_path / "verify" / "gen2.verify").exists()
+    assert _fingerprint(live_dir) == before
+
+
+def _delete_the_latest_report(tmp_path: Path, live_dir: Path) -> None:
+    (tmp_path / "cold" / "gen1.cold-backup.report.json").unlink()
+
+
+def _delete_the_latest_uncompressed_copy(tmp_path: Path, live_dir: Path) -> None:
+    (tmp_path / "backups" / "gen1" / "evidence.sqlite3").unlink()
+
+
+def _write_a_row(tmp_path: Path, live_dir: Path) -> None:
+    commit_a_row_into_the_live_set(live_dir)
+
+
+def _add_a_store_that_was_absent(tmp_path: Path, live_dir: Path) -> None:
+    conn = sqlite3.connect(str(live_dir / VENUE_LEDGER_FILE_NAME), isolation_level=None)
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS sends (attempt_id TEXT PRIMARY KEY)")
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _write_a_row,
+        _delete_the_latest_report,
+        _delete_the_latest_uncompressed_copy,
+        _add_a_store_that_was_absent,
+    ],
+    ids=["row-written", "report-missing", "copy-missing", "store-appeared"],
+)
+def test_anything_short_of_a_proved_match_takes_a_new_generation(
+    tmp_path: Path, change: Callable[[Path, Path], None]
+) -> None:
+    """The skip is granted on PROOF only: a real write, a generation whose verified report or"""
+    live_dir = _live(tmp_path)
+    assert _run(tmp_path, live_dir).generation == 1
+
+    change(tmp_path, live_dir)
+    second = _run_either(tmp_path, live_dir)
+
+    assert isinstance(second, ColdBackupReport)
+    assert second.generation == 2
+
+
+def test_rows_committed_only_into_the_wal_take_a_new_generation(tmp_path: Path) -> None:
+    """Every durable store opens WAL + synchronous=FULL, so a committed write can sit in the"""
+    live_dir = _live(tmp_path)
+    composite_state = live_dir / "composite_state.sqlite3"
+    assert _run(tmp_path, live_dir).generation == 1
+    main_file_before = composite_state.read_bytes()
+
+    writer = sqlite3.connect(str(composite_state), isolation_level=None)
+    try:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE backup_probe (n INTEGER)")
+        writer.executemany(
+            "INSERT INTO backup_probe (n) VALUES (?)", [(n,) for n in range(2000)]
+        )
+        assert (live_dir / "composite_state.sqlite3-wal").stat().st_size > 0
+        assert composite_state.read_bytes() == main_file_before
+
+        second = _run_either(tmp_path, live_dir)
+    finally:
+        writer.close()
+
+    assert isinstance(second, ColdBackupReport)
+    assert second.generation == 2
 
 
 def test_a_stored_cold_copy_that_rotted_is_refused_when_re_verified(
@@ -373,6 +480,7 @@ def test_a_leftover_generation_directory_does_not_wedge_the_next_run(
     assert (
         tmp_path / "backups" / "gen1" / "evidence.sqlite3"
     ).read_bytes() == b"partial"
+    commit_a_row_into_the_live_set(live_dir)
     assert _run(tmp_path, live_dir).generation == 3
 
 
