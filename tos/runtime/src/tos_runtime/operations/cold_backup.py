@@ -468,15 +468,15 @@ def _unchanged_since_last_generation(
     data_dir: Path, config: ColdBackupConfig
 ) -> ColdBackupUnchanged | None:
     """The newest generation the live set is provably identical to, or ``None`` when tonight"""
-    generation = max(
-        next_generation(config.backup_root) - 1,
-        _highest_cold_generation(config) or 0,
-    )
-    if generation < 1:
-        return None
-    artifacts = _cold_artifacts(config, generation)
-    archive_path, report_path = artifacts[0][1], artifacts[1][1]
     try:
+        generation = max(
+            next_generation(config.backup_root) - 1,
+            _highest_cold_generation(config) or 0,
+        )
+        if generation < 1:
+            return None
+        artifacts = _cold_artifacts(config, generation)
+        archive_path, report_path = artifacts[0][1], artifacts[1][1]
         if not archive_path.is_file():
             return None
         ColdBackupReport.model_validate_json(report_path.read_text())
