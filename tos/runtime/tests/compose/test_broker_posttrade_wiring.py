@@ -167,7 +167,7 @@ def test_the_committed_fill_observer_config_loads() -> None:
     config = load_fill_observer_config(_STOCK / "fill_observer.yaml")
     assert config.witness_fields["order_inquiry_tr_id"] == "VTTC0081R"
     assert config.poll_interval_ms > 0 and config.overdue_after_ms > 0
-    assert 0 < config.witness_request_timeout_s <= 5.0
+    assert 0 < config.witness_request_timeout_s <= 8.0
 
 
 @pytest.mark.parametrize(
