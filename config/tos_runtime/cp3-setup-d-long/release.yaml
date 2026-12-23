@@ -7,7 +7,7 @@
 #   유효하고 서로 정합하지만, **실 자금·실 주문을 전제한 안전 한도가 아니다.**
 #   실 배포 태세는 별도 승인 사안이며, 이 표를 근거로 그 승인을 대신할 수 없다.
 
-expected_code_digest: "f39fa72cbb255ea8e0ad15dafe701d004fe2fe92fb75cd4a9d2b37b8fffec070"
+expected_code_digest: "323a051e7cad0d2b1cbe5e647781f41a9acee9207b4a4316b1bb898b806a0eeb"
 expected_dependency_set_digest: "20559763a1132fc75f71f3d83e99512f4b0d9cdde9e0df61b54b9d2459f98d8b"
 
 admission_result: "ADMIT"
