@@ -18,6 +18,16 @@
   (「Never deleted, never overwritten」), 아카이브는 추가이며, **검증된 콜드 사본을 지우는
   것은 트랙 B** 다(계획 §4 — 전제 B-1…B-5 전부 미충족). 용량이 차면 답은 저장공간이지
   삭제 잡이 아니다(§6).
+- **바뀌지 않은 set 은 새 세대를 뜨지 않는다**(2026-12-23 · #1445). 라이브 스토어가 마지막
+  검증 세대의 사본과 바이트 단위로 같다고 **증명되면** `cold-backup` 은 아무것도 쓰지 않고
+  `cold-backup: unchanged since gen{N} …` 한 줄과 종료코드 0 으로 끝난다. 증명은 넷이 모두
+  참일 때다: ① 세대 N 의 아카이브 · 보고서 · 매니페스트가 있다 ② 스토어 집합(있다 · 없다)이
+  매니페스트와 같다 ③ 원본의 `-wal` · `-journal` 이 없거나 0바이트다 ④ 스토어마다 「원본에서
+  헤더 세 필드(오프셋 24–27 · 40–43 · 92–95 — SQLite 온라인 백업이 사본 쪽에 새로 쓰는 파일
+  변경 카운터 · 스키마 쿠키 · version-valid-for)만 사본의 값으로 바꾼 sha256」 이 매니페스트의
+  `file_digest` 와 같다. 하나라도 어긋나거나 **읽지 못하면** 종전대로 새 세대를 뜬다. 근거
+  사고: 닫힌 계약월 잎을 밤마다 통째로 다시 떠서(한 밤 10.5 GiB 중 93%) 2026-12-22 에 호스트
+  볼륨이 찼다. 원본과 사본이 그 3바이트만 다르다는 것은 잎 넷 · 스토어 19개의 실측이다(#1445).
 - **「압축했지만 검증 안 된」 상태는 만들어지지 않는다.** 모든 아카이브는 쓴 직후 되읽어
   압축 해제 → 매니페스트 동일성 → 파일별 digest 대조 → 증거 체인 `verify_or_raise` 까지
   통과해야 최종 이름을 얻는다. 실패하면 `.partial` 을 지우고 종료코드 1 로 끝난다.
@@ -82,6 +92,10 @@ YAML
   (`backup_root`, 비압축)를 놓친다. 기본값이 없다 — 승인되지 않은 한도를 결정된 값처럼
   적지 않는다. 0 도 거부한다(바닥이 아니라 경보를 끄는 값이다). 증가율은 계획 §1 실측으로
   원본 ≈200 MB/일 · 압축 뒤 ≈13 MB/일이다.
+  ⚠ 그 수는 **잎이 하루에 자라는 양**이지 보관소가 자라는 양이 아니다. 세대는 전체 사본이라
+  비압축 트리는 「그 밤에 새로 뜬 세대 수 × 그 잎의 크기」 로 자란다(2026-12-22 실측: 한 밤
+  10.5 GiB · #1445). 2026-12-23 부터 바뀌지 않은 잎은 세대를 뜨지 않으므로(§0) 밤마다 느는
+  것은 **그날 쓰인 잎의 전체 사본**이다(같은 날 기준 약 0.85 GiB).
 
 ## 3. 실행
 
@@ -140,6 +154,15 @@ PYTHONPATH="$WT/tos/src:$WT/tos/runtime/src" \
 cold-backup: archived gen1 to <archive_dir>/gen1.set.tar.xz (<N> -> <M> bytes),
              read back and verified: <K> file digest(s) + evidence chain; report at
              <archive_dir>/gen1.cold-backup.report.json
+```
+
+바뀐 것이 없을 때의 출력도 stdout 한 줄 · 종료코드 0 이다(§0). 세대 번호는 늘지 않고
+아무것도 쓰이지 않는다:
+
+```
+cold-backup: unchanged since gen<N> — <K> store file(s) are byte-identical to that verified
+             generation, so no new generation was taken and nothing was written; its report
+             is at <archive_dir>/gen<N>.cold-backup.report.json
 ```
 
 - **세대는 자동이다.** `backup_root` 의 최고 세대 다음을 쓴다. 그래서 N 번째 cron 실행의
@@ -265,7 +288,7 @@ CRON_TZ=Asia/Seoul
 | 락 파일 | `~/.config/kis-probes/cold-backup-nightly.lock` | `644` | `flock -n` 의 대상. 내용은 쓰지 않는다 |
 | 통지 자격증명 | 저장소 `.env` 의 `TELEGRAM_BRIEFING_BOT_TOKEN` · `TELEGRAM_BRIEFING_CHAT_ID` | — | 래퍼가 **그 두 줄만** 읽는다. 없으면 실행은 계속되고 통지만 빠진다 |
 | 분리 워크트리 | `~/.local/state/tos/measure/wt-cold` | — | detached `origin/main`. 래퍼가 매 실행 맞춘다 |
-| 야간 래퍼 | `~/.config/kis-probes/cold-backup-nightly.sh` | `700` | sha256 **`e7579803548b9dcb21dfb813650e51c995a0f25531e1e05add718a98f26d4916`** (2026-11-20 실측 · 잎 순회 + `umask 077` 판). 래퍼가 매 실행 **첫 줄**에 자기 sha256 을 찍는다 — 이 값과 다르면 호스트 파일이 이 문서보다 새것이거나 그 반대다 |
+| 야간 래퍼 | `~/.config/kis-probes/cold-backup-nightly.sh` | `700` | sha256 **`abfb70a1c311fc442cff27ab0c01180eae1b15c111b2c2ed4963cd5b50640fa5`** (2026-12-23 실측 · 설치 파일의 수정 시각 2026-11-22 · 잎 순회 + `umask 077` + 주식 종목코드 잎 판 — 2026-11-20 실측값 `e7579803…` 은 그 앞 판이다). 래퍼가 매 실행 **첫 줄**에 자기 sha256 을 찍는다 — 이 값과 다르면 호스트 파일이 이 문서보다 새것이거나 그 반대다 |
 | 래퍼 로그 | `<COLD_LOG>` (기본 `~/.local/state/tos/cold-backup.log`, tenant 별로 다름) | `600`/`644` | 래퍼가 소유한다 |
 | cron 로그 | `…cron.log` | **`664`** | cron 의 셸이 `>>` 로 래퍼보다 **먼저** 여는 파일이라 래퍼의 `umask 077` 이 닿지 않는 유일한 산출물이다. 래퍼 줄(경로·수·sha)만 담기고 좌표는 없다. **비어 있거나 어제 날짜에서 멈춰 있으면 cron 이 뜨지 않은 것**이고, rc 2 ABORT 의 stderr 한 줄이 남는 유일한 자리도 여기다 |
 | 대상 — **부모** | `<COLD_DATA_DIR>` | `700` | 래퍼는 이 밑의 **`A0####` 디렉터리만** 잎으로 센다 |
@@ -289,6 +312,14 @@ CRON_TZ=Asia/Seoul
 (보고서의 `free_space_*` 항목이 하나뿐인 이유다 — 세 개의 독립된 여유처럼 읽지 말 것).
 그리고 §6 이 권하는 「오래된 아카이브를 **다른 매체로** 옮긴다」에 쓸 매체가 이 호스트에는
 없다 — 바닥이 울리면 할 수 있는 것은 저장공간을 늘리는 쪽뿐이다.
+
+⚠ **그 파일시스템은 Windows 볼륨 위의 `ext4.vhdx` 다(WSL2) — `minimum_free_bytes` 는 그
+바깥을 보지 못한다.** 바닥은 WSL 쪽 여유만 재고, 먼저 차는 것은 vhdx 가 놓인 호스트 볼륨이다.
+2026-12-22 22:05 에 그 볼륨이 차서 WSL 전체가 내려갔고(WSL 쪽 여유 253G · 호스트 볼륨 여유
+4 GB) 이 바닥은 울리지 않았다(#1445). vhdx 는 지운 자리를 돌려주지 않고, Windows 복원 지점이
+살아 있는 동안에는 vhdx 가 늘지 않아도 **WSL 안의 쓰기가 호스트 볼륨을 거의 1:1 로 깎는다**
+(2026-12-23 실측 · 같은 이슈). 호스트 볼륨의 바닥은 아직 이 도구에 없다 — 18:00 전에
+`df -h /mnt/c` 를 사람이 본다.
 
 ### 4-5-2. 두 전제 — 바닥 값의 단위와 「런타임이 멎었다」
 
@@ -474,7 +505,7 @@ CRON_TZ=Asia/Seoul
 
 | 결말 | 종료코드 | 조건 | 텔레그램 | 줄이 말하는 것 |
 |---|---|---|---|---|
-| `verdict` | 0 | **모든 잎**에서 CLI 가 0 | **보냄** | 잎마다 아카이브가 존재·되읽힘·전 멤버 digest 일치·체인 재검증. 바닥 경고가 붙어도 **그 잎의 백업은 검증됐다**(경고는 그 잎의 OK 줄에 매달린다) |
+| `verdict` | 0 | **모든 잎**에서 CLI 가 0 | **보냄** | 잎마다 아카이브가 존재·되읽힘·전 멤버 digest 일치·체인 재검증. 바닥 경고가 붙어도 **그 잎의 백업은 검증됐다**(경고는 그 잎의 OK 줄에 매달린다). 2026-12-23 부터는 **또는** 그 잎이 마지막 검증 세대와 바이트 단위로 같아 새 세대를 뜨지 않았다 — 그 잎의 줄은 `<잎> OK — cold-backup: unchanged since gen{N} …` 이다(§0). 래퍼는 바뀌지 않았다(종료코드 0 을 verdict 로 세고 CLI 의 stdout 한 줄을 그대로 싣는다) — 설치본 머리말의 verdict 설명은 앞의 뜻만 적고 있다 |
 | `PRE-GENESIS` | 0 | 부모 부재 또는 잎 0개 · `BORN_ON` 전 | **보냄** | 백업할 것이 없다. 결함이 아니라 일정 |
 | `SKIP` | 0 | 락을 다른 실행이 보유 | **보냄** | **이 밤의 백업은 돌지 않았다.** 앞 실행이 매달렸는지 본다 |
 | `refused` | 1 | `cold-backup: [<layer>\|<조치>\|<대상> ]refused — …` 또는 래퍼 자신의 거부 | **보냄** | 규칙이 아니라고 했다. 접두 단어로 §5 를 찾는다. ⚠ **「아무것도 쓰지 않았다」는 착수 전 거부에만 해당한다** — 아카이브 단계의 넷(`archive`·`integrity`·`migrate`·`schema`)은 비압축 세대·매니페스트·`gen{N}.verify` 를 남긴다(§5 머리말). `custody refused` 는 **양쪽에 다 있다**: 프리플라이트에서 나오면 아무것도 안 남고, 체인 연속성(`KeyContinuityRefused`)에서 나오면 남는다 — §5 머리말이 가른다. ⛔ 「내일 다시」라고 적지 않는다 — 재실행이 답이 **아닌** 것이 셋이다: `integrity refused` · `migrate refused` · `schema refused`. 그 셋에서는 밤마다 세대가 하나씩 는다 |
@@ -502,9 +533,12 @@ tail -n 60 ~/.local/state/tos/cold-backup.log
 #    `PRE-GENESIS` 도 마찬가지다(그 잎의 COLD_TARGET_BORN_ON 전에는 정상).
 #    ⚠ `WARNING — ⚠ … 계약월 잎이 아닌 항목` 줄이 있으면 부모 밑에 잎 밖의 무언가가 있다.
 
-# 2) 잎마다, 평일마다 세대가 하나씩 늘었는가
+# 2) 그날 쓰인 잎마다 세대가 하나씩 늘었는가
 ls -l ~/.local/state/tos/paper-cold/*/archives/
-#    잎마다 거래일 하루에 gen{N}.set.tar.xz + gen{N}.cold-backup.report.json 한 쌍.
+#    그날 스토어가 바뀐 잎마다 gen{N}.set.tar.xz + gen{N}.cold-backup.report.json 한 쌍.
+#    바뀌지 않은 잎(닫힌 계약월 · 세션이 없던 날)은 로그의 그 잎 줄이 `unchanged since gen{N}`
+#    이고 세대가 늘지 않는다(§0). ⚠ 살아 있는 잎이 거래일에 `unchanged` 로 끝났으면 그날 그
+#    잎에 아무것도 쓰이지 않은 것이다 — 세션이 돌았는지 본다.
 #    번호가 건너뛰어 있으면 그 밤에 그 잎의 스냅숏이 중도 사망한 것이다(§5 — 지우지 말 것).
 #    세대 번호는 **잎마다 따로** 센다 — 두 잎의 gen3 은 같은 밤이 아닐 수 있다.
 #    ⛔ 콜드 루트 바로 밑의 `archives/`(잎 없는 옛 경로)는 비어 있어야 한다.
