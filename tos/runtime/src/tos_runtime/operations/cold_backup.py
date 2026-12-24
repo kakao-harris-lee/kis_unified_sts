@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -50,6 +51,8 @@ _T = TypeVar("_T")
 COLD_BACKUP_CONFIG_NAME = "evidence_cold_backup.yaml"
 
 _REPORT_SUFFIX = ".cold-backup.report.json"
+
+_PARTIAL_SUFFIX = ".partial"
 
 _PATH_KEYS: tuple[str, ...] = ("backup_root", "archive_dir", "verify_root")
 
@@ -516,14 +519,17 @@ def _unchanged_since_last_generation(
         report = ColdBackupReport.model_validate_json(report_path.read_text())
         if archive_path.stat().st_size != report.archive_bytes:
             return None
-        manifest = BackupSetManifest.model_validate_json(
-            manifest_path_for(config.backup_root, generation).read_text()
-        )
+        manifest_path = manifest_path_for(config.backup_root, generation)
+        manifest = BackupSetManifest.model_validate_json(manifest_path.read_text())
         matched = _matched_stores(data_dir, manifest)
     except (OSError, ValueError):
         # SAFETY: a read error read as a match would silently skip tonight's backup entirely.
         return None
     if matched is None:
+        return None
+    # SAFETY: last because it decompresses — and required, or the skip line says a cold archive
+    # of the live state exists while that archive holds another manifest (#1455 F2).
+    if not archive_holds_manifest(archive_path, manifest_path):
         return None
     return ColdBackupUnchanged(
         generation=generation,
@@ -582,15 +588,11 @@ def _holds_a_symlink(directory: Path) -> bool:
     return False
 
 
-def _prune_superseded_generations(
-    config: ColdBackupConfig, reference_generation: int
-) -> tuple[int, ...]:
-    """Delete the uncompressed ``gen{M}/`` trees a verified archive already stands in for."""
-    keep = config.keep_uncompressed_generations
-    if keep is None or not config.backup_root.is_dir():
-        return ()
-    newest_prunable = reference_generation - keep
-    pruned: list[int] = []
+def _vouched_superseded_trees(
+    config: ColdBackupConfig, newest_prunable: int
+) -> list[tuple[int, Path]]:
+    """``(M, gen{M}/)`` for every tree a verified archive stands in for, in generation order."""
+    candidates: list[tuple[int, Path]] = []
     for child in config.backup_root.iterdir():
         generation = generation_number(child.name, "")
         if generation is None or generation > newest_prunable:
@@ -606,9 +608,41 @@ def _prune_superseded_generations(
         manifest = _vouched_manifest(config, generation)
         if manifest is None or not _is_the_copy_the_manifest_records(child, manifest):
             continue
-        shutil.rmtree(child)
+        candidates.append((generation, child))
+    # SAFETY: sorted, so which trees a run reaches is the generation window, not readdir order.
+    return sorted(candidates)
+
+
+def _prune_superseded_generations(
+    config: ColdBackupConfig, reference_generation: int
+) -> tuple[int, ...]:
+    """Delete the uncompressed ``gen{M}/`` trees a verified archive already stands in for."""
+    keep = config.keep_uncompressed_generations
+    if keep is None or not config.backup_root.is_dir():
+        return ()
+    pruned: list[int] = []
+    undeletable: list[str] = []
+    for generation, child in _vouched_superseded_trees(
+        config, reference_generation - keep
+    ):
+        try:
+            shutil.rmtree(child)
+        except OSError as exc:
+            # SAFETY: every candidate is tried before this raises — one tree whose permissions
+            # or mount broke kept all the others growing for four nights (#1455 F3).
+            undeletable.append(f"gen{generation} ({exc!r})")
+            continue
         pruned.append(generation)
-    return tuple(sorted(pruned))
+    if undeletable:
+        deleted = (
+            ", ".join(f"gen{generation}" for generation in pruned) if pruned else "none"
+        )
+        raise OSError(
+            f"cold_backup: deleted {deleted} under {config.backup_root}, but could not delete "
+            f"{', '.join(undeletable)} — the trees that were deleted stay deleted and the rest "
+            "are retried on the next run; their archives, reports and manifests are untouched"
+        )
+    return tuple(pruned)
 
 
 #: ``PRAGMA user_version`` is not this code's — before a single chain row is read. So it is a
@@ -677,6 +711,20 @@ def _stage(stage: str, action: Callable[[], _T]) -> _T:
         raise ColdBackupFailed(stage, exc) from exc
 
 
+def _write_report(report_path: Path, report: ColdBackupReport) -> None:
+    """Put ``report`` at ``report_path`` without ever truncating what is already there."""
+    partial_path = report_path.with_name(report_path.name + _PARTIAL_SUFFIX)
+    # SAFETY: the suffix keeps generation_number from reading this name as either cold artifact,
+    # so a leftover partial neither raises the next run's generation nor collides with it.
+    partial_path.unlink(missing_ok=True)
+    try:
+        partial_path.write_text(report.model_dump_json(indent=2))
+    except BaseException:
+        partial_path.unlink(missing_ok=True)
+        raise
+    os.replace(partial_path, report_path)
+
+
 def cold_backup(
     data_dir: Path, config: ColdBackupConfig, *, key_provider: KeyProvider
 ) -> ColdBackupReport | ColdBackupUnchanged:
@@ -735,7 +783,7 @@ def cold_backup(
     # SAFETY: the report goes down BEFORE the prune, so a prune that fails leaves this verified
     # generation vouched for — otherwise every following night re-copies the whole set while
     # the prune keeps failing, which is the growth this feature exists to stop (#1453 M2).
-    _stage("report", lambda: report_path.write_text(report.model_dump_json(indent=2)))
+    _stage("report", lambda: _write_report(report_path, report))
 
     pruned = _stage("prune", lambda: _prune_superseded_generations(config, generation))
     if not pruned:
@@ -750,5 +798,7 @@ def cold_backup(
             ),
         }
     )
-    _stage("report", lambda: report_path.write_text(report.model_dump_json(indent=2)))
+    # SAFETY: the rewrite goes through the same replace, so an ENOSPC here leaves the report
+    # written above readable — a truncated one would unvouch a generation nothing re-takes.
+    _stage("report", lambda: _write_report(report_path, report))
     return report
