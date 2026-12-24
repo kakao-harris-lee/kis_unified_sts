@@ -14,7 +14,8 @@ poll_deadline_ms: 4000
 overdue_after_ms: 600000
 finality_retry_interval_ms: 60000
 prior_day_poll_interval_ms: 600000
-release_snapshot_max_age_ms: 6000
+# SAFETY: 2 × witness_request_timeout_s(8000) + kis_mock_transport.yaml::min_send_interval_ms(2000) + 적용 지연 여유 2000(실측 최대 497ms) — 짧으면 타임아웃 안에 끝난 두 GET 읽기를 읽자마자 버려(12-24 읽기 성공 140건 중 113건) 체결 뒤 용량 해제가 p50 192초·최악 45분 27초 늦고 그동안 그 포지션을 청산할 수 없다 (#1449); 올리면 잔고를 읽은 뒤 예약을 풀기까지 같은 계좌·같은 종목에 런타임 밖에서 들어온 주문을 못 보는 창이 그만큼 넓어진다
+release_snapshot_max_age_ms: 20000
 
 held_position_poll_interval_ms: 36000
 # SAFETY: 봉 간격(marketfeed.yaml::time_evaluate_closed_interval_ms 60000) + 3 × min_send_interval 보다 짧으면 청산 첫 시도가 PROOF_UNAVAILABLE → AGGREGATE_RISK_DECISION 이 STAGE_UNKNOWN 으로 멎고 15:15~15:18 네 봉뿐인 장 마감 청산 R3-EXIT-EOD 가 첫 봉을 잃는다; 올리면 그만큼 묵은 브로커 잔고로 청산 수량을 정하고 같은 값이 broker_flat_release 의 평탄 관측 수명도 늘린다 — 안전은 RCL 틱(승인 소비 외에는 증명 무효)과 지속 진입 잔량 상한에 기대므로 다주·다계좌 tenant 로 넓힐 땐 다시 볼 것(모의 1주 한정 완화 · 운영자 2026-12-01)

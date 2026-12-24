@@ -340,16 +340,27 @@ class BrokerPosttrade:
     broker_clock_skew: BrokerClockSkew | None = None
 
 
-def _refuse_snapshot_age_below_two_intervals(
-    max_age_ms: int, min_interval_ms: int, path: Path
+def _refuse_unreachable_release_snapshot_age(
+    max_age_ms: int, min_interval_ms: int, request_timeout_s: float, path: Path
 ) -> None:
-    """Refuse a ``release_snapshot_max_age_ms`` shorter than two app-key intervals."""
+    """Refuse a ``release_snapshot_max_age_ms`` the paced two-GET read could never satisfy."""
     if max_age_ms < 2 * min_interval_ms:
         raise FillObserverConfigError(
             f"{path}: release_snapshot_max_age_ms {max_age_ms} is shorter than two app-key "
             f"request intervals (2 x kis_mock_transport.yaml::min_send_interval_ms "
             f"{min_interval_ms} = {2 * min_interval_ms}) — the two-GET release snapshot "
             "would almost always be served expired and every release would hold"
+        )
+    # SAFETY: #1448 raised witness_request_timeout_s 5 -> 8 s while this bound stayed 6 s, so on 2026-12-24 113 of the 140 release snapshots that READ FINE were discarded as read_span_exceeds_max_age and the capacity release behind a fill ran p50 192 s late (worst 45 min 27 s), through which that position could not be closed (#1449)
+    admitted_read_ms = 2 * round(request_timeout_s * 1000) + min_interval_ms
+    if max_age_ms < admitted_read_ms:
+        raise FillObserverConfigError(
+            f"{path}: release_snapshot_max_age_ms {max_age_ms} is shorter than the paced "
+            f"two-GET read its own timeout still admits (2 x witness_request_timeout_s "
+            f"{request_timeout_s} s + kis_mock_transport.yaml::min_send_interval_ms "
+            f"{min_interval_ms} = {admitted_read_ms}) — a read that finished inside that "
+            "timeout would be discarded the moment it arrives and the release behind every "
+            "fill would hold until a later read happened to be faster"
         )
 
 
@@ -398,9 +409,10 @@ def build_broker_posttrade(
     assert transport_config is not None
     path = config_dir / FILL_OBSERVER_CONFIG_NAME
     observer_config = load_fill_observer_config(path)
-    _refuse_snapshot_age_below_two_intervals(
+    _refuse_unreachable_release_snapshot_age(
         observer_config.release_snapshot_max_age_ms,
         transport_config.min_send_interval_ms,
+        observer_config.witness_request_timeout_s,
         path,
     )
     _refuse_unreachable_held_position_age(

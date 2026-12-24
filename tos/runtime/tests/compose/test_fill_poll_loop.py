@@ -677,7 +677,7 @@ def test_a_slow_broker_read_stretches_no_pass(
 _ORPHAN_ODNO = "0000099999"
 
 
-def _retune_observer(config_dir: Path, **keys: int) -> None:
+def _retune_observer(config_dir: Path, **keys: float) -> None:
     """Rewrite named keys of the deployed ``fill_observer.yaml`` (every other key kept)."""
     path = config_dir / FILL_OBSERVER_CONFIG_NAME
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -730,6 +730,7 @@ def test_an_expired_release_snapshot_holds_instead_of_releasing(
         monkeypatch,
         poll_interval_ms=1,
         release_snapshot_max_age_ms=300,
+        witness_request_timeout_s=0.125,
     )
     observer = runtime.fill_observer
     assert observer is not None
@@ -787,6 +788,7 @@ def test_a_fresh_release_snapshot_still_releases(
         monkeypatch,
         poll_interval_ms=1,
         release_snapshot_max_age_ms=5_000,
+        witness_request_timeout_s=2.0,
     )
     observer = runtime.fill_observer
     assert observer is not None
@@ -821,6 +823,7 @@ def test_an_order_that_appears_right_after_the_balance_read_holds_the_release(
         monkeypatch,
         poll_interval_ms=1,
         release_snapshot_max_age_ms=5_000,
+        witness_request_timeout_s=2.0,
     )
     observer = runtime.fill_observer
     assert observer is not None
