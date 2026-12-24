@@ -19,6 +19,7 @@ __all__ = [
     "ArchiveVerification",
     "BackupArchiveRefused",
     "archive_backup_set",
+    "archive_holds_manifest",
     "verify_archive",
 ]
 
@@ -210,6 +211,29 @@ def _extract_archive(
             f"verify_archive: the manifest did not survive the round trip out of "
             f"{archive_path} — refused"
         )
+
+
+def archive_holds_manifest(archive_path: Path, manifest_path: Path) -> bool:
+    """``True`` when ``archive_path`` carries exactly ``manifest_path``'s bytes under its name."""
+    try:
+        expected = manifest_path.read_bytes()
+        # SAFETY: stream mode stops at the manifest member and extracts nothing to disk; `r:xz`
+        # would index every member first, and extracting would need a scratch directory.
+        with tarfile.open(archive_path, mode="r|xz") as archive:
+            for member in archive:
+                if member.name != manifest_path.name:
+                    continue
+                if not member.isfile():
+                    return False
+                stored = archive.extractfile(member)
+                if stored is None:
+                    return False
+                with stored:
+                    return stored.read(len(expected) + 1) == expected
+        return False
+    except (lzma.LZMAError, tarfile.TarError, EOFError, OSError, ValueError):
+        # SAFETY: an unreadable archive is not a vouch — the caller keeps what it would delete.
+        return False
 
 
 def _require_entry(manifest: BackupSetManifest, name: str) -> FileBackupEntry:
