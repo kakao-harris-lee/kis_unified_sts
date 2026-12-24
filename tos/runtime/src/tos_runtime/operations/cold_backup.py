@@ -588,11 +588,11 @@ def _holds_a_symlink(directory: Path) -> bool:
     return False
 
 
-def _vouched_superseded_trees(
+def _generation_trees_in_window(
     config: ColdBackupConfig, newest_prunable: int
 ) -> list[tuple[int, Path]]:
-    """``(M, gen{M}/)`` for every tree a verified archive stands in for, in generation order."""
-    candidates: list[tuple[int, Path]] = []
+    """``(M, gen{M}/)`` for every name the prune window covers, in generation order."""
+    trees: list[tuple[int, Path]] = []
     for child in config.backup_root.iterdir():
         generation = generation_number(child.name, "")
         if generation is None or generation > newest_prunable:
@@ -601,16 +601,21 @@ def _vouched_superseded_trees(
         # tree generation M's manifest and archive describe (#1453 L1).
         if child.name != f"gen{generation}":
             continue
-        # SAFETY: a symlink anywhere in it means this tree is not the thing the archive stands
-        # in for — kept, because it may be that night's only copy.
-        if child.is_symlink() or not child.is_dir() or _holds_a_symlink(child):
-            continue
-        manifest = _vouched_manifest(config, generation)
-        if manifest is None or not _is_the_copy_the_manifest_records(child, manifest):
-            continue
-        candidates.append((generation, child))
+        trees.append((generation, child))
     # SAFETY: sorted, so which trees a run reaches is the generation window, not readdir order.
-    return sorted(candidates)
+    return sorted(trees)
+
+
+def _vouched_for_deletion(
+    config: ColdBackupConfig, generation: int, tree: Path
+) -> bool:
+    """``True`` when a verified archive stands in for ``tree`` — reading it may raise ``OSError``."""
+    # SAFETY: a symlink anywhere in it means this tree is not the thing the archive stands
+    # in for — kept, because it may be that night's only copy.
+    if tree.is_symlink() or not tree.is_dir() or _holds_a_symlink(tree):
+        return False
+    manifest = _vouched_manifest(config, generation)
+    return manifest is not None and _is_the_copy_the_manifest_records(tree, manifest)
 
 
 def _prune_superseded_generations(
@@ -622,14 +627,17 @@ def _prune_superseded_generations(
         return ()
     pruned: list[int] = []
     undeletable: list[str] = []
-    for generation, child in _vouched_superseded_trees(
+    for generation, tree in _generation_trees_in_window(
         config, reference_generation - keep
     ):
         try:
-            shutil.rmtree(child)
+            if not _vouched_for_deletion(config, generation, tree):
+                continue
+            shutil.rmtree(tree)
         except OSError as exc:
-            # SAFETY: every candidate is tried before this raises — one tree whose permissions
-            # or mount broke kept all the others growing for four nights (#1455 F3).
+            # SAFETY: a tree whose vouch could not be READ is never deleted, and every other
+            # candidate is still tried — one tree whose permissions or mount broke used to stop
+            # the whole night's prune (#1457 N1) and kept the rest growing (#1455 F3).
             undeletable.append(f"gen{generation} ({exc!r})")
             continue
         pruned.append(generation)
@@ -719,10 +727,10 @@ def _write_report(report_path: Path, report: ColdBackupReport) -> None:
     partial_path.unlink(missing_ok=True)
     try:
         partial_path.write_text(report.model_dump_json(indent=2))
+        os.replace(partial_path, report_path)
     except BaseException:
         partial_path.unlink(missing_ok=True)
         raise
-    os.replace(partial_path, report_path)
 
 
 def cold_backup(
