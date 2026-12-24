@@ -15,6 +15,7 @@ from tos_runtime.brokercap import load_broker_scopes
 from tos_runtime.compose._broker_posttrade_wiring import (
     DeferredKisWitness,
     _refuse_unreachable_held_position_age,
+    _refuse_unreachable_release_snapshot_age,
 )
 from tos_runtime.posttrade.broker_finality import BrokerFinalityProducer
 from tos_runtime.posttrade.config import FinalityConfig
@@ -160,6 +161,20 @@ def test_the_shipped_held_proof_outlives_a_whole_bar(tree: str) -> None:
         "the first CLOSE attempt reads PROOF_UNAVAILABLE and the risk decision halts at "
         "STAGE_UNKNOWN — the EOD exit R3-EXIT-EOD then loses the first of its four "
         "15:15-15:18 bars (observed 2026-11-25 000660, 2026-11-27 and 2026-11-30 005930)"
+    )
+
+
+@pytest.mark.parametrize("tree", _shipped_stock_trees())
+def test_the_shipped_release_age_covers_its_own_witness_timeout(tree: str) -> None:
+    """Every shipped stock tenant's release age limit clears the boot floor at approved pacing."""
+    path = _TREES / tree / "fill_observer.yaml"
+    config = load_fill_observer_config(path)
+    # SAFETY: the guard called here otherwise runs only on the host, whose approved min_send_interval_ms 2000 is not in this repo (the compose fixtures pace at 1100/50), so a committed tree that raises witness_request_timeout_s past this bound — #1448 did exactly that and left the release behind a fill p50 192 s late (#1449) — would pass every CI job and refuse the morning boot instead
+    _refuse_unreachable_release_snapshot_age(
+        config.release_snapshot_max_age_ms,
+        _APPROVED_MIN_SEND_INTERVAL_MS,
+        config.witness_request_timeout_s,
+        path,
     )
 
 
