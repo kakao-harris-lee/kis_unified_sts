@@ -18,6 +18,7 @@ from tos_runtime.operations.backup_archive import (
     DEFAULT_XZ_PRESET,
     BackupArchiveRefused,
     archive_backup_set,
+    archive_holds_manifest,
 )
 from tos_runtime.operations.backup_set import (
     BackupSetManifest,
@@ -310,8 +311,9 @@ def _refuse_unsafe_destination(path: Path, *, label: str, data_dir: Path) -> Non
     if live.is_relative_to(resolved):
         raise ColdBackupRefused(
             f"cold_backup: {label} {resolved} CONTAINS the live data directory {live} — "
-            "refused. Cold storage grows without bound (this module has no retention), and "
-            "filling it would take the live runtime's own filesystem subtree with it"
+            "refused. Cold storage grows without bound (archives are never pruned, and the "
+            "uncompressed generations only as far as keep_uncompressed_generations allows), "
+            "and filling it would take the live runtime's own filesystem subtree with it"
         )
     worktree = _enclosing_worktree(resolved)
     if worktree is not None:
@@ -530,23 +532,44 @@ def _unchanged_since_last_generation(
     )
 
 
-def _archive_vouches_for(config: ColdBackupConfig, generation: int) -> bool:
-    """``True`` when ``generation``'s archive, its report and its manifest all vouch for it."""
+def _vouched_manifest(
+    config: ColdBackupConfig, generation: int
+) -> BackupSetManifest | None:
+    """``generation``'s manifest, when a verified archive OF THAT MANIFEST stands in for it."""
     artifacts = _cold_artifacts(config, generation)
     archive_path, report_path = artifacts[0][1], artifacts[1][1]
+    manifest_path = manifest_path_for(config.backup_root, generation)
     try:
-        if not manifest_path_for(config.backup_root, generation).is_file():
-            return False
         if not archive_path.is_file():
-            return False
+            return None
         report = ColdBackupReport.model_validate_json(report_path.read_text())
-        return (
-            report.generation == generation
-            and report.archive_bytes == archive_path.stat().st_size
-        )
+        if (
+            report.generation != generation
+            or report.archive_bytes != archive_path.stat().st_size
+        ):
+            return None
+        manifest = BackupSetManifest.model_validate_json(manifest_path.read_text())
     except (OSError, ValueError):
         # SAFETY: a read error read as a vouch would delete a night whose archive is unproven.
-        return False
+        return None
+    # SAFETY: the report and the archive agreeing on a size says nothing about WHICH manifest
+    # the archive was built from, so without this a generation renumbered by hand is deleted
+    # on another generation's evidence (#1453 M1).
+    if not archive_holds_manifest(archive_path, manifest_path):
+        return None
+    return manifest
+
+
+def _is_the_copy_the_manifest_records(
+    directory: Path, manifest: BackupSetManifest
+) -> bool:
+    """``True`` when ``directory`` holds nothing beyond the files ``manifest`` records."""
+    recorded = {
+        Path(entry.path).name for entry in manifest.files.values() if entry is not None
+    }
+    # SAFETY: a SUBSET, not equality — a tree a previous run half-deleted must still be
+    # finishable, while anything the archive does not carry keeps the whole tree (#1453 L1).
+    return {child.name for child in directory.iterdir()} <= recorded
 
 
 def _holds_a_symlink(directory: Path) -> bool:
@@ -572,11 +595,16 @@ def _prune_superseded_generations(
         generation = generation_number(child.name, "")
         if generation is None or generation > newest_prunable:
             continue
-        # SAFETY: a symlink anywhere in it, or no vouching archive, means this tree is not the
-        # thing the archive stands in for — kept, because it may be that night's only copy.
+        # SAFETY: generation_number reads gen01 as 1 too, and only the canonical name is the
+        # tree generation M's manifest and archive describe (#1453 L1).
+        if child.name != f"gen{generation}":
+            continue
+        # SAFETY: a symlink anywhere in it means this tree is not the thing the archive stands
+        # in for — kept, because it may be that night's only copy.
         if child.is_symlink() or not child.is_dir() or _holds_a_symlink(child):
             continue
-        if not _archive_vouches_for(config, generation):
+        manifest = _vouched_manifest(config, generation)
+        if manifest is None or not _is_the_copy_the_manifest_records(child, manifest):
             continue
         shutil.rmtree(child)
         pruned.append(generation)
@@ -611,24 +639,28 @@ def _preflight_destinations(
 
 
 def _preflight_free_space(
-    roots: Mapping[str, Path], minimum_free_bytes: int
+    roots: Mapping[str, Path], config: ColdBackupConfig
 ) -> tuple[FilesystemFreeSpace, ...]:
     """Measure every filesystem the run writes to and refuse if any is below the floor."""
     free_before = _free_space(roots)
-    below = _below_floor(free_before, minimum_free_bytes)
+    below = _below_floor(free_before, config.minimum_free_bytes)
     if below:
         detail = "; ".join(
             f"{'+'.join(entry.roots)} at {entry.measured_path} has {entry.free_bytes} bytes "
             "free"
             for entry in below
         )
+        reclaim = (
+            "This run would have pruned superseded uncompressed generations AFTER this check, "
+            "so nothing was reclaimed either"
+            if config.keep_uncompressed_generations is not None
+            else "This run deletes nothing: keep_uncompressed_generations is not set"
+        )
         raise ColdBackupRefused(
-            f"cold_backup: {detail} — below the configured floor of {minimum_free_bytes}; "
-            "refused before anything is written, which is BEFORE this run would have pruned "
-            "superseded uncompressed generations, so nothing was reclaimed either. This module "
-            "never deletes a cold copy — an archive, its report and its manifest stay (pruning "
-            "those is Track B, ADR-002-016 §17): add storage, or move existing archives to "
-            "another medium"
+            f"cold_backup: {detail} — below the configured floor of "
+            f"{config.minimum_free_bytes}; refused before anything is written. {reclaim}. An "
+            "archive, its report and its manifest are never deleted (pruning those is Track B, "
+            "ADR-002-016 §17): add storage, or move existing archives to another medium"
         )
     return free_before
 
@@ -650,7 +682,7 @@ def cold_backup(
 ) -> ColdBackupReport | ColdBackupUnchanged:
     """Take the next generation's durable-set snapshot, archive it, verify it, record it."""
     roots = _preflight_destinations(config, data_dir)
-    free_before = _preflight_free_space(roots, config.minimum_free_bytes)
+    free_before = _preflight_free_space(roots, config)
 
     _stage("custody", key_provider.current)
 
@@ -683,7 +715,6 @@ def cold_backup(
         ),
     )
 
-    pruned = _stage("prune", lambda: _prune_superseded_generations(config, generation))
     free_after = _free_space(roots)
     report_path = _cold_artifacts(config, generation)[1][1]
     report = ColdBackupReport(
@@ -700,7 +731,24 @@ def cold_backup(
         free_bytes_below_minimum_after=bool(
             _below_floor(free_after, config.minimum_free_bytes)
         ),
-        pruned_generations=pruned,
+    )
+    # SAFETY: the report goes down BEFORE the prune, so a prune that fails leaves this verified
+    # generation vouched for — otherwise every following night re-copies the whole set while
+    # the prune keeps failing, which is the growth this feature exists to stop (#1453 M2).
+    _stage("report", lambda: report_path.write_text(report.model_dump_json(indent=2)))
+
+    pruned = _stage("prune", lambda: _prune_superseded_generations(config, generation))
+    if not pruned:
+        return report
+    reclaimed = _free_space(roots)
+    report = report.model_copy(
+        update={
+            "pruned_generations": pruned,
+            "free_space_after": reclaimed,
+            "free_bytes_below_minimum_after": bool(
+                _below_floor(reclaimed, config.minimum_free_bytes)
+            ),
+        }
     )
     _stage("report", lambda: report_path.write_text(report.model_dump_json(indent=2)))
     return report

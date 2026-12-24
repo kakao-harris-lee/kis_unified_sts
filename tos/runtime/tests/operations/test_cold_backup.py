@@ -18,7 +18,11 @@ from tos_runtime.custody.ports import CustodyLoadRefused
 from tos_runtime.evidence.store import EvidenceCorruption
 from tos_runtime.operations import cold_backup as cold_backup_module
 from tos_runtime.operations.backup_archive import BackupArchiveRefused, verify_archive
-from tos_runtime.operations.backup_set import next_generation
+from tos_runtime.operations.backup_set import (
+    DurableSetPaths,
+    backup_set,
+    next_generation,
+)
 from tos_runtime.operations.cold_backup import (
     ColdBackupConfig,
     ColdBackupFailed,
@@ -300,23 +304,93 @@ def test_a_superseded_generation_without_a_vouching_archive_is_kept(
     assert (tmp_path / "backups" / "gen1").is_dir()
 
 
-def test_a_prune_that_cannot_delete_is_a_named_prune_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_generation_renumbered_by_hand_is_not_deleted_on_another_s_evidence(
+    tmp_path: Path,
 ) -> None:
-    """A read-only or vanished backup root is an environment failure, not a silent success:"""
+    """#1453 M1: a report and an archive agreeing on a size says nothing about WHICH manifest"""
     live_dir = _live(tmp_path)
+    assert _run(tmp_path, live_dir, keep_uncompressed_generations=1).generation == 1
 
-    def _denied(*_args: object, **_kwargs: object) -> None:
-        raise OSError(13, "Permission denied")
+    shutil.move(str(tmp_path / "backups"), str(tmp_path / "moved-backups"))
+    commit_a_row_into_the_live_set(live_dir)
+    backup_set(DurableSetPaths.from_data_dir(live_dir), tmp_path / "backups", 1)
+    by_hand = tmp_path / "backups" / "gen1" / "composite_state.sqlite3"
+    content = by_hand.read_bytes()
+    commit_a_row_into_the_live_set(live_dir)
 
-    monkeypatch.setattr(cold_backup_module, "_prune_superseded_generations", _denied)
+    second = _run(tmp_path, live_dir, keep_uncompressed_generations=1)
 
-    with pytest.raises(ColdBackupFailed) as failure:
-        _run(tmp_path, live_dir, keep_uncompressed_generations=1)
+    assert second.generation == 2
+    assert second.pruned_generations == ()
+    assert by_hand.read_bytes() == content
 
-    assert failure.value.stage == "prune"
-    assert "Permission denied" in str(failure.value)
-    assert not (tmp_path / "cold" / "gen1.cold-backup.report.json").exists()
+
+def _leave_an_extra_file_in_the_superseded_copy(tmp_path: Path) -> Path:
+    """The archive does not carry it, so deleting the tree would lose it."""
+    gen1 = tmp_path / "backups" / "gen1"
+    (gen1 / "operator-note.txt").write_text("kept beside the copies")
+    return gen1
+
+
+def _rename_the_superseded_copy_to_an_alias(tmp_path: Path) -> Path:
+    """``generation_number`` reads ``gen01`` as 1, but gen1's manifest does not describe it."""
+    alias = tmp_path / "backups" / "gen01"
+    (tmp_path / "backups" / "gen1").rename(alias)
+    return alias
+
+
+@pytest.mark.parametrize(
+    "leave_unprunable",
+    [
+        _leave_an_extra_file_in_the_superseded_copy,
+        _rename_the_superseded_copy_to_an_alias,
+    ],
+    ids=["extra-file", "gen01-alias"],
+)
+def test_a_tree_the_manifest_does_not_describe_is_kept(
+    tmp_path: Path, leave_unprunable: Callable[[Path], Path]
+) -> None:
+    """#1453 L1: the vouch is for the files the manifest records under the canonical name."""
+    live_dir = _live(tmp_path)
+    assert _run(tmp_path, live_dir, keep_uncompressed_generations=1).generation == 1
+    kept = leave_unprunable(tmp_path)
+    commit_a_row_into_the_live_set(live_dir)
+
+    second = _run(tmp_path, live_dir, keep_uncompressed_generations=1)
+
+    assert second.generation == 2
+    assert second.pruned_generations == ()
+    assert kept.is_dir()
+
+
+def test_a_prune_that_cannot_delete_keeps_its_generation_vouched_and_retries(
+    tmp_path: Path,
+) -> None:
+    """#1453 M2: four nights of `prune failed` each took a FULL new generation, because the"""
+    live_dir = _live(tmp_path)
+    assert _run(tmp_path, live_dir, keep_uncompressed_generations=1).generation == 1
+    commit_a_row_into_the_live_set(live_dir)
+    stuck = tmp_path / "backups" / "gen1"
+    stuck.chmod(0o555)
+    try:
+        with pytest.raises(ColdBackupFailed) as failure:
+            _run_either(tmp_path, live_dir, keep_uncompressed_generations=1)
+        assert failure.value.stage == "prune"
+        assert (tmp_path / "cold" / "gen2.cold-backup.report.json").is_file()
+
+        with pytest.raises(ColdBackupFailed):
+            _run_either(tmp_path, live_dir, keep_uncompressed_generations=1)
+        assert not (tmp_path / "backups" / "gen3").exists()
+        assert next_generation(tmp_path / "backups") == 3
+    finally:
+        stuck.chmod(0o755)
+
+    cleared = _run_either(tmp_path, live_dir, keep_uncompressed_generations=1)
+
+    assert isinstance(cleared, ColdBackupUnchanged)
+    assert cleared.generation == 2
+    assert cleared.pruned_generations == (1,)
+    assert not stuck.exists()
 
 
 def test_a_report_written_before_pruning_existed_is_still_read_back(
@@ -572,9 +646,7 @@ def test_free_space_below_the_floor_refuses_before_anything_is_written(
     with pytest.raises(ColdBackupRefused) as refusal:
         _run(tmp_path, live_dir, minimum_free_bytes=1_000_000)
 
-    message = str(refusal.value)
-    assert "below the configured floor" in message
-    assert "never deletes a cold copy" in message
+    assert "below the configured floor" in str(refusal.value)
     assert not (tmp_path / "backups").exists()
     assert not (tmp_path / "cold").exists()
 
