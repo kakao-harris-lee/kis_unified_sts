@@ -38,6 +38,7 @@ def _prepare(
     monkeypatch: pytest.MonkeyPatch,
     floor: int = 1024,
     *,
+    keep_uncompressed: int | None = None,
     patch_key_provider: bool = True,
 ) -> Path:
     """A live set, a filled config directory, and (by default) a stand-in key provider."""
@@ -47,14 +48,15 @@ def _prepare(
     seed_composite_state(live_dir)
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    (config_dir / "evidence_cold_backup.yaml").write_text(
-        _CONFIG.format(
-            backups=tmp_path / "backups",
-            cold=tmp_path / "cold",
-            verify=tmp_path / "verify",
-            floor=floor,
-        )
+    body = _CONFIG.format(
+        backups=tmp_path / "backups",
+        cold=tmp_path / "cold",
+        verify=tmp_path / "verify",
+        floor=floor,
     )
+    if keep_uncompressed is not None:
+        body += f"keep_uncompressed_generations: {keep_uncompressed}\n"
+    (config_dir / "evidence_cold_backup.yaml").write_text(body)
     if patch_key_provider:
         monkeypatch.setattr(
             _backup_dispatch, "FileKeyProvider", lambda _root, **_kw: FixedKeyProvider()
@@ -126,6 +128,24 @@ def test_a_second_run_over_an_unchanged_set_writes_no_new_generation(
         "gen1",
         "gen1.set.manifest.json",
     ]
+
+
+def test_the_verdict_line_names_the_uncompressed_generations_it_pruned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The host wrapper and the runbook grep these two line prefixes, so the prune is reported"""
+    live_dir = _prepare(tmp_path, monkeypatch, keep_uncompressed=1)
+    argv = _argv(tmp_path, live_dir)
+
+    assert cli.main(argv) == 0
+    commit_a_row_into_the_live_set(live_dir)
+    assert cli.main(list(argv)) == 0
+
+    verdict = capsys.readouterr().out.splitlines()[-1]
+    assert verdict.startswith("cold-backup: archived gen2")
+    assert "pruned uncompressed gen1" in verdict
+    assert not (tmp_path / "backups" / "gen1").exists()
+    assert (tmp_path / "cold" / "gen1.set.tar.xz").is_file()
 
 
 def test_a_missing_config_file_exits_one_and_names_it(

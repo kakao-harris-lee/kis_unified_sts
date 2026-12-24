@@ -196,6 +196,149 @@ def test_an_unchanged_live_set_takes_no_second_generation(tmp_path: Path) -> Non
     assert _fingerprint(live_dir) == before
 
 
+def test_a_superseded_uncompressed_generation_is_removed_once_its_archive_vouches(
+    tmp_path: Path,
+) -> None:
+    """Issue #1445: ≈327 GiB of uncompressed gen{N}/ trees sat beside ≈21 GiB of verified"""
+    live_dir = _live(tmp_path)
+    assert _run(tmp_path, live_dir, keep_uncompressed_generations=1).generation == 1
+    commit_a_row_into_the_live_set(live_dir)
+
+    second = _run(tmp_path, live_dir, keep_uncompressed_generations=1)
+
+    assert second.generation == 2
+    assert second.pruned_generations == (1,)
+    assert sorted(child.name for child in (tmp_path / "backups").iterdir()) == [
+        "gen1.set.manifest.json",
+        "gen2",
+        "gen2.set.manifest.json",
+    ]
+    assert sorted(child.name for child in (tmp_path / "cold").iterdir()) == [
+        "gen1.cold-backup.report.json",
+        "gen1.set.tar.xz",
+        "gen2.cold-backup.report.json",
+        "gen2.set.tar.xz",
+    ]
+
+    third = _run_either(tmp_path, live_dir, keep_uncompressed_generations=1)
+
+    assert isinstance(third, ColdBackupUnchanged)
+    assert third.generation == 2
+    assert third.pruned_generations == ()
+
+
+def test_without_the_key_nothing_is_ever_deleted(tmp_path: Path) -> None:
+    """Absent means today's behaviour byte for byte — the key is the operator's, not a default."""
+    live_dir = _live(tmp_path)
+    assert _run(tmp_path, live_dir).generation == 1
+    commit_a_row_into_the_live_set(live_dir)
+
+    second = _run(tmp_path, live_dir)
+
+    assert second.pruned_generations == ()
+    assert (tmp_path / "backups" / "gen1").is_dir()
+    assert (tmp_path / "backups" / "gen2").is_dir()
+
+
+def _remove_the_superseded_archive(tmp_path: Path) -> None:
+    (tmp_path / "cold" / "gen1.set.tar.xz").unlink()
+
+
+def _shrink_the_superseded_archive(tmp_path: Path) -> None:
+    """The archive is there but is not the one its report verified."""
+    archive = tmp_path / "cold" / "gen1.set.tar.xz"
+    os.truncate(archive, archive.stat().st_size - 1)
+
+
+def _remove_the_superseded_report(tmp_path: Path) -> None:
+    (tmp_path / "cold" / "gen1.cold-backup.report.json").unlink()
+
+
+def _remove_the_superseded_manifest(tmp_path: Path) -> None:
+    (tmp_path / "backups" / "gen1.set.manifest.json").unlink()
+
+
+def _symlink_a_file_inside_the_superseded_copy(tmp_path: Path) -> None:
+    """Something outside the tree is involved, so the archive does not stand in for it."""
+    copy_path = tmp_path / "backups" / "gen1" / "evidence.sqlite3"
+    moved = tmp_path / "moved-out" / "evidence.sqlite3"
+    moved.parent.mkdir()
+    copy_path.rename(moved)
+    copy_path.symlink_to(moved)
+
+
+@pytest.mark.parametrize(
+    "unvouch",
+    [
+        _remove_the_superseded_archive,
+        _shrink_the_superseded_archive,
+        _remove_the_superseded_report,
+        _remove_the_superseded_manifest,
+        _symlink_a_file_inside_the_superseded_copy,
+    ],
+    ids=[
+        "archive-missing",
+        "archive-size-mismatch",
+        "report-missing",
+        "manifest-missing",
+        "symlink-inside",
+    ],
+)
+def test_a_superseded_generation_without_a_vouching_archive_is_kept(
+    tmp_path: Path, unvouch: Callable[[Path], None]
+) -> None:
+    """A generation whose archive cannot be shown to hold it is that night's ONLY copy."""
+    live_dir = _live(tmp_path)
+    assert _run(tmp_path, live_dir, keep_uncompressed_generations=1).generation == 1
+    unvouch(tmp_path)
+    commit_a_row_into_the_live_set(live_dir)
+
+    second = _run(tmp_path, live_dir, keep_uncompressed_generations=1)
+
+    assert second.generation == 2
+    assert second.pruned_generations == ()
+    assert (tmp_path / "backups" / "gen1").is_dir()
+
+
+def test_a_prune_that_cannot_delete_is_a_named_prune_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read-only or vanished backup root is an environment failure, not a silent success:"""
+    live_dir = _live(tmp_path)
+
+    def _denied(*_args: object, **_kwargs: object) -> None:
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(cold_backup_module, "_prune_superseded_generations", _denied)
+
+    with pytest.raises(ColdBackupFailed) as failure:
+        _run(tmp_path, live_dir, keep_uncompressed_generations=1)
+
+    assert failure.value.stage == "prune"
+    assert "Permission denied" in str(failure.value)
+    assert not (tmp_path / "cold" / "gen1.cold-backup.report.json").exists()
+
+
+def test_a_report_written_before_pruning_existed_is_still_read_back(
+    tmp_path: Path,
+) -> None:
+    """Every gen{N}.cold-backup.report.json already on this host lacks the new field, and the"""
+    live_dir = _live(tmp_path)
+    first = _run(tmp_path, live_dir)
+    report_path = Path(first.report_path)
+    without_the_field = json.loads(report_path.read_text())
+    del without_the_field["pruned_generations"]
+    report_path.write_text(json.dumps(without_the_field))
+
+    assert (
+        ColdBackupReport.model_validate_json(report_path.read_text()).pruned_generations
+        == ()
+    )
+    second = _run_either(tmp_path, live_dir)
+    assert isinstance(second, ColdBackupUnchanged)
+    assert second.generation == 1
+
+
 def _delete_the_latest_report(tmp_path: Path, live_dir: Path) -> None:
     (tmp_path / "cold" / "gen1.cold-backup.report.json").unlink()
 
@@ -736,6 +879,7 @@ def test_a_filled_config_loads(tmp_path: Path) -> None:
     assert config.verify_root == Path("/srv/tos/verify")
     assert config.minimum_free_bytes == 53687091200
     assert config.xz_preset == cold_backup_module.DEFAULT_XZ_PRESET
+    assert config.keep_uncompressed_generations is None
 
 
 def test_a_missing_config_file_is_refused_by_name(tmp_path: Path) -> None:
@@ -862,6 +1006,47 @@ def test_a_present_xz_preset_is_honoured(tmp_path: Path) -> None:
     )
 
     assert config.xz_preset == 0
+
+
+@pytest.mark.parametrize(
+    ("raw", "fragment"),
+    [
+        ("keep_uncompressed_generations: null", "still null (named-TBD)"),
+        (
+            "keep_uncompressed_generations: 0",
+            "Keeping fewer than one uncompressed generation",
+        ),
+        (
+            "keep_uncompressed_generations: -1",
+            "Keeping fewer than one uncompressed generation",
+        ),
+        (
+            "keep_uncompressed_generations: true",
+            "must be an integer count of generations",
+        ),
+        (
+            "keep_uncompressed_generations: '1'",
+            "must be an integer count of generations",
+        ),
+    ],
+    ids=["null", "zero", "negative", "bool", "string"],
+)
+def test_a_present_but_unusable_keep_count_is_refused(
+    tmp_path: Path, raw: str, fragment: str
+) -> None:
+    """A deletion knob is the one place a half-filled file must not look complete: absent means"""
+    with pytest.raises(ColdBackupRefused) as refusal:
+        load_cold_backup_config(_write_config(tmp_path, f"{_FILLED}{raw}\n"))
+
+    assert fragment in str(refusal.value)
+
+
+def test_a_present_keep_count_is_honoured(tmp_path: Path) -> None:
+    config = load_cold_backup_config(
+        _write_config(tmp_path, f"{_FILLED}keep_uncompressed_generations: 2\n")
+    )
+
+    assert config.keep_uncompressed_generations == 2
 
 
 def test_the_shipped_example_config_is_the_shape_this_loader_reads(
