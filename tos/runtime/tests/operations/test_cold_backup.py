@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -391,6 +392,104 @@ def test_a_prune_that_cannot_delete_keeps_its_generation_vouched_and_retries(
     assert cleared.generation == 2
     assert cleared.pruned_generations == (1,)
     assert not stuck.exists()
+
+
+def _the_tree_the_directory_lists_first(backup_root: Path, names: set[str]) -> Path:
+    """The candidate readdir yields first — where a loop that stops at an error reaches no other."""
+    return next(child for child in backup_root.iterdir() if child.name in names)
+
+
+def test_a_prune_that_cannot_delete_one_tree_still_deletes_the_others(
+    tmp_path: Path,
+) -> None:
+    """#1455 F3: the loop stopped at the first rmtree error, so one undeletable tree kept the"""
+    live_dir = _live(tmp_path)
+    for generation in range(1, 5):
+        if generation > 1:
+            commit_a_row_into_the_live_set(live_dir)
+        assert _run(tmp_path, live_dir).generation == generation
+    backups = tmp_path / "backups"
+    prunable = {"gen1", "gen2", "gen3"}
+    stuck = _the_tree_the_directory_lists_first(backups, prunable)
+    stuck.chmod(0o555)
+    try:
+        with pytest.raises(ColdBackupFailed) as failure:
+            _run_either(tmp_path, live_dir, keep_uncompressed_generations=1)
+    finally:
+        stuck.chmod(0o755)
+
+    assert failure.value.stage == "prune"
+    assert stuck.is_dir()
+    assert [
+        name for name in sorted(prunable - {stuck.name}) if (backups / name).exists()
+    ] == []
+    assert (backups / "gen4").is_dir()
+
+
+def _enospc_on_the_second_write_of(
+    report_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ENOSPC on the second write aimed at ``report_path`` — after ``open`` truncated it."""
+    real_write_text = Path.write_text
+    aimed: list[Path] = []
+
+    def _write_text(self: Path, data: str, *args: object, **kwargs: object) -> int:
+        if self.name.startswith(report_path.name):
+            aimed.append(self)
+            if len(aimed) == 2:
+                self.write_bytes(b"")
+                raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write_text(self, data, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", _write_text)
+
+
+def test_a_rewrite_that_runs_out_of_space_keeps_the_report_it_already_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1455 F1: the rewrite that records the prune truncated the report in place, so a run that"""
+    live_dir = _live(tmp_path)
+    assert _run(tmp_path, live_dir, keep_uncompressed_generations=1).generation == 1
+    commit_a_row_into_the_live_set(live_dir)
+    report_path = tmp_path / "cold" / "gen2.cold-backup.report.json"
+    _enospc_on_the_second_write_of(report_path, monkeypatch)
+
+    with pytest.raises(ColdBackupFailed) as failure:
+        _run_either(tmp_path, live_dir, keep_uncompressed_generations=1)
+
+    monkeypatch.undo()
+    assert failure.value.stage == "report"
+    assert not (tmp_path / "backups" / "gen1").exists()
+    assert ColdBackupReport.model_validate_json(report_path.read_text()).generation == 2
+    assert sorted(child.name for child in (tmp_path / "cold").iterdir()) == [
+        "gen1.cold-backup.report.json",
+        "gen1.set.tar.xz",
+        "gen2.cold-backup.report.json",
+        "gen2.set.tar.xz",
+    ]
+
+    third = _run_either(tmp_path, live_dir, keep_uncompressed_generations=1)
+
+    assert isinstance(third, ColdBackupUnchanged)
+    assert third.generation == 2
+
+
+def test_a_live_set_matching_a_manifest_the_archive_does_not_hold_takes_a_generation(
+    tmp_path: Path,
+) -> None:
+    """#1455 F2: the skip tied the live set to the manifest on disk but not that manifest to the"""
+    live_dir = _live(tmp_path)
+    assert _run(tmp_path, live_dir).generation == 1
+
+    shutil.move(str(tmp_path / "backups"), str(tmp_path / "moved-backups"))
+    commit_a_row_into_the_live_set(live_dir)
+    backup_set(DurableSetPaths.from_data_dir(live_dir), tmp_path / "backups", 1)
+
+    second = _run_either(tmp_path, live_dir)
+
+    assert isinstance(second, ColdBackupReport)
+    assert second.generation == 2
+    assert (tmp_path / "cold" / "gen2.set.tar.xz").is_file()
 
 
 def test_a_report_written_before_pruning_existed_is_still_read_back(
