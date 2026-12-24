@@ -729,15 +729,15 @@ def test_an_expired_release_snapshot_holds_instead_of_releasing(
         server,
         monkeypatch,
         poll_interval_ms=1,
-        release_snapshot_max_age_ms=300,
-        witness_request_timeout_s=0.125,
+        release_snapshot_max_age_ms=1_000,
+        witness_request_timeout_s=0.4,
     )
     observer = runtime.fill_observer
     assert observer is not None
 
     assert observer.poll_if_due().polled is False
     _wait_until_fetched(observer)
-    time.sleep(0.5)
+    time.sleep(1.2)
     orphan_b = _row(
         odno=_ORPHAN_ODNO,
         date=date,
@@ -755,7 +755,7 @@ def test_an_expired_release_snapshot_holds_instead_of_releasing(
     assert "expired" in (held.get("detail") or "")
     (expired,) = _rows(runtime, "FILL_OBSERVER_RELEASE_SNAPSHOT")
     assert expired["verdict"] == "expired"
-    assert expired["age_ms"] > expired["max_age_ms"] == 300
+    assert expired["age_ms"] > expired["max_age_ms"] == 1_000
     assert expired["read_started_monotonic_ms"] <= expired["read_finished_monotonic_ms"]
 
     observer.poll_if_due()

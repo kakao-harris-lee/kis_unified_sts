@@ -336,11 +336,16 @@ def test_an_expiry_says_whether_the_read_itself_outran_the_limit() -> None:
     [
         (2 * _INTERVAL_MS - 1, "two app-key request intervals"),
         (6_000, "paced two-GET read its own timeout still admits"),
+        (
+            2 * _TIMEOUT_MS + _INTERVAL_MS - 1,
+            "paced two-GET read its own timeout still admits",
+        ),
         (2 * _TIMEOUT_MS + _INTERVAL_MS, None),
     ],
     ids=[
         "below-two-intervals",
         "the-2026-12-23-combination",
+        "one-below-the-admitted-read",
         "exactly-the-admitted-read",
     ],
 )
