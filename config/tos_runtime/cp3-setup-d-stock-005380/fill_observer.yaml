@@ -14,7 +14,7 @@ poll_deadline_ms: 4000
 overdue_after_ms: 600000
 finality_retry_interval_ms: 60000
 prior_day_poll_interval_ms: 600000
-# SAFETY: 2 × witness_request_timeout_s(8000) + kis_mock_transport.yaml::min_send_interval_ms(2000) + 적용 지연 여유 2000(실측 최대 497ms) — 짧으면 타임아웃 안에 끝난 두 GET 읽기를 읽자마자 버려(12-24 읽기 성공 140건 중 113건) 체결 뒤 용량 해제가 p50 192초·최악 45분 27초 늦고 그동안 그 포지션을 청산할 수 없다 (#1449); 올리면 잔고를 읽은 뒤 예약을 풀기까지 같은 계좌·같은 종목에 런타임 밖에서 들어온 주문을 못 보는 창이 그만큼 넓어진다
+# SAFETY: 2 × witness_request_timeout_s(8000) + kis_mock_transport.yaml::min_send_interval_ms(2000) + 적용 지연 여유 2000(실측 최대 497ms) — 잔고 한 페이지 · pacer 경합 없음을 전제로 한 값이지 성공한 읽기의 상한은 아니다(타임아웃은 소켓 동작마다 걸리고 · 둘째 GET 의 대기는 app_key_request_wait_budget_ms 까지 갈 수 있고 · 여러 페이지면 GET 이 셋 이상이다 — 넘은 읽기는 만료 → HOLD → 재시도라 안전한 쪽); 짧으면 그 전제대로 끝난 읽기까지 읽자마자 버려(12-24 읽기 성공 140건 중 113건) 체결 뒤 용량 해제가 p50 192초·최악 45분 27초 늦고 그동안 그 포지션을 청산할 수 없다 (#1449); 올리면 잔고를 읽은 뒤 예약을 풀기까지 같은 계좌·같은 종목에 런타임 밖에서 들어온 주문을 못 보는 창이 그만큼 넓어진다
 release_snapshot_max_age_ms: 20000
 
 held_position_poll_interval_ms: 36000

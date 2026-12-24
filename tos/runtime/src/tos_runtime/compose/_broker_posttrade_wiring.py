@@ -351,16 +351,17 @@ def _refuse_unreachable_release_snapshot_age(
             f"{min_interval_ms} = {2 * min_interval_ms}) — the two-GET release snapshot "
             "would almost always be served expired and every release would hold"
         )
-    # SAFETY: #1448 raised witness_request_timeout_s 5 -> 8 s while this bound stayed 6 s, so on 2026-12-24 113 of the 140 release snapshots that READ FINE were discarded as read_span_exceeds_max_age and the capacity release behind a fill ran p50 192 s late (worst 45 min 27 s), through which that position could not be closed (#1449)
+    # SAFETY: #1448 raised witness_request_timeout_s 5 -> 8 s while this bound stayed 6 s, so on 2026-12-24 113 of the 140 release snapshots that READ FINE were discarded as read_span_exceeds_max_age and the capacity release behind a fill ran p50 192 s late (worst 45 min 27 s), through which that position could not be closed (#1449); this floor assumes one balance page and an uncontended pacer, and a read that outruns it anyway expires into a HOLD and a retry, which is the safe side
     admitted_read_ms = 2 * round(request_timeout_s * 1000) + min_interval_ms
     if max_age_ms < admitted_read_ms:
         raise FillObserverConfigError(
             f"{path}: release_snapshot_max_age_ms {max_age_ms} is shorter than the paced "
             f"two-GET read its own timeout still admits (2 x witness_request_timeout_s "
             f"{request_timeout_s} s + kis_mock_transport.yaml::min_send_interval_ms "
-            f"{min_interval_ms} = {admitted_read_ms}) — a read that finished inside that "
-            "timeout would be discarded the moment it arrives and the release behind every "
-            "fill would hold until a later read happened to be faster"
+            f"{min_interval_ms} = {admitted_read_ms}) — a single-page read that finished "
+            "inside that timeout with the pacer uncontended would be discarded the moment it "
+            "arrives and the release behind every fill would hold until a later read happened "
+            "to be faster"
         )
 
 
