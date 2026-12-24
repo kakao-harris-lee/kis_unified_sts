@@ -72,13 +72,19 @@ minimum_free_bytes: null
 # OPTIONAL, like `xz_preset`. ABSENT MEANS NOTHING IS EVER DELETED — the
 # behaviour before the operator decision of 2026-12-24 (issue #1445: ≈327 GiB of
 # uncompressed gen{N}/ trees beside ≈21 GiB of verified archives of the very same
-# generations, which filled the host volume). Present = how many uncompressed
-# gen{N}/ trees to keep: every `backup_root/gen{M}/` with
-# M <= (this run's generation - this value) is removed, but ONLY once gen{M}'s
-# manifest, archive and report are all on disk and the report vouches for the
-# archive it names (same generation, `archive_bytes` = the archive's size).
-# Anything short of that is kept — a generation without a verified archive is
-# that night's only copy. The archive, report and manifest themselves stay.
+# generations, which filled the host volume). Present = a window of generation
+# NUMBERS, not a count of surviving trees: every `backup_root/gen{M}/` with
+# M <= (this run's generation - this value) is removed, so skipped or
+# already-removed numbers leave fewer trees than the value suggests. A generation
+# is removed ONLY once its manifest, archive and report are all on disk, the
+# report vouches for the archive it names (same generation, `archive_bytes` =
+# the archive's size) AND the manifest stored inside the archive is byte-equal to
+# the one on disk — that last one is what says the archive was built FROM this
+# manifest. The tree itself must be named exactly gen{M} and hold nothing the
+# manifest does not record. Anything short of that is kept — a generation without
+# a verified archive is that night's only copy. The archive, report and manifest
+# themselves stay, and a removed generation is restored by extracting its archive
+# first (restore-drill reads the manifest's uncompressed paths).
 # SAFETY: 0 and below are refused — they would include the NEWEST generation,
 # whose uncompressed copies are what proves a live set unchanged.
 # keep_uncompressed_generations: 2
