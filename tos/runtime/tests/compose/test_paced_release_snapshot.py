@@ -31,6 +31,7 @@ from .test_kis_mock_e2e_honesty import _boot, _sealed_mock_deployment
 
 _DATE = "20261023"
 _INTERVAL_MS = 2_000
+_TIMEOUT_MS = 8_000
 _LOOP_PASS_MS = 400
 
 
@@ -330,21 +331,49 @@ def test_an_expiry_says_whether_the_read_itself_outran_the_limit() -> None:
     ]
 
 
-def test_a_snapshot_age_limit_below_two_intervals_refuses_the_boot(
-    tmp_path, config_dir, data_dir, custody_root, monkeypatch, server
+@pytest.mark.parametrize(
+    ("max_age_ms", "message"),
+    [
+        (2 * _INTERVAL_MS - 1, "two app-key request intervals"),
+        (6_000, "paced two-GET read its own timeout still admits"),
+        (2 * _TIMEOUT_MS + _INTERVAL_MS, None),
+    ],
+    ids=[
+        "below-two-intervals",
+        "the-2026-12-23-combination",
+        "exactly-the-admitted-read",
+    ],
+)
+def test_an_unreachable_release_snapshot_age_limit_refuses_the_boot(
+    tmp_path,
+    config_dir,
+    data_dir,
+    custody_root,
+    monkeypatch,
+    server,
+    max_age_ms,
+    message,
 ) -> None:
-    """Compose refuses ``release_snapshot_max_age_ms < 2 x min_send_interval_ms`` — the"""
+    """Compose refuses a release age limit under two intervals, or under the two-GET read its"""
     _sealed_mock_deployment(config_dir, custody_root, server, monkeypatch)
-    transport = yaml.safe_load(
-        (config_dir / "kis_mock_transport.yaml").read_text("utf-8")
-    )
-    interval = transport["min_send_interval_ms"]
+    transport_path = config_dir / "kis_mock_transport.yaml"
+    transport = yaml.safe_load(transport_path.read_text("utf-8"))
+    transport["min_send_interval_ms"] = _INTERVAL_MS
+    transport["app_key_request_wait_budget_ms"] = 2 * _INTERVAL_MS
+    transport_path.write_text(yaml.safe_dump(transport), encoding="utf-8")
     path = config_dir / "fill_observer.yaml"
     raw = yaml.safe_load(path.read_text("utf-8"))
-    raw["release_snapshot_max_age_ms"] = 2 * interval - 1
+    raw["release_snapshot_max_age_ms"] = max_age_ms
+    raw["witness_request_timeout_s"] = _TIMEOUT_MS / 1000
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")
 
-    with pytest.raises(FillObserverConfigError, match="two app-key request intervals"):
+    if message is None:
+        runtime = _boot(tmp_path, config_dir, data_dir, custody_root)
+        assert runtime.fill_observer is not None
+        runtime.rcl_log.close()
+        runtime.evidence_store.close()
+        return
+    with pytest.raises(FillObserverConfigError, match=message):
         _boot(tmp_path, config_dir, data_dir, custody_root)
 
 

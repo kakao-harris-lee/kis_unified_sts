@@ -72,7 +72,7 @@ SHORT_APP_KEY_INTERVAL_MS = 50
 @pytest.fixture()
 def _short_app_key_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     """Default this module's KIS mock transport writes to a pacing one ``poll_once`` outruns."""
-    # SAFETY: at the `_fixtures.write_kis_mock_transport_config` default 1100 ms the release snapshot's two paced GETs age it to ~2.5 s of fill_observer.yaml::release_snapshot_max_age_ms 6000, so a CI stall serves it expired, gate 3 holds the entry release NOT_CORROBORATED, the engine projection keeps the entry reservation outstanding, and every later send in that scope is denied at MAX_unresolved_send_per_scope instead of reaching the broker
+    # SAFETY: at the `_fixtures.write_kis_mock_transport_config` default 1100 ms this module's own release-snapshot overrides (hundreds of ms, not the shipped fill_observer.yaml::release_snapshot_max_age_ms 20000) fall below both two paced GETs and the boot guard's 2 x witness_request_timeout_s + one interval floor, so the snapshot is served expired or the boot is refused outright, gate 3 holds the entry release NOT_CORROBORATED, the engine projection keeps the entry reservation outstanding, and every later send in that scope is denied at MAX_unresolved_send_per_scope instead of reaching the broker
     original = fx.write_kis_mock_transport_config
 
     def _write(config_dir: Path, **kwargs: Any) -> Path:
