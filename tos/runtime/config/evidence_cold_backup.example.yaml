@@ -16,13 +16,17 @@
 # three trees exist for). A path that exists and is not a directory is refused
 # before anything is written.
 #
-# NOTHING HERE PRUNES ANYTHING. There is no retention knob, by decision, not by
-# omission: `backup_set` never deletes ("Never deleted, never overwritten"), an
-# archive is an addition, and deleting verified cold copies is exactly the
-# Track B material ADR-002-016 §17 governs (plan §4 — five unmet preconditions).
-# Cold copies accumulate at roughly 13 MB per trading day (plan §1 measured:
-# ≈200 MB/day raw, 14-21× compressed). `minimum_free_bytes` is what makes that
-# visible; the answer when it fires is more storage, never a deletion job.
+# ARCHIVES, REPORTS AND MANIFESTS ARE NEVER DELETED, and have no retention knob,
+# by decision, not by omission: an archive is an addition, and deleting verified
+# cold copies is exactly the Track B material ADR-002-016 §17 governs (plan §4 —
+# five unmet preconditions). Cold copies accumulate at roughly 13 MB per trading
+# day (plan §1 measured: ≈200 MB/day raw, 14-21× compressed).
+# `minimum_free_bytes` is what makes that visible; the answer when it fires is
+# more storage, never a deletion job.
+#
+# The UNCOMPRESSED gen{N}/ trees are the one exception, and only when
+# `keep_uncompressed_generations` below is set (operator decision 2026-12-24,
+# issue #1445). Absent, nothing is ever deleted.
 
 # Where the UNCOMPRESSED gen{N}/ generations and their manifests are written.
 # This is the same tree `backup-set --dest` writes and `run --backup-root`
@@ -64,3 +68,17 @@ minimum_free_bytes: null
 # missing destination or capacity floor does not. Present-but-null still
 # refuses — a half-filled file should not look complete.
 # xz_preset: 6
+
+# OPTIONAL, like `xz_preset`. ABSENT MEANS NOTHING IS EVER DELETED — the
+# behaviour before the operator decision of 2026-12-24 (issue #1445: ≈327 GiB of
+# uncompressed gen{N}/ trees beside ≈21 GiB of verified archives of the very same
+# generations, which filled the host volume). Present = how many uncompressed
+# gen{N}/ trees to keep: every `backup_root/gen{M}/` with
+# M <= (this run's generation - this value) is removed, but ONLY once gen{M}'s
+# manifest, archive and report are all on disk and the report vouches for the
+# archive it names (same generation, `archive_bytes` = the archive's size).
+# Anything short of that is kept — a generation without a verified archive is
+# that night's only copy. The archive, report and manifest themselves stay.
+# SAFETY: 0 and below are refused — they would include the NEWEST generation,
+# whose uncompressed copies are what proves a live set unchanged.
+# keep_uncompressed_generations: 2

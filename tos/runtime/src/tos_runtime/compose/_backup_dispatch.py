@@ -62,7 +62,9 @@ def add_cold_backup_subparser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Snapshot the next generation, compress it to xz, verify it by reading it back, "
             "and write a JSON report (evidence growth plan §2 A3; destinations come from "
-            f"{COLD_BACKUP_CONFIG_NAME} under --config-dir). Deletes nothing."
+            f"{COLD_BACKUP_CONFIG_NAME} under --config-dir). Deletes nothing but the "
+            "superseded uncompressed generations keep_uncompressed_generations allows, and "
+            "never an archive, report or manifest."
         ),
     )
     parser.add_argument("--data-dir", required=True, type=Path)
@@ -125,6 +127,14 @@ def _refusal_line(exc: BaseException) -> str:
     return f"failed — {type(exc).__name__}: {exc}"
 
 
+def _pruned_clause(pruned_generations: tuple[int, ...]) -> str:
+    """The clause appended to a verdict line when the run reclaimed uncompressed generations."""
+    if not pruned_generations:
+        return ""
+    listed = ", ".join(f"gen{generation}" for generation in pruned_generations)
+    return f"; pruned uncompressed {listed}"
+
+
 def dispatch_cold_backup(args: ColdBackupArgs) -> int:
     """Run one cold backup and report it; **nothing reaches the caller as a traceback.**"""
     config_path = args.config_dir / COLD_BACKUP_CONFIG_NAME
@@ -155,7 +165,7 @@ def dispatch_cold_backup(args: ColdBackupArgs) -> int:
             f"cold-backup: unchanged since gen{report.generation} — "
             f"{len(report.files_matched)} store file(s) are byte-identical to that verified "
             "generation, so no new generation was taken and nothing was written; its report "
-            f"is at {report.report_path}"
+            f"is at {report.report_path}{_pruned_clause(report.pruned_generations)}"
         )
         return 0
 
@@ -163,7 +173,7 @@ def dispatch_cold_backup(args: ColdBackupArgs) -> int:
         f"cold-backup: archived gen{report.generation} to {report.archive_path} "
         f"({report.source_bytes} -> {report.archive_bytes} bytes), read back and verified: "
         f"{len(report.files_verified)} file digest(s) + evidence chain; report at "
-        f"{report.report_path}"
+        f"{report.report_path}{_pruned_clause(report.pruned_generations)}"
     )
     if report.free_bytes_below_minimum_after:
         low = "; ".join(

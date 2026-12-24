@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PositiveInt
 
 from tos_runtime._named_tbd import reject_named_tbd
 from tos_runtime.custody.ports import CustodyError
@@ -55,6 +55,8 @@ _PATH_KEYS: tuple[str, ...] = ("backup_root", "archive_dir", "verify_root")
 _FREE_BYTES_KEY = "minimum_free_bytes"
 
 _XZ_PRESET_KEY = "xz_preset"
+
+_KEEP_UNCOMPRESSED_KEY = "keep_uncompressed_generations"
 
 
 class ColdBackupRefused(RuntimeError):
@@ -114,6 +116,9 @@ class ColdBackupConfig(BaseModel):
     verify_root: Path
     minimum_free_bytes: int
     xz_preset: int
+    # SAFETY: PositiveInt, not int — 0 would make the prune include the newest generation,
+    # whose uncompressed copies are the proof an unchanged night is granted on.
+    keep_uncompressed_generations: PositiveInt | None = None
 
 
 class ColdBackupReport(BaseModel):
@@ -133,6 +138,7 @@ class ColdBackupReport(BaseModel):
     free_space_after: tuple[FilesystemFreeSpace, ...]
     minimum_free_bytes: int
     free_bytes_below_minimum_after: bool
+    pruned_generations: tuple[int, ...] = ()
 
 
 class ColdBackupUnchanged(BaseModel):
@@ -143,6 +149,7 @@ class ColdBackupUnchanged(BaseModel):
     generation: int
     report_path: str
     files_matched: tuple[str, ...]
+    pruned_generations: tuple[int, ...] = ()
 
 
 def _require_mapping(raw: object, path: Path) -> Mapping[str, object]:
@@ -235,6 +242,27 @@ def _resolve_xz_preset(raw: Mapping[str, object], path: Path) -> int:
     return value
 
 
+def _resolve_keep_uncompressed(raw: Mapping[str, object], path: Path) -> int | None:
+    """The optional ``keep_uncompressed_generations`` — absent is ``None``: delete nothing."""
+    if _KEEP_UNCOMPRESSED_KEY not in raw:
+        return None
+    value = _require_filled(raw, _KEEP_UNCOMPRESSED_KEY, path)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ColdBackupRefused(
+            f"load_cold_backup_config: {_KEEP_UNCOMPRESSED_KEY!r} in {path} must be an integer "
+            f"count of generations to keep (got {type(value).__name__}) — refused"
+        )
+    if value < 1:
+        raise ColdBackupRefused(
+            f"load_cold_backup_config: {_KEEP_UNCOMPRESSED_KEY!r} in {path} is {value} — "
+            "refused. Keeping fewer than one uncompressed generation includes the NEWEST one, "
+            "whose copies are what proves a live set unchanged; without it every night takes a "
+            "full generation again, which is the growth this key exists to stop. Omit the key "
+            "to delete nothing"
+        )
+    return value
+
+
 def load_cold_backup_config(path: Path) -> ColdBackupConfig:
     """Load ``evidence_cold_backup.yaml`` fail-closed."""
     if not path.is_file():
@@ -257,6 +285,7 @@ def load_cold_backup_config(path: Path) -> ColdBackupConfig:
         verify_root=paths["verify_root"],
         minimum_free_bytes=_require_free_bytes(raw, path),
         xz_preset=_resolve_xz_preset(raw, path),
+        keep_uncompressed_generations=_resolve_keep_uncompressed(raw, path),
     )
 
 
@@ -501,6 +530,59 @@ def _unchanged_since_last_generation(
     )
 
 
+def _archive_vouches_for(config: ColdBackupConfig, generation: int) -> bool:
+    """``True`` when ``generation``'s archive, its report and its manifest all vouch for it."""
+    artifacts = _cold_artifacts(config, generation)
+    archive_path, report_path = artifacts[0][1], artifacts[1][1]
+    try:
+        if not manifest_path_for(config.backup_root, generation).is_file():
+            return False
+        if not archive_path.is_file():
+            return False
+        report = ColdBackupReport.model_validate_json(report_path.read_text())
+        return (
+            report.generation == generation
+            and report.archive_bytes == archive_path.stat().st_size
+        )
+    except (OSError, ValueError):
+        # SAFETY: a read error read as a vouch would delete a night whose archive is unproven.
+        return False
+
+
+def _holds_a_symlink(directory: Path) -> bool:
+    """``True`` when anything in ``directory``'s tree is a symlink — seen, never followed."""
+    for entry in directory.iterdir():
+        if entry.is_symlink():
+            return True
+        if entry.is_dir() and _holds_a_symlink(entry):
+            return True
+    return False
+
+
+def _prune_superseded_generations(
+    config: ColdBackupConfig, reference_generation: int
+) -> tuple[int, ...]:
+    """Delete the uncompressed ``gen{M}/`` trees a verified archive already stands in for."""
+    keep = config.keep_uncompressed_generations
+    if keep is None or not config.backup_root.is_dir():
+        return ()
+    newest_prunable = reference_generation - keep
+    pruned: list[int] = []
+    for child in config.backup_root.iterdir():
+        generation = generation_number(child.name, "")
+        if generation is None or generation > newest_prunable:
+            continue
+        # SAFETY: a symlink anywhere in it, or no vouching archive, means this tree is not the
+        # thing the archive stands in for — kept, because it may be that night's only copy.
+        if child.is_symlink() or not child.is_dir() or _holds_a_symlink(child):
+            continue
+        if not _archive_vouches_for(config, generation):
+            continue
+        shutil.rmtree(child)
+        pruned.append(generation)
+    return tuple(sorted(pruned))
+
+
 #: ``PRAGMA user_version`` is not this code's — before a single chain row is read. So it is a
 _PASSTHROUGH_REFUSALS: tuple[type[BaseException], ...] = (
     ColdBackupRefused,
@@ -542,9 +624,11 @@ def _preflight_free_space(
         )
         raise ColdBackupRefused(
             f"cold_backup: {detail} — below the configured floor of {minimum_free_bytes}; "
-            "refused before anything is written. This module has no retention and never "
-            "deletes a cold copy (pruning verified copies is Track B, ADR-002-016 §17): add "
-            "storage, or move existing archives to another medium"
+            "refused before anything is written, which is BEFORE this run would have pruned "
+            "superseded uncompressed generations, so nothing was reclaimed either. This module "
+            "never deletes a cold copy — an archive, its report and its manifest stay (pruning "
+            "those is Track B, ADR-002-016 §17): add storage, or move existing archives to "
+            "another medium"
         )
     return free_before
 
@@ -572,7 +656,13 @@ def cold_backup(
 
     unchanged = _unchanged_since_last_generation(data_dir, config)
     if unchanged is not None:
-        return unchanged
+        # SAFETY: a leaf that stopped changing never takes another generation, so pruning it
+        # here is the only chance to reclaim its superseded copies — and to retry a failed one.
+        pruned = _stage(
+            "prune",
+            lambda: _prune_superseded_generations(config, unchanged.generation),
+        )
+        return unchanged.model_copy(update={"pruned_generations": pruned})
 
     generation = max(
         _stage("snapshot", lambda: next_generation(config.backup_root)),
@@ -593,6 +683,7 @@ def cold_backup(
         ),
     )
 
+    pruned = _stage("prune", lambda: _prune_superseded_generations(config, generation))
     free_after = _free_space(roots)
     report_path = _cold_artifacts(config, generation)[1][1]
     report = ColdBackupReport(
@@ -609,6 +700,7 @@ def cold_backup(
         free_bytes_below_minimum_after=bool(
             _below_floor(free_after, config.minimum_free_bytes)
         ),
+        pruned_generations=pruned,
     )
     _stage("report", lambda: report_path.write_text(report.model_dump_json(indent=2)))
     return report
