@@ -399,10 +399,14 @@ def _the_tree_the_directory_lists_first(backup_root: Path, names: set[str]) -> P
     return next(child for child in backup_root.iterdir() if child.name in names)
 
 
-def test_a_prune_that_cannot_delete_one_tree_still_deletes_the_others(
-    tmp_path: Path,
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads and deletes a mode-000/555 tree anyway"
+)
+@pytest.mark.parametrize("mode", [0o555, 0o000], ids=["rmtree-blocked", "unreadable"])
+def test_a_prune_blocked_on_one_tree_still_deletes_the_others(
+    tmp_path: Path, mode: int
 ) -> None:
-    """#1455 F3: the loop stopped at the first rmtree error, so one undeletable tree kept the"""
+    """#1455 F3 and #1457 N1: a tree the run cannot delete — or cannot even READ the vouch of —"""
     live_dir = _live(tmp_path)
     for generation in range(1, 5):
         if generation > 1:
@@ -411,7 +415,7 @@ def test_a_prune_that_cannot_delete_one_tree_still_deletes_the_others(
     backups = tmp_path / "backups"
     prunable = {"gen1", "gen2", "gen3"}
     stuck = _the_tree_the_directory_lists_first(backups, prunable)
-    stuck.chmod(0o555)
+    stuck.chmod(mode)
     try:
         with pytest.raises(ColdBackupFailed) as failure:
             _run_either(tmp_path, live_dir, keep_uncompressed_generations=1)
@@ -444,15 +448,39 @@ def _enospc_on_the_second_write_of(
     monkeypatch.setattr(Path, "write_text", _write_text)
 
 
-def test_a_rewrite_that_runs_out_of_space_keeps_the_report_it_already_wrote(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _eio_on_the_second_replace_of(
+    report_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#1455 F1: the rewrite that records the prune truncated the report in place, so a run that"""
+    """EIO on the second rename onto ``report_path`` — the partial is written, the swap is not."""
+    real_replace = os.replace
+    aimed: list[object] = []
+
+    def _replace(src: object, dst: object, **kwargs: object) -> None:
+        if Path(str(dst)).name == report_path.name:
+            aimed.append(dst)
+            if len(aimed) == 2:
+                raise OSError(errno.EIO, "Input/output error")
+        real_replace(src, dst, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "replace", _replace)
+
+
+@pytest.mark.parametrize(
+    "break_the_rewrite",
+    [_enospc_on_the_second_write_of, _eio_on_the_second_replace_of],
+    ids=["write-enospc", "replace-eio"],
+)
+def test_a_rewrite_that_fails_keeps_the_report_it_already_wrote(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    break_the_rewrite: Callable[[Path, pytest.MonkeyPatch], None],
+) -> None:
+    """#1455 F1 and #1457 N4: the rewrite that records the prune truncated the report in place,"""
     live_dir = _live(tmp_path)
     assert _run(tmp_path, live_dir, keep_uncompressed_generations=1).generation == 1
     commit_a_row_into_the_live_set(live_dir)
     report_path = tmp_path / "cold" / "gen2.cold-backup.report.json"
-    _enospc_on_the_second_write_of(report_path, monkeypatch)
+    break_the_rewrite(report_path, monkeypatch)
 
     with pytest.raises(ColdBackupFailed) as failure:
         _run_either(tmp_path, live_dir, keep_uncompressed_generations=1)
