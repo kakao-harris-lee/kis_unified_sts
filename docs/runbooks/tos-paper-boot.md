@@ -1284,12 +1284,14 @@ cp ~/.local/state/tos/account-risk/stock-mock.jsonl{,.bak-$(date +%F)}   # 먼�
 
 ### digest 재도출 (런타임 코드를 바꾼 PR)
 
-`tos/src` · `tos/runtime/src` 를 바꾼 PR 은 **같은 PR 에서** 한 명령을 돌린다 — 세 트리
-(`config/tos_runtime/{paper,cp3-setup-d-long,cp3-setup-d-short}/release.yaml`)의
-`expected_code_digest` 를 함께 다시 쓴다. 이력은 git 이 기록한다(여기에 값을 적지 않는다).
+`tos/src` · `tos/runtime/src` 를 바꾼 PR 은 **같은 PR 에서** 한 명령을 돌린다 —
+`config/tos_runtime/*/release.yaml` 을 **전부** 글롭해(`tools/tos_redigest.py::_pin_paths`)
+주식 트리 셋을 포함한 모든 트리의 `expected_code_digest` 를 함께 다시 쓴다. 트리 셋만
+(`paper` · `cp3-setup-d-long` · `-short`) 다시 쓰는 것으로 읽으면 주식 트리의 핀이 낡은 채
+남는다 — #926 이 그 사고다. 이력은 git 이 기록한다(여기에 값을 적지 않는다).
 
 ```bash
-python tools/tos_redigest.py --write    # 재도출 (세 사본)
+python tools/tos_redigest.py --write    # 재도출 (모든 트리의 release.yaml)
 python tools/tos_redigest.py --check    # 낡았으면 exit 1 — tos-firewall CI 가 같은 걸 돌린다
 python tools/tos_merge_main.py --push   # main 병합 → 핀만 해소 → 재도출 → 두 검사 → 커밋 → push
 ```
