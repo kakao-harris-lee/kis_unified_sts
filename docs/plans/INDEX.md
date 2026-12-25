@@ -115,7 +115,7 @@
 | [2026-12-16-process-improvement-plan.md](2026-12-16-process-improvement-plan.md) | **운영자 지시 2026-12-16 — 과정 개선.** 11개월 이력 · 방어 코드 · 유사 코드 측정을 바탕으로: 재사용 우선(공식 KIS 예제 → 선언된 의존성 · 유지되는 라이브러리 → 직접 구현, PR 본문의 «재사용 확인») · 장부 줄이기(코드 지문 · 크기 예산 · 이 색인) · 리뷰와 시험의 반복 줄이기. 규칙은 루트 `CLAUDE.md` 에 반영. 운영자 결정 넷은 §8. |
 | [2026-12-16-tos-stock-limit-price-tick-alignment-design.md](2026-12-16-tos-stock-limit-price-tick-alignment-design.md) | **결정됨(운영자 2026-12-16) · PR1 구현 중** — 주식 지정가의 호가 맞춤 설계(등급 B · #1390). 후보 지정가가 봉 종가를 그대로 써서 종가가 호가 단위 밖인 봉(봉당 4~10%)은 진입 · 청산이 모두 전송되지 않는다. 운영자는 §9 의 넷을 모두 추천대로 정했다: 취소 설계 §9 의 결정 5 를 호가 맞춤에 한해 연다 · 자리는 «가»(생산자 발행, 진입 · 청산 함께) · 방향은 내림 · PR1 과 PR2 는 하루 간격으로 고정에 싣는다. |
 | [2026-12-16-tos-yaml-native-y0-baseline.md](2026-12-16-tos-yaml-native-y0-baseline.md) | 위 계획의 Y0 기록 — 다섯 트리의 결정(정답 575 · 561 · 380 · 474 · 707 구간) · 시드 요구 780 과 첫 세션 제외 · 고정 프레임의 생산 저널 해시 다섯 · `sample_when` 후보 비교(`usable` 과 오늘의 `seed_capacity` 가 고정본·실데이터 양쪽에서 같은 4303 / 7944 / 662). Y1 이 `decision_digest` · `expected_code_digest` · 상주 paper 세션에 닿지 않는다는 조사(§6). |
-| [2026-12-25-tos-exit-limit-adverse-ticks-design.md](2026-12-25-tos-exit-limit-adverse-ticks-design.md) | **결정됨(운영자 2026-12-25) · 구현 전** — 주식 청산 주문만 종가에서 불리한 쪽 5틱의 지정가로 내는 설계(등급 A · #1446). 새 전송 경로 없이 발행 선언 한 줄과 구성 설정 한 칸으로 한다. 주식 잎 셋은 새로 연다. |
+| [2026-12-25-tos-exit-limit-adverse-ticks-design.md](2026-12-25-tos-exit-limit-adverse-ticks-design.md) | **결정됨(운영자 2026-12-25) · 구현 전** — 주식 청산 주문만 종가에서 불리한 쪽 5틱의 지정가로 내는 설계(등급 A · #1446). 새 전송 경로 없이 발행 선언 한 줄과 구성 설정 한 칸으로 한다. 잎은 이어 쓴다. |
 <!-- plans-index:end -->
 
 
