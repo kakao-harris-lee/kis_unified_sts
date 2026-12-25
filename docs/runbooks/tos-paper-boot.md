@@ -1218,6 +1218,10 @@ cd $MAIN   # 아래 네 줄 모두 `--write` 를 더하면 실제로 한 줄이 
 #    적어야 하고, 그러면 금액도 그 날의 마지막 봉 뒤에 놓인다(실제보다 늦게 센다).
 #    `--lot` 으로 손으로 적을 때는 원장의 lot 을 **통째로** 닫는 수량이어야 한다
 #    (dry-run 이 원장을 lot 마다 한 줄로 보인다).
+#    ⚠ 원장의 FIFO 는 **계좌마다 따로**다 — 계좌를 바꾼 뒤에는 한 종목의 열린 lot 이 옛
+#    계좌와 새 계좌 양쪽에 있을 수 있다. `--from-ledger` 는 그 둘을 가리지 않으므로 옛
+#    계좌의 날짜로 적으면 «진입 거래일 … 가 기록 날짜 … 보다 뒤다» 로 거부된다 — 그럴
+#    때는 `--lot` 으로 닫을 lot 만 적는다.
 #    REALIZED 계좌는 그 청산의 실현 손익(원)이 **필수**다 — 없으면 그 날이
 #    PNL_UNKNOWN_DAY 로 남아 계좌가 UNKNOWN 이다. 손익을 정말 모르면 ④ 로 말한다.
 .venv/bin/python -m cli.main tos account-risk record off-ledger-close \
@@ -1281,6 +1285,138 @@ cp ~/.local/state/tos/account-risk/stock-mock.jsonl{,.bak-$(date +%F)}   # 먼�
 통째로 닫지 못한 것이다(손으로 고친 줄). 금액은 그대로 세고 계좌는 `UNKNOWN` 이다 —
 같은 방법으로 그 줄의 `lots` 수량을 원장의 lot 에 맞추거나, 줄을 지우고 `record` 로 다시
 쓴다. 사유의 detail 이 어느 종목 · 진입일인지 말한다.
+
+### 7.13 신규 위험 정지 래치 — 확인 → 재무장
+
+이 절은 **2026-12-25 운영자 결정**(#1413 을 코드로 고치지 않고 의도된 fail-closed 로 둔다)의
+절차다. 래치는 버그가 아니라 「무엇인가 맞지 않는다」는 신호이고, 푸는 것은 운영자뿐이다.
+
+**무엇이 걸고, 걸린 동안 무엇이 멎나.** 래치는 잎 `inbox.sqlite3::new_risk_halt` 의 한 행이다
+(`INSERT OR IGNORE` — **먼저 건 행이 이긴다**). 거는 자리는 둘이다:
+
+| 거는 자리 | 래치 사유 | 함께 남는 증거 종류 |
+| --- | --- | --- |
+| 직교상태 소유 · 결합(CPL) 위반 | `NEW_RISK_HALTED_BY_COUPLING_VIOLATION` | `ORTHOSTATE_OWNERSHIP_VIOLATION` · `COUPLING_VIOLATION` |
+| 풀어준 예약의 주문이 뒤늦게 보인다 (#1129) | `NEW_RISK_HALTED_BY_LATE_UNCERTAIN_SEND_CANDIDATE` | `UNCERTAIN_SEND_LATE_CANDIDATE` |
+
+- ⚠ **이름과 달리 청산도 멎는다.** 드라이버는 `DECISION_TICK` 을 진입 · 청산 구분 없이 **전부**
+  거부하고(`engine/driver.py:377-391`), 송신 검증 16항(현재성)이 모든 송신을 `DENY_LATCHED` 로
+  거부한다(`tos/src/tos/egressgw/gateway.py:458-476`). 이미 나간 주문의 결과 관측
+  (`EGRESS_RESULT`)은 계속 들어온다 — 멎는 것은 **새 결정과 새 송신**이다.
+- **재부팅으로 풀리지 않는다.** 래치 행은 잎에 남고 런타임에 자동 해제 경로가 없다
+  (`engine/driver.py:316-321`). 잎은 **정상 부팅되고** 그날 틱을 전부 거부한다(#1412 의 12-17:
+  판에는 「틱 1」만 보였다). 매일의 SIGTERM 정지는 래치하지 않는다 — `ControlledShutdown` 에는
+  생산 호출자가 없다.
+- 거부된 틱은 `outcome_digest` 가 없어 다음 부팅의 리플레이에서 **비교에서 빠지고**
+  (`engine/replay.py:46-56` · `171-178`) 부팅을 막는 것은 발산뿐이므로
+  (`compose/_boot_integrity.py:103-105`) **재무장이 `EngineReplayDiverged` 를 만들지 않는다.**
+
+**어디서 보나.** 상태판 `sts tos status` 가 그 세션에 «막힘» 한 줄을 올린다 — `신규 위험 정지
+래치가 결정 틱을 거부 — NEW_RISK_HALTED_BY_COUPLING_VIOLATION <N>틱 · 래치 <종류> seq <S>`. 그
+`seq <S>` 가 `--seq` 값이다 — 판은 **마지막 해제 뒤 처음 난** 래치 행을 보인다(#1420 ②).
+
+⚠ 판이 **«래치를 건 행이 이 잎에 없다»** 를 보이는 좁은 창이 있다: 판은 위 표 **첫 줄의 두
+종류만** 래치 행으로 찾는데(`tools/tos_cp3/status_board.py:124-127`), 드라이버는 **어느 사유로
+걸렸든** 거부된 틱에 `NEW_RISK_HALTED_BY_COUPLING_VIOLATION` 을 적기 때문이다(`driver.py:385`) —
+#1129 로 걸린 래치는 틱 수만 보인다. 그때도, `--seq` 를 확정할 때도 **잎이 정본이다**:
+
+```bash
+L=$ST/cp3-setup-d-stock-<종목>-data/<종목>   # 그 tenant 의 잎 — 선물은 cp3-setup-d-{long,short}-data/<월물> (§7.2-b)
+sqlite3 -readonly $L/inbox.sqlite3 "SELECT reason,event_id,evidence_seq FROM new_risk_halt WHERE id=1"
+sqlite3 -readonly $L/evidence.sqlite3 "SELECT seq,kind FROM entries WHERE kind IN ('COUPLING_VIOLATION','ORTHOSTATE_OWNERSHIP_VIOLATION','UNCERTAIN_SEND_LATE_CANDIDATE') ORDER BY seq"
+```
+(⚠ 도는 잎은 `-readonly`(=`mode=ro`) 로만 연다 — `immutable=1` 은 WAL 을 무시해 당일 행을 못 본다.)
+
+**재무장 전에 확인한다 (셋 다).**
+1. **위반마다 그 attempt 의 결과가 종결됐나** — 래치 행의 `event_id` 는 `attempt:<id>` 다. 다만
+   래치가 걸린 동안 난 **다른** attempt 의 위반은 래치를 바꾸지 못하고(`INSERT OR IGNORE`) 증거에만
+   남으므로, **마지막 해제 뒤의 위반 행을 하나씩** 본다(위 두 번째 질의가 그 목록이다). 그 id 마다
+   §7.2-f 「장 마감 뒤 수용」의 attempt 별 질의로 `EGRESS_RESULT_CONSUMED` · `FILL_OBSERVED` ·
+   `POSTTRADE_FINALITY_PROOF` · `ENGINE_PROJECTION_RELEASED` 가 있는지 본다.
+2. **브로커 잔고와 잎의 포지션이 맞나** — §7.2-f-1 의 ①(`mock_flat_check` · GET 전용)으로 그
+   종목의 보유와 그날 책에 남은 주문을 본다. 새 절차를 만들지 않는다. **선물 두 tenant 에는 이
+   확인이 없다** — synthetic venue 라 물어볼 브로커가 없다(§7.2-f-2 와 같은 이유).
+3. **미해결 전송이 없나** — `SEND_SEALED` 가 있는데 그 attempt 에 결과 행이 없으면 미해결이다.
+   ⚠ `UNCERTAIN_SEND_LATE_CANDIDATE` **행이 있다는 것**은 기준이 아니다 — #1129 래치에서는 그
+   행이 곧 래치를 건 증거이고 증거는 지워지지 않으므로, 그것을 미해결로 읽으면 이 확인은 영영
+   통과하지 못한다. 기준은 **늦게 보인 그 주문이 브로커에서 끝났는가**다(그 payload 의
+   `candidate_order_ids` 를 ① 의 책에 남은 주문과 대조 — 체결이면 정리, 미체결이면 취소) **그리고
+   잔고가 잎과 맞는가**.
+
+⛔ **맞지 않으면 재무장하지 않는다.** 보유가 남았으면 §7.2-f-1 의 ①→②(정규장 안에서), 미체결
+주문이면 모의투자 HTS 에서 손으로 취소하고(런타임에 취소가 없다 · #948), 그날 더 돌리지
+않으려면 §7.2-f 머리의 «끄기 (하루)». 손 주문 · 손 취소를 이 절에서 늘리지 않는다 — **파느냐
+마느냐는 운영자 결정**이다.
+
+⚠ **② 로 팔고 나면 브로커 0주 · 잎 1주라 확인 2 가 반대쪽으로 어긋난다.** 그 상태로는 확인 2 가
+통과하지 않는다 — §7.2-f-1 의 ③→④(잎 보관 · 다음 아침 preflight 가 `absent` 인지)로 새 잎을 열고,
+원장에 남은 lot 의 금액은 §7.12 의 ② `off-ledger-close` 로 적는다.
+
+**승인 파일.** 경로는 `<approvals-dir>/rearm/<seq>.yaml` 로 **고정**이다. tenant 의
+`--approvals-dir` 은 `<custody-root>/approvals` 다(런타임 자신의 관례 — `compose/_wiring.py:164`).
+
+```bash
+C=$ST/cp3-setup-d-stock-<종목>-custody   # ⚠ 005930 만 접미가 없다 (§7.2-f 「종목당 tenant 하나」의 표)
+#                                        #   선물 LONG · SHORT 는 상주와 같은 $ST/paper-custody 다
+S=<위에서 읽은 evidence_seq>
+install -d -m 700 $C/approvals/rearm
+cat > $C/approvals/rearm/$S.yaml <<YAML
+environment_label: paper
+latched_evidence_seq: $S
+approvals:
+  - principal_id: <운영자 식별자>
+    decision: APPROVE
+YAML
+chmod 600 $C/approvals/rearm/$S.yaml
+```
+- 파일 mode 는 **정확히 0600** 이고 소유자는 실행 uid 여야 한다(`custody/file_custody.py:122-139`).
+  `environment_label` 은 `--environment-label` 과 **같아야** 하고, CP-3 tenant 는 선물 · 주식 모두
+  `paper` 다(`cp3_tenant_daily.sh:1834`).
+- `approvals` 는 **정확히 한 항목**이고 `decision` 은 `APPROVE` 여야 한다 — 둘 이상 · `DENY` ·
+  빈 `principal_id` · 자리표시자 `TBD` 는 전부 거부다(`safety/rearm.py:124-148`).
+- **승인 하나는 한 번만 쓰인다** — 그 seq 에 `REARM_APPROVED` 행이 이미 있으면 남은 파일은
+  거부된다(`rearm.py:179`). 래치마다 seq 가 새로우니 파일도 새로 쓴다. cron 래퍼의 승인 정리는
+  이 파일을 건드리지 않는다 — 래퍼는 `approvals/standing-session.yaml` **한 파일만** 옮긴다.
+
+**재무장 명령.** 인자 여섯은 전부 필수다. `--data-dir` 는 **잎**이다(부모가 아니다 — 스토어 넷은
+잎 안에 있다 · §7.2-b). `$WT` 는 그 세션의 워크트리다 — 치워졌으면 §7.2-d 0)~2) 로 `origin/main`
+분리 워크트리를 하나 만든다(§7.2-f-2 「어느 판의 코드가 도나」와 같은 이유).
+
+```bash
+cd $WT && PYTHONPATH=tos/runtime/src:tos/src $MAIN/.venv/bin/python -c "import sys;from tos_runtime.compose.cli import main;sys.exit(main(sys.argv[1:]))" \
+  rearm --data-dir $L --custody-root $C --approvals-dir $C/approvals \
+        --config-dir $C/approvals --environment-label paper --seq $S
+# rc 0 = stdout `rearm: cleared evidence_seq=<S> (operator approval APPROVED).`
+# rc 1 = stderr `rearm: refused: <사유>` — 아래 표
+```
+- ⚠ `--config-dir` 는 argparse 가 요구하지만 dispatch 는 그 디렉터리를 **열지 않는다**
+  (`compose/cli.py:550-577`; 「time.yaml 이 필요하다」는 도움말은 이 경로에서 사실이 아니다 — 빈
+  디렉터리로 rc 0 을 실측했다). 있는 디렉터리를 아무거나 준다.
+- ⚠ **세션이 도는 중에 돌려도 되는지는 코드로 확정하지 못했다.** 두 스토어는 WAL 이고 쓰기는
+  `BEGIN IMMEDIATE` 안에서 증거 사슬의 꼬리를 다시 읽으므로 사슬이 갈라지지는 않지만
+  (`evidence/store.py:373-378`), 도는 런타임과 동시에 여는 경로를 덮는 시험이 없다. 그래서
+  **보유 0 · 미체결 0 이면** 서두를 이유가 없다 — 그날 세션이 멎은 뒤에 돌린다.
+- ⛔ **보유가 있으면 다르다 — 손절이 멎어 있다.** 래치 중에는 청산 결정 틱도 거부되므로
+  (`engine/driver.py:377-391`) 들고 있는 주식의 손절은 **발화하지 않는다**. 그리고 마감 뒤에는
+  §7.2-f-1 ② 의 매도가 시간외라 접수되지 않는다(거부 → rc 1). #1413 의 발생 조건(재시작 뒤 첫
+  `FULL_FILL` 관측)이 바로 이 상태를 만든다. 그러니 **정규장 안에** §7.2-f-1 의 ① 로 보유를
+  확인하고, 팔지 · 장중에 재무장할지 · 손절 없이 들고 넘길지는 **운영자가 그 자리에서 정한다**
+  (손 매도 · 손 취소는 운영자 결정이다 — 이 절이 대신 정하지 않는다). 장중에 재무장했으면 위
+  ⚠ 가 확정하지 못한 자리를 밟은 것이므로 그 사실을 그날 기록에 적는다.
+
+**재무장 뒤.** 잎에 `REARM_APPROVED` → `NEW_RISK_HALT_CLEARED_BY_OPERATOR` 가 남는다(거부면
+`REARM_REFUSED` → `NEW_RISK_HALT_CLEAR_REFUSED`). ⚠ 앞의 행은 **해제 호출 전에** 쓰이므로
+(`compose/_cli_ops.py:116` → `126`) 그 행만으로 풀렸다고 보지 않는다 — 확인은 inbox 다:
+`sqlite3 -readonly $L/inbox.sqlite3 "SELECT COUNT(*) FROM new_risk_halt"` → `0`. 판은 같은
+부팅의 **해제 영수증보다 앞선** 거부 틱을 세지 않으므로(#1420 ① · #1474), 그 뒤로 거부가 없으면
+«막힘» 줄은 그 세션에서 바로 내려간다.
+
+| 거부 | 뜻 · 다음 걸음 |
+| --- | --- |
+| `SEQ_MISMATCH` | `--seq` 가 지금 걸린 래치의 `evidence_seq` 가 아니다 — 잎의 `new_risk_halt` 를 다시 읽는다. 승인 파일 **이름**도 그 값이어야 한다 |
+| `NO_LATCH` | 지금 걸린 래치가 없다(이미 풀렸다) |
+| `QUORUM_REFUSED` | 승인 파일 문제가 **전부** 이 한 줄로 나온다(없음 · mode · 라벨 · seq · 항목 둘 · `DENY` · `TBD` · 이미 쓴 승인). **사유는 stderr 에 없다** — 잎의 `REARM_REFUSED` payload 가 적는다: `sqlite3 -readonly $L/evidence.sqlite3 "SELECT json_extract(payload_json,'\$.payload.reasons') FROM entries WHERE kind='REARM_REFUSED' ORDER BY seq DESC LIMIT 1"` |
+| `STORAGE_REFUSED` | 승인은 통과했는데 그 사이 래치가 다시 걸렸다(TOCTOU) — 다시 읽고 **새 seq 로 새 승인 파일**부터 |
 
 ### digest 재도출 (런타임 코드를 바꾼 PR)
 

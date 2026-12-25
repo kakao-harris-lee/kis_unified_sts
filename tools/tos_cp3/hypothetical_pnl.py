@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -13,6 +13,7 @@ from tools.tos_cp3.costs import CostAssumptions, load_cost_assumptions, round_tr
 
 __all__ = [
     "ASSUMPTIONS",
+    "SLIPPAGE_IN_FILL_PRICE",
     "ENTRY_KIND",
     "EXIT_KINDS",
     "LONG",
@@ -30,6 +31,7 @@ _EXECUTION_CONFIG = Path(__file__).resolve().parents[2] / "config" / "execution.
 
 EXIT_KINDS = frozenset({"FLAT"})
 
+# SAFETY: 참고 모델의 가정 목록이다 — 연구 모델은 점검이 제 목록을 싣는다(`fill_pnl_assumptions`). 여기에 고정해 두면 같은 리플레이의 포지션 줄이 «다음 봉 체결» 이라고 말하는 동안 손익 블록은 «결정 봉 종가 체결 · 슬리피지 없음» 이라고 적는다
 ASSUMPTIONS = (
     "FILL_AT_DECISION_BAR_CLOSE",
     "FILL_ALWAYS_ASSUMED",
@@ -38,6 +40,8 @@ ASSUMPTIONS = (
     "ONE_CONTRACT",
     "ONE_POSITION_AT_A_TIME",
 )
+
+SLIPPAGE_IN_FILL_PRICE = "fill model (adverse ticks in the fill price)"
 
 OPEN_MARK_BASIS = "OPEN_MARKED_TO_LAST_BAR"
 
@@ -197,6 +201,8 @@ def build_hypothetical_pnl(
     probe_rule_ids: frozenset[str] = frozenset(),
     session_ended: bool = True,
     fills: Mapping[str, Any] | None = None,
+    fill_assumptions: Sequence[str] | None = None,
+    fill_price_includes_slippage: bool = False,
     config_path: Path = _EXECUTION_CONFIG,
 ) -> dict[str, Any]:
     """진입 판단 봉과 다음 청산 판단 봉을 짝지어 «체결됐다면» 손익을 센다."""
@@ -214,6 +220,14 @@ def build_hypothetical_pnl(
             # SAFETY: 등록 전 계약·읽을 수 없는 파일·숫자가 아닌 비용률 모두 기존 비용 전 손익을 유지하고 비용 후 값만 미설정으로 낸다 — 여기서 예외가 올라가면 바 문서 내보내기 전체가 멈춘다
             pass
 
+    if fill_price_includes_slippage and costs.slippage is not None:
+        # SAFETY: 보수 시나리오의 체결가에는 이미 `adverse_slippage_ticks` 가 들어 있다 — 비용 쪽 슬리피지를 또 빼면 같은 비용을 두 번 세고(46,738.5원이 44,736.92원이 된다), 어느 쪽이 모델의 가정인지 읽는 사람이 알 수 없게 된다
+        costs = replace(
+            costs,
+            slippage=Decimal(0),
+            sources={**costs.sources, "slippage": SLIPPAGE_IN_FILL_PRICE},
+        )
+
     if fills is not None:
         # SAFETY: 시뮬레이션이 낸 체결만 센다 — 같은 봉들을 여기서 다시 짝지으면 체결 모델이 둘이 되고, 리플레이가 보여 준 손절 봉과 합계의 거래가 서로 다른 것을 말한다
         trades, open_entry = _simulated_pairs(
@@ -230,6 +244,7 @@ def build_hypothetical_pnl(
             instrument=instrument,
             session_ended=session_ended,
             costs=costs,
+            fill_assumptions=fill_assumptions,
         )
 
     for bar in bars:
@@ -272,6 +287,7 @@ def build_hypothetical_pnl(
         instrument=instrument,
         session_ended=session_ended,
         costs=costs,
+        fill_assumptions=fill_assumptions,
     )
 
 
@@ -287,6 +303,7 @@ def _document(
     instrument: str | None,
     session_ended: bool,
     costs: CostAssumptions,
+    fill_assumptions: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """미청산 포지션 처리와 합계 — 결정 짝짓기와 시뮬레이션 체결이 공유하는 꼬리."""
     open_position: dict[str, Any] | None = None
@@ -314,7 +331,9 @@ def _document(
         "multiplier_krw_per_point": contract.multiplier_krw_per_point,
         "price_field": contract.price_field,
         "price_scale": contract.price_scale,
-        "assumptions": list(ASSUMPTIONS),
+        "assumptions": list(
+            ASSUMPTIONS if fill_assumptions is None else fill_assumptions
+        ),
         "cost_assumptions": {
             "commission_rate": (
                 None if costs.commission_rate is None else _num(costs.commission_rate)

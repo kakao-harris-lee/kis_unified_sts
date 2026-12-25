@@ -10,6 +10,11 @@ from typing import Any
 import pytest
 
 from .._base import Cp3RunnerRefusal
+from ..conservative_fill import (
+    FILL_MODEL_CONSERVATIVE,
+    LIMIT_UNFILLED,
+    UNFILLED_REASONS,
+)
 from ..inspect_report import InspectReport, render_json, render_text
 from ..inspect_session import inspect_session
 from ..position_sim import (
@@ -18,10 +23,12 @@ from ..position_sim import (
     ENTRY_SIZE_DENIED,
     ENTRY_UNIT_UNAVAILABLE,
     FIELD_UNIT_SOURCE,
+    FILL_DAY_BOUNDARY,
     FILL_MODEL_NEXT_BAR,
     FILL_MODEL_SAME_BAR,
     FILL_PRICE_UNUSABLE,
     GAP_EXIT_FIRST_VISIBLE_BAR,
+    GAP_FILL_AFTER_SKIPPED_BARS,
     GAP_REENTRY_NEXT_BAR,
     POSITION_MODE_SIMULATED,
     load_simulation_config,
@@ -31,6 +38,11 @@ from . import _position_tree as tree
 _BASE_AS_OF_MS = 1_794_268_800_000
 
 _MINUTE_MS = 60_000
+
+_DAY_MS = 86_400_000
+
+# SAFETY: 봉의 거래일은 as_of_ms 의 **KST** 달력 날짜다 — UTC 로 재면 09:00 KST 봉이 전날로 적히고, 날 경계 판정이 하루 어긋난다
+_SESSION_DAY = "2026-11-10"
 
 _ENTRY_PRICE = 100_000
 
@@ -43,17 +55,25 @@ def _journal(
     step_ms: int = _MINUTE_MS,
     units: Sequence[Any] | None = None,
     opens: Sequence[int | None] | None = None,
+    highs: Sequence[int | None] | None = None,
+    lows: Sequence[int | None] | None = None,
 ) -> Path:
     """One journal line per ``(price, entry_window)`` pair, one bar apart."""
     lines: list[str] = []
     risk_units = [None] * len(prices) if units is None else list(units)
     fill_prices = [None] * len(prices) if opens is None else list(opens)
+    bar_highs = [None] * len(prices) if highs is None else list(highs)
+    bar_lows = [None] * len(prices) if lows is None else list(lows)
     for index, (price, window) in enumerate(zip(prices, windows, strict=True)):
         fields: dict[str, Any] = {"entry_window": window}
         if risk_units[index] is not None:
             fields[tree.RISK_UNIT_FIELD] = risk_units[index]
         if fill_prices[index] is not None:
             fields[tree.FILL_FIELD] = fill_prices[index]
+        if bar_highs[index] is not None:
+            fields[tree.HIGH_FIELD] = bar_highs[index]
+        if bar_lows[index] is not None:
+            fields[tree.LOW_FIELD] = bar_lows[index]
         if price is not None:
             fields[tree.PRICE_FIELD] = price
         lines.append(
@@ -81,19 +101,30 @@ def _inspect(
     step_ms: int = _MINUTE_MS,
     units: Sequence[Any] | None = None,
     opens: Sequence[int | None] | None = None,
+    highs: Sequence[int | None] | None = None,
+    lows: Sequence[int | None] | None = None,
     next_bar_fill_field: str | None = None,
+    conservative_fill: str | None = None,
     **tree_kwargs: Any,
 ) -> InspectReport:
     """Replay one hand-written bar path against a freshly written tenant tree."""
     config_dir = tree.write_tree(root, **tree_kwargs)
     return inspect_session(
         journal_path=_journal(
-            root, prices, windows, step_ms=step_ms, units=units, opens=opens
+            root,
+            prices,
+            windows,
+            step_ms=step_ms,
+            units=units,
+            opens=opens,
+            highs=highs,
+            lows=lows,
         ),
         strategy_path=config_dir / "strategies" / tree.STRATEGY_FILE_NAME,
         bindings_path=config_dir / "strategy_bindings.yaml",
         session_name="s3-fixture",
         next_bar_fill_field=next_bar_fill_field,
+        conservative_fill=conservative_fill,
     )
 
 
@@ -658,6 +689,8 @@ def test_the_last_bars_decision_is_left_unfilled(tmp_path: Path) -> None:
         "held_qty": 1,
         "decided_raw_event_id": report.bars[1].raw_event_id,
         "decided_time_kst": report.bars[1].time_kst,
+        "decided_session_day": _SESSION_DAY,
+        "limit_price": _ENTRY_PRICE,
     }
     document = json.loads(render_json(report))
     assert document["position"]["pending_fill"]["rule_id"] == tree.ENTRY_RULE_ID
@@ -675,7 +708,10 @@ def test_a_fill_bar_without_the_named_field_drops_that_decision_and_counts_it(
         next_bar_fill_field=tree.FILL_FIELD,
     )
 
-    assert report.position_unfilled == {FILL_PRICE_UNUSABLE: 1}
+    assert report.position_unfilled == {
+        **_seeded(FILL_PRICE_UNUSABLE),
+        FILL_PRICE_UNUSABLE: 1,
+    }
     assert report.bars[1].position == {"side": "FLAT", "held_qty": 0}
     assert report.bars[2].position == {"side": "FLAT", "held_qty": 0}
     assert report.round_trips == ()
@@ -704,19 +740,200 @@ def test_the_filled_quantity_is_the_one_derived_on_the_decision_bar(
     }
 
 
-def test_a_next_bar_fill_field_with_no_simulated_position_is_refused(
+def _seeded(*reasons: str) -> dict[str, int]:
+    """미체결 집계의 기대값 — 그 모델이 낼 수 있는 사유 전부가 0 으로 깔린다."""
+    return dict.fromkeys((*reasons, FILL_DAY_BOUNDARY), 0)
+
+
+def _conservative(**overrides: Any) -> str:
+    """The conservative scenario's assumptions, as the tool layer hands them over."""
+    plan: dict[str, Any] = {
+        "bar_high_field": tree.HIGH_FIELD,
+        "bar_low_field": tree.LOW_FIELD,
+        "tick_units": 2,
+        "limit_penetration_ticks": 1,
+        "adverse_slippage_ticks": 1,
+        "partial_fill_ratio": 1.0,
+        "reprice_bars": 0,
+    }
+    return json.dumps({**plan, **overrides})
+
+
+@pytest.mark.parametrize(
+    ("direction", "highs", "lows", "entry_price"),
+    [
+        ("LONG", None, (None, 99_998, None), 100_002),
+        ("SHORT", (None, 100_002, None), None, 99_998),
+    ],
+)
+def test_a_penetrated_limit_fills_at_the_adverse_price_and_is_visible_from_that_bar(
+    tmp_path: Path,
+    direction: str,
+    highs: tuple[int | None, ...] | None,
+    lows: tuple[int | None, ...] | None,
+    entry_price: int,
+) -> None:
+    """보수 시나리오: 관통한 봉에서 지정가보다 불리한 가격에 체결되고 그 봉부터 보인다."""
+    report = _inspect(
+        tmp_path,
+        _RESEARCH_PRICES,
+        _RESEARCH_WINDOWS,
+        highs=highs,
+        lows=lows,
+        conservative_fill=_conservative(),
+        direction=direction,
+    )
+
+    assert report.bars[1].position == {
+        "side": direction,
+        "held_qty": 1,
+        "entry_price": entry_price,
+        "entry_price_basis": "ORDER",
+        "unrealized": -2,
+        "unrealized_bp": 0,
+        "bars_held": 0,
+    }
+    assert report.position_unfilled == _seeded(*UNFILLED_REASONS)
+    assert report.position_simulation is not None
+    assert report.position_simulation["fill_model_id"] == FILL_MODEL_CONSERVATIVE
+
+
+def test_a_limit_the_next_bar_misses_is_repriced_rather_than_counted(
     tmp_path: Path,
 ) -> None:
-    """A report that quietly kept the other model's position would be read as this one's."""
-    with pytest.raises(Cp3RunnerRefusal, match="next-bar fill field"):
+    """재지정이 남아 있으면 그 결정은 미체결로 세지 않고 이 봉의 가격으로 다시 낸다."""
+    report = _inspect(
+        tmp_path,
+        (_ENTRY_PRICE, 99_500),
+        (True, False),
+        lows=(None, _ENTRY_PRICE),
+        conservative_fill=_conservative(reprice_bars=1),
+    )
+
+    assert report.position_unfilled == _seeded(*UNFILLED_REASONS)
+    assert report.position_pending_fill is not None
+    assert report.position_pending_fill["decision_kind"] == "ACTION"
+    assert report.position_pending_fill["rule_id"] == tree.ENTRY_RULE_ID
+    assert report.position_pending_fill["limit_price"] == 99_500
+    assert report.round_trips == ()
+
+
+def test_a_limit_that_outlives_its_repricings_is_counted_unfilled(
+    tmp_path: Path,
+) -> None:
+    """다시 낼 횟수가 끝나면 그 결정은 체결되지 않은 채 세고 버린다 — 나중 봉에 체결하지 않는다."""
+    report = _inspect(
+        tmp_path,
+        (_ENTRY_PRICE, 99_500),
+        (True, False),
+        lows=(None, _ENTRY_PRICE),
+        conservative_fill=_conservative(),
+    )
+
+    assert report.position_unfilled == {
+        **_seeded(*UNFILLED_REASONS),
+        LIMIT_UNFILLED: 1,
+    }
+    assert report.position_pending_fill is None
+    assert report.bars[1].position == {"side": "FLAT", "held_qty": 0}
+
+
+@pytest.mark.parametrize(
+    ("next_bar_fill_field", "conservative_fill"),
+    [(tree.FILL_FIELD, None), (None, _conservative(reprice_bars=1))],
+    ids=["next_bar", "conservative_reprice"],
+)
+def test_a_pending_decision_does_not_cross_the_trading_day_boundary(
+    tmp_path: Path, next_bar_fill_field: str | None, conservative_fill: str | None
+) -> None:
+    """라이브의 DAY 주문은 그날 만료된다 — 어제의 보류 결정은 오늘 첫 봉에 체결되지 않는다."""
+    report = _inspect(
+        tmp_path,
+        (_ENTRY_PRICE, _ENTRY_PRICE),
+        (True, False),
+        step_ms=_DAY_MS,
+        opens=(None, _ENTRY_PRICE),
+        lows=(None, 99_990),
+        next_bar_fill_field=next_bar_fill_field,
+        conservative_fill=conservative_fill,
+    )
+
+    assert report.position_unfilled is not None
+    assert report.position_unfilled[FILL_DAY_BOUNDARY] == 1
+    assert report.round_trips == ()
+    assert report.position_open_fill is None
+    assert report.position_pending_fill is None
+
+
+def test_a_fill_after_a_skipped_bar_is_counted_but_not_blocked(
+    tmp_path: Path,
+) -> None:
+    """저널에 봉이 빠져도 체결은 막지 않는다 — 그 수를 따로 세어 보고에 싣는다."""
+    report = _inspect(
+        tmp_path,
+        (_ENTRY_PRICE, _ENTRY_PRICE),
+        (True, False),
+        step_ms=2 * _MINUTE_MS,
+        opens=(None, _ENTRY_PRICE),
+        next_bar_fill_field=tree.FILL_FIELD,
+    )
+
+    assert report.bars[1].position is not None
+    assert report.bars[1].position["entry_price"] == _ENTRY_PRICE
+    assert report.position_live_gap is not None
+    assert report.position_live_gap[GAP_FILL_AFTER_SKIPPED_BARS] == 1
+
+
+@pytest.mark.parametrize(("reprice_bars", "unfilled"), [(0, 7), (1, 3)])
+def test_a_working_limit_is_not_replaced_by_the_same_bars_decision(
+    tmp_path: Path, reprice_bars: int, unfilled: int
+) -> None:
+    """재호가 상한이 실제로 상한이다 — 매 봉 새로 걸면 횟수가 되돌아가 미체결이 세어지지 않는다."""
+    bars = 8
+    report = _inspect(
+        tmp_path,
+        (_ENTRY_PRICE,) * bars,
+        (True,) * bars,
+        lows=(_ENTRY_PRICE,) * bars,
+        conservative_fill=_conservative(reprice_bars=reprice_bars),
+    )
+
+    assert report.position_unfilled is not None
+    assert report.position_unfilled[LIMIT_UNFILLED] == unfilled
+    assert report.round_trips == ()
+
+
+def test_naming_both_research_fill_models_is_refused(tmp_path: Path) -> None:
+    """두 모델은 같은 결정을 서로 다른 가격에 체결한다 — 하나만 돈다."""
+    with pytest.raises(Cp3RunnerRefusal):
         _inspect(
             tmp_path,
             (_ENTRY_PRICE,),
             (True,),
             opens=(_ENTRY_PRICE,),
             next_bar_fill_field=tree.FILL_FIELD,
+            conservative_fill=_conservative(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("next_bar_fill_field", "conservative_fill"),
+    [("open_x100", None), (None, _conservative())],
+)
+def test_a_research_fill_model_with_no_simulated_position_is_refused(
+    tmp_path: Path, next_bar_fill_field: str | None, conservative_fill: str | None
+) -> None:
+    """A report that quietly kept the other model's position would be read as this one's."""
+    with pytest.raises(Cp3RunnerRefusal):
+        _inspect(
+            tmp_path,
+            (_ENTRY_PRICE,),
+            (True,),
+            opens=(_ENTRY_PRICE,),
             marketfeed=False,
             position_refs=False,
+            next_bar_fill_field=next_bar_fill_field,
+            conservative_fill=conservative_fill,
         )
 
 

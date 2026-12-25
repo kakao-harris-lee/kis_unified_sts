@@ -153,8 +153,8 @@ def _reduce_error(error: str) -> str:
     return head
 
 
-def _kst_bar_time(raw_event_id: str | None) -> str | None:
-    """봉 id 의 KST ``HH:MM``. 읽히지 않으면 ``None`` — 시각을 지어내지 않는다."""
+def _kst_bar_start(raw_event_id: str | None) -> _dt.datetime | None:
+    """봉 id 가 가리키는 KST 시작 시각. 읽히지 않으면 ``None`` — 지어내지 않는다."""
     if raw_event_id is None:
         return None
     try:
@@ -162,7 +162,13 @@ def _kst_bar_time(raw_event_id: str | None) -> str | None:
         start = _dt.datetime.strptime(stamp, si._RAW_EVENT_ID_STAMP_FORMAT)
     except (IndexError, ValueError):
         return None
-    return start.astimezone(status_board.KST).strftime("%H:%M")
+    return start.astimezone(status_board.KST)
+
+
+def _kst_bar_time(raw_event_id: str | None) -> str | None:
+    """봉 id 의 KST ``HH:MM``. 읽히지 않으면 ``None`` — 시각을 지어내지 않는다."""
+    start = _kst_bar_start(raw_event_id)
+    return None if start is None else start.strftime("%H:%M")
 
 
 def _bar_at_or_before(records: Sequence[dict[str, Any]], seq: int | None) -> str | None:

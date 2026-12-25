@@ -37,10 +37,10 @@ genuinely-unsafe tests are marked `@pytest.mark.serial` (registered in
 `pyproject.toml`) and run in a second, non-parallel pass where there is no
 concurrent worker to race them. xdist workers are separate **processes**, so
 in-process singletons are already isolated; the only cross-worker hazards are
-*external* shared state, which the serial pass removes:
+*external* shared state, which the serial pass removes. The two Redis entries
+this list carried (`test_graceful_shutdown.py`, `test_redis_tls.py`) are gone —
+since 2026-12-25 no test in the tree opens a Redis connection:
 
-- `tests/integration/test_graceful_shutdown.py` — shared Redis DB 1 keys
-- `tests/integration/test_redis_tls.py` — real Redis, short socket timeouts
 - `tests/unit/kis/test_rate_limiter.py::...test_acquire_respects_penalty` — wall-clock timing
 - `tests/unit/dashboard/routes/test_health.py::...test_caches_response_1s` — 1s cache window
 

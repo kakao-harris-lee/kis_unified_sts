@@ -13,6 +13,10 @@ PRICE_FIELD = "close_x100"
 
 FILL_FIELD = "open_x100"
 
+HIGH_FIELD = "high_x100"
+
+LOW_FIELD = "low_x100"
+
 BAR_INTERVAL_MS = 60_000
 
 STOP_LOSS_BP = -50

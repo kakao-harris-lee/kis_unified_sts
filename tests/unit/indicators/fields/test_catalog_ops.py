@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from datetime import datetime, timedelta
 from typing import Any
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from shared.indicators.fields import (
@@ -26,6 +30,99 @@ def _values(fields: list[dict[str, Any]], bars: list[FieldBar]) -> list[dict[str
 
 def _last(fields: list[dict[str, Any]], bars: list[FieldBar]) -> dict[str, Any]:
     return _values(fields, bars)[-1]
+
+
+def _frame(sessions: int = 3, bars_per_session: int = 120) -> pd.DataFrame:
+    """Seeded synthetic 1-minute OHLCV, the frame the retired parity run used."""
+    rng = np.random.RandomState(11)
+    rows = []
+    price = 350.0
+    for day in range(sessions):
+        day_ts = datetime(2026, 4, 6 + day, 9, 0, 0)
+        for index in range(bars_per_session):
+            price += float(rng.normal(0.0, 0.15))
+            high = price + float(abs(rng.normal(0.1, 0.05)))
+            low = price - float(abs(rng.normal(0.1, 0.05)))
+            rows.append(
+                {
+                    "timestamp": day_ts + timedelta(minutes=index),
+                    "open": price - 0.05,
+                    "high": high,
+                    "low": low,
+                    "close": price,
+                    "volume": int(rng.randint(50, 500)),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _edge_frame() -> pd.DataFrame:
+    """A frame built out of the shapes that break a careless VWAP."""
+    rng = np.random.RandomState(29)
+    rows: list[dict[str, Any]] = []
+
+    def add(day: int, minute_offsets: Iterable[int], volumes: Iterable[float]) -> None:
+        nonlocal price
+        day_ts = datetime(2026, 4, 6 + day, 8, 45, 0)
+        for offset, volume in zip(minute_offsets, volumes):
+            price += float(rng.normal(0.0, 0.12))
+            high = price + float(abs(rng.normal(0.08, 0.04)))
+            low = price - float(abs(rng.normal(0.08, 0.04)))
+            rows.append(
+                {
+                    "timestamp": day_ts + timedelta(minutes=offset),
+                    "open": price - 0.05,
+                    "high": high,
+                    "low": low,
+                    "close": price,
+                    "volume": volume,
+                }
+            )
+
+    price = 350.0
+    add(0, range(130), [float(rng.randint(50, 400)) for _ in range(130)])
+    day2_minutes = list(range(95))
+    day2_volumes = [
+        0.0 if index < 25 or index % 17 == 0 else float(rng.randint(50, 400))
+        for index in range(len(day2_minutes))
+    ]
+    add(1, day2_minutes, day2_volumes)
+    day3_minutes = [m for m in range(110) if not 30 <= m < 40]
+    add(
+        2,
+        day3_minutes,
+        [
+            0.0 if index % 23 == 0 else float(rng.randint(50, 400))
+            for index in range(len(day3_minutes))
+        ],
+    )
+    add(3, range(60), [0.0] * 60)
+    return pd.DataFrame(rows)
+
+
+def _field_bars(df: pd.DataFrame) -> list[FieldBar]:
+    """Every frame row as a :class:`FieldBar`, in order."""
+    return [
+        FieldBar.create(
+            row.timestamp,
+            open=float(row.open),
+            high=float(row.high),
+            low=float(row.low),
+            close=float(row.close),
+            volume=float(row.volume),
+        )
+        for row in df.itertuples(index=False)
+    ]
+
+
+@pytest.fixture(scope="module")
+def frame() -> pd.DataFrame:
+    return _frame()
+
+
+@pytest.fixture(scope="module")
+def edge_frame() -> pd.DataFrame:
+    return _edge_frame()
 
 
 class TestCatalogShape:
@@ -323,6 +420,49 @@ class TestSessionVwapTypical:
     def test_zero_volume_session_falls_back_to_the_close(self) -> None:
         bars = [bar(0, high=10.0, low=8.0, close=9.25, volume=0.0)]
         assert _last(self.FIELDS, bars)["vwap"] == 9.25
+
+    @pytest.mark.parametrize(
+        ("frame_name", "exercises_the_fallback"),
+        (("frame", False), ("edge_frame", True)),
+    )
+    def test_matches_a_restatement_over_a_synthetic_frame(
+        self,
+        frame_name: str,
+        exercises_the_fallback: bool,
+        request: pytest.FixtureRequest,
+    ) -> None:
+        """Every bit of a 300+ bar frame, against the same expression restated."""
+        frame = request.getfixturevalue(frame_name)
+        highs = frame["high"].to_numpy(dtype=float)
+        lows = frame["low"].to_numpy(dtype=float)
+        closes = frame["close"].to_numpy(dtype=float)
+        volumes = frame["volume"].to_numpy(dtype=float)
+        dates = [pd.Timestamp(ts).date() for ts in frame["timestamp"]]
+
+        expected: list[float] = []
+        fallbacks = 0
+        session_start = 0
+        for index in range(len(frame)):
+            if index > 0 and dates[index] != dates[index - 1]:
+                session_start = index
+            slice_v = volumes[session_start : index + 1]
+            typical_price = (
+                highs[session_start : index + 1]
+                + lows[session_start : index + 1]
+                + closes[session_start : index + 1]
+            ) / 3.0
+            total_vol = slice_v.sum()
+            if total_vol > 0:
+                expected.append(float((typical_price * slice_v).sum() / total_vol))
+            else:
+                expected.append(float(closes[index]))
+                fallbacks += 1
+
+        observed = [
+            values["vwap"] for values in _values(self.FIELDS, _field_bars(frame))
+        ]
+        assert observed == expected
+        assert (fallbacks > 0) is exercises_the_fallback
 
 
 class TestArithmeticOps:

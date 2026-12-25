@@ -16,16 +16,11 @@ project_root = Path(__file__).parent.parent.resolve()
 sys.path.insert(0, str(project_root))
 
 from tests.support import git_env, hermetic_env  # noqa: E402
-from tests.support.live_infra import (  # noqa: E402
-    live_infra_enabled,
-    redis_failure,
-    redis_unreachable_message,
-    skip_reason,
-)
+from tests.support.live_infra import live_infra_enabled, skip_reason  # noqa: E402
 
-_LIVE_INFRA_TEST_PATHS = {
-    "tests/integration/test_redis_tls.py",
-}
+# SAFETY: 비어 있어도 이 집합과 아래 표시 루프는 남긴다 — 실제 인프라를 쓰는 시험을
+#         여기 적지 않으면 기본 세션이 paper 런타임과 공유하는 Redis DB 1 에 붙는다 (#698).
+_LIVE_INFRA_TEST_PATHS: set[str] = set()
 
 
 HERMETIC_SESSION = True
@@ -170,26 +165,6 @@ def token_cache_snapshot():
     return TOKEN_CACHE_SNAPSHOT
 
 
-_REDIS_PROBE: tuple[str | None] | None = None
-
-
-def _redis_failure_once() -> str | None:
-    """Ping Redis at most once per process; return why it is unusable."""
-    global _REDIS_PROBE
-    if _REDIS_PROBE is None:
-        _REDIS_PROBE = (redis_failure(),)
-    return _REDIS_PROBE[0]
-
-
-def pytest_runtest_setup(item):
-    """Fail — never skip — a live-infra test that cannot reach Redis."""
-    if "live_infra" not in item.keywords or not live_infra_enabled():
-        return
-    failure = _redis_failure_once()
-    if failure is not None:
-        pytest.fail(redis_unreachable_message(failure), pytrace=False)
-
-
 @pytest.fixture(scope="session")
 def hermetic_session_state():
     """How this session was configured, for the guard tests to assert on."""
@@ -198,7 +173,6 @@ def hermetic_session_state():
         live_infra_enabled=live_infra_enabled(),
         token_cache_dir=TOKEN_CACHE_DIR,
         token_cache_base=TOKEN_CACHE_BASE,
-        redis_probed=lambda: _REDIS_PROBE is not None,
     )
 
 

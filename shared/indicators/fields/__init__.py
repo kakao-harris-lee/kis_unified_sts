@@ -36,10 +36,10 @@ Scope (P2-a): the catalog, the schema and loader, the evaluator, and their unit
 goldens. The per-tenant ``fields.yaml`` files, the byte-identity harness against
 the legacy-driven producer, and the producer switch itself are P2-b and P2-c.
 
-Firewall: this package is inside ``shared.indicators``, one of the six
+Firewall: this package is inside ``shared.indicators``, one of the four
 pure-commons packages ``tos`` may import, so it must stay pure. It imports only
 stdlib, numpy, pandas, PyYAML, ``shared.determinism`` and ``shared.indicators``
-— never ``shared.backtest``, ``shared.decision``, ``services`` or ``cli``. The
+— never ``shared.decision``, ``services`` or ``cli``. The
 consequence (and the reason the legacy definitions are repeated here under test
 rather than imported) is documented in
 :mod:`shared.indicators.fields.bar`.

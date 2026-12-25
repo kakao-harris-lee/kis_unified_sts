@@ -578,6 +578,8 @@ def _fold_leaf(
             "discarded_unsent_reason": discarded_unsent.get(attempt),
             "reopened": attempt in reopened,
             "leaf": str(report.path),
+            # SAFETY: 그 주문을 낸 결정 봉을 찾는 열쇠다 — 브로커가 거래일을 적지 않은 주문의 날짜는 잎 이름이 아니라 이 seq 앞의 봉에서만 나온다(#1489)
+            "order_seq": order.seq,
             "send_started_time": started_time,
             "send_latency_ms": latency_ms,
             "partial_fills": partial_rows.get(attempt, []),
@@ -721,10 +723,16 @@ def _sole(values: Any) -> str | None:
     return distinct.pop() if len(distinct) == 1 else None
 
 
+def _fifo_set(leaf: LeafReport) -> str:
+    """그 잎의 체결이 어느 벌에서 FIFO 로 맞춰지는가 — 계좌 하나가 한 벌이다."""
+    # SAFETY: 계좌를 모르는 잎(SEND_SEALED 가 없거나 한 잎이 계좌 둘을 적은 잎)은 그 잎만의 벌로 둔다 — 모름끼리 합치면 다른 계좌의 매수를 소모한 매도가 «짝지어졌다» 로 조용히 지나간다
+    return leaf.account or f"leaf:{leaf.path}"
+
+
 def match_symbols(leaves: Sequence[LeafReport]) -> dict[str, SymbolReport]:
     """잎 보고서들을 종목별로 짝지은 결과 — :func:`build_report` 가 접기 **전**의 그것."""
     by_symbol: dict[str, SymbolReport] = {}
-    fills_by_symbol: dict[str, list[Fill]] = {}
+    fills_by_symbol: dict[str, list[tuple[str, Fill]]] = {}
     for leaf in leaves:
         if not (leaf.fills or leaf.attempts or leaf.unattributed_fills):
             continue
@@ -734,13 +742,18 @@ def match_symbols(leaves: Sequence[LeafReport]) -> dict[str, SymbolReport]:
             attempt for attempt in leaf.attempts if _needs_an_operators_eye(attempt)
         )
         report.unattributed_fills.extend(leaf.unattributed_fills)
-        fills_by_symbol.setdefault(symbol, []).extend(leaf.fills)
-    for symbol, fills in fills_by_symbol.items():
-        _fifo(
-            by_symbol[symbol],
-            sorted(fills, key=lambda f: (f.trading_date, f.leaf_order, f.seq)),
+        fifo_set = _fifo_set(leaf)
+        fills_by_symbol.setdefault(symbol, []).extend(
+            (fifo_set, fill) for fill in leaf.fills
         )
+    for symbol, fills in fills_by_symbol.items():
+        _fifo(by_symbol[symbol], sorted(fills, key=lambda item: _fill_order(item[1])))
     return by_symbol
+
+
+def _fill_order(fill: Fill) -> tuple[str, int, int]:
+    """체결을 늘어놓는 순서 — 거래일, 잎을 읽은 순서, 그 잎 안의 seq."""
+    return (fill.trading_date, fill.leaf_order, fill.seq)
 
 
 def build_report(leaves: list[LeafReport]) -> dict[str, Any]:
@@ -786,10 +799,16 @@ def _needs_an_operators_eye(attempt: dict[str, Any]) -> bool:
     )
 
 
-def _fifo(report: SymbolReport, fills: list[Fill]) -> None:
-    """FIFO 매칭. 가격을 모르는 체결은 손익에서 빼고 그 날을 «손익 모름» 으로 표시한다."""
-    lots: deque[list[Any]] = deque()
-    for fill in fills:
+def _fifo(report: SymbolReport, fills: list[tuple[str, Fill]]) -> None:
+    """FIFO 매칭. 가격을 모르는 체결은 손익에서 빼고 그 날을 «손익 모름» 으로 표시한다.
+
+    짝짓기는 벌(:func:`_fifo_set`, 곧 계좌) 안에서만 한다 — 벌 안에서는 잎을 넘어
+    맞추므로, 재시작으로 보관된 잎의 매수를 살아 있는 잎의 매도가 닫는다.
+    """
+    # SAFETY: 계좌를 넘어 맞추면 계좌를 바꾼 뒤의 매도가 옛 계좌의 매수를 소모해, 어느 lot 이 열려 있는지와 그 진입 거래일이 바뀐다 — 계좌 위험의 «원장 밖 청산» 이 그 날짜로 거부된다(#1489)
+    lots_by_set: dict[str, deque[list[Any]]] = {}
+    for fifo_set, fill in fills:
+        lots = lots_by_set.setdefault(fifo_set, deque())
         row = report.days.setdefault(fill.trading_date, _DayRow())
         if fill.side == BUY:
             row.buy_fills += 1
@@ -836,8 +855,18 @@ def _fifo(report: SymbolReport, fills: list[Fill]) -> None:
                     lots.popleft()
             if remaining > 0:
                 report.unmatched_sell_fills.append(_fill_document(fill, remaining))
-        row.open_quantity_end = sum((lot[0] for lot in lots), Decimal(0))
-    report.open_lot_fills = [(lot[2], lot[0]) for lot in lots if lot[0] > 0]
+        row.open_quantity_end = sum(
+            (lot[0] for queue in lots_by_set.values() for lot in queue), Decimal(0)
+        )
+    report.open_lot_fills = sorted(
+        (
+            (lot[2], lot[0])
+            for queue in lots_by_set.values()
+            for lot in queue
+            if lot[0] > 0
+        ),
+        key=lambda item: _fill_order(item[0]),
+    )
     report.open_lots = [
         _fill_document(fill, left) for fill, left in report.open_lot_fills
     ]

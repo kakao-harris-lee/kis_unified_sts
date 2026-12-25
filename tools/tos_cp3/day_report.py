@@ -2094,14 +2094,15 @@ def read_end_check(
 
 
 def _end_check_disagrees(end_check: dict[str, Any] | None, holding: int) -> bool:
-    """증거의 마감 보유와 브로커 조회가 «주식이 남았는가» 에서 갈리는가."""
+    """증거의 마감 보유와 브로커 조회가 **몇 주 남았는가** 에서 갈리는가."""
     if end_check is None:
         return False
     if end_check["outcome"] == END_CHECK_FLAT:
         return holding > 0
     if end_check["outcome"] == END_CHECK_NOT_FLAT:
         qty = end_check["holding_qty"]
-        return qty is not None and qty > 0 and holding == 0
+        # SAFETY: 수를 보지 않고 «둘 다 0 이 아니다» 로 넘기면 브로커 1 주 · 원장 5 주가 일치로 지나간다 — 12-21~12-23 이 그렇게 가려졌다(#1489)
+        return qty is not None and qty != holding
     return False
 
 
