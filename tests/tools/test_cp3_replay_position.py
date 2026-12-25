@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -63,14 +64,22 @@ def shipped_bindings() -> dict[str, Any]:
 TICK_WON = 100.0
 
 
-def _frame(*, up: float = TICK_WON, down: float = TICK_WON) -> pd.DataFrame:
-    """합성 주식 분봉 두 세션 — 삼각파라 세션 VWAP 왕복이 생기고 값이 결정론적이다."""
+def _frame(
+    *,
+    up: float = TICK_WON,
+    down: float = TICK_WON,
+    sessions: Sequence[date] = SESSIONS,
+    active: frozenset[date] | None = None,
+) -> pd.DataFrame:
+    """합성 주식 분봉 — 삼각파라 왕복이 생기고, ``active`` 밖의 세션은 움직이지 않는다."""
     rows: list[dict[str, Any]] = []
     price = 100_000.0
-    for day in SESSIONS:
+    for day in sessions:
         opening = datetime(day.year, day.month, day.day, 9, 0)
+        moves = active is None or day in active
         for minute in range(BARS_PER_SESSION):
-            price += up if (minute // 11) % 2 == 0 else -down
+            if moves:
+                price += up if (minute // 11) % 2 == 0 else -down
             rows.append(
                 {
                     "timestamp": opening + timedelta(minutes=minute),
@@ -144,6 +153,26 @@ FILL_FIELD = "open_x100"
 
 # SAFETY: `tos/runtime/cp3/position_sim.py::FILL_MODEL_NEXT_BAR` 의 값을 여기 적어 둔다(`tools/` 는 방화벽 때문에 그것을 import 하지 못한다) — 두 값이 어긋나면 정답 머리가 연구 모델의 표를 참고 모델의 것으로 적고 이 시험은 그대로 통과한다
 NEXT_BAR_FILL_MODEL_ID = "next_bar_price"
+
+
+SPAN: tuple[date, ...] = (
+    date(2026, 9, 14),
+    date(2026, 9, 15),
+    date(2026, 9, 16),
+    date(2026, 9, 17),
+)
+
+
+@pytest.fixture(scope="module")
+def research_span() -> rp.ReplayResult:
+    """네 세션 가운데 둘만 움직이는 구간 — 거래 없는 거래일이 표본에 드는지 본다."""
+    return rp.replay(
+        SHIPPED_TREE.name,
+        symbol=SYMBOL,
+        bars=_frame(sessions=SPAN, active=frozenset({SPAN[0], SPAN[2]})),
+        min_bars_per_day=0,
+        next_bar_fill_field=FILL_FIELD,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -241,6 +270,20 @@ def test_the_research_run_halts_its_judgment_while_slippage_is_unset(
     assert research.research["verdict"] == ALPHA_UNPROVEN
     assert research.research["halts"]
     assert "sharpe_daily_annualized" not in research.research
+
+
+def test_the_daily_sample_covers_every_replayed_session(
+    research_span: rp.ReplayResult,
+) -> None:
+    """표본의 날 수는 재생된 거래일 수다 — 거래가 있던 날만 세면 Sharpe 가 부풀려진다."""
+    assert research_span.research is not None
+    replayed = {str(bar["time_kst"])[:10] for bar in research_span.bars}
+    traded = {
+        str(trade["entry_time_kst"])[:10] for trade in research_span.pnl["trades"]
+    }
+
+    assert len(replayed) > len(traded) >= 1
+    assert research_span.research["days"] == len(replayed)
 
 
 def test_the_reference_run_carries_no_daily_metrics(shipped: rp.ReplayResult) -> None:

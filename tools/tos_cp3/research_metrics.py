@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -15,6 +16,7 @@ __all__ = [
     "HALT_COSTS_UNSET",
     "HALT_NO_DAILY_SAMPLE",
     "TRADING_DAYS_PER_YEAR",
+    "DailySample",
     "block_bootstrap_totals",
     "daily_after_cost_krw",
     "research_metrics",
@@ -41,11 +43,14 @@ def _decimal(raw: Any) -> Decimal | None:
 
 
 def daily_after_cost_krw(
-    pnl: Mapping[str, Any],
-) -> tuple[list[tuple[str, Decimal]], tuple[str, ...]]:
-    """``(날짜별 비용 후 손익, 성과 판정을 멈추는 사유)`` — 한 리플레이 문서 하나에서만."""
+    pnl: Mapping[str, Any], session_days: Sequence[str]
+) -> DailySample:
+    """``session_days`` 의 **모든** 거래일에 대한 비용 후 손익 — 거래 없는 날은 0 이다."""
     halts: list[str] = list(pnl.get("after_costs_excludes") or [])
-    totals: dict[str, Decimal] = {}
+    # SAFETY: 재생된 거래일 전부를 0 으로 깔고 시작한다 — 거래가 있던 날만 표본에 넣으면 √252 연율화가 «거래한 날» 을 1년치로 세어 Sharpe 를 거래 빈도만큼 부풀리고(20거래일 중 2일 거래에서 33.67 대 4.87), 블록 부트스트랩의 블록도 달력의 연속이 아니게 된다
+    totals: dict[str, Decimal] = dict.fromkeys(session_days, Decimal(0))
+    traded = 0
+    forced = Decimal(0)
     for trade in pnl.get("trades") or []:
         if not isinstance(trade, Mapping):
             continue
@@ -54,6 +59,10 @@ def daily_after_cost_krw(
             if HALT_COSTS_UNSET not in halts:
                 halts.append(HALT_COSTS_UNSET)
             continue
+        if trade.get("forced_close"):
+            # SAFETY: 마지막 봉에서 강제 청산된 거래는 체결이 아니라 평가다 — 일별 표본에 넣으면 구간 끝에 열려 있던 포지션의 미실현 손익이 그날의 «실현» 손익으로 서고, 보수 모델에서는 관통도 불리한 틱도 없이 종가에 체결된 셈이 된다(계획 §4.3 «보유 중 평가손익과 미청산은 별도 보고»)
+            forced += net
+            continue
         # SAFETY: 진입한 날에 올린다 — 날을 넘겨 청산된 거래를 청산일에 올리면 그날 포지션을 열지도 않은 세션의 줄에 손익이 서고, 일별 Sharpe 의 표본 하나가 통째로 엉뚱한 날짜에 선다
         day = str(trade.get("entry_time_kst") or "")[:10]
         if len(day) != 10:
@@ -61,9 +70,26 @@ def daily_after_cost_krw(
                 halts.append(HALT_COSTS_UNSET)
             continue
         totals[day] = totals.get(day, Decimal(0)) + net
-    if not totals:
+        traded += 1
+    if not traded:
+        # SAFETY: 거래가 한 건도 없으면 0 으로 깔린 날들은 표본이 아니라 빈 달력이다 — 그대로 지표를 내면 «변동 0» 이 안정적인 전략으로 읽힌다
         halts.append(HALT_NO_DAILY_SAMPLE)
-    return [(day, totals[day]) for day in sorted(totals)], tuple(halts)
+    return DailySample(
+        daily=[(day, totals[day]) for day in sorted(totals)],
+        halts=tuple(halts),
+        trades=traded,
+        forced_close_after_cost_krw=forced,
+    )
+
+
+@dataclass(frozen=True)
+class DailySample:
+    """일별 표본과 그 표본에 넣지 않은 것 — 계획 §4.3 의 «별도 보고» 가 여기서 갈린다."""
+
+    daily: list[tuple[str, Decimal]]
+    halts: tuple[str, ...]
+    trades: int
+    forced_close_after_cost_krw: Decimal
 
 
 def block_bootstrap_totals(
@@ -91,6 +117,8 @@ def research_metrics(
     *,
     halts: Sequence[str] = (),
     fill_model_id: str,
+    trades: int = 0,
+    forced_close_after_cost_krw: Decimal = Decimal(0),
     block_days: int | None = None,
     draws: int = 2000,
     seed: int = 0,
@@ -100,9 +128,11 @@ def research_metrics(
     document: dict[str, Any] = {
         "fill_model_id": fill_model_id,
         "days": len(daily),
+        "trades": trades,
         "halts": list(halts),
         "verdict": verdict,
         "daily_after_cost_krw": [[day, str(value)] for day, value in daily],
+        "forced_close_after_cost_krw": str(forced_close_after_cost_krw),
     }
     if verdict is not None:
         return document

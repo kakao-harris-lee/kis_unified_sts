@@ -134,13 +134,19 @@ ASSUMPTION_FILL_AT_LIMIT = "FILL_AT_LIMIT_WITH_PENETRATION_AND_ADVERSE_SLIPPAGE"
 
 ASSUMPTION_FILL_NOT_ASSUMED = "FILL_NOT_ASSUMED_UNFILLED_COUNTED"
 
+# SAFETY: 체결과 무관한 나머지 가정도 같은 사본이다 — 보수 모델은 체결가가 불리한 틱을 이미 담으므로 그 목록에서 NO_SLIPPAGE 를 뺀다(남겨 두면 같은 줄에 «슬리피지 없음» 과 «불리한 슬리피지» 가 나란히 찍힌다)
+ASSUMPTION_NO_SLIPPAGE = "NO_SLIPPAGE"
+
+_OTHER_ASSUMPTIONS = ("NO_FEES", "ONE_CONTRACT", "ONE_POSITION_AT_A_TIME")
+
 RESEARCH_FILL_NOTE = (
     "거래일 경계를 넘는 보류 결정은 체결하지 않고 "
     f"{FILL_DAY_BOUNDARY} 로 센다 — 라이브가 보내는 DAY 주문은 그날 장 마감에 만료되므로, "
     "어느 날 마지막 봉의 결정을 다음 거래일 첫 봉에 체결하면 라이브가 내지 않을 체결이 된다. "
     "보수 시나리오의 재호가도 여기서 끝난다(다시 걸려면 라이브가 새 주문을 내야 한다). "
-    "거래일은 봉의 KST 달력 날짜다 — 주간 세션(09:00~15:45)만 리플레이하므로 세션과 날짜가 "
-    "같고, 자정을 넘는 야간 세션을 담게 되면 이 비교부터 고쳐야 한다. "
+    "거래일은 봉의 KST 달력 날짜다 — 주간 세션(선물 08:45, 주식 09:00 시작)만 "
+    "리플레이하므로 세션과 날짜가 같고, 자정을 넘는 야간 세션을 담게 되면 이 비교부터 "
+    "고쳐야 한다. "
     f"저널에 빠진 봉이 있으면 t+1 은 1분 뒤가 아니라 저널의 다음 봉이다 — 그 체결은 막지 "
     f"않고 {GAP_FILL_AFTER_SKIPPED_BARS} 로 따로 센다. "
     "포지션이 처음 보이는 봉의 bars_held 는 참고 모델에서 1, 연구 모델에서 0 이다(체결이 한 "
@@ -220,12 +226,23 @@ class FillModel:
     def pnl_assumptions(self) -> tuple[str, ...]:
         """이 모델이 손익 블록에 싣는 가정 이름 — 체결에 관한 두 줄만 모델을 따른다."""
         if self.plan is not None:
-            return (ASSUMPTION_FILL_AT_LIMIT, ASSUMPTION_FILL_NOT_ASSUMED)
+            return (
+                ASSUMPTION_FILL_AT_LIMIT,
+                ASSUMPTION_FILL_NOT_ASSUMED,
+                *_OTHER_ASSUMPTIONS,
+            )
         if self.price_field_key is None:
-            return (ASSUMPTION_FILL_AT_DECISION_BAR_CLOSE, ASSUMPTION_FILL_ALWAYS)
+            return (
+                ASSUMPTION_FILL_AT_DECISION_BAR_CLOSE,
+                ASSUMPTION_FILL_ALWAYS,
+                ASSUMPTION_NO_SLIPPAGE,
+                *_OTHER_ASSUMPTIONS,
+            )
         return (
             f"{ASSUMPTION_FILL_AT_NEXT_BAR}_{self.price_field_key.upper()}",
             ASSUMPTION_FILL_NOT_ASSUMED,
+            ASSUMPTION_NO_SLIPPAGE,
+            *_OTHER_ASSUMPTIONS,
         )
 
     def as_json(self) -> dict[str, object]:
@@ -882,6 +899,9 @@ class PositionSimulation:
         # SAFETY: the ordinal counts EVERY replayed bar, a priceless one included — the two live-gap counts are bar DISTANCES, so skipping a bar here would print an exit two bars after its entry as one on the first bar the position was visible
         self._ordinal += 1
         if price is None or decision_kind is None:
+            return
+        if self._pending is not None:
+            # SAFETY: 이 봉의 settle 이 다시 건 지정가가 아직 일하고 있다 — 같은 봉의 결정으로 새 지정가를 걸면 재호가 횟수가 매 봉 되돌아가 상한이 아무 일도 하지 않고(8봉 동안 limit_unfilled 7 → 0), 덮인 결정은 세어지지도 않는다. 라이브도 미결 주문 위에 같은 주문을 또 내지 않는다
             return
         held = self._open
         if decision_kind == ACTION_KIND and held is None:

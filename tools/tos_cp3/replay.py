@@ -671,6 +671,8 @@ def _replay_in(
         bars=bars,
         fills=fills,
         fill_assumptions=_fill_assumptions(inspected),
+        fill_price_includes_slippage=_fill_model_of(inspected)
+        == FILL_MODEL_CONSERVATIVE,
     )
 
     return ReplayResult(
@@ -686,7 +688,7 @@ def _replay_in(
         runs=decision_runs(bars),
         pnl=pnl,
         bars_source=bars_source,
-        research=_research_block(inspected, pnl),
+        research=_research_block(inspected, pnl, bars),
     )
 
 
@@ -782,13 +784,17 @@ def _inspect_rendered(
     return inspected, rendered.out
 
 
-def _fill_assumptions(inspected: Mapping[str, Any]) -> tuple[str, ...] | None:
-    """점검이 쓴 체결 모델이 손익 블록에 싣는 가정 이름, 또는 포지션을 켜지 않은 트리면 ``None``."""
+def _simulation_of(inspected: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """점검이 낸 체결 모델의 사실들, 또는 포지션을 켜지 않은 트리면 ``None``."""
     position = inspected.get("position")
     simulation = position.get("simulation") if isinstance(position, dict) else None
-    raw = (
-        simulation.get("fill_pnl_assumptions") if isinstance(simulation, dict) else None
-    )
+    return simulation if isinstance(simulation, Mapping) else None
+
+
+def _fill_assumptions(inspected: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """점검이 쓴 체결 모델이 손익 블록에 싣는 가정 이름, 또는 포지션을 켜지 않은 트리면 ``None``."""
+    simulation = _simulation_of(inspected)
+    raw = None if simulation is None else simulation.get("fill_pnl_assumptions")
     if not isinstance(raw, list) or not raw:
         return None
     return tuple(str(value) for value in raw)
@@ -802,6 +808,7 @@ def _hypothetical(
     bars: Sequence[Mapping[str, Any]],
     fills: Mapping[str, Any] | None = None,
     fill_assumptions: tuple[str, ...] | None = None,
+    fill_price_includes_slippage: bool = False,
 ) -> dict[str, Any]:
     """«체결됐다면» 손익 — 가격 필드 · 배수 · 프로브 표 전부 설정에서."""
     fields_doc = yaml.safe_load(
@@ -837,6 +844,7 @@ def _hypothetical(
         # SAFETY: 포지션을 켠 트리는 시뮬레이션이 낸 체결을 그대로 센다 — 여기서 결정을 다시 짝지으면 체결 모델이 둘이 되고, 표가 보여 준 손절 봉과 합계의 거래가 서로 다른 것을 말한다(계획 §4 S3)
         fills=fills,
         fill_assumptions=fill_assumptions,
+        fill_price_includes_slippage=fill_price_includes_slippage,
     )
 
 
@@ -909,8 +917,21 @@ def _conservative_plan(facts: TenantFacts, *, symbol: str) -> str:
     )
 
 
+def _fill_model_of(inspected: Mapping[str, Any]) -> str | None:
+    """이 리플레이가 쓴 체결 모델의 이름."""
+    simulation = _simulation_of(inspected)
+    return None if simulation is None else str(simulation.get("fill_model_id"))
+
+
+def _session_days(bars: Sequence[Mapping[str, Any]]) -> list[str]:
+    """재생된 거래일 전부 — 거래가 있었든 없었든."""
+    return sorted({str(bar.get("time_kst"))[:10] for bar in bars})
+
+
 def _research_block(
-    inspected: Mapping[str, Any], pnl: Mapping[str, Any]
+    inspected: Mapping[str, Any],
+    pnl: Mapping[str, Any],
+    bars: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any] | None:
     """연구 체결 모델로 돈 구간의 일별 비용 후 지표, 참고 모델이면 ``None``."""
     position = inspected.get("position")
@@ -921,16 +942,19 @@ def _research_block(
     if model == FILL_MODEL_SAME_BAR:
         # SAFETY: 참고 모델의 표에는 일별 지표를 붙이지 않는다(계획 §4.3) — 그 봉 전량 체결 가정으로 낸 Sharpe 는 알파 판정에 쓰지 않는 수인데, 같은 칸에 실리면 다음 단계가 둘을 구분하지 않는다
         return None
-    daily, halts = daily_after_cost_krw(pnl)
+    sample = daily_after_cost_krw(pnl, _session_days(bars))
+    halts = sample.halts
     metrics: DailyMetricsConfig | None = None
     try:
         metrics = load_research_assumptions().daily_metrics
     except ResearchConfigError as exc:
         halts = (*halts, f"RESEARCH_CONFIG_UNREADABLE: {exc}")
     return research_metrics(
-        daily,
+        sample.daily,
         halts=halts,
         fill_model_id=model,
+        trades=sample.trades,
+        forced_close_after_cost_krw=sample.forced_close_after_cost_krw,
         block_days=None if metrics is None else metrics.block_days,
         draws=2000 if metrics is None else metrics.bootstrap_draws,
         seed=0 if metrics is None else metrics.bootstrap_seed,
@@ -1435,6 +1459,18 @@ def _research_lines(result: ReplayResult) -> list[str]:
             f"{bootstrap.get('draws')}회 · seed {bootstrap.get('seed')}) · "
             f"합계 p5 {_krw(percentiles.get('p5'))} · p50 {_krw(percentiles.get('p50'))} · "
             f"p95 {_krw(percentiles.get('p95'))} · 손실 비율 {bootstrap.get('loss_share')}"
+        )
+    forced = [
+        trade
+        for trade in result.pnl.get("trades") or []
+        if isinstance(trade, Mapping) and trade.get("forced_close")
+    ]
+    if forced:
+        # SAFETY: 구간 끝에 열려 있던 포지션의 강제 청산은 체결이 아니라 평가다(계획 §4.3) — 일별 표본에 넣으면 아직 일어나지 않은 결과가 그날의 실현 손익으로 서고, 보수 모델에서는 관통도 불리한 틱도 없이 종가에 체결된 셈이 된다
+        lines.append(
+            f"구간 끝 강제 청산 {len(forced)}건 (일별 합계에 넣지 않음): "
+            f"{_krw(research.get('forced_close_after_cost_krw'))} 원 · "
+            "기준 마지막 봉 종가"
         )
     open_position = result.pnl.get("open_position")
     if isinstance(open_position, dict):

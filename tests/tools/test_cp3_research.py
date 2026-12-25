@@ -63,6 +63,9 @@ def test_a_missing_assumptions_file_is_refused(tmp_path: Path) -> None:
         load_research_assumptions(tmp_path / "absent.yaml")
 
 
+_DAYS = ("2026-12-01", "2026-12-02", "2026-12-03")
+
+
 def test_the_daily_series_sums_each_entry_days_after_cost_trades() -> None:
     """하루에 여러 왕복이면 그날의 표본은 그 합 하나다 — 거래마다 한 표본이 아니다."""
     pnl = {
@@ -73,10 +76,47 @@ def test_the_daily_series_sums_each_entry_days_after_cost_trades() -> None:
         ]
     }
 
-    daily, halts = daily_after_cost_krw(pnl)
+    sample = daily_after_cost_krw(pnl, _DAYS)
 
-    assert daily == [("2026-12-01", Decimal(60)), ("2026-12-03", Decimal(250))]
-    assert halts == ()
+    assert sample.daily == [
+        ("2026-12-01", Decimal(60)),
+        ("2026-12-02", Decimal(0)),
+        ("2026-12-03", Decimal(250)),
+    ]
+    assert sample.halts == ()
+    assert sample.trades == 3
+
+
+def test_a_day_without_a_trade_is_a_zero_in_the_sample() -> None:
+    """거래 없는 거래일을 빼면 √252 가 «거래한 날» 을 1년치로 세어 Sharpe 를 부풀린다."""
+    pnl = {"trades": [_trade("2026-12-01", "100000"), _trade("2026-12-10", "50000")]}
+    days = tuple(f"2026-12-{day:02d}" for day in range(1, 21))
+
+    sample = daily_after_cost_krw(pnl, days)
+    document = research_metrics(sample.daily, fill_model_id=_MODEL)
+
+    assert document["days"] == 20
+    assert document["sharpe_daily_annualized"] == "4.8659"
+
+
+def test_a_forced_close_is_reported_apart_from_the_daily_sample() -> None:
+    """구간 끝에 열려 있던 포지션은 체결이 아니라 평가다 — 그날의 실현 손익으로 서지 않는다."""
+    pnl = {
+        "trades": [
+            _trade("2026-12-01", "100"),
+            {**_trade("2026-12-03", "243"), "forced_close": True},
+        ]
+    }
+
+    sample = daily_after_cost_krw(pnl, _DAYS)
+
+    assert sample.daily == [
+        ("2026-12-01", Decimal(100)),
+        ("2026-12-02", Decimal(0)),
+        ("2026-12-03", Decimal(0)),
+    ]
+    assert sample.forced_close_after_cost_krw == Decimal(243)
+    assert sample.trades == 1
 
 
 @pytest.mark.parametrize(
@@ -89,21 +129,23 @@ def test_the_daily_series_sums_each_entry_days_after_cost_trades() -> None:
 )
 def test_a_judgment_without_costs_or_a_sample_halts(pnl: dict[str, object]) -> None:
     """비용이나 표본이 없으면 수를 내지 않는다(계획 §8) — 비용 전 수가 성과로 읽힌다."""
-    daily, halts = daily_after_cost_krw(pnl)
+    sample = daily_after_cost_krw(pnl, _DAYS)
+    halts = sample.halts
 
-    document = research_metrics(daily, halts=halts, fill_model_id=_MODEL)
+    document = research_metrics(sample.daily, halts=halts, fill_model_id=_MODEL)
 
     assert halts
     assert document["verdict"] == ALPHA_UNPROVEN
     assert "sharpe_daily_annualized" not in document
 
 
-def test_an_empty_series_names_the_missing_sample() -> None:
-    daily, halts = daily_after_cost_krw({"trades": []})
+def test_a_span_with_no_trade_at_all_names_the_missing_sample() -> None:
+    """0 으로 깔린 날들은 표본이 아니라 빈 달력이다 — «변동 0» 을 안정으로 읽게 둘 수 없다."""
+    sample = daily_after_cost_krw({"trades": []}, _DAYS)
 
-    assert daily == []
-    assert HALT_NO_DAILY_SAMPLE in halts
-    assert HALT_COSTS_UNSET not in halts
+    assert [value for _day, value in sample.daily] == [Decimal(0)] * 3
+    assert HALT_NO_DAILY_SAMPLE in sample.halts
+    assert HALT_COSTS_UNSET not in sample.halts
 
 
 def test_the_sharpe_is_the_annualized_ratio_of_the_daily_series() -> None:

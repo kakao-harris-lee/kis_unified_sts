@@ -884,6 +884,25 @@ def test_a_fill_after_a_skipped_bar_is_counted_but_not_blocked(
     assert report.position_live_gap[GAP_FILL_AFTER_SKIPPED_BARS] == 1
 
 
+@pytest.mark.parametrize(("reprice_bars", "unfilled"), [(0, 7), (1, 3)])
+def test_a_working_limit_is_not_replaced_by_the_same_bars_decision(
+    tmp_path: Path, reprice_bars: int, unfilled: int
+) -> None:
+    """재호가 상한이 실제로 상한이다 — 매 봉 새로 걸면 횟수가 되돌아가 미체결이 세어지지 않는다."""
+    bars = 8
+    report = _inspect(
+        tmp_path,
+        (_ENTRY_PRICE,) * bars,
+        (True,) * bars,
+        lows=(_ENTRY_PRICE,) * bars,
+        conservative_fill=_conservative(reprice_bars=reprice_bars),
+    )
+
+    assert report.position_unfilled is not None
+    assert report.position_unfilled[LIMIT_UNFILLED] == unfilled
+    assert report.round_trips == ()
+
+
 def test_naming_both_research_fill_models_is_refused(tmp_path: Path) -> None:
     """두 모델은 같은 결정을 서로 다른 가격에 체결한다 — 하나만 돈다."""
     with pytest.raises(Cp3RunnerRefusal):
