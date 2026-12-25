@@ -891,9 +891,10 @@ def parse_fields_document(raw: Any) -> FieldsDocument:
         taken[publish_spec.name] = publish_spec.field
         published.append(publish_spec)
 
-    # SAFETY: only an ABSENT `seed` means «no seed block» — a key written with an empty
-    # value asked for a seed window and sized none, and reading it as absent starts the
-    # tenant deciding on the first bar with no warmup gating at all
+    # SAFETY: only an ABSENT `seed` means «no seed block» — the producer, replay, probe
+    # and equivalence check already refuse a declaration with no seed, so this check does
+    # not stop a seedless run; it refuses the empty value here, at load, instead of
+    # letting it be reported downstream as a block nobody wrote
     seed = (
         _parse_seed(document["seed"], declared=declared) if "seed" in document else None
     )
