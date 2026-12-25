@@ -188,6 +188,30 @@ def _collected_parts(data_root: Path) -> dict[str, str]:
     return {} if recorded is None else dict(recorded.parts)
 
 
+def test_a_same_cell_does_not_overwrite_an_already_recorded_source(
+    tmp_path: Path,
+) -> None:
+    """`same` 은 동의일 뿐 집필이 아니다 — 백필이 받아 둔 날이 세션 커밋으로 둔갑하면 안 된다."""
+    root = tmp_path / "cp3-sessions"
+    _session_store(root, "stock-r1-20261126", asset_class="stock").append_minute_bars(
+        _rows(STOCK, D25, FULL_BARS)
+    )
+    _with_log(root, "stock-r1-20261126", "c" * 40)
+    data_root = _data_root(tmp_path)
+    ing.run(sessions_root=root, data_root=data_root, write=True)
+    job = f"{ing.TOKEN_BACKFILL}2026-06-10T16:05:08"
+    key = next(iter(_collected_parts(data_root)))
+    (data_root / ing.COLLECTED_NAME).write_text(
+        json.dumps({"schema": ing.COLLECTED_SCHEMA, "parts": {key: job}}),
+        encoding="utf-8",
+    )
+
+    _text, code = ing.run(sessions_root=root, data_root=data_root, write=True)
+
+    assert code == 0
+    assert _collected_parts(data_root) == {key: job}
+
+
 def test_the_producing_revision_is_recorded_for_written_and_same_cells(
     tmp_path: Path,
 ) -> None:
