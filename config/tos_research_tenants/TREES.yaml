@@ -1,0 +1,40 @@
+# 연구용 tenant 목록 — `config/tos_research_tenants/cp3-research-d-*` 는 전부 여기서 렌더된다.
+#
+# 렌더러: `scripts/tos/render_research_tenant_trees.py`
+#   `python scripts/tos/render_research_tenant_trees.py`           # 커밋본이 렌더 결과와 같은지
+#   `python scripts/tos/render_research_tenant_trees.py --write`   # 커밋본을 다시 쓴다
+# 게이트: `tests/tools/test_tos_research_tenant_render.py`.
+#
+# ⚠ 이 트리들은 **출하 tenant 가 아니다**. 세션 · cron · 잎 · 지문 핀 어디에서도 쓰이지 않고,
+#   `sts tos replay --tree config/tos_research_tenants/<이름>` 처럼 경로로만 불린다. 출하 트리와
+#   같은 자리(`config/tos_runtime/`)에 두지 않는 이유는 그 아래의 `*/release.yaml` 을 재도출
+#   검사(`tools/tos_redigest.py`)와 머지 도구(`tools/tos_merge_main.py`)가 글롭으로 훑기
+#   때문이다.
+#
+# ⚠ 이 파일은 승인된 VALUE 파일이 아니다(`config/tos_runtime/decision_generations.yaml` 와 같은
+#   standing): 런타임이 읽지 않는다. 여기 있는 것은 «어느 출하 트리를 연구용으로 복사하고, 무엇만
+#   다른가» 하나다.
+
+schema: tos-research-tenants/1
+
+# SAFETY: `release.yaml` 을 사본에서 뺀다 — 들고 있으면 커널·런타임 지문을 재도출하는 PR 마다
+# 사본의 핀 줄이 낡아 렌더 일치 검사가 빨개진다. 리플레이는 이 파일 없이 바이트 같은 결과를
+# 낸다(측정: `--runs` 출력 동일 · `--json` 의 position.mode=simulated · 왕복 수 같음).
+omit:
+  - release.yaml
+
+overlay:
+  file: marketfeed.yaml
+  append: |
+    # SAFETY: 연구용 사본에만 켠다 — 이 블록이 없으면 점검이 포지션을 시뮬레이션하지 않아
+    # 연구용 체결 모델(다음 봉 · 보수 시나리오)이 둘 다 거부된다. 출하 트리에 켜는 것은 고정
+    # 구간 중 tenant 내용 변경이라 할 수 없다.
+    position_context:
+      enabled: true
+      bar_interval_ms: 60000
+
+trees:
+  - name: cp3-research-d-long
+    base: config/tos_runtime/cp3-setup-d-long
+  - name: cp3-research-d-short
+    base: config/tos_runtime/cp3-setup-d-short

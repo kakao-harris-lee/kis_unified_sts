@@ -12,8 +12,6 @@ from shared.indicators.reference import (
     wilder_rma,
     wilder_rsi,
 )
-from shared.indicators.streaming.calculations import IndicatorCalculationMixin
-from shared.indicators.streaming.candles import Candle
 
 pytestmark = pytest.mark.unit
 
@@ -88,7 +86,11 @@ def test_adx_is_wilder_smoothed_not_raw_dx(frame: pd.DataFrame) -> None:
 
 
 def test_adx_reference_close_to_runtime_canonical_wilder(frame: pd.DataFrame) -> None:
-    """Reference ADX agrees with the runtime canonical Wilder ADX."""
+    """Reference ADX agrees with the canonical Wilder ADX value pinned here.
+
+    The expected value was measured on the streaming runtime path before it was
+    deleted (2026-12-26); it stays as a committed expected answer.
+    """
     adx_ref = float(ADXCalculator(period=14).calculate(frame)["adx"].dropna().iloc[-1])
     assert adx_ref == pytest.approx(_ADX_RUNTIME_WILDER, abs=0.5)
 
@@ -173,22 +175,6 @@ def test_stochrsi_flat_market_is_neutral() -> None:
     assert np.allclose(raw.to_numpy(), 50.0, atol=1e-9)
 
 
-@pytest.fixture
-def candles(ohlcv: dict[str, list[float]]) -> list[Candle]:
-    """Runtime Candle list for cross-checking against the streaming ATR."""
-    return [
-        Candle(
-            open=ohlcv["open"][i],
-            high=ohlcv["high"][i],
-            low=ohlcv["low"][i],
-            close=ohlcv["close"][i],
-            volume=ohlcv["volume"][i],
-            minute=930 + i,
-        )
-        for i in range(len(ohlcv["close"]))
-    ]
-
-
 def test_atr_true_range_is_max_of_three(ohlcv: dict[str, list[float]]) -> None:
     """TR[i] = max(H-L, |H-Cp|, |L-Cp|); TR aligned to bars 1..n-1 (bar 0 has no Cp)."""
     high = np.asarray(ohlcv["high"])
@@ -203,18 +189,6 @@ def test_atr_true_range_is_max_of_three(ohlcv: dict[str, list[float]]) -> None:
         abs(low[i + 1] - close[i]),
     )
     assert tr[i] == pytest.approx(expected, abs=1e-9)
-
-
-def test_atr_sma_mode_matches_runtime_calc_atr_raw(
-    ohlcv: dict[str, list[float]], candles: list[Candle]
-) -> None:
-    """SMA mode reproduces the runtime standalone ATR exactly -> safe drop-in."""
-    atr_ref = ATRCalculator(period=14, mode="sma").atr_last(
-        ohlcv["high"], ohlcv["low"], ohlcv["close"]
-    )
-    atr_runtime = IndicatorCalculationMixin._calc_atr_raw(candles, period=14)
-    assert atr_ref is not None
-    assert atr_ref == pytest.approx(atr_runtime, abs=1e-9)
 
 
 def test_atr_wilder_mode_matches_wilder_rma_of_true_range(

@@ -1,8 +1,10 @@
 """Indicator resolver for live/backtest orchestration.
 
-The resolver centralizes how indicator requirements are translated into
-StreamingIndicatorEngine calls. This removes per-call ad-hoc conditionals
-in orchestrator/backtest paths and makes timeframe expansion predictable.
+The resolver centralizes how indicator requirements are translated into calls on
+an indicator engine object. This removes per-call ad-hoc conditionals in
+orchestrator/backtest paths and makes timeframe expansion predictable. The
+engine it was written against (``StreamingIndicatorEngine``) was deleted on
+2026-12-26; the collaborator is duck-typed, so only test doubles remain.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from shared.indicators.contracts import IndicatorContract, IndicatorKind
 
 
 class StreamingIndicatorResolver:
-    """Resolve required indicator keys against a StreamingIndicatorEngine."""
+    """Resolve required indicator keys against an indicator engine object."""
 
     def __init__(
         self,
