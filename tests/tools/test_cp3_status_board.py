@@ -3097,3 +3097,110 @@ def test_a_clock_check_that_is_not_utf8_shows_nothing(
     assert _session(board, "long-20261023")["producer"]["clock_check"] is None
     assert not [i for i in _issues(board) if sb.CLOCK_LABEL in i]
     assert sb.CLOCK_LABEL not in sb.render_text(board)
+
+
+def _end_check_file(session: Path, **changes: object) -> None:
+    """래퍼가 적는 종료 점검 파일(계약 ``tos-cp3-session-end-check/1``)의 합성 사본."""
+    doc: dict[str, object] = {
+        "schema": dr.END_CHECK_SCHEMA,
+        "tenant": "cp3-setup-d-long",
+        "symbol": "A05611",
+        "trading_date": "2026-10-23",
+        "checked_at": "2026-10-23T15:50:04+09:00",
+        "outcome": dr.END_CHECK_FLAT,
+        "rc": 0,
+        "holding_qty": 0,
+        "open_order_count": 0,
+        "reason": None,
+    }
+    doc.update(changes)
+    (session / dr.END_CHECK_FILE).write_text(
+        json.dumps(doc, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def _tenant_session(state: Path, name: str, cfg: sb.BoardConfig) -> sb.TenantSession:
+    return sb.read_tenant_session(
+        state / SESSIONS / name, leaves={}, cfg=cfg, proc_root=None, with_store=False
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "levels"),
+    [
+        pytest.param({}, [], id="flat"),
+        pytest.param(
+            {"outcome": dr.END_CHECK_NOT_FLAT, "rc": 3, "holding_qty": 1},
+            [sb.WARN],
+            id="not-flat",
+        ),
+        pytest.param(
+            {
+                "outcome": dr.END_CHECK_UNKNOWN,
+                "rc": 2,
+                "holding_qty": None,
+                "open_order_count": None,
+            },
+            [sb.WARN],
+            id="unknown",
+        ),
+        pytest.param(None, [], id="no-record"),
+        pytest.param("{", [sb.WARN], id="unreadable"),
+    ],
+)
+def test_the_evenings_own_end_check_decides_the_check_line(
+    state: Path, cfg: sb.BoardConfig, record: object, levels: list[str]
+):
+    """평탄이 **증명된** 저녁에만 줄이 없다 — 모름도 읽지 못한 기록도 «확인» 이다.
+
+    기록이 없는 세션(선물 tenant 는 물어볼 브로커가 없다)은 아무 줄도 내지 않는다.
+    """
+    session_dir = state / SESSIONS / "long-20261023"
+    if isinstance(record, str):
+        (session_dir / dr.END_CHECK_FILE).write_text(record, encoding="utf-8")
+    elif record is not None:
+        _end_check_file(session_dir, **record)
+    issues = sb.end_check_issues(_tenant_session(state, "long-20261023", cfg))
+    assert [level for level, _ in issues] == levels
+
+
+def test_a_leftover_that_came_into_the_next_session_blocks_that_day(
+    state: Path, cfg: sb.BoardConfig
+):
+    """#1446 — 앞 저녁에 남은 것이 다음 세션으로 넘어온 거래일은 «막힘» 이다."""
+    _end_check_file(
+        state / SESSIONS / "long-20261022",
+        trading_date="2026-10-22",
+        outcome=dr.END_CHECK_NOT_FLAT,
+        rc=3,
+        holding_qty=1,
+        open_order_count=None,
+    )
+    _end_check_file(state / SESSIONS / "long-20261023")
+    board = _board(cfg, D1023)
+    (line,) = [i for i in _issues(board, sb.BLOCK) if sb.END_CHECK_CARRIED_ISSUE in i]
+    assert line == (
+        f"long-20261023: {sb.END_CHECK_CARRIED_ISSUE} · 앞 세션 20261022:"
+        " 평탄하지 않다 · 보유 1주 · 미체결 모름"
+    )
+    assert not [i for i in _issues(board) if sb.END_CHECK_LEFT_ISSUE in i]
+
+
+def test_an_evening_without_a_record_does_not_hide_the_carry_over(
+    state: Path, cfg: sb.BoardConfig
+):
+    """점검 기록이 없는 저녁은 건너뛴다 — 침묵 하나가 그 뒤의 이월을 가리지 않는다."""
+    _end_check_file(
+        state / SESSIONS / "long-20261015",
+        trading_date="2026-10-15",
+        outcome=dr.END_CHECK_NOT_FLAT,
+        rc=3,
+        holding_qty=2,
+        open_order_count=1,
+    )
+    board = _board(cfg, D1023)
+    (line,) = [i for i in _issues(board, sb.BLOCK) if sb.END_CHECK_CARRIED_ISSUE in i]
+    assert line == (
+        f"long-20261023: {sb.END_CHECK_CARRIED_ISSUE} · 앞 세션 20261015:"
+        " 평탄하지 않다 · 보유 2주 · 미체결 1건"
+    )
