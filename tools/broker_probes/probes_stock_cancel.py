@@ -218,7 +218,7 @@ def _ladder_cell(row: object, key: str) -> int | None:
     return value
 
 
-# SAFETY: 그 행들을 tools/tos_cp3/live_producer/band_line.load_tick_ladder 로 읽지 않는 이유는 그 패키지의 __init__ 이 produce_fields 를 거쳐 동결된 Setup D 증인과 pandas·talib 까지 주문 프로브의 수입 폐쇄로 끌어오기 때문이다 — 두 판독기가 같은 파일에서 같은 사다리를 읽는다는 것은 tests/tools 의 동등성 테스트가 지킨다
+# SAFETY: 그 행들을 tools/tos_cp3/live_producer/band_line.load_tick_ladder 로 읽지 않는 것은 주문 프로브의 수입 폐쇄를 CP-3 생산자 패키지에서 떼어 두기 위해서다 — 그 패키지에 무거운 의존이 하나 붙는 순간 주문 경로가 조용히 그것을 얻는다(2026-12 실측으로는 band_line 수입이 pandas·numpy·talib 을 끌어오지 않는다: 그 폐쇄를 Setup D 증인까지 넓히던 __init__ 의 produce_fields 수입은 Y2 에서 사라졌다). 두 판독기가 같은 파일에서 같은 사다리를 읽는다는 것은 tests/tools 의 동등성 테스트가 지킨다
 def load_tick_ladder(path: Path) -> TickLadder:
     """The ladder rows a tenant venue-constraint policy declares, or a refusal."""
     try:

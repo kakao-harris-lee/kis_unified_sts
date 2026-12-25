@@ -61,6 +61,11 @@ _FAST_POLL_INTERVAL_MS = 20
 _REAL_SLEEP_SECONDS = 0.03
 _JOURNAL_PASS_ALLOWANCE_MS = 100
 
+# SAFETY: `test_a_slow_broker_read_stretches_no_pass`'s scripted read must outlast the pass budget (`_FAST_POLL_INTERVAL_MS` + allowance) and still finish inside the fetch's own deadline. A read shorter than the budget no longer outlasts a pass, so a loop that waits on the broker (#950) writes no MARKETFEED_PASS_OVERRUN row and this test passes with the defect present; an allowance near the APPLY pass's own work (66-158 ms measured on this host) is tripped by runner jitter alone (#1414: after_pass_ms 1034 against budget 1020); a deadline under the two scripted reads one fetch makes refuses the second read instead, and the fill is never seen (the shipped poll_deadline_ms 4000 leaves this delay 1000 ms of jitter, less than the jitter already measured).
+_SLOW_READ_PASS_ALLOWANCE_MS = 2_500
+_SLOW_READ_DELAY_S = 3.0
+_SLOW_READ_POLL_DEADLINE_MS = 12_000
+
 
 def _as_of_ms() -> int:
     return int(time.time() * 1000) - 100
@@ -646,17 +651,23 @@ def test_a_slow_broker_read_stretches_no_pass(
     server,
 ) -> None:
     """Issue #950 acceptance, through the real loop and the real composed observer: the broker"""
-    _wire_tick_source(config_dir, tmp_path, allowance_ms=1_000)
-    runtime, date, qty = _acked(
-        tmp_path, config_dir, data_dir, custody_root, server, monkeypatch
+    _wire_tick_source(config_dir, tmp_path, allowance_ms=_SLOW_READ_PASS_ALLOWANCE_MS)
+    runtime, date, filled = _boot_filled(
+        tmp_path,
+        config_dir,
+        data_dir,
+        custody_root,
+        server,
+        monkeypatch,
+        poll_deadline_ms=_SLOW_READ_POLL_DEADLINE_MS,
     )
-    assert runtime.marketfeed is not None and runtime.fill_observer is not None
+    assert runtime.marketfeed is not None
     orders_path = _script_slow_order_inquiry(
         server,
         config_dir,
         date,
-        delay_s=1.5,
-        rows=[_row(date=date, ord_qty=qty, filled=qty, remaining=Decimal(0))],
+        delay_s=_SLOW_READ_DELAY_S,
+        rows=[filled],
     )
 
     runtime.marketfeed.run_forever(
