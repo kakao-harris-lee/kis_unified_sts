@@ -629,9 +629,13 @@ def _parse_snap(raw: Any, *, where: str) -> SnapSpec:
             f"publish: {where} snap to={direction!r} is unknown; "
             f"known directions: {sorted(SNAP_DIRECTIONS)}"
         )
-    raw_offset = mapping.get("offset_ticks")
-    if raw_offset is None:
+    # SAFETY: only an ABSENT key means «no walk» — a key written with an empty value
+    # (`offset_ticks:`, `~`, `null`) is a declaration that meant to move the price and
+    # says nothing, and treating it as absent publishes the unwalked close as the
+    # order price, which is the #1446 incident
+    if "offset_ticks" not in mapping:
         return SnapSpec(grid=grid, to=direction)
+    raw_offset = mapping["offset_ticks"]
     if isinstance(raw_offset, bool) or not isinstance(raw_offset, int):
         raise FieldSpecError(
             f"publish: {where} snap offset_ticks={raw_offset!r} must be an "

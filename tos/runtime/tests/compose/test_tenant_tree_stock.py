@@ -68,6 +68,7 @@ _DIFFERS_FROM_LONG: dict[str, frozenset[str] | None] = {
             "fields.8.params.open_hour",
             "fields.8.params.open_minute",
             "publish.15",
+            "publish.16",
         }
     ),
     "RENDER.yaml": frozenset(
@@ -88,7 +89,12 @@ _DIFFERS_FROM_LONG: dict[str, frozenset[str] | None] = {
     "egress_coordinates.yaml": frozenset({"endpoint.value", "route_identity.value"}),
     "finality.yaml": frozenset({"witness"}),
     "construction.yaml": frozenset(
-        {"instrument_class", "price_field_key", "shape_price_field_key"}
+        {
+            "instrument_class",
+            "price_field_key",
+            "shape_price_field_key",
+            "close_price_field_key",
+        }
     ),
     "marketfeed.yaml": frozenset({"instrument_class", "unit"}),
     "aggregate_risk_policy.yaml": frozenset(
@@ -96,7 +102,7 @@ _DIFFERS_FROM_LONG: dict[str, frozenset[str] | None] = {
     ),
     "action_flow_policy.yaml": frozenset({"policy_id"}),
     "critical_input_policy.yaml": frozenset(
-        {"policy_id", "issuer_principal_id", "fields.15"}
+        {"policy_id", "issuer_principal_id", "fields.15", "fields.16"}
     ),
     "order_construction_policy.yaml": frozenset(
         {

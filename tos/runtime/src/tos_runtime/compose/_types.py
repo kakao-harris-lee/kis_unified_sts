@@ -111,6 +111,7 @@ class ConstructionConfig:
     outbound_side: str
     price_field_key: str | None = None
     shape_price_field_key: str | None = None
+    close_price_field_key: str | None = None
 
 
 @dataclass(frozen=True)

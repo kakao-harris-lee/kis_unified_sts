@@ -176,3 +176,10 @@ fields:
     multiplier: "100"
     sign: "unsigned"
     max_age_ms: 800
+  # SAFETY: 이 칸은 청산 매도가 나가는 가격이고, 여기서 빠지면 그 트리의 모든 청산이 거부된다 — 런타임은 주문 가격 칸의 등재를 부팅에서 보지 않는다. 사다리 밖 가격인 봉에서는 생산자가 칸 자체를 쓰지 않고, 그 봉의 청산은 전송되지 않는다(fail-closed).
+  - field_key: "exit_sell_price_x100"
+    unit: "index_point"
+    scale: "hundredths"
+    multiplier: "100"
+    sign: "unsigned"
+    max_age_ms: 800

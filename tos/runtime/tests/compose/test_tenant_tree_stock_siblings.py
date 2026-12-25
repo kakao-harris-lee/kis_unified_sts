@@ -982,5 +982,9 @@ def test_the_experiment_b_declaration_publishes_exactly_what_its_dsl_reads() -> 
     construction = yaml.safe_load(
         (tree / "construction.yaml").read_text(encoding="utf-8")
     )
-    assert construction["price_field_key"] in published
-    assert construction["shape_price_field_key"] in published
+    for key_name in (
+        "price_field_key",
+        "shape_price_field_key",
+        "close_price_field_key",
+    ):
+        assert construction[key_name] in published, key_name

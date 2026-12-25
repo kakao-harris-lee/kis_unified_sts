@@ -38,6 +38,7 @@ class ConstructionConfigDocument(PolicyDocumentModel):
     outbound_side: FilledStrNonBlank
     price_field_key: FilledStrNonBlank
     shape_price_field_key: FilledStrNonBlank
+    close_price_field_key: FilledStrNonBlank | None = None
 
 
 def load_construction_config(path: Path) -> ConstructionConfig:
@@ -75,4 +76,5 @@ def load_construction_config(path: Path) -> ConstructionConfig:
         outbound_side=document.outbound_side,
         price_field_key=document.price_field_key,
         shape_price_field_key=document.shape_price_field_key,
+        close_price_field_key=document.close_price_field_key,
     )

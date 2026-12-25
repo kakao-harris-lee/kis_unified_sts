@@ -24,6 +24,7 @@ from tos.venue import (
 
 from tos_runtime.brokercap import InstanceDocument
 from tos_runtime.calendar.config import CalendarConfig
+from tos_runtime.compose._attempt_arm import price_field_key_for
 from tos_runtime.compose._egress_coordinates import EgressCoordinatesConfig
 from tos_runtime.compose._envelope_wiring import (
     SideDerivationRefused,
@@ -426,6 +427,7 @@ class VenueServiceStage:
         action_class: ActionClass,
         shape_price_field_key: str | None,
         *,
+        close_price_field_key: str | None = None,
         shape: OrderShapeFields | None = None,
         construction_rules: ConstructionRules | None = None,
         attempt_reader: Callable[[], AttemptArm | None] | None = None,
@@ -436,6 +438,7 @@ class VenueServiceStage:
         self._action_class = action_class
         self._shape = shape if shape is not None else OrderShapeFields()
         self._shape_price_field_key = shape_price_field_key
+        self._close_price_field_key = close_price_field_key
         self._construction_rules = construction_rules
         self._last_stage: VenueConstraintStage | None = None
 
@@ -443,6 +446,11 @@ class VenueServiceStage:
         snapshot = self._service.snapshot()
         arm = self._attempt_reader()
         action_class = self._action_class if arm is None else arm.action_class
+        shape_price_field_key = price_field_key_for(
+            arm,
+            base_key=self._shape_price_field_key,
+            close_key=self._close_price_field_key,
+        )
         stage0 = VenueConstraintStage(
             observed_session_phase=snapshot.observed_session_phase,
             action_class=action_class,
@@ -451,7 +459,7 @@ class VenueServiceStage:
             shape=self._shape,
             constraints=self._service.shape_constraints,
             decision=None,
-            shape_price_field_key=self._shape_price_field_key,
+            shape_price_field_key=shape_price_field_key,
         )
         stage0(request)
         resolved = stage0.resolved_shape
@@ -471,7 +479,7 @@ class VenueServiceStage:
             shape=shape_for_decision,
             constraints=self._service.shape_constraints,
             decision=decision,
-            shape_price_field_key=self._shape_price_field_key,
+            shape_price_field_key=shape_price_field_key,
         )
         self._last_stage = stage
         return stage(request)
