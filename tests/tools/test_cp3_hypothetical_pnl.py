@@ -496,6 +496,34 @@ def test_forced_close_with_missing_slippage_or_commission(tmp_path, rate, net) -
     assert doc["totals"]["hypothetical_pnl_krw"] == "1"
 
 
+def test_a_fill_price_that_already_carries_slippage_is_not_charged_twice(
+    tmp_path,
+) -> None:
+    """보수 모델의 체결가에는 불리한 틱이 이미 들어 있다 — 비용 쪽에서 또 빼면 두 번 센다."""
+    path = tmp_path / "execution.yaml"
+    path.write_text(
+        "futures_contract_spec:\n  sample:\n    commission_rate: 0\n"
+        "cost_assumptions:\n  hypothetical_slippage: 0.0000476\n",
+        encoding="utf-8",
+    )
+    contract = hp.Contract("sample", 50_000, "close_x100", 100)
+    fills = {
+        "round_trips": [{"entry_price": 42002, "exit_price": 42098, "held_qty": 1}]
+    }
+    args = {"direction": hp.LONG, "contract": contract, "config_path": path}
+
+    charged = hp.build_hypothetical_pnl([], fills=fills, **args)
+    in_price = hp.build_hypothetical_pnl(
+        [], fills=fills, fill_price_includes_slippage=True, **args
+    )
+
+    assert charged["hypothetical_pnl_after_costs_krw"] == "45998.42"
+    assert in_price["hypothetical_pnl_after_costs_krw"] == "48000"
+    assert in_price["cost_assumptions"]["sources"]["slippage"] == (
+        hp.SLIPPAGE_IN_FILL_PRICE
+    )
+
+
 def _one_unit(name: str) -> hp.Contract:
     """배수 1 · 스케일 1 의 계약 — 비용만 보는 테스트가 쓰는 작은 수."""
     return hp.Contract(name, 1, "close_x100", 1)

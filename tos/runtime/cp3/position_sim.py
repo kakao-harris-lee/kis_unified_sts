@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -51,6 +51,13 @@ from tos_runtime.venue import (
 )
 
 from ._base import Cp3RunnerRefusal
+from .conservative_fill import (
+    FILL_MODEL_CONSERVATIVE,
+    LIMIT_UNFILLED,
+    UNFILLED_REASONS,
+    ConservativeFillPlan,
+    resolve_fill,
+)
 
 __all__ = [
     "CARRIES_ACROSS_SESSIONS",
@@ -64,12 +71,15 @@ __all__ = [
     "FILL_MODEL",
     "FILL_MODEL_NEXT_BAR",
     "FILL_MODEL_SAME_BAR",
+    "FILL_DAY_BOUNDARY",
     "FILL_PRICE_UNUSABLE",
     "GAP_EXIT_FIRST_VISIBLE_BAR",
+    "GAP_FILL_AFTER_SKIPPED_BARS",
     "GAP_REENTRY_NEXT_BAR",
     "NEXT_BAR_FILL_MODEL",
     "POSITION_MODE_RECORDED",
     "POSITION_MODE_SIMULATED",
+    "RESEARCH_FILL_NOTE",
     "SAME_BAR_FILL",
     "SCHEME",
     "FillModel",
@@ -92,6 +102,8 @@ GAP_REENTRY_NEXT_BAR = "reentry_next_bar"
 
 GAP_EXIT_FIRST_VISIBLE_BAR = "exit_first_visible_bar"
 
+GAP_FILL_AFTER_SKIPPED_BARS = "fill_after_skipped_bars"
+
 FILL_MODEL = (
     "체결 모델 하나: ACTION · FLAT 결정은 그 봉의 price_field_key 값에 전량 체결되고, "
     "그 결과 포지션은 다음 봉부터 보인다(라이브도 그 봉의 결정 전에 포지션을 읽는다). "
@@ -108,6 +120,39 @@ FILL_MODEL_SAME_BAR = "same_bar_price"
 FILL_MODEL_NEXT_BAR = "next_bar_price"
 
 FILL_PRICE_UNUSABLE = "fill_price_unusable"
+
+FILL_DAY_BOUNDARY = "day_boundary"
+
+# SAFETY: 참고 모델의 두 이름은 tools/tos_cp3/hypothetical_pnl.py::ASSUMPTIONS 의 사본이다(수입 방화벽이 두 트리를 가른다) — 달라지면 같은 리플레이의 포지션 줄과 손익 블록이 서로 다른 체결 모델을 말한다
+ASSUMPTION_FILL_AT_DECISION_BAR_CLOSE = "FILL_AT_DECISION_BAR_CLOSE"
+
+ASSUMPTION_FILL_ALWAYS = "FILL_ALWAYS_ASSUMED"
+
+ASSUMPTION_FILL_AT_NEXT_BAR = "FILL_AT_NEXT_BAR"
+
+ASSUMPTION_FILL_AT_LIMIT = "FILL_AT_LIMIT_WITH_PENETRATION_AND_ADVERSE_SLIPPAGE"
+
+ASSUMPTION_FILL_NOT_ASSUMED = "FILL_NOT_ASSUMED_UNFILLED_COUNTED"
+
+# SAFETY: 체결과 무관한 나머지 가정도 같은 사본이다 — 보수 모델은 체결가가 불리한 틱을 이미 담으므로 그 목록에서 NO_SLIPPAGE 를 뺀다(남겨 두면 같은 줄에 «슬리피지 없음» 과 «불리한 슬리피지» 가 나란히 찍힌다)
+ASSUMPTION_NO_SLIPPAGE = "NO_SLIPPAGE"
+
+_OTHER_ASSUMPTIONS = ("NO_FEES", "ONE_CONTRACT", "ONE_POSITION_AT_A_TIME")
+
+RESEARCH_FILL_NOTE = (
+    "거래일 경계를 넘는 보류 결정은 체결하지 않고 "
+    f"{FILL_DAY_BOUNDARY} 로 센다 — 라이브가 보내는 DAY 주문은 그날 장 마감에 만료되므로, "
+    "어느 날 마지막 봉의 결정을 다음 거래일 첫 봉에 체결하면 라이브가 내지 않을 체결이 된다. "
+    "보수 시나리오의 재호가도 여기서 끝난다(다시 걸려면 라이브가 새 주문을 내야 한다). "
+    "거래일은 봉의 KST 달력 날짜다 — 주간 세션(선물 08:45, 주식 09:00 시작)만 "
+    "리플레이하므로 세션과 날짜가 같고, 자정을 넘는 야간 세션을 담게 되면 이 비교부터 "
+    "고쳐야 한다. "
+    f"저널에 빠진 봉이 있으면 t+1 은 1분 뒤가 아니라 저널의 다음 봉이다 — 그 체결은 막지 "
+    f"않고 {GAP_FILL_AFTER_SKIPPED_BARS} 로 따로 센다. "
+    "포지션이 처음 보이는 봉의 bars_held 는 참고 모델에서 1, 연구 모델에서 0 이다(체결이 한 "
+    "봉 늦으므로) — bars_held >= N 규칙은 연구 모델에서 한 봉 늦게 발화한다. 출하 트리에는 "
+    "그런 규칙이 없어 오늘 영향받는 결정은 없다."
+)
 
 NEXT_BAR_FILL_MODEL = (
     "연구용 체결 모델(계획 §4.3): 봉 t 의 ACTION · FLAT 결정은 그 봉에서 체결되지 않고 "
@@ -170,11 +215,35 @@ class FillModel:
     name: str
     price_field_key: str | None
     note: str
+    plan: ConservativeFillPlan | None = None
 
     @property
     def fills_next_bar(self) -> bool:
         """Whether a decision waits for the next bar instead of filling on its own."""
-        return self.price_field_key is not None
+        return self.price_field_key is not None or self.plan is not None
+
+    @property
+    def pnl_assumptions(self) -> tuple[str, ...]:
+        """이 모델이 손익 블록에 싣는 가정 이름 — 체결에 관한 두 줄만 모델을 따른다."""
+        if self.plan is not None:
+            return (
+                ASSUMPTION_FILL_AT_LIMIT,
+                ASSUMPTION_FILL_NOT_ASSUMED,
+                *_OTHER_ASSUMPTIONS,
+            )
+        if self.price_field_key is None:
+            return (
+                ASSUMPTION_FILL_AT_DECISION_BAR_CLOSE,
+                ASSUMPTION_FILL_ALWAYS,
+                ASSUMPTION_NO_SLIPPAGE,
+                *_OTHER_ASSUMPTIONS,
+            )
+        return (
+            f"{ASSUMPTION_FILL_AT_NEXT_BAR}_{self.price_field_key.upper()}",
+            ASSUMPTION_FILL_NOT_ASSUMED,
+            ASSUMPTION_NO_SLIPPAGE,
+            *_OTHER_ASSUMPTIONS,
+        )
 
     def as_json(self) -> dict[str, object]:
         """The model facts every report carries, so no table is read as the other model's."""
@@ -182,6 +251,10 @@ class FillModel:
             "fill_model_id": self.name,
             "fill_price_field_key": self.price_field_key,
             "fill_model": self.note,
+            "fill_pnl_assumptions": list(self.pnl_assumptions),
+            "conservative_fill": (
+                None if self.plan is None else self.plan.model_dump(mode="json")
+            ),
         }
 
 
@@ -190,14 +263,27 @@ SAME_BAR_FILL = FillModel(
 )
 
 
-def fill_model_for(next_bar_fill_field: str | None) -> FillModel:
-    """The fill model this run uses — the reference one unless a next-bar field is named."""
+def fill_model_for(
+    next_bar_fill_field: str | None = None,
+    conservative: ConservativeFillPlan | None = None,
+) -> FillModel:
+    """The fill model this run uses — the reference one unless a research model is asked for."""
+    if conservative is not None:
+        return FillModel(
+            name=FILL_MODEL_CONSERVATIVE,
+            price_field_key=None,
+            note=f"{conservative.note()} {RESEARCH_FILL_NOTE}",
+            plan=conservative,
+        )
     if next_bar_fill_field is None:
         return SAME_BAR_FILL
     return FillModel(
         name=FILL_MODEL_NEXT_BAR,
         price_field_key=next_bar_fill_field,
-        note=NEXT_BAR_FILL_MODEL.format(field=next_bar_fill_field),
+        note=(
+            f"{NEXT_BAR_FILL_MODEL.format(field=next_bar_fill_field)} "
+            f"{RESEARCH_FILL_NOTE}"
+        ),
     )
 
 
@@ -286,6 +372,10 @@ class _PendingFill:
     held_qty: int | None
     decided_raw_event_id: str
     decided_time_kst: str
+    decided_session_day: str
+    limit_price: int
+    armed_as_of_ms: int
+    reprices_left: int = 0
 
     def as_json(self) -> dict[str, object]:
         """The decision no bar filled, as the report publishes it."""
@@ -295,6 +385,8 @@ class _PendingFill:
             "held_qty": self.held_qty,
             "decided_raw_event_id": self.decided_raw_event_id,
             "decided_time_kst": self.decided_time_kst,
+            "decided_session_day": self.decided_session_day,
+            "limit_price": self.limit_price,
         }
 
 
@@ -418,11 +510,18 @@ class PositionSimulation:
         self._exit_ordinal: int | None = None
         self._reentry_next_bar = 0
         self._exit_first_visible_bar = 0
+        self._fill_after_skipped_bars = 0
         self._refusals: dict[str, int] = {
             ENTRY_UNIT_UNAVAILABLE: 0,
             ENTRY_SIZE_DENIED: 0,
         }
-        self._unfilled: dict[str, int] = {FILL_PRICE_UNUSABLE: 0}
+        model_reasons = (
+            UNFILLED_REASONS if fill.plan is not None else (FILL_PRICE_UNUSABLE,)
+        )
+        self._unfilled: dict[str, int] = dict.fromkeys(
+            (*model_reasons, FILL_DAY_BOUNDARY), 0
+        )
+        self._reprices = 0 if fill.plan is None else fill.plan.reprice_bars
 
     @property
     def fill(self) -> FillModel:
@@ -448,10 +547,13 @@ class PositionSimulation:
     @property
     def live_gap(self) -> dict[str, int]:
         """The two decision counts live may not reproduce (:data:`FILL_MODEL`'s gap)."""
-        return {
+        gap = {
             GAP_REENTRY_NEXT_BAR: self._reentry_next_bar,
             GAP_EXIT_FIRST_VISIBLE_BAR: self._exit_first_visible_bar,
         }
+        if self._fill.fills_next_bar:
+            gap[GAP_FILL_AFTER_SKIPPED_BARS] = self._fill_after_skipped_bars
+        return gap
 
     @property
     def entry_refusals(self) -> dict[str, int]:
@@ -633,26 +735,30 @@ class PositionSimulation:
         as_of_ms: int,
         raw_event_id: str,
         time_kst: str,
+        session_day: str,
     ) -> None:
         """Fill what the previous bar left pending — called BEFORE this bar's :meth:`context`."""
         pending, self._pending = self._pending, None
         if pending is None:
             return
-        field_key = self._fill.price_field_key
-        assert field_key is not None
-        price = _exact_positive_int(values.get(field_key))
-        if price is None:
-            # SAFETY: a decision whose own fill bar has no usable price is counted and DROPPED, never carried to a later bar — filling it further on would report an entry at a price this model never named, and dropping it silently would make the day look as though it decided less than it did
-            self._unfilled[FILL_PRICE_UNUSABLE] += 1
+        if pending.decided_session_day != session_day:
+            # SAFETY: 라이브의 DAY 주문은 그날 마감에 만료된다 — 어제의 보류 결정을 오늘 첫 봉에 체결하면 라이브가 내지 않을 진입·청산을 성적에 싣고, 재호가도 여기서 함께 끝난다(RESEARCH_FILL_NOTE)
+            self._unfilled[FILL_DAY_BOUNDARY] += 1
             return
+        price, held_qty = self._fill_price(pending, values, as_of_ms)
+        if price is None:
+            return
+        if as_of_ms - pending.armed_as_of_ms > self._config.bar_interval_ms:
+            # SAFETY: 저널에 봉이 빠졌으면 이 체결은 «다음 분» 이 아니라 «다음 기록된 봉» 에서 났다 — 막지는 않되 세어서 보고에 싣는다, 그 수가 많으면 구간의 체결 시점이 라이브와 멀어진다
+            self._fill_after_skipped_bars += 1
         # SAFETY: this bar is self._ordinal + 1 because apply() has not counted it yet — the two live-gap counts are bar DISTANCES from the fill, so a fill recorded one ordinal early would miss both
         ordinal = self._ordinal + 1
         if pending.decision_kind == ACTION_KIND:
-            assert pending.held_qty is not None
+            assert held_qty is not None
             self._enter(
                 rule_id=pending.rule_id,
                 price=price,
-                held_qty=pending.held_qty,
+                held_qty=held_qty,
                 as_of_ms=as_of_ms,
                 raw_event_id=raw_event_id,
                 time_kst=time_kst,
@@ -670,6 +776,51 @@ class PositionSimulation:
             time_kst=time_kst,
             ordinal=ordinal,
         )
+
+    def _fill_price(
+        self, pending: _PendingFill, values: Mapping[str, ScalarValue], as_of_ms: int
+    ) -> tuple[int | None, int | None]:
+        """``(이 봉의 체결가, 체결 수량)`` — 체결되지 않으면 ``(None, None)`` 이고 그 사유를 센다."""
+        plan = self._fill.plan
+        if plan is None:
+            field_key = self._fill.price_field_key
+            assert field_key is not None
+            price = _exact_positive_int(values.get(field_key))
+            if price is None:
+                # SAFETY: a decision whose own fill bar has no usable price is counted and DROPPED, never carried to a later bar — filling it further on would report an entry at a price this model never named, and dropping it silently would make the day look as though it decided less than it did
+                self._unfilled[FILL_PRICE_UNUSABLE] += 1
+                return None, None
+            return price, pending.held_qty
+        outcome = resolve_fill(
+            plan,
+            buying=self._buying(pending.decision_kind),
+            limit_price=pending.limit_price,
+            held_qty=pending.held_qty or _DEFAULT_UNIT,
+            values=values,
+            apply_partial=pending.decision_kind == ACTION_KIND,
+        )
+        if outcome.filled:
+            return outcome.price, outcome.held_qty
+        assert outcome.reason is not None
+        if outcome.reason == LIMIT_UNFILLED and pending.reprices_left > 0:
+            limit = self.price_of(values)
+            if limit is not None:
+                # SAFETY: 다시 내는 지정가는 **이 봉**의 선언된 가격이다 — 처음 가격 그대로 걸어 두면 가격이 떠난 지정가가 영원히 미체결로 남아 재지정이 아무 일도 하지 않는다
+                self._pending = replace(
+                    pending,
+                    limit_price=limit,
+                    reprices_left=pending.reprices_left - 1,
+                    armed_as_of_ms=as_of_ms,
+                )
+                return None, None
+        self._unfilled[outcome.reason] += 1
+        return None, None
+
+    def _buying(self, decision_kind: str) -> bool:
+        """이 결정이 매수인가 — LONG tenant 의 진입과 SHORT tenant 의 청산이 매수다."""
+        # SAFETY: 방향과 결정 종류를 함께 본다(비협상 규칙 «Futures must preserve long/short symmetry») — 한쪽만 보면 SHORT tenant 에서 관통 조건과 슬리피지 부호가 모두 뒤집혀, 체결되지 않을 지정가가 체결되고 그 값도 유리한 쪽으로 밀린다
+        entering = decision_kind == ACTION_KIND
+        return entering == (self._side == PositionSide.LONG)
 
     def _enter(
         self,
@@ -742,11 +893,15 @@ class PositionSimulation:
         as_of_ms: int,
         raw_event_id: str,
         time_kst: str,
+        session_day: str,
     ) -> None:
         """Fill this bar's decision at ``price``, or hold it for the next bar's fill price."""
         # SAFETY: the ordinal counts EVERY replayed bar, a priceless one included — the two live-gap counts are bar DISTANCES, so skipping a bar here would print an exit two bars after its entry as one on the first bar the position was visible
         self._ordinal += 1
         if price is None or decision_kind is None:
+            return
+        if self._pending is not None:
+            # SAFETY: 이 봉의 settle 이 다시 건 지정가가 아직 일하고 있다 — 같은 봉의 결정으로 새 지정가를 걸면 재호가 횟수가 매 봉 되돌아가 상한이 아무 일도 하지 않고(8봉 동안 limit_unfilled 7 → 0), 덮인 결정은 세어지지도 않는다. 라이브도 미결 주문 위에 같은 주문을 또 내지 않는다
             return
         held = self._open
         if decision_kind == ACTION_KIND and held is None:
@@ -770,6 +925,10 @@ class PositionSimulation:
                     held_qty=unit,
                     decided_raw_event_id=raw_event_id,
                     decided_time_kst=time_kst,
+                    decided_session_day=session_day,
+                    limit_price=price,
+                    armed_as_of_ms=as_of_ms,
+                    reprices_left=self._reprices,
                 )
                 return
             self._enter(
@@ -789,9 +948,13 @@ class PositionSimulation:
             self._pending = _PendingFill(
                 decision_kind=FLAT_KIND,
                 rule_id=rule_id,
-                held_qty=None,
+                held_qty=held.held_qty,
                 decided_raw_event_id=raw_event_id,
                 decided_time_kst=time_kst,
+                decided_session_day=session_day,
+                limit_price=price,
+                armed_as_of_ms=as_of_ms,
+                reprices_left=self._reprices,
             )
             return
         self._close(

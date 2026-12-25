@@ -246,6 +246,14 @@ def tos_inspect(
     ),
 )
 @click.option(
+    "--conservative-fill",
+    is_flag=True,
+    help=(
+        "보수 체결 시나리오: 지정가 미체결 · 부분 체결 · 갭 · 재지정을 "
+        "config/tos_research.yaml 의 가정으로 돌린다"
+    ),
+)
+@click.option(
     "--golden",
     type=click.Choice(["check", "update"]),
     default=None,
@@ -267,6 +275,7 @@ def tos_replay(
     min_bars_per_day: int | None,
     market_open: str | None,
     next_bar_fill_field: str | None,
+    conservative_fill: bool,
     golden: str | None,
     only: tuple[str, ...],
     as_runs: bool,
@@ -321,6 +330,8 @@ def tos_replay(
             argv += [flag, str(value)]
     for name in only:
         argv += ["--only", name]
+    if conservative_fill:
+        argv.append("--conservative-fill")
     if as_runs:
         argv.append("--runs")
     if as_json:

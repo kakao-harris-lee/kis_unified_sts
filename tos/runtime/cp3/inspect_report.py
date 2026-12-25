@@ -460,10 +460,15 @@ _LIVE_GAP_NOTE = (
 def _live_gap_line(report: InspectReport) -> str:
     """The absence gap as two numbers — the decisions live may not reproduce."""
     gap = report.position_live_gap or {}
+    extra = " · ".join(
+        f"{key} {gap[key]}"
+        for key in sorted(gap)
+        if key not in (GAP_REENTRY_NEXT_BAR, GAP_EXIT_FIRST_VISIBLE_BAR)
+    )
     return (
         f"  live gap: {GAP_REENTRY_NEXT_BAR} {gap.get(GAP_REENTRY_NEXT_BAR, 0)} · "
-        f"{GAP_EXIT_FIRST_VISIBLE_BAR} {gap.get(GAP_EXIT_FIRST_VISIBLE_BAR, 0)} — "
-        f"{_LIVE_GAP_NOTE}"
+        f"{GAP_EXIT_FIRST_VISIBLE_BAR} {gap.get(GAP_EXIT_FIRST_VISIBLE_BAR, 0)}"
+        f"{f' · {extra}' if extra else ''} — {_LIVE_GAP_NOTE}"
     )
 
 

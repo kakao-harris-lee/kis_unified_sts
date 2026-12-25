@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +16,7 @@ import yaml
 
 from tools.tos_cp3 import hypothetical_pnl as hp
 from tools.tos_cp3 import replay as rp
+from tools.tos_cp3.research_metrics import ALPHA_UNPROVEN
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -22,6 +24,12 @@ SHIPPED_TREE = REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-stock-000660"
 SYMBOL = "000660"
 
 OFF_TREE = "cp3-setup-d-stock-005930"
+
+FUTURES_TREE = "cp3-setup-d-long"
+FUTURES_SYMBOL = "A05610"
+FUTURES_BARS_CSV = (
+    REPO_ROOT / "tests" / "fixtures" / "tos" / "replay" / "bars" / "A05610.csv.gz"
+)
 OFF_SYMBOL = "005930"
 
 STOP_RULE_ID = "R5-EXIT-STOP-LOSS"
@@ -56,14 +64,22 @@ def shipped_bindings() -> dict[str, Any]:
 TICK_WON = 100.0
 
 
-def _frame(*, up: float = TICK_WON, down: float = TICK_WON) -> pd.DataFrame:
-    """합성 주식 분봉 두 세션 — 삼각파라 세션 VWAP 왕복이 생기고 값이 결정론적이다."""
+def _frame(
+    *,
+    up: float = TICK_WON,
+    down: float = TICK_WON,
+    sessions: Sequence[date] = SESSIONS,
+    active: frozenset[date] | None = None,
+) -> pd.DataFrame:
+    """합성 주식 분봉 — 삼각파라 왕복이 생기고, ``active`` 밖의 세션은 움직이지 않는다."""
     rows: list[dict[str, Any]] = []
     price = 100_000.0
-    for day in SESSIONS:
+    for day in sessions:
         opening = datetime(day.year, day.month, day.day, 9, 0)
+        moves = active is None or day in active
         for minute in range(BARS_PER_SESSION):
-            price += up if (minute // 11) % 2 == 0 else -down
+            if moves:
+                price += up if (minute // 11) % 2 == 0 else -down
             rows.append(
                 {
                     "timestamp": opening + timedelta(minutes=minute),
@@ -139,6 +155,26 @@ FILL_FIELD = "open_x100"
 NEXT_BAR_FILL_MODEL_ID = "next_bar_price"
 
 
+SPAN: tuple[date, ...] = (
+    date(2026, 9, 14),
+    date(2026, 9, 15),
+    date(2026, 9, 16),
+    date(2026, 9, 17),
+)
+
+
+@pytest.fixture(scope="module")
+def research_span() -> rp.ReplayResult:
+    """네 세션 가운데 둘만 움직이는 구간 — 거래 없는 거래일이 표본에 드는지 본다."""
+    return rp.replay(
+        SHIPPED_TREE.name,
+        symbol=SYMBOL,
+        bars=_frame(sessions=SPAN, active=frozenset({SPAN[0], SPAN[2]})),
+        min_bars_per_day=0,
+        next_bar_fill_field=FILL_FIELD,
+    )
+
+
 @pytest.fixture(scope="module")
 def research() -> rp.ReplayResult:
     """`shipped` 와 같은 트리 · 같은 프레임을 연구 체결 모델로 — 다른 것은 체결 가격뿐이다."""
@@ -149,6 +185,16 @@ def research() -> rp.ReplayResult:
         min_bars_per_day=0,
         next_bar_fill_field=FILL_FIELD,
     )
+
+
+def test_the_pnl_assumptions_name_the_fill_model_that_produced_the_fills(
+    shipped: rp.ReplayResult, research: rp.ReplayResult
+) -> None:
+    """손익 블록의 가정 이름이 체결 모델을 따른다 — 한 리플레이가 두 모델을 말하지 않는다."""
+    assert shipped.pnl["assumptions"][0] == "FILL_AT_DECISION_BAR_CLOSE"
+    assert research.pnl["assumptions"][0] == f"FILL_AT_NEXT_BAR_{FILL_FIELD.upper()}"
+    assert research.pnl["assumptions"][1] == "FILL_NOT_ASSUMED_UNFILLED_COUNTED"
+    assert shipped.pnl["assumptions"][2:] == research.pnl["assumptions"][2:]
 
 
 def test_the_research_model_prices_each_fill_at_its_own_bars_fill_field(
@@ -175,9 +221,74 @@ def test_only_the_research_run_names_its_fill_model_in_the_golden_header(
     assert "position_fill_model" not in dict(rp.golden_header(shipped))
 
 
-def test_the_golden_mode_refuses_the_research_fill_model() -> None:
+@pytest.mark.parametrize(
+    "model",
+    [
+        ["--next-bar-fill-field", FILL_FIELD],
+        ["--conservative-fill"],
+    ],
+)
+def test_the_golden_mode_refuses_a_research_fill_model(model: list[str]) -> None:
     """정답은 참고 모델의 표 하나뿐이다 — 다른 체결 가정으로 갱신되면 안 된다."""
-    assert rp.main(["--golden", "check", "--next-bar-fill-field", FILL_FIELD]) == 2
+    assert rp.main(["--golden", "check", *model]) == 2
+
+
+def test_the_conservative_scenario_halts_while_its_assumptions_are_unset() -> None:
+    """운영자가 슬리피지·미체결 가정을 정하기 전에는 돌지 않는다(계획 §8 · §9)."""
+    code = rp.main(
+        [
+            "--tree",
+            FUTURES_TREE,
+            "--symbol",
+            FUTURES_SYMBOL,
+            "--bars-csv",
+            str(FUTURES_BARS_CSV),
+            "--conservative-fill",
+        ]
+    )
+
+    assert code == 2
+
+
+def test_the_conservative_scenario_refuses_a_stock_tree() -> None:
+    """주식 호가단위는 가격대별 사다리라 계약 규격 한 칸의 틱으로 관통을 잴 수 없다."""
+    with pytest.raises(rp.ReplayError):
+        rp.replay(
+            SHIPPED_TREE.name,
+            symbol=SYMBOL,
+            bars=_frame(),
+            min_bars_per_day=0,
+            conservative_fill=True,
+        )
+
+
+def test_the_research_run_halts_its_judgment_while_slippage_is_unset(
+    research: rp.ReplayResult,
+) -> None:
+    """비용 가정이 비어 있으면 일별 지표를 내지 않는다 — 비용 전 수가 성과로 읽힌다."""
+    assert research.research is not None
+    assert research.research["verdict"] == ALPHA_UNPROVEN
+    assert research.research["halts"]
+    assert "sharpe_daily_annualized" not in research.research
+
+
+def test_the_daily_sample_covers_every_replayed_session(
+    research_span: rp.ReplayResult,
+) -> None:
+    """표본의 날 수는 재생된 거래일 수다 — 거래가 있던 날만 세면 Sharpe 가 부풀려진다."""
+    assert research_span.research is not None
+    replayed = {str(bar["time_kst"])[:10] for bar in research_span.bars}
+    traded = {
+        str(trade["entry_time_kst"])[:10] for trade in research_span.pnl["trades"]
+    }
+
+    assert len(replayed) > len(traded) >= 1
+    assert research_span.research["days"] == len(replayed)
+
+
+def test_the_reference_run_carries_no_daily_metrics(shipped: rp.ReplayResult) -> None:
+    """그 봉 전량 체결로 낸 Sharpe 는 알파 판정에 쓰지 않는 수다 — 같은 칸에 싣지 않는다."""
+    assert shipped.research is None
 
 
 def test_the_replay_simulates_a_position_and_says_so(
