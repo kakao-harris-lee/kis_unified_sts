@@ -60,6 +60,7 @@ class HeldPositionRefresh(StrEnum):
 
     PUBLISHED = "PUBLISHED"
     KEPT = "KEPT"
+    NOTHING_TO_KEEP = "NOTHING_TO_KEEP"
     BURNED = "BURNED"
     REJECTED = "REJECTED"
     SUPERSEDED = "SUPERSEDED"
@@ -386,7 +387,12 @@ class HeldPositionCell:
                 self._proof = None
                 self._consumed_proof = None
             self._revision += 1
-        return HeldPositionRefresh.KEPT if kept else HeldPositionRefresh.BURNED
+        if not kept:
+            return HeldPositionRefresh.BURNED
+        # SAFETY: KEPT 는 증명이 실제로 살아남은 갱신만 센다 — 비어 있던 캐시(식은 부팅 · 앞서 태운 뒤 · 소비되어 커밋을 기다리는 중)까지 KEPT 로 찍으면 «읽기 실패에도 증명이 살아남은 비율» 이 부풀려져 요청 타임아웃을 그 수치로 정한다 (#1444)
+        if reading is None:
+            return HeldPositionRefresh.NOTHING_TO_KEEP
+        return HeldPositionRefresh.KEPT
 
     def _reject_refresh(self, pending_token: int) -> HeldPositionRefresh:
         """Refuse this refresh without letting a stale worker clear newer state."""
