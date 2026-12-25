@@ -373,14 +373,17 @@ def test_tenant_construction_price_field_keys_are_declared_critical_inputs() -> 
     )
     declared = {entry["field_key"] for entry in critical_input["fields"]}
 
-    for key_name in (
-        "price_field_key",
-        "shape_price_field_key",
-        "close_price_field_key",
-    ):
-        key = construction.get(key_name)
-        if key is None:
-            continue
+    carried = [
+        (name, construction[name])
+        for name in ("price_field_key", "shape_price_field_key")
+    ]
+    # `close_price_field_key` is the one price key the loader admits as absent (#1446),
+    # and this futures tree does not carry it — the other two are required, so their
+    # assertions below must never be skipped
+    if "close_price_field_key" in construction:
+        carried.append(("close_price_field_key", construction["close_price_field_key"]))
+
+    for key_name, key in carried:
         assert key in declared, (
             f"construction.yaml::{key_name} = {key!r} is not declared by this tree's "
             f"critical_input_policy.yaml (declared: {sorted(declared)})"
