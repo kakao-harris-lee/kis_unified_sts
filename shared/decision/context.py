@@ -1,4 +1,4 @@
-"""MarketContext + ScheduledEvent dataclasses + YAML loader."""
+"""ScheduledEvent dataclass, its YAML loader, and the futures session-time reader."""
 
 from __future__ import annotations
 
@@ -6,13 +6,10 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import yaml
 
 logger = logging.getLogger(__name__)
-
-KST = ZoneInfo("Asia/Seoul")
 
 
 @dataclass(frozen=True)
@@ -23,76 +20,6 @@ class ScheduledEvent:
     event_type: str
     scheduled_at: datetime  # tz-aware
     impact_tier: int  # 1 = top tier, 3 = minor
-
-
-@dataclass(frozen=True)
-class MarketContext:
-    """Aggregated market state snapshot consumed by signal generators."""
-
-    now: datetime  # KST
-    symbol: str  # e.g. "A05603" — mini front-month
-    current_price: float
-    prev_close: float
-    today_open: float
-    vwap: float
-    atr_14: float
-    atr_90th_percentile: float  # 60-day rolling percentile (backtest warmup)
-    last_15min_high: float
-    last_15min_low: float
-    current_spread_ticks: float
-    macro_overnight: object | None  # MacroSnapshot | None
-    scheduled_events: list[ScheduledEvent]  # recent / upcoming macro events
-
-    # Configured regular-session open (hour/minute KST).
-    # Defaults to 08:45 — the KRX futures day-session open.
-    # Set explicitly by context builders that load market_schedule.yaml.
-    # Stock strategies that rely on the 09:00 open can override these fields.
-    market_open_hour: int = 8
-    market_open_minute: int = 45
-
-    def market_open_time(self) -> datetime:
-        """Return the configured market open time (KST) on the same date as ``self.now``."""
-        return datetime(
-            self.now.year,
-            self.now.month,
-            self.now.day,
-            self.market_open_hour,
-            self.market_open_minute,
-            tzinfo=KST,
-        )
-
-    def minutes_since_open(self) -> float:
-        """Elapsed minutes since today's configured market open (KST)."""
-        return (self.now - self.market_open_time()).total_seconds() / 60
-
-    def find_recent_event(
-        self,
-        window_minutes: float,
-        min_tier: int,
-    ) -> ScheduledEvent | None:
-        """Return the most recent qualifying ScheduledEvent, or None.
-
-        Qualifying criteria:
-        - ``scheduled_at <= self.now``  (event has already occurred)
-        - elapsed minutes since event ``<= window_minutes``
-        - ``impact_tier <= min_tier``  (tier 1 is top; lower = higher impact)
-        """
-        best: ScheduledEvent | None = None
-        best_elapsed: float = float("inf")
-
-        for evt in self.scheduled_events:
-            if evt.scheduled_at > self.now:
-                continue
-            elapsed = (self.now - evt.scheduled_at).total_seconds() / 60
-            if elapsed > window_minutes:
-                continue
-            if evt.impact_tier > min_tier:
-                continue
-            if elapsed < best_elapsed:
-                best = evt
-                best_elapsed = elapsed
-
-        return best
 
 
 def load_scheduled_events(path: str) -> list[ScheduledEvent]:

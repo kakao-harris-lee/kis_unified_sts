@@ -38,9 +38,10 @@ module does instead, per value:
   ``tests/unit/indicators/fields/test_catalog_ops.py``, which restates the same
   expression over a 300+ bar synthetic frame.
 * ``session.minutes_since_open`` — the witness's value came from
-  ``MarketContext.minutes_since_open`` in ``shared.decision``, which is not in
-  the pure set either. The expression is repeated verbatim and pinned by
-  ``TestMinutesSinceOpen`` in the same module.
+  ``MarketContext.minutes_since_open`` in ``shared.decision``, which was not in
+  the pure set either (that dataclass was deleted on 2026-12-26, no caller). The
+  expression is repeated verbatim and pinned by ``TestMinutesSinceOpen`` in the
+  same module.
 
 The session boundary itself IS reused: ``shared.determinism.replay.session_date``
 (a ratified commons package) was the witness's own session predicate.
@@ -135,10 +136,10 @@ class FieldBar:
 def minutes_since_open(bar: FieldBar, *, open_hour: int, open_minute: int) -> float:
     """Elapsed minutes from the configured KST session open to *bar*.
 
-    Verbatim ``shared/decision/context.py::MarketContext.minutes_since_open``
-    (over ``market_open_time()``): the open anchor is taken on the bar's OWN
-    calendar date, so a bar before the open yields a negative value rather than
-    wrapping to the previous day.
+    Verbatim the deleted ``MarketContext.minutes_since_open`` (over
+    ``market_open_time()`` — both went on 2026-12-26 with no caller): the open
+    anchor is taken on the bar's OWN calendar date, so a bar before the open
+    yields a negative value rather than wrapping to the previous day.
 
     Args:
         bar: The bar being evaluated.
