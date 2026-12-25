@@ -691,7 +691,11 @@ def _parse_publish(
         )
     kind = spec.returns
     raw_scale = mapping.get("scale")
-    raw_snap = mapping.get("snap")
+    # SAFETY: only an ABSENT `snap` means «no snap» — a key written with an empty value
+    # (`snap:`, `~`, `null`) asked for a grid and said nothing, and reading it as absent
+    # publishes a price that was neither snapped nor walked
+    has_snap = "snap" in mapping
+    raw_snap = mapping["snap"] if has_snap else None
     if kind is ValueKind.NUMBER:
         if raw_scale is None:
             raise FieldSpecError(
@@ -699,14 +703,14 @@ def _parse_publish(
                 "compare — it needs a scale {mult, round}"
             )
         scale: ScaleSpec | None = _parse_scale(raw_scale, where=where)
-        snap = None if raw_snap is None else _parse_snap(raw_snap, where=where)
+        snap = _parse_snap(raw_snap, where=where) if has_snap else None
     else:
         if raw_scale is not None:
             raise FieldSpecError(
                 f"publish: {where} carries {kind.value}, which is published as "
                 "is — a scale is meaningless for it"
             )
-        if raw_snap is not None:
+        if has_snap:
             raise FieldSpecError(
                 f"publish: {where} carries {kind.value}, which sits on no price "
                 "grid — a snap is meaningless for it"

@@ -782,22 +782,31 @@ class TestPublish:
             "a scale is meaningless",
         )
 
-    def test_a_bool_must_not_carry_a_snap(self) -> None:
+    @pytest.mark.parametrize(
+        "snap",
+        [{"grid": "venue_tick_ladder", "to": "floor"}, None],
+        ids=["filled", "empty"],
+    )
+    def test_a_bool_must_not_carry_a_snap(self, snap: Any) -> None:
         _refuse(
-            document(
-                [_CLOSE, _POSITIVE],
-                [
-                    {
-                        "field": "positive",
-                        "snap": {"grid": "venue_tick_ladder", "to": "floor"},
-                    }
-                ],
-            ),
+            document([_CLOSE, _POSITIVE], [{"field": "positive", "snap": snap}]),
             "a snap is meaningless",
         )
 
-    def test_unknown_snap_grid(self) -> None:
-        """A grid name the caller will never be asked for is a silent no-op."""
+    @pytest.mark.parametrize(
+        ("snap", "match"),
+        [
+            ({"grid": "krx_ticks", "to": "floor"}, "snap grid='krx_ticks' is unknown"),
+            (
+                {"grid": "venue_tick_ladder", "to": "nearest"},
+                "snap to='nearest' is unknown",
+            ),
+            (None, "snap must be a mapping"),
+        ],
+        ids=["unknown-grid", "unknown-direction", "empty"],
+    )
+    def test_a_snap_the_loader_cannot_read(self, snap: Any, match: str) -> None:
+        """A grid, a direction or a whole snap it cannot read publishes a raw price."""
         _refuse(
             document(
                 [_CLOSE, _POSITIVE],
@@ -806,27 +815,11 @@ class TestPublish:
                         "field": "close",
                         "as": "close_tick_x100",
                         "scale": {"mult": 100, "round": "half_up"},
-                        "snap": {"grid": "krx_ticks", "to": "floor"},
+                        "snap": snap,
                     }
                 ],
             ),
-            "snap grid='krx_ticks' is unknown",
-        )
-
-    def test_unknown_snap_direction(self) -> None:
-        _refuse(
-            document(
-                [_CLOSE, _POSITIVE],
-                [
-                    {
-                        "field": "close",
-                        "as": "close_tick_x100",
-                        "scale": {"mult": 100, "round": "half_up"},
-                        "snap": {"grid": "venue_tick_ladder", "to": "nearest"},
-                    }
-                ],
-            ),
-            "snap to='nearest' is unknown",
+            match,
         )
 
     @pytest.mark.parametrize(
