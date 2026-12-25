@@ -462,6 +462,90 @@ export function boardVerdict(
 }
 
 /**
+ * The four documents whose as-of the gate compares, and the KST trading day
+ * each one names (gate doc §5 「값의 일치」 ②).
+ *
+ * `null`/absent is a document that names no day at all. That is not a
+ * disagreement — it is an absence the readers' own states already report — so
+ * it takes no part in the comparison below.
+ */
+export interface BoardAsOfDays {
+  /** `document.date` of the status board. */
+  status?: string | null;
+  /** `document.date` of the per-symbol rows. */
+  symbols?: string | null;
+  /** `document.window.to` — the newest day the journal covers. */
+  days?: string | null;
+  /** The trading day of the session the lower sections describe. */
+  session?: string | null;
+}
+
+export interface AsOfDay {
+  key: keyof BoardAsOfDays;
+  day: string;
+}
+
+/** The order the gate names them in; also the order the strip prints them. */
+const AS_OF_DOCUMENTS = ['status', 'symbols', 'days', 'session'] as const;
+
+/**
+ * Every document's own day, when they do NOT all name the same trading day —
+ * and an empty list when they agree.
+ *
+ * **The unit is the KST trading day, and it is not a new threshold.** It is the
+ * one freshness unit all four documents already carry, and the one this module
+ * already compares: `boardVerdict` judges the board by `date` against
+ * `kstToday`, `isTodaysDocument` does the same for the symbols rows, and
+ * `unclosedItems` downgrades a «running» phase on a document from another day.
+ * Asking «same trading day?» therefore adds no number to the page — asking
+ * «within how many seconds?» would.
+ *
+ * Why the whole list rather than the odd one out: there is no document here
+ * that is authoritative about «now» for the others. The board AND the symbols
+ * rows both refresh on the same intraday cron — every five minutes, 09-15 KST,
+ * Mon-Fri (`tos-export-status-intraday`, `tos-export-symbols-intraday`); the
+ * journal is the one written at session end, so from the open until the first
+ * session closes it legitimately names yesterday. Which document is «wrong» therefore
+ * depends on the hour. Printing each one beside its own day lets the operator
+ * see which section is describing which day, which is the fact the gate asks
+ * for.
+ */
+export function asOfDayMismatch(days: BoardAsOfDays): AsOfDay[] {
+  const named = AS_OF_DOCUMENTS.map((key) => ({ key, day: days[key] })).filter(
+    (entry): entry is AsOfDay => typeof entry.day === 'string' && entry.day !== '',
+  );
+  return new Set(named.map((entry) => entry.day)).size > 1 ? named : [];
+}
+
+/**
+ * What the STRIP may claim, which is not always what the board alone says.
+ *
+ * `mixed` is the one addition: the board counted nothing, but the sections
+ * below it are not all describing the same trading day, so the page must not
+ * raise that combination to «현재 정상» (gate doc §5).
+ */
+export type StripVerdict = BoardVerdict | 'mixed';
+
+/**
+ * The board's verdict, downgraded to `mixed` when the documents on screen do
+ * not share a trading day.
+ *
+ * Only `clear` is downgraded, and only the VERDICT is: the strip writes the
+ * day fact beside every verdict (see `StatusStrip`'s board fact), because the
+ * gate asks both to record the fact and to withhold «정상», and a board that
+ * counted something is the ordinary case. Every other verdict is already a
+ * stronger statement than «the documents are from different days» — a blocked
+ * board, a board from another day, a dead export cron — so replacing one of
+ * those with a day notice would hide the thing the operator came for.
+ */
+export function stripVerdict(
+  verdict: BoardVerdict,
+  mismatch: readonly AsOfDay[],
+): StripVerdict {
+  return verdict === 'clear' && mismatch.length > 0 ? 'mixed' : verdict;
+}
+
+/**
  * The issues, blocks first — the board's own level words, not a literal here.
  *
  * The order is the one an operator reads in: what is stopped comes before what

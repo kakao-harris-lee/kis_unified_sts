@@ -1,14 +1,19 @@
 import { render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import StatusStrip from './StatusStrip';
-import type { StatusRead, SymbolsRead } from './queries';
+import type { DaysRead, StatusRead, SymbolsRead } from './queries';
 import type { ProjectionState, TosProjection } from '@/lib/dashboard/tos';
 import type { TosStatusDocument } from '@/lib/dashboard/tosStatus';
 import type { TosSymbolsDocument } from '@/lib/dashboard/tosSymbols';
+import type { TosDaysDocument } from '@/lib/dashboard/tosDays';
 import { statusDocument, symbolsDocument } from '@/test/tosBarsFixture';
+import { daysDocument } from '@/test/tosDaysFixture';
 import { tosFixture } from '@/test/tosFixture';
 
 const projection = tosFixture();
+
+/** The day every fixture below names, so a day notice is opt-in per test. */
+const TODAY = '2026-11-25';
 
 function symbols(document: TosSymbolsDocument | null = symbolsDocument()): SymbolsRead {
   return {
@@ -33,10 +38,26 @@ function status(
   };
 }
 
+function daysRead(
+  document: TosDaysDocument = daysDocument({ window: { from: '2026-11-21', to: TODAY } }),
+): DaysRead {
+  return {
+    state: 'ready',
+    document,
+    response: { available: true, reason: null, age_seconds: 120, document },
+    authError: false,
+  };
+}
+
 function mount(
   state: ProjectionState = 'recent',
   overrides: Partial<TosProjection> | null = {},
-  reads: { status?: StatusRead; symbols?: SymbolsRead } = {},
+  reads: {
+    status?: StatusRead;
+    symbols?: SymbolsRead;
+    days?: DaysRead;
+    sessionDay?: string | null;
+  } = {},
 ) {
   render(
     <StatusStrip
@@ -45,6 +66,8 @@ function mount(
       projectionAgeSeconds={3}
       status={reads.status ?? status()}
       symbols={reads.symbols ?? symbols()}
+      days={reads.days ?? daysRead()}
+      sessionDay={reads.sessionDay === undefined ? TODAY : reads.sessionDay}
       stateLabel="아직 상태 파일이 없습니다"
     />,
   );
@@ -223,6 +246,59 @@ describe('상태 띠', () => {
     old.date = '2026-11-18';
     mount('recent', {}, { symbols: symbols(old) });
     expect(chip('종목 기록 기준일')).toHaveTextContent('2026-11-18 · 오늘 아님');
+  });
+
+  it('names which document is about which day when they do not share one', () => {
+    // The board counted nothing, so the chip would otherwise read «이상 없음»
+    // while the journal below it describes a day that ended four days ago.
+    const clean = statusDocument();
+    clean.checks = 0;
+    clean.issues = [];
+    mount('recent', {}, {
+      status: status(clean),
+      days: daysRead(daysDocument({ window: { from: '2026-11-17', to: '2026-11-24' } })),
+    });
+    expect(chip('상태판')).toHaveTextContent('문서 기준일 다름');
+    expect(chip('상태판')).toHaveTextContent(`상태판 ${TODAY}`);
+    expect(chip('상태판')).toHaveTextContent('거래 일지 2026-11-24');
+    expect(chip('상태판')).not.toHaveTextContent('이상 없음');
+  });
+
+  // The gate asks for the day fact itself, not only for the refusal to call a
+  // mixed set «정상». A board that counted something is the ORDINARY case on a
+  // trading day, so if the fact rode on `clear` alone it would be absent
+  // exactly when the operator is already reading the strip.
+  it.each([
+    ['확인', (document: TosStatusDocument) => document],
+    [
+      '막힘',
+      (document: TosStatusDocument) => {
+        document.blocked = 1;
+        document.issues = [{ level: '막힘', where: 'stock-r1-20261125', text: '세션이 멈췄습니다' }];
+        return document;
+      },
+    ],
+  ])('still names the documents’ days when the board itself reports «%s»', (_level, shape) => {
+    mount('recent', {}, {
+      status: status(shape(statusDocument())),
+      days: daysRead(daysDocument({ window: { from: '2026-11-17', to: '2026-11-24' } })),
+    });
+    expect(chip('상태판')).toHaveTextContent(`상태판 ${TODAY}`);
+    expect(chip('상태판')).toHaveTextContent('거래 일지 2026-11-24');
+  });
+
+  it('keeps the board’s own verdict word when the days disagree', () => {
+    // The day fact is added BESIDE the verdict, never in place of it: «막힘»
+    // must not read as a milder thing because the journal is a day behind.
+    const blocked = statusDocument();
+    blocked.blocked = 1;
+    blocked.issues = [{ level: '막힘', where: 'stock-r1-20261125', text: '세션이 멈췄습니다' }];
+    mount('recent', {}, {
+      status: status(blocked),
+      days: daysRead(daysDocument({ window: { from: '2026-11-17', to: '2026-11-24' } })),
+    });
+    expect(chip('상태판')).toHaveTextContent('막힘 1');
+    expect(chip('상태판')).not.toHaveTextContent('문서 기준일 다름');
   });
 
   it('keeps the strip short on a normal day by dropping that chip', () => {

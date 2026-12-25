@@ -47,7 +47,7 @@ export default function RootLayout({
           <main className="min-h-[calc(100vh-4rem)]">{children}</main>
           <footer className="border-t border-slate-200 dark:border-slate-800">
             <div className="max-w-7xl mx-auto px-4 py-4">
-              <p className="text-center text-sm text-slate-500">
+              <p className="text-center text-sm text-slate-500 dark:text-slate-400">
                 조회 결과는 거래 실행 권한을 부여하지 않습니다.
               </p>
             </div>

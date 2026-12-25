@@ -92,7 +92,7 @@ export default function SystemInternals({
           </p>
           {projection ? (
             <>
-              <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-500">
+              <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-500 dark:text-slate-400">
                 <span>런타임: {value(projection.runtime?.cell_id)}</span>
                 <span>런타임 세대: {value(projection.runtime?.runtime_generation)}</span>
                 <span>내보내기 세대: {projection.projection_generation}</span>
