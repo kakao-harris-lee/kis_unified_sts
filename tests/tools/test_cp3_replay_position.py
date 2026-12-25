@@ -158,6 +158,16 @@ def research() -> rp.ReplayResult:
     )
 
 
+def test_the_pnl_assumptions_name_the_fill_model_that_produced_the_fills(
+    shipped: rp.ReplayResult, research: rp.ReplayResult
+) -> None:
+    """손익 블록의 가정 이름이 체결 모델을 따른다 — 한 리플레이가 두 모델을 말하지 않는다."""
+    assert shipped.pnl["assumptions"][0] == "FILL_AT_DECISION_BAR_CLOSE"
+    assert research.pnl["assumptions"][0] == f"FILL_AT_NEXT_BAR_{FILL_FIELD.upper()}"
+    assert research.pnl["assumptions"][1] == "FILL_NOT_ASSUMED_UNFILLED_COUNTED"
+    assert shipped.pnl["assumptions"][2:] == research.pnl["assumptions"][2:]
+
+
 def test_the_research_model_prices_each_fill_at_its_own_bars_fill_field(
     research: rp.ReplayResult,
 ) -> None:

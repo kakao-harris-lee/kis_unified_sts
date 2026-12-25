@@ -259,13 +259,19 @@ class ReplayResult:
 
     @property
     def live_gap(self) -> dict[str, int]:
-        """시뮬레이션에 없고 라이브에 있는 공백의 크기 — 점검이 센 두 수."""
+        """시뮬레이션에 없고 라이브에 있는 공백의 크기 — 참고 모델은 두 수, 연구 모델은 셋."""
         raw = self.position.get("live_gap")
         source = raw if isinstance(raw, dict) else {}
-        return {
+        counted = {
             key: int(source.get(key) or 0)
             for key in (GAP_REENTRY_NEXT_BAR, GAP_EXIT_FIRST_VISIBLE_BAR)
         }
+        extra = {
+            str(key): int(value or 0)
+            for key, value in source.items()
+            if key not in counted
+        }
+        return {**counted, **extra}
 
     @property
     def entry_refusals(self) -> dict[str, int]:
@@ -659,7 +665,12 @@ def _replay_in(
         bar["time_kst"] = bar_label(bar)
     fills = _relabel_fills(inspected, bars)
     pnl = _hypothetical(
-        facts, symbol=symbol, render_dir=render_dir, bars=bars, fills=fills
+        facts,
+        symbol=symbol,
+        render_dir=render_dir,
+        bars=bars,
+        fills=fills,
+        fill_assumptions=_fill_assumptions(inspected),
     )
 
     return ReplayResult(
@@ -771,6 +782,18 @@ def _inspect_rendered(
     return inspected, rendered.out
 
 
+def _fill_assumptions(inspected: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """점검이 쓴 체결 모델이 손익 블록에 싣는 가정 이름, 또는 포지션을 켜지 않은 트리면 ``None``."""
+    position = inspected.get("position")
+    simulation = position.get("simulation") if isinstance(position, dict) else None
+    raw = (
+        simulation.get("fill_pnl_assumptions") if isinstance(simulation, dict) else None
+    )
+    if not isinstance(raw, list) or not raw:
+        return None
+    return tuple(str(value) for value in raw)
+
+
 def _hypothetical(
     facts: TenantFacts,
     *,
@@ -778,6 +801,7 @@ def _hypothetical(
     render_dir: Path,
     bars: Sequence[Mapping[str, Any]],
     fills: Mapping[str, Any] | None = None,
+    fill_assumptions: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """«체결됐다면» 손익 — 가격 필드 · 배수 · 프로브 표 전부 설정에서."""
     fields_doc = yaml.safe_load(
@@ -812,6 +836,7 @@ def _hypothetical(
         session_ended=True,
         # SAFETY: 포지션을 켠 트리는 시뮬레이션이 낸 체결을 그대로 센다 — 여기서 결정을 다시 짝지으면 체결 모델이 둘이 되고, 표가 보여 준 손절 봉과 합계의 거래가 서로 다른 것을 말한다(계획 §4 S3)
         fills=fills,
+        fill_assumptions=fill_assumptions,
     )
 
 
@@ -939,8 +964,16 @@ def _position_header(result: ReplayResult) -> tuple[tuple[str, str], ...]:
     if field_key is not None:
         rows += (("position_fill_price_field", str(field_key)),)
     unfilled = result.unfilled
-    return rows + tuple(
+    rows += tuple(
         (f"position_{reason}", str(unfilled[reason])) for reason in sorted(unfilled)
+    )
+    research_gap = {
+        key: value
+        for key, value in gap.items()
+        if key not in (GAP_REENTRY_NEXT_BAR, GAP_EXIT_FIRST_VISIBLE_BAR)
+    }
+    return rows + tuple(
+        (f"position_{key}", str(research_gap[key])) for key in sorted(research_gap)
     )
 
 

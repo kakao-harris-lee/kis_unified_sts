@@ -13,6 +13,7 @@ from tools.tos_cp3.costs import CostAssumptions, load_cost_assumptions, round_tr
 
 __all__ = [
     "ASSUMPTIONS",
+    "FILL_ASSUMPTIONS",
     "ENTRY_KIND",
     "EXIT_KINDS",
     "LONG",
@@ -30,14 +31,20 @@ _EXECUTION_CONFIG = Path(__file__).resolve().parents[2] / "config" / "execution.
 
 EXIT_KINDS = frozenset({"FLAT"})
 
-ASSUMPTIONS = (
+# SAFETY: 체결에 관한 두 이름은 체결 모델을 따라 바뀐다(연구 모델은 점검이 제 이름을 싣는다) — 고정해 두면 같은 리플레이의 포지션 줄이 «다음 봉 체결» 이라고 말하는 동안 손익 블록은 «결정 봉 종가 체결» 이라고 적는다
+FILL_ASSUMPTIONS = (
     "FILL_AT_DECISION_BAR_CLOSE",
     "FILL_ALWAYS_ASSUMED",
+)
+
+OTHER_ASSUMPTIONS = (
     "NO_FEES",
     "NO_SLIPPAGE",
     "ONE_CONTRACT",
     "ONE_POSITION_AT_A_TIME",
 )
+
+ASSUMPTIONS = FILL_ASSUMPTIONS + OTHER_ASSUMPTIONS
 
 OPEN_MARK_BASIS = "OPEN_MARKED_TO_LAST_BAR"
 
@@ -197,6 +204,7 @@ def build_hypothetical_pnl(
     probe_rule_ids: frozenset[str] = frozenset(),
     session_ended: bool = True,
     fills: Mapping[str, Any] | None = None,
+    fill_assumptions: Sequence[str] | None = None,
     config_path: Path = _EXECUTION_CONFIG,
 ) -> dict[str, Any]:
     """진입 판단 봉과 다음 청산 판단 봉을 짝지어 «체결됐다면» 손익을 센다."""
@@ -230,6 +238,7 @@ def build_hypothetical_pnl(
             instrument=instrument,
             session_ended=session_ended,
             costs=costs,
+            fill_assumptions=fill_assumptions,
         )
 
     for bar in bars:
@@ -272,6 +281,7 @@ def build_hypothetical_pnl(
         instrument=instrument,
         session_ended=session_ended,
         costs=costs,
+        fill_assumptions=fill_assumptions,
     )
 
 
@@ -287,6 +297,7 @@ def _document(
     instrument: str | None,
     session_ended: bool,
     costs: CostAssumptions,
+    fill_assumptions: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """미청산 포지션 처리와 합계 — 결정 짝짓기와 시뮬레이션 체결이 공유하는 꼬리."""
     open_position: dict[str, Any] | None = None
@@ -314,7 +325,10 @@ def _document(
         "multiplier_krw_per_point": contract.multiplier_krw_per_point,
         "price_field": contract.price_field,
         "price_scale": contract.price_scale,
-        "assumptions": list(ASSUMPTIONS),
+        "assumptions": [
+            *(FILL_ASSUMPTIONS if fill_assumptions is None else fill_assumptions),
+            *OTHER_ASSUMPTIONS,
+        ],
         "cost_assumptions": {
             "commission_rate": (
                 None if costs.commission_rate is None else _num(costs.commission_rate)

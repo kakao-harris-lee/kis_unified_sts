@@ -187,16 +187,26 @@ def _evaluate_rules(
     return tuple(views)
 
 
-def _bar_clock(raw_event_id: str, as_of_ms: int) -> tuple[str, str, int]:
-    """One bar's ``(HH:MM, time source, minutes since KST midnight)``."""
+def _bar_clock(raw_event_id: str, as_of_ms: int) -> tuple[str, str, int, str]:
+    """One bar's ``(HH:MM, time source, minutes since KST midnight, KST date)``."""
     parts = raw_event_id.split(_BAR_KEY_SEPARATOR, 1)
     try:
         labelled = datetime.strptime(parts[1], _BAR_KEY_STAMP_FORMAT)
     except (IndexError, ValueError):
         derived = datetime.fromtimestamp(as_of_ms / 1000, tz=ZoneInfo(DISPLAY_TZ_ID))
-        return f"~{derived:%H:%M}", "as_of_ms", derived.hour * 60 + derived.minute
+        return (
+            f"~{derived:%H:%M}",
+            "as_of_ms",
+            derived.hour * 60 + derived.minute,
+            f"{derived:%Y-%m-%d}",
+        )
     local = labelled.astimezone(ZoneInfo(DISPLAY_TZ_ID))
-    return f"{local:%H:%M}", "raw_event_id", local.hour * 60 + local.minute
+    return (
+        f"{local:%H:%M}",
+        "raw_event_id",
+        local.hour * 60 + local.minute,
+        f"{local:%Y-%m-%d}",
+    )
 
 
 def _parse_window(value: str | None, *, flag: str) -> int | None:
@@ -227,6 +237,7 @@ class _JournalBar:
     as_of_ms: int
     time_kst: str
     time_source: str
+    session_day: str
     fields: Mapping[str, ScalarValue]
 
 
@@ -250,9 +261,10 @@ def _read_bars(
             as_of_ms=observation.as_of_ms,
             time_kst=time_kst,
             time_source=time_source,
+            session_day=session_day,
             fields=dict(observation.fields),
         )
-        for observation, (time_kst, time_source, minutes) in clocked
+        for observation, (time_kst, time_source, minutes, session_day) in clocked
         if _in_window(minutes, low, high)
     )
     if not bars:
@@ -303,6 +315,7 @@ def _simulated_position(
         as_of_ms=bar.as_of_ms,
         raw_event_id=bar.raw_event_id,
         time_kst=bar.time_kst,
+        session_day=bar.session_day,
     )
     price = simulation.price_of(bar.fields)
     context, reason = simulation.context(
@@ -629,6 +642,7 @@ def _evaluate_bars(
                 as_of_ms=bar.as_of_ms,
                 raw_event_id=bar.raw_event_id,
                 time_kst=bar.time_kst,
+                session_day=bar.session_day,
             )
     return rows
 
