@@ -31,6 +31,7 @@ from tos_runtime.operations.cold_backup import (
     ColdBackupReport,
     ColdBackupUnchanged,
     FilesystemFreeSpace,
+    HostVolumeFloor,
     cold_backup,
     load_cold_backup_config,
 )
@@ -841,6 +842,78 @@ def test_a_run_that_ends_below_the_floor_completes_and_flags_the_alarm(
     assert Path(report.archive_path).is_file()
 
 
+_A_DEVICE_NO_ROOT_IS_ON = -1
+
+
+def _volume_reading_stub(free_bytes: int) -> Callable[[Path], tuple[int, int]]:
+    """A ``_volume_reading`` replacement answering for a device NO root is on."""
+
+    def _stub(path: Path) -> tuple[int, int]:
+        return free_bytes, _A_DEVICE_NO_ROOT_IS_ON
+
+    return _stub
+
+
+_ELSEWHERE = HostVolumeFloor(path=Path("/elsewhere"), minimum_free_bytes=1_000_000)
+
+
+def test_a_host_volume_below_its_floor_refuses_before_anything_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 2026-12-22 failure (#1445): the volume the roots' own filesystem is a FILE on fills"""
+    live_dir = _live(tmp_path)
+    monkeypatch.setattr(cold_backup_module, "_volume_reading", _volume_reading_stub(10))
+
+    with pytest.raises(ColdBackupRefused) as refusal:
+        _run(tmp_path, live_dir, host_volume_floor=_ELSEWHERE)
+
+    message = str(refusal.value)
+    assert "has 10 bytes free" in message
+    assert "below the configured host_volume_floor" in message
+    assert not (tmp_path / "backups").exists()
+    assert not (tmp_path / "cold").exists()
+
+
+def test_a_host_volume_above_its_floor_lets_the_run_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live_dir = _live(tmp_path)
+    monkeypatch.setattr(
+        cold_backup_module, "_volume_reading", _volume_reading_stub(10**12)
+    )
+
+    report = _run(tmp_path, live_dir, host_volume_floor=_ELSEWHERE)
+
+    assert report.chain_verified is True
+    assert Path(report.archive_path).is_file()
+
+
+def test_a_host_volume_that_cannot_be_measured_is_refused(tmp_path: Path) -> None:
+    """Fail-closed, and with the real OSError: a declared volume that is gone is a broken alarm,"""
+    live_dir = _live(tmp_path)
+    floor = HostVolumeFloor(path=tmp_path / "gone", minimum_free_bytes=1)
+
+    with pytest.raises(ColdBackupRefused) as refusal:
+        _run(tmp_path, live_dir, host_volume_floor=floor)
+
+    assert "could not be measured" in str(refusal.value)
+    assert not (tmp_path / "backups").exists()
+
+
+def test_a_host_volume_on_the_roots_own_filesystem_is_refused(tmp_path: Path) -> None:
+    """An unmounted mount point is an ordinary directory, so it measures the filesystem UNDER"""
+    live_dir = _live(tmp_path)
+    floor = HostVolumeFloor(path=tmp_path, minimum_free_bytes=1)
+
+    with pytest.raises(ColdBackupRefused) as refusal:
+        _run(tmp_path, live_dir, host_volume_floor=floor)
+
+    message = str(refusal.value)
+    assert "on the same filesystem as" in message
+    assert "archive_dir+backup_root+verify_root" in message
+    assert not (tmp_path / "backups").exists()
+
+
 def test_the_measured_ancestor_is_the_nearest_existing_directory(
     tmp_path: Path,
 ) -> None:
@@ -1079,6 +1152,7 @@ def test_a_filled_config_loads(tmp_path: Path) -> None:
     assert config.minimum_free_bytes == 53687091200
     assert config.xz_preset == cold_backup_module.DEFAULT_XZ_PRESET
     assert config.keep_uncompressed_generations is None
+    assert config.host_volume_floor is None
 
 
 def test_a_missing_config_file_is_refused_by_name(tmp_path: Path) -> None:
@@ -1246,6 +1320,52 @@ def test_a_present_keep_count_is_honoured(tmp_path: Path) -> None:
     )
 
     assert config.keep_uncompressed_generations == 2
+
+
+_A_FLOORED_VOLUME = """host_volume_floor:
+  path: /mnt/c
+  minimum_free_bytes: 53687091200
+"""
+
+
+@pytest.mark.parametrize(
+    ("raw", "fragment"),
+    [
+        ("host_volume_floor: null\n", "Input should be a valid dictionary"),
+        (
+            _A_FLOORED_VOLUME.replace("/mnt/c", "relative/c"),
+            "not an absolute path",
+        ),
+        (_A_FLOORED_VOLUME.replace("/mnt/c", "~/c"), "no tilde expansion"),
+        (
+            _A_FLOORED_VOLUME.replace("53687091200", "'53687091200'"),
+            "Input should be a valid integer",
+        ),
+        (
+            f"{_A_FLOORED_VOLUME}  minimum_free_byte: 1\n",
+            "Extra inputs are not permitted",
+        ),
+    ],
+    ids=["null", "relative", "tilde", "string", "misspelled-key"],
+)
+def test_a_present_but_unusable_host_volume_floor_is_refused(
+    tmp_path: Path, raw: str, fragment: str
+) -> None:
+    """Optional means ABSENT: a declared volume this loader cannot read is the broken alarm"""
+    with pytest.raises(ColdBackupRefused) as refusal:
+        load_cold_backup_config(_write_config(tmp_path, f"{_FILLED}{raw}"))
+
+    assert fragment in str(refusal.value)
+
+
+def test_a_present_host_volume_floor_is_honoured(tmp_path: Path) -> None:
+    config = load_cold_backup_config(
+        _write_config(tmp_path, f"{_FILLED}{_A_FLOORED_VOLUME}")
+    )
+
+    assert config.host_volume_floor == HostVolumeFloor(
+        path=Path("/mnt/c"), minimum_free_bytes=53687091200
+    )
 
 
 def test_the_shipped_example_config_is_the_shape_this_loader_reads(
