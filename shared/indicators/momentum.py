@@ -432,8 +432,8 @@ class RSICalculator:
 class OBVDataFrameCalculator:
     """OBV (On-Balance Volume) DataFrame 기반 계산기.
 
-    기존 shared/indicators/volume.py의 OBVCalculator는 스트리밍용.
-    이 버전은 DataFrame 입력을 받아 벡터화 계산.
+    이 버전은 DataFrame 입력을 받아 벡터화 계산한다. 스트리밍용이던
+    shared/indicators/volume.py 의 OBVCalculator 는 2026-12-26 에 지웠다.
     """
 
     def calculate(self, df: pd.DataFrame) -> pd.DataFrame:

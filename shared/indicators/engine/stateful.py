@@ -25,7 +25,8 @@ engine package, so all indicator computation lives in one place, but with their
 native ``add_tick`` / ``reset`` APIs rather than forced through the window
 interface (their tick signatures differ, so a common ABC would be a fiction).
 Relocated verbatim from ``shared/indicators/volume.py`` (value-preserving); that
-module now re-exports them for backward compatibility.
+module re-exported them for backward compatibility until it was deleted with
+zero callers on 2026-12-26.
 """
 
 from __future__ import annotations
