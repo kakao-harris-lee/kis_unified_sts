@@ -7,11 +7,12 @@
 # they are opaque strings this file defines, matching the kernel's own
 # session-phase vocabulary, which is deliberately not an enum either.
 #
-# Every value below is a named-TBD placeholder. The legacy runtime
-# (config/market_schedule.yaml, shared/calendar.py) has TWO DISAGREEING
-# holiday tables and TWO DISAGREEING stock pre-market windows for 2026 (W5
-# survey scratchpad/w5-survey-legacy.md §1-2) — this loader deliberately does
-# NOT copy either one. An operator must choose and sign off the values below
+# Every value below is a named-TBD placeholder. The W5 survey found the legacy
+# runtime's 2026 holiday table and stock pre-market window kept in TWO
+# DISAGREEING copies — config/market_schedule.yaml and shared/calendar.py. The
+# second copy was deleted on 2026-12-25 (#1473, callerless), leaving
+# market_schedule.yaml; this loader never copied either one and still does not.
+# An operator must choose and sign off the values below
 # (plan §6 ②) before this file is anything but a refusal-at-boot skeleton.
 # `null`/absent required fields refuse composition at startup — never a
 # silent default (same fail-closed discipline every tos_runtime.*.config
