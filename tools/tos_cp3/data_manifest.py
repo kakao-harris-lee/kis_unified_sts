@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -27,6 +28,7 @@ from tools.tos_cp3.produce_fields import AssetClass, contract_spec_for  # noqa: 
 __all__ = [
     "FIRST",
     "HALT_COLLECTION_REVISION_UNSET",
+    "HALT_DATASET_FILES_MISSING",
     "HALT_MANIFEST_MISSING",
     "HALT_MANIFEST_STALE",
     "HALT_MIXED_PRODUCTS",
@@ -35,12 +37,16 @@ __all__ = [
     "MANIFEST_NAME",
     "SCHEMA",
     "DataManifestError",
+    "DatasetEntry",
     "DatasetFacts",
+    "Manifest",
     "build_manifest",
     "check_manifest",
     "dataset_facts",
     "main",
+    "read_manifest",
     "select_codes",
+    "targets_for_check",
 ]
 
 SCHEMA = "tos-market-manifest/1"
@@ -57,6 +63,8 @@ HALT_ROLL_LINEAGE_UNCLEAR = "ROLL_LINEAGE_UNCLEAR"
 HALT_COLLECTION_REVISION_UNSET = "COLLECTION_REVISION_UNSET"
 HALT_MIXED_PRODUCTS = "MIXED_PRODUCTS"
 HALT_UNKNOWN_PRODUCT = "UNKNOWN_PRODUCT"
+
+HALT_DATASET_FILES_MISSING = "DATASET_FILES_MISSING"
 
 # SAFETY: 공식 예제(koreainvestment/open-trading-api examples_llm/domestic_futureoption/inquire_time_fuopchartprice)가 말하는 실전계좌 한 호출 상한이다 — 이 수를 잘못 적으면 «몇 번 조회해 모은 구간인가» 가 틀리고, 재수집으로 대조할 때 쪽수가 맞지 않는다
 PAGE_ROWS = 102
@@ -76,9 +84,57 @@ _PRICE_COLUMNS = ("open", "high", "low", "close")
 
 _DECLARED_KEYS = ("collected_revision", "previous_code")
 
+# SAFETY: 값이 없거나 NaN 인 가격은 ×100 정수로 만들지 않는다 — NaN 을 BIGINT 로 변환하면 월물 하나가 통째로 거부되고, NULL 을 그대로 나머지 연산에 넣으면 결과가 NULL 이라 «격자 밖» 으로도 세지 않아 조용히 사라진다
+_SCALED = (
+    "CASE WHEN {name} IS NULL OR isnan({name}) THEN NULL "
+    "ELSE CAST(round({name} * 100) AS BIGINT) END AS {name}_x100"
+)
+
 
 class DataManifestError(RuntimeError):
     """원장을 만들거나 대조할 수 없다."""
+
+
+class _Declared(BaseModel):
+    """원장의 모양은 손으로 검사하지 않는다 — `venue/_policy_primitives.py` 의 관례."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+class DatasetEntry(_Declared):
+    """한 월물에 대해 원장이 적는 것 — 도출한 사실 + 파일이 말할 수 없는 선언 둘."""
+
+    product: str
+    contract_month: str
+    tick_size_points: float
+    first_session: str
+    last_session: str
+    sessions: int
+    bars: int
+    bars_per_session_min: int
+    bars_per_session_max: int
+    duplicate_timestamps: int
+    no_trade_minutes: int
+    off_grid_prices: int
+    unpriced_bars: int
+    normalized_digest: str
+    raw_response_digest: str | None
+    collected_revision: str | None
+    previous_code: str | None
+
+
+class Manifest(_Declared):
+    """``data/market/manifest.yaml`` 전체."""
+
+    schema_id: str = Field(alias="schema")
+    root: str
+    asset_class: str
+    timeframe: str
+    tr_id: str
+    page_rows: int
+    no_trade_minutes_note: str
+    raw_response_digest_note: str
+    datasets: dict[str, DatasetEntry]
 
 
 @dataclass(frozen=True)
@@ -98,6 +154,7 @@ class DatasetFacts:
     duplicate_timestamps: int
     no_trade_minutes: int
     off_grid_prices: int
+    unpriced_bars: int
     normalized_digest: str
 
     def as_json(self) -> dict[str, Any]:
@@ -115,6 +172,7 @@ class DatasetFacts:
             "duplicate_timestamps": self.duplicate_timestamps,
             "no_trade_minutes": self.no_trade_minutes,
             "off_grid_prices": self.off_grid_prices,
+            "unpriced_bars": self.unpriced_bars,
             "normalized_digest": self.normalized_digest,
             "raw_response_digest": None,
         }
@@ -134,10 +192,7 @@ def _contract_month(code: str) -> str:
 
 def _files(root: Path, code: str) -> list[str]:
     directory = root / ASSET_CLASS / TIMEFRAME / f"code={code}"
-    files = sorted(str(path) for path in directory.rglob("*.parquet"))
-    if not files:
-        raise DataManifestError(f"{code}: {directory} 아래에 Parquet 파일이 없다")
-    return files
+    return sorted(str(path) for path in directory.rglob("*.parquet"))
 
 
 def dataset_facts(
@@ -159,13 +214,18 @@ def dataset_facts(
     import duckdb
 
     files = _files(root, code)
+    if not files:
+        raise DataManifestError(
+            f"{HALT_DATASET_FILES_MISSING}:{code} — "
+            f"{root / ASSET_CLASS / TIMEFRAME / f'code={code}'} 아래에 Parquet 파일이 없다"
+        )
     connection = duckdb.connect(database=":memory:")
     try:
         row = connection.execute(
             f"""
             WITH bars AS (
                 SELECT datetime, CAST(day AS VARCHAR) AS day, volume,
-                       {", ".join(f"CAST(round({name} * 100) AS BIGINT) AS {name}_x100" for name in _PRICE_COLUMNS)}
+                       {", ".join(_SCALED.format(name=name) for name in _PRICE_COLUMNS)}
                 FROM read_parquet(?, union_by_name = true, hive_partitioning = true)
             ), per_session AS (
                 SELECT day, count(*) AS c,
@@ -182,6 +242,8 @@ def dataset_facts(
                    (SELECT CAST(sum(span - c) AS BIGINT) FROM per_session),
                    (SELECT count(*) FROM bars
                      WHERE {" OR ".join(f"{name}_x100 % ? <> 0" for name in _PRICE_COLUMNS)}),
+                   (SELECT count(*) FROM bars
+                     WHERE {" OR ".join(f"{name}_x100 IS NULL" for name in _PRICE_COLUMNS)}),
                    (SELECT sha256(string_agg(line, chr(10) ORDER BY line)) FROM (
                         SELECT concat_ws('|', CAST(epoch_ms(datetime) AS BIGINT),
                                {", ".join(f"{name}_x100" for name in _PRICE_COLUMNS)},
@@ -207,7 +269,8 @@ def dataset_facts(
         duplicate_timestamps=int(row[0]) - int(row[1]),
         no_trade_minutes=int(row[7] or 0),
         off_grid_prices=int(row[8]),
-        normalized_digest=str(row[9]),
+        unpriced_bars=int(row[9]),
+        normalized_digest=str(row[10]),
     )
 
 
@@ -230,18 +293,22 @@ def select_codes(root: Path, product: str) -> list[str]:
 
 def build_manifest(root: Path, codes: Sequence[str]) -> dict[str, Any]:
     """파일에서 도출한 원장. 선언 칸은 기존 원장에서 이어받고, 없으면 ``null`` 로 남긴다."""
-    previous = _read_manifest(root) or {}
-    recorded = previous.get("datasets") if isinstance(previous, dict) else None
-    recorded = recorded if isinstance(recorded, dict) else {}
-    datasets: dict[str, Any] = {}
+    previous = read_manifest(root)
+    recorded = {} if previous is None else dict(previous.datasets)
+    named = set(codes)
+    # SAFETY: 이번에 짓지 않은 월물의 항목은 그대로 둔다 — `--code` 하나로 다시 지을 때 나머지를 떨어뜨리면 그들의 수집 리비전과 롤 계보가 사라지고, 원장은 gitignore 된 파일이라 되살릴 곳이 없다
+    datasets: dict[str, Any] = {
+        code: entry.model_dump(mode="json")
+        for code, entry in recorded.items()
+        if code not in named
+    }
     for code in codes:
         facts = dataset_facts(root, code).as_json()
         carried = recorded.get(code)
         for key in _DECLARED_KEYS:
-            value = carried.get(key) if isinstance(carried, dict) else None
-            facts[key] = value
+            facts[key] = None if carried is None else getattr(carried, key)
         datasets[code] = facts
-    return {
+    document = {
         "schema": SCHEMA,
         "root": str(root),
         "asset_class": ASSET_CLASS,
@@ -252,68 +319,90 @@ def build_manifest(root: Path, codes: Sequence[str]) -> dict[str, Any]:
         "raw_response_digest_note": RAW_DIGEST_NOTE,
         "datasets": datasets,
     }
+    # SAFETY: 쓰기 전에 제 원장을 스스로 읽어 본다 — 읽지 못하는 원장을 남기면 그 다음 `check` 가 중단 사유 대신 거부로 끝나고, 무엇이 틀렸는지가 판정이 아니라 예외로 나온다
+    Manifest.model_validate(document)
+    return document
 
 
-def _read_manifest(root: Path) -> dict[str, Any] | None:
+def read_manifest(root: Path) -> Manifest | None:
+    """``root`` 의 원장, 또는 없으면 ``None``. 모양은 선언이 지킨다."""
     path = root / MANIFEST_NAME
     if not path.exists():
         return None
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(loaded, dict):
-        raise DataManifestError(f"{path}: 최상위가 매핑이어야 한다")
-    return loaded
+    try:
+        return Manifest.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    except ValidationError as exc:
+        raise DataManifestError(f"{path}: 원장이 선언과 다르다 — {exc}") from exc
+
+
+def targets_for_check(manifest: Manifest | None, codes: Sequence[str]) -> list[str]:
+    """대조할 월물 — 디스크에 있는 것과 **원장에 적힌 것**의 합집합."""
+    recorded = () if manifest is None else manifest.datasets
+    # SAFETY: 원장에만 있는 월물도 돈다 — 디스크에 있는 코드만 돌면 가운데 월물의 파일이 사라져도 `ok` 가 나오고, 구멍 난 구간을 연구에 써도 된다고 말하게 된다
+    return sorted({*codes, *recorded})
 
 
 def check_manifest(root: Path, codes: Sequence[str]) -> list[str]:
     """성과 판정을 멈추는 사유들(계획 §8). 비어 있으면 이 입력으로 판정해도 된다."""
-    manifest = _read_manifest(root)
+    manifest = read_manifest(root)
     if manifest is None:
         return [f"{HALT_MANIFEST_MISSING}:{root / MANIFEST_NAME}"]
-    recorded = manifest.get("datasets")
-    if not isinstance(recorded, dict):
-        return [f"{HALT_MANIFEST_MISSING}:datasets"]
+    recorded = manifest.datasets
 
     halts: list[str] = []
-    products = {
-        str(entry.get("product"))
-        for entry in recorded.values()
-        if isinstance(entry, dict)
-    }
+    products = {entry.product for entry in recorded.values()}
     if len(products) > 1:
         # SAFETY: mini 와 full 은 승수도 틱도 다르다 — 한 원장에 섞이면 두 상품의 봉이 한 연구 구간으로 합쳐지고, 그 성적은 어느 상품의 것도 아니다(계획 §5.1 · §8)
         halts.append(f"{HALT_MIXED_PRODUCTS}:{','.join(sorted(products))}")
 
     for code in codes:
         entry = recorded.get(code)
-        if not isinstance(entry, dict):
+        if entry is None:
             halts.append(f"{HALT_MANIFEST_MISSING}:{code}")
             continue
+        if not _files(root, code):
+            # SAFETY: 선언된 월물의 파일이 없으면 그 구간은 원장이 말하는 구간이 아니다 — 통과시키면 롤 계보가 이어진 것처럼 보이는 채로 가운데 월물이 통째로 빠진 데이터를 연구에 쓴다
+            halts.append(f"{HALT_DATASET_FILES_MISSING}:{code}")
+            continue
         facts = dataset_facts(root, code).as_json()
-        drifted = [key for key, value in facts.items() if entry.get(key) != value]
+        drifted = [key for key, value in facts.items() if getattr(entry, key) != value]
         if drifted:
             # SAFETY: 원장이 파일과 다르면 그 원장은 다른 데이터의 기록이다 — 그대로 두면 판정이 «봉 5,330개를 봤다» 고 적으면서 실제로는 다시 수집된 다른 구간을 본다
             halts.append(f"{HALT_MANIFEST_STALE}:{code}:{','.join(sorted(drifted))}")
-        if not entry.get("collected_revision"):
+        if not entry.collected_revision:
             halts.append(f"{HALT_COLLECTION_REVISION_UNSET}:{code}")
         halts.extend(_roll_halts(code, entry, recorded))
     return halts
 
 
 def _roll_halts(
-    code: str, entry: dict[str, Any], recorded: dict[str, Any]
+    code: str, entry: DatasetEntry, recorded: Mapping[str, DatasetEntry]
 ) -> list[str]:
-    """이 월물의 계보가 분명한가 — 앞 월물이 원장에 있거나, 수집의 시작이라고 적혀 있거나."""
-    previous = entry.get("previous_code")
+    """이 월물의 계보가 분명한가 — 앞 월물이 원장에 있고, 실제로 **앞** 월물인가."""
+    previous = entry.previous_code
     if not previous:
         return [f"{HALT_ROLL_LINEAGE_UNCLEAR}:{code}:previous_code"]
     if previous == FIRST:
         return []
-    if previous not in recorded:
+    earlier = recorded.get(previous)
+    if earlier is None:
         # SAFETY: 앞 월물이 원장에 없으면 접합을 확인할 방법이 없다 — 롤 전후가 서로 다른 월물임을 지키지 못하면 월물 경계의 가격 차이가 실제 갭으로 섞여 들어간다(계획 §5.1)
         return [f"{HALT_ROLL_LINEAGE_UNCLEAR}:{code}:{previous}"]
-    if previous == code:
-        return [f"{HALT_ROLL_LINEAGE_UNCLEAR}:{code}:self"]
+    if earlier.contract_month >= entry.contract_month:
+        # SAFETY: 앞 월물은 계약월이 더 일러야 한다 — 자기 자신이나 더 뒤의 월물을 가리키면 계보가 순환하고, 그 원장은 롤 순서를 확인한 적이 없으면서 확인했다고 말한다
+        return [f"{HALT_ROLL_LINEAGE_UNCLEAR}:{code}:{previous}:not_earlier"]
     return []
+
+
+def _ok_line(manifest: Manifest | None, targets: Sequence[str]) -> str:
+    """통과 줄 — 중단은 아니지만 읽는 사람이 알아야 하는 수들을 함께 적는다."""
+    entries = [] if manifest is None else [manifest.datasets[code] for code in targets]
+    return (
+        f"ok {len(entries)} datasets — 원장이 파일과 맞고 계보가 분명하다 · "
+        f"중복 {sum(entry.duplicate_timestamps for entry in entries)} · "
+        f"격자 밖 {sum(entry.off_grid_prices for entry in entries)} · "
+        f"값 없는 가격 {sum(entry.unpriced_bars for entry in entries)}"
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -341,21 +430,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     root = Path(args.data_root) if args.data_root else default_data_root()
     try:
         codes = list(args.code) if args.code else select_codes(root, args.product)
-        if not codes:
+        if not codes and args.mode == "build":
             raise DataManifestError(
                 f"{root}: {args.product} 로 풀리는 월물이 없다 — --code 로 지정하거나 "
                 "--product 를 확인한다"
             )
         if args.mode == "build":
-            manifest = build_manifest(root, codes)
-            text = yaml.safe_dump(manifest, allow_unicode=True, sort_keys=True)
+            document = build_manifest(root, codes)
+            text = yaml.safe_dump(document, allow_unicode=True, sort_keys=True)
             if args.write:
                 (root / MANIFEST_NAME).write_text(text, encoding="utf-8")
-                print(f"wrote {root / MANIFEST_NAME} ({len(codes)} datasets)")
+                print(f"wrote {root / MANIFEST_NAME} ({len(codes)} rebuilt)")
                 return 0
             print(text, end="")
             return 0
-        halts = check_manifest(root, codes)
+        targets = (
+            sorted(codes)
+            if args.code
+            else targets_for_check(read_manifest(root), codes)
+        )
+        halts = check_manifest(root, targets)
     except DataManifestError as exc:
         print(f"data manifest refused: {exc}", file=sys.stderr)
         return 2
@@ -364,7 +458,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for halt in halts:
             print(f"  {halt}", file=sys.stderr)
         return 1
-    print(f"ok {len(codes)} datasets — 원장이 파일과 맞고 계보가 분명하다")
+    print(_ok_line(read_manifest(root), targets))
     return 0
 
 

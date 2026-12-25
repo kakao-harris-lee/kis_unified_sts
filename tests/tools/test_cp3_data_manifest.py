@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,12 @@ def market(tmp_path: Path) -> Path:
     return root
 
 
+def _write(root: Path, manifest: dict[str, Any]) -> None:
+    (root / dm.MANIFEST_NAME).write_text(
+        yaml.safe_dump(manifest, allow_unicode=True), encoding="utf-8"
+    )
+
+
 def _declared(root: Path, **overrides: Any) -> dict[str, Any]:
     """도출한 원장에 선언 칸을 채워 파일로 쓴다."""
     manifest = dm.build_manifest(root, [PREVIOUS, MINI])
@@ -67,9 +74,7 @@ def _declared(root: Path, **overrides: Any) -> dict[str, Any]:
         {"collected_revision": "deadbeef", "previous_code": PREVIOUS}
     )
     manifest["datasets"][MINI].update(overrides)
-    (root / dm.MANIFEST_NAME).write_text(
-        yaml.safe_dump(manifest, allow_unicode=True), encoding="utf-8"
-    )
+    _write(root, manifest)
     return manifest
 
 
@@ -162,9 +167,7 @@ def test_mixing_two_products_in_one_manifest_halts(market: Path) -> None:
     manifest["datasets"][FULL].update(
         {"collected_revision": "deadbeef", "previous_code": dm.FIRST}
     )
-    (market / dm.MANIFEST_NAME).write_text(
-        yaml.safe_dump(manifest, allow_unicode=True), encoding="utf-8"
-    )
+    _write(market, manifest)
 
     halts = dm.check_manifest(market, [MINI, FULL])
 
@@ -204,5 +207,64 @@ def test_the_manifest_records_the_official_collection_facts(market: Path) -> Non
     manifest = dm.build_manifest(market, [MINI])
 
     assert manifest["tr_id"] == "FHKIF03020200"
-    assert manifest["page_rows"] == dm.PAGE_ROWS
+    assert manifest["page_rows"] == 102
     assert manifest["datasets"][MINI]["raw_response_digest"] is None
+
+
+def test_a_declared_month_whose_files_are_gone_halts(market: Path) -> None:
+    """원장에만 남은 월물은 «맞다» 가 아니다 — 가운데가 빠진 구간을 연구에 쓰게 된다."""
+    _declared(market)
+    shutil.rmtree(market / "futures" / "minute" / f"code={PREVIOUS}")
+
+    halts = dm.check_manifest(
+        market, dm.targets_for_check(dm.read_manifest(market), [MINI])
+    )
+
+    assert halts == [f"{dm.HALT_DATASET_FILES_MISSING}:{PREVIOUS}"]
+
+
+def test_rebuilding_one_month_keeps_the_others(market: Path) -> None:
+    """원장은 gitignore 된 파일이다 — 한 월물만 다시 지으면서 나머지를 떨어뜨리면 되살릴 곳이 없다."""
+    _declared(market)
+
+    rebuilt = dm.build_manifest(market, [MINI])
+
+    assert set(rebuilt["datasets"]) == {PREVIOUS, MINI}
+    assert rebuilt["datasets"][PREVIOUS]["collected_revision"] == "deadbeef"
+    assert rebuilt["datasets"][PREVIOUS]["previous_code"] == dm.FIRST
+
+
+def test_a_previous_month_that_is_not_earlier_halts(market: Path) -> None:
+    """앞 월물은 계약월이 더 일러야 한다 — 뒤를 가리키면 계보가 순환한다."""
+    manifest = _declared(market)
+    manifest["datasets"][PREVIOUS]["previous_code"] = MINI
+    _write(market, manifest)
+
+    halts = dm.check_manifest(market, [PREVIOUS, MINI])
+
+    assert halts == [f"{dm.HALT_ROLL_LINEAGE_UNCLEAR}:{PREVIOUS}:{MINI}:not_earlier"]
+
+
+def test_a_manifest_key_the_schema_does_not_declare_is_refused(market: Path) -> None:
+    """모르는 키를 조용히 넘기면 오타 하나로 선언 칸이 빈 채로 통과한다."""
+    manifest = _declared(market)
+    manifest["datasets"][MINI]["collected_revison"] = "deadbeef"
+    _write(market, manifest)
+
+    with pytest.raises(dm.DataManifestError):
+        dm.read_manifest(market)
+
+
+def test_a_bar_without_a_price_is_counted_apart_from_the_tick_grid(
+    tmp_path: Path,
+) -> None:
+    """값이 빈 가격은 «격자 밖» 이 아니다 — 같은 칸에 세면 어느 쪽인지 알 수 없다."""
+    root = tmp_path / "market"
+    rows = _bars(MINI, day=_OPEN, minutes=2)
+    rows[1]["close"] = float("nan")
+    _store(root, MINI, rows)
+
+    facts = dm.dataset_facts(root, MINI)
+
+    assert facts.unpriced_bars == 1
+    assert facts.off_grid_prices == 0
