@@ -144,6 +144,25 @@ def test_example_file_is_all_named_tbd() -> None:
         load_release_config(example)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(_VALID + "surprise_key: 1\n", id="top-level"),
+        pytest.param(
+            _VALID.replace("restriction_present: false", "restriction_present: true")
+            .replace("restriction_id: null", 'restriction_id: "r-1"')
+            .replace("restriction_generation: null", "restriction_generation: 1")
+            .replace("  trigger_class: null", "  trigger_class: null\n  surprise: 1"),
+            id="inside-restriction",
+        ),
+    ],
+)
+def test_unknown_key_refused(tmp_path: Path, text: str) -> None:
+    """A key no rule reads is a misspelled leaf — booting past it activates a release the operator never signed."""
+    with pytest.raises(ReleaseAdmissionConfigError, match="surprise"):
+        load_release_config(_write(tmp_path, text))
+
+
 def test_restriction_id_named_tbd_refuses_at_load(tmp_path: Path) -> None:
     """A placeholder `TBD` restriction id is refused at load, not later at admission."""
     text = _VALID.replace("restriction_present: false", "restriction_present: true")
