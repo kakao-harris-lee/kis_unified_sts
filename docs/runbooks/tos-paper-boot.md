@@ -434,6 +434,17 @@ PREFLIGHT origin/main is 7 commit(s) ahead of the pin
 `git -C /home/deploy/project/kis_unified_sts log --oneline <옛 고정>..<새 고정> -- config/tos_runtime`
 으로 본다.
 
+**순서 — 메인 체크아웃을 먼저 ff 하고, 그 다음 `set`.** 장중 bars cron
+(`tools/tos_cp3/ops/export_intraday_bars.sh`)은 고정된 트리가 아니라 **메인 체크아웃의
+코드**로 그날 tenant 세션의 구성을 읽는다(`TOS_REPO` 기본값이 메인 체크아웃이고
+`$REPO/.venv/bin/sts tos export-bars` 를 부른다). 고정을 먼저 옮기면 세션 구성에는 새 키가
+들어 있는데 읽는 쪽은 옛 로더라, `extra='forbid'` 가 «`Extra inputs are not permitted`» 로
+거부하고 **그 세션의 장중 봉 문서가 그날 내내 갱신되지 않는다**(그런 키의 예: #1499 의
+`close_price_field_key`). 세션과 주문에는 닿지 않고 cron 도 붉어지지 않는다 — 스크립트는
+`exit 0` 으로 끝나고 로그에 그 세션의 `rc=` 줄 하나만 남으므로, 알아채려면 그 줄을 봐야
+한다. **되돌릴 때는 고정만 옛 sha 로 옮긴다** — 새 코드가 옛 트리를 읽는 쪽은 거부되지
+않는다.
+
 **푸는 것도 옮기는 것이다.** `clear` 는 세션을 `origin/main` 으로 옮기므로 같은 §7.2-f-1 한 줄을
 찍고, 그 구간(`<고정>..origin/main`)을 보는 명령을 **실제 sha 로** 같이 찍는다 — `set` 과 같은
 문장이다. 그 구간에 그 tenant 의 `generation` 을 올린 커밋이 있으면 잎 절차가 먼저다.
@@ -1305,12 +1316,12 @@ cd $MAIN && .venv/bin/python -m cli.main tos account-risk record off-ledger-clos
 - `--realized` 에 적는 R 은 **비용 후** 금액이다. 도구는 그 수를 그대로 누적 실현에 더하고
   (`account_risk.py::_off_ledger_realized`), 원장에서 나오는 실현도 비용 후다
   (`account_risk_facts.py::_after_costs`) — 한쪽만 비용 전으로 적으면 누적이 어긋난다.
-- **원 단위 정수만 받는다.** 비용률 때문에 식의 결과에는 원 아래가 남는다 — 가까운 쪽으로
-  끊거나 손실을 한 원 더 세는 쪽으로 끊는다(차이는 1 원 · 어느 쪽을 쓸지는 운영자 선택).
-  소수를 적으면 dry-run 이 «`realized_krw=… 가 원 단위 정수가 아니다`» 로 거부한다
-  (`account_risk_records.py::_required`). 음수는 `--realized -<원>` 으로 그대로 적는다 —
-  이 파서에는 음수처럼 보이는 옵션이 없어 argparse 가 값으로 읽는다(등호를 붙인
-  `--realized=-<원>` 도 같다).
+- **원 단위 정수로 적는다.** 비용률 때문에 식의 결과에는 원 아래가 남는다 — **내림**으로
+  끊는다(손실이면 더 큰 손실 쪽). 규칙을 하나로 두어 기록마다 달라지지 않게 한다. 소수를
+  적으면 dry-run 이 «`realized_krw=… 가 원 단위 정수가 아니다`» 로 거부하고
+  (`account_risk_records.py::_required`), **천 단위 쉼표는 쓰지 않는다** — 쉼표가 든 수는
+  그 앞에서 «`'…' 가 수가 아니다`» 로 거부된다(`::_decimal_option`). 음수는
+  `--realized -<원>` 으로 그대로 적는다(`--realized=-<원>` 도 같다).
 - `R = (S − Z) − (Z + S) × commission_rate − S × stock_sell_tax_rate`. S 는 **손 매도의
   체결 금액**(체결가 × 수량), Z 는 **원장에 남은 lot 의 진입 체결 금액**이다. 두 율은
   `config/execution.yaml::stock_contract_spec.krx_stock_<종목>.commission_rate`(매수 ·
@@ -1322,9 +1333,9 @@ cd $MAIN && .venv/bin/python -m cli.main tos account-risk record off-ledger-clos
 - 이 경우 `--from-ledger` 를 쓰지 않는다 — 그 종목의 열린 lot 을 **전부** 이름 붙이므로
   다른 구간(계좌를 바꾸기 전)의 lot 까지 닫거나, 그 lot 의 진입일이 기록 날짜보다 뒤라
   «진입 거래일 … 가 기록 날짜 … 보다 뒤다» 로 거부된다.
-- **손 매도일로는 적히지 않는다.** `--lot` 이 받는 날짜는 그 lot 의 **진입** 거래일이고
-  손 매도일에 진입한 lot 은 없다 — `--lot <손 매도일>:1` 은 «<종목> 의 <손 매도일> 진입
-  lot 은 원장에 0 개뿐이다 — 1 개를 닫을 수 없다» 로 거부된다. `--date` 만 손 매도일로
+- **손 매도일로는 적히지 않는다.** `--lot` 이 받는 날짜는 그 lot 의 **진입** 거래일이다.
+  그 날 진입해 **아직 열린** lot 이 없으면 `--lot <손 매도일>:1` 은 «<종목> 의 <손 매도일>
+  진입 lot 은 원장에 0 개뿐이다 — 1 개를 닫을 수 없다» 로 거부된다. `--date` 만 손 매도일로
   두어도 남은 lot 의 진입일이 그보다 뒤면 위의 «진입 거래일 …» 로 거부된다.
 - **한계.** 그래서 이 기록의 순간은 손 매도일이 아니라 남은 lot 의 날짜(이후)의 마지막
   닫힌 봉이다. 그 사이의 날들은 그 1주를 여전히 보유로 세고 실현도 그 봉 뒤에야 든다 —
@@ -1336,9 +1347,13 @@ cd $MAIN && .venv/bin/python -m cli.main tos account-risk record off-ledger-clos
 `account_risk_facts.py::_before_start` 가 측정 공백(«시작일 앞 — …»)으로 옮긴다
 (`LIVE_LEAF_UNRESOLVED` 만 그대로 남는다). ③ 이 움직이는 것은 그 다음이다 —
 `epoch_start = max(effective_from, 최신 EPOCH_RESET)`
-(`account_risk.py::_records_and_epoch`)은 **어느 금액과 해제가 세어지는가**를 정하고 표지를
-거르는 데는 쓰이지 않는다. 거래일이 **없는** 표지는 `_before_start` 가 옮기지 않고(날짜를
-요구한다) ④ `PAST_DAY_ACK` 도 (거래일 · 사유) 짝으로만 지우므로, 날짜 없는 사유는 어느
+(`account_risk.py::_records_and_epoch`)은 **어느 금액과 해제가 세어지는가**를 정하고,
+**잎 · 세션에서 나온** 표지를 거르는 데는 쓰이지 않는다. ⚠ **운영자 기록에서 나오는 표지
+둘은 거꾸로 `epoch_start` 가 거른다** — 금액 없는 ② 의 `PNL_UNKNOWN_DAY`
+(`account_risk.py::_unpriced_closes`)와 lot 을 통째로 덮지 못한 ② 의
+`OFF_LEDGER_LOTS_UNMATCHED`(`::_unmatched_closes`)는 기록 날짜가 `epoch_start` 앞이면
+아예 세지 않는다(측정 공백으로 옮기는 것이 아니라 그 표지가 없다). 거래일이 **없는** 표지는
+`_before_start` 가 옮기지 않고(날짜를 요구한다) ④ `PAST_DAY_ACK` 도 (거래일 · 사유) 짝으로만 지우므로, 날짜 없는 사유는 어느
 길로도 닫히지 않는다 — 그래서 날짜 없는 미해결 전송에는 그 주문을 낸 결정 봉의 KST
 날짜를 붙인다(#1489).
 
