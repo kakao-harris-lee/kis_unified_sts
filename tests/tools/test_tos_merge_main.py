@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -14,6 +16,10 @@ _TOOL = _REPO_ROOT / "tools" / "tos_merge_main.py"
 _TREES = ("paper", "cp3-setup-d-long", "cp3-setup-d-short")
 _BRANCH = "feature/branch"
 _PIN_REL = "config/tos_runtime/paper/release.yaml"
+_DROPPED_TREE = "config/tos_runtime/cp3-setup-d-long"
+_DEPENDENCY_LINE = re.compile(
+    r'^expected_dependency_set_digest: ".*"$', flags=re.MULTILINE
+)
 
 _STUB_SIZE_BUDGET = """#!/usr/bin/env python3
 \"\"\"Test stub of tools/tos_size_budget.py — the real one needs the kernel tree.\"\"\"
@@ -116,6 +122,13 @@ def world(
     return World(tmp_path, digest_world, redigest)
 
 
+def _assert_the_branch_is_exactly_as_it_was(world: World, old_head: str) -> None:
+    assert world.sha() == old_head
+    assert not _git("status", "--porcelain", cwd=world.repo).strip()
+    assert not (world.repo / ".git/MERGE_HEAD").exists()
+    assert not _git("ls-remote", "origin", _BRANCH, cwd=world.repo).strip()
+
+
 def test_a_clean_merge_rederives_the_pins_main_made_stale(world: World) -> None:
     """The branch forgot `--write`; main then moved the runtime. No line conflicts,"""
     world.commit_on_branch("tos/src/tos/__init__.py", "BRANCH = 1\n", rederive=False)
@@ -170,6 +183,54 @@ def test_a_conflict_outside_the_pins_aborts_and_leaves_the_branch_alone(
     assert world.sha() == old_head
     assert not _git("status", "--porcelain", cwd=world.repo).strip()
     assert not (world.repo / ".git/MERGE_HEAD").exists()
+
+
+def test_main_changing_another_field_of_a_conflicted_pin_aborts(world: World) -> None:
+    """`--ours` takes the whole file, so main's other field would go without a trace."""
+    world.commit_on_branch("tos/src/tos/__init__.py", "BRANCH = 1\n", rederive=True)
+    old_head = world.sha()
+    world.commit_on_main(
+        "tos/runtime/src/tos_runtime/__init__.py", "MAIN = 1\n", rederive=True
+    )
+    pin = (world.upstream / _PIN_REL).read_text(encoding="utf-8")
+    widened = _DEPENDENCY_LINE.sub(
+        f'expected_dependency_set_digest: "{"b" * 64}"', pin, count=1
+    )
+    assert widened != pin
+    world.commit_on_main(_PIN_REL, widened, rederive=False)
+
+    refused = world.merge_main("--push")
+
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    _assert_the_branch_is_exactly_as_it_was(world, old_head)
+
+
+def test_a_pin_the_branch_deleted_cannot_be_resolved_and_aborts(world: World) -> None:
+    """modify/delete leaves no «ours» side for `checkout --ours` to take."""
+    shutil.rmtree(world.repo / _DROPPED_TREE)
+    _git("add", "-A", cwd=world.repo)
+    _git("commit", "-q", "-m", "branch: drop a tenant tree", cwd=world.repo)
+    old_head = world.sha()
+    world.commit_on_main(
+        "tos/runtime/src/tos_runtime/__init__.py", "MAIN = 1\n", rederive=True
+    )
+
+    refused = world.merge_main("--push")
+
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    _assert_the_branch_is_exactly_as_it_was(world, old_head)
+
+
+def test_content_that_does_not_carry_puts_the_branch_back(world: World) -> None:
+    """main moved a line next to the branch's own: no conflict, but a new patch-id."""
+    world.commit_on_branch("docs/shared.md", "branch\ntwo\nthree\n", rederive=False)
+    old_head = world.sha()
+    world.commit_on_main("docs/shared.md", "one\ntwo\nmain\n", rederive=False)
+
+    refused = world.merge_main("--push")
+
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    _assert_the_branch_is_exactly_as_it_was(world, old_head)
 
 
 @pytest.mark.parametrize("where", ["dirty", "main", "detached"])

@@ -76,9 +76,11 @@ CANDIDATE_COMMAND_CONSTRUCTION 에서 거부된 것). 그래서 전략 파일에
   (`unknown_disposition: DENY_NEW_RISK`) · `action_flow_policy` afg.ORDER 한도 1 ·
   `engine.yaml::max_unresolved_send_per_scope: 1` · `risk.yaml::max_in_flight: 1` ·
   OCP `min/max_quantity: 1` 이 겹쳐 있어 한 번에 1주 1건이다.
-- 장후 B3 대조는 `config/tos_cp3_b3.yaml::markets: ["futures"]` 라 주식 세션에서는
-  `verdict: "skipped"` 다 — R4 는 B3 증인(`shared/decision/setups/vwap_reversion.py`)과
-  만나지 않는다. 선물 세 트리(paper · LONG · SHORT)는 바이트 그대로다.
+- 장후 B3 대조는 2026-11-13 에 은퇴했다(런북 `tos-paper-boot.md` §3.6) — 레거시 Setup D
+  증인과 그 설정 `config/tos_cp3_b3.yaml` 이 함께 사라졌고, 증인 자체는 YAML 단일화 Y2 에서
+  퇴역했으므로 R4 가 만날 증인이 없다. 지금 남은 장후 대조는
+  `tools/tos_cp3/fields_equivalence.py` 하나이고, 그것은 녹화된 세션의 발행 저널을 그 tenant
+  의 선언을 다시 돌린 값과 맞춘다. 선물 세 트리(paper · LONG · SHORT)는 바이트 그대로다.
 
 ## 무엇을 하고 무엇을 하지 않는가 (PR-3a, 2026-10-23)
 

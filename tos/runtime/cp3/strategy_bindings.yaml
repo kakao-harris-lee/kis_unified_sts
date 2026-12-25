@@ -10,11 +10,12 @@
 # (resolve.py 규칙 2). 참조되지 않는 키는 거부된다(규칙 4).
 #
 # ── z_entry_max_x1000 = -1800 의 도출 ──────────────────────────────────────
-# 레거시 Setup D 의 극단 임계는
-#   config/strategies/futures/setup_d_vwap_reversion.yaml 74행
+# 레거시 Setup D 의 극단 임계는 그 전략 YAML 의
 #   `extreme_atr_mult: 1.8`
-# 이고, 레거시 진입 조건은 `abs(z) >= extreme_atr_mult` 다
-# (shared/decision/setups/vwap_reversion.py). B1a 는 z 를 **천분의 일 단위
+# 이었고, 레거시 진입 조건은 `abs(z) >= extreme_atr_mult` 였다. 그 YAML
+# (config/strategies/futures/setup_d_vwap_reversion.yaml) 과 증인
+# (shared/decision/setups/vwap_reversion.py) 은 YAML 단일화 Y2 에서 퇴역했다 —
+# 아래 도출은 그때의 기록이고 두 경로는 git 이력에서만 읽는다. B1a 는 z 를 **천분의 일 단위
 # 정수**로 공개한다 — lineage 의 `z_x1000`: unit=atr, scale=thousandths,
 # multiplier=1000, sign=signed, quantization=truncate_toward_zero.
 # 따라서

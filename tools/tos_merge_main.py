@@ -15,6 +15,7 @@ MAIN_BRANCH = "main"
 RELEASE_GLOB = "config/tos_runtime/*/release.yaml"
 
 _CONTENT_PATHSPEC = (".", f":(exclude){RELEASE_GLOB}")
+_PIN_FIELD = "expected_code_digest:"
 _EMPTY_DIFF = "<empty diff>"
 _REDIGEST_MESSAGE = "chore(tos): 코드 다이제스트를 다시 뽑는다 (tos_redigest --write)"
 
@@ -85,6 +86,29 @@ def _checker(repo_root: Path, tool: str) -> subprocess.CompletedProcess[str]:
     return _run(repo_root, sys.executable, str(repo_root / "tools" / tool), "--check")
 
 
+def _abort_merge(repo_root: Path, branch: str, reason: str, paths: list[str]) -> int:
+    """Put the branch back and name what a person has to finish by hand."""
+    _git(repo_root, "merge", "--abort")
+    print(
+        f"tos_merge_main: {reason} — aborted, {branch} is exactly as it was. "
+        "Resolve these by hand:",
+        file=sys.stderr,
+    )
+    for path in paths:
+        print(f"  {path}", file=sys.stderr)
+    return 1
+
+
+def _pin_field_only(repo_root: Path, main_ref: str, path: str) -> bool:
+    """True when the resolved pin differs from ``main_ref``'s in the digest line alone."""
+    diff = _git_out(repo_root, "diff", main_ref, "--", path)
+    return all(
+        line[1:].startswith(_PIN_FIELD)
+        for line in diff.split("\n")
+        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+    )
+
+
 def _merge(repo_root: Path, main_ref: str, branch: str) -> int:
     """Merge without committing; resolve the pins, or abort and say what is left."""
     # SAFETY: --no-ff keeps a merge in progress, so `--abort` can always put the branch back exactly as it was; a fast-forward would leave nothing to abort and a half-done chore on the branch
@@ -95,15 +119,9 @@ def _merge(repo_root: Path, main_ref: str, branch: str) -> int:
     )
     outside = [path for path in unmerged if not fnmatch.fnmatch(path, RELEASE_GLOB)]
     if outside:
-        _git(repo_root, "merge", "--abort")
-        print(
-            f"tos_merge_main: conflicts outside the digest pins — aborted, {branch} is "
-            "exactly as it was. Resolve these by hand:",
-            file=sys.stderr,
+        return _abort_merge(
+            repo_root, branch, "conflicts outside the digest pins", outside
         )
-        for path in outside:
-            print(f"  {path}", file=sys.stderr)
-        return 1
     if _git(repo_root, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode != 0:
         raise MergeMainError(
             f"`git merge {main_ref}` exited {merge.returncode} leaving neither a "
@@ -111,12 +129,32 @@ def _merge(repo_root: Path, main_ref: str, branch: str) -> int:
             f"{merge.stderr.strip() or merge.stdout.strip()}"
         )
     if unmerged:
-        _git_out(repo_root, "checkout", "--ours", "--", *unmerged)
+        taken = _git(repo_root, "checkout", "--ours", "--", *unmerged)
+        if taken.returncode != 0:
+            return _abort_merge(
+                repo_root,
+                branch,
+                f"cannot take {branch}'s side of a conflicted digest pin "
+                f"({taken.stderr.strip()})",
+                unmerged,
+            )
+        # SAFETY: --ours takes the whole file, so a change main made to another field of that pin would be dropped without a trace -- the patch-id comparison excludes the pins and tos_redigest only reads the digest line
+        lost = [
+            path for path in unmerged if not _pin_field_only(repo_root, main_ref, path)
+        ]
+        if lost:
+            return _abort_merge(
+                repo_root,
+                branch,
+                f"{main_ref} changed more of a digest pin than its {_PIN_FIELD} line",
+                lost,
+            )
         print(f"tos_merge_main: resolved {len(unmerged)} digest pin conflict(s)")
     return 0
 
 
 def _merge_main(repo_root: Path, *, remote: str, push: bool) -> int:
+    """Refuse a tree this must not commit on, then run the part that can be undone."""
     branch = _git_out(repo_root, "rev-parse", "--abbrev-ref", "HEAD")
     if branch == "HEAD":
         raise MergeMainError("detached HEAD — this command needs a PR branch")
@@ -133,6 +171,20 @@ def _merge_main(repo_root: Path, *, remote: str, push: bool) -> int:
         )
 
     old_head = _git_out(repo_root, "rev-parse", "HEAD")
+    try:
+        return _merge_and_carry(
+            repo_root, branch=branch, old_head=old_head, remote=remote, push=push
+        )
+    except (MergeMainError, OSError):
+        # SAFETY: a failure once the merge is under way would otherwise leave MERGE_HEAD and a half-merged tree on the branch for the next command to commit
+        _restore(repo_root, old_head)
+        raise
+
+
+def _merge_and_carry(
+    repo_root: Path, *, branch: str, old_head: str, remote: str, push: bool
+) -> int:
+    """Merge, re-derive the pins, check, commit, push — every exit puts the branch back."""
     _git_out(repo_root, "fetch", remote)
     main_ref = f"{remote}/{MAIN_BRANCH}"
     merge_base = _git_out(repo_root, "merge-base", "HEAD", main_ref)
@@ -177,7 +229,6 @@ def _merge_main(repo_root: Path, *, remote: str, push: bool) -> int:
         commit = None
         print("tos_merge_main: pins already current — nothing to commit")
     if commit is not None and commit.returncode != 0:
-        _restore(repo_root, old_head)
         raise MergeMainError(f"`git commit` failed: {commit.stderr.strip()}")
 
     new_head = _git_out(repo_root, "rev-parse", "HEAD")
@@ -186,10 +237,11 @@ def _merge_main(repo_root: Path, *, remote: str, push: bool) -> int:
     print(f"  reviewed content ({merge_base[:12]}..{old_head[:12]}): {reviewed}")
     print(f"  carried content  ({main_ref}..{new_head[:12]}): {carried}")
     if reviewed != carried:
+        _restore(repo_root, old_head)
         print(
-            "tos_merge_main: the non-digest content CHANGED — the merge is committed, "
-            "but what the reviewer saw is not what the branch now carries. Read the "
-            "diff before pushing.",
+            "tos_merge_main: the non-digest content CHANGED — what the reviewer saw is "
+            f"not what the merge carries, so {branch} was put back to {old_head[:12]}. "
+            f"Read {new_head[:12]} (still in the reflog) before merging by hand.",
             file=sys.stderr,
         )
         return 1
