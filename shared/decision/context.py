@@ -239,7 +239,8 @@ def build_market_context(
         missing ``vwap`` key to ``current_price`` (its own ``_get_float``
         default). That is the orchestrator's pre-existing behaviour and is out
         of scope here — it is on the monolith retirement track.
-    Contract-pinned in ``tests/unit/decision/test_market_context_parity.py``.
+    Was contract-pinned in ``tests/unit/decision/test_market_context_parity.py``,
+    deleted on 2026-12-25 with the second producer it compared against.
 
     ``market_open_hour`` / ``market_open_minute`` set the session open anchor
     used by ``minutes_since_open()``. When omitted they are read from
