@@ -1305,6 +1305,12 @@ cd $MAIN && .venv/bin/python -m cli.main tos account-risk record off-ledger-clos
 - `--realized` 에 적는 R 은 **비용 후** 금액이다. 도구는 그 수를 그대로 누적 실현에 더하고
   (`account_risk.py::_off_ledger_realized`), 원장에서 나오는 실현도 비용 후다
   (`account_risk_facts.py::_after_costs`) — 한쪽만 비용 전으로 적으면 누적이 어긋난다.
+- **원 단위 정수만 받는다.** 비용률 때문에 식의 결과에는 원 아래가 남는다 — 가까운 쪽으로
+  끊거나 손실을 한 원 더 세는 쪽으로 끊는다(차이는 1 원 · 어느 쪽을 쓸지는 운영자 선택).
+  소수를 적으면 dry-run 이 «`realized_krw=… 가 원 단위 정수가 아니다`» 로 거부한다
+  (`account_risk_records.py::_required`). 음수는 `--realized -<원>` 으로 그대로 적는다 —
+  이 파서에는 음수처럼 보이는 옵션이 없어 argparse 가 값으로 읽는다(등호를 붙인
+  `--realized=-<원>` 도 같다).
 - `R = (S − Z) − (Z + S) × commission_rate − S × stock_sell_tax_rate`. S 는 **손 매도의
   체결 금액**(체결가 × 수량), Z 는 **원장에 남은 lot 의 진입 체결 금액**이다. 두 율은
   `config/execution.yaml::stock_contract_spec.krx_stock_<종목>.commission_rate`(매수 ·
