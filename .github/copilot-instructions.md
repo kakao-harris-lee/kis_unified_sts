@@ -65,7 +65,6 @@ Tenant Content under `config/tos_runtime/`. Do not reintroduce any of it here.
 | `shared/instruments/` | futures contract specs the witness reads |
 | `shared/kis/auth.py` | KIS auth for the CP-3 quote client |
 | `shared/storage/{config,market_data_store}.py` | Parquet/DuckDB market-data store |
-| `shared/llm/{data_classes,market_context}.py` | the two type-hint modules L7 left behind; `shared/strategy/base.py` was their last namer and went on 2026-12-17 |
 | `shared/execution/{tr_ids,contract_spec}.py` | the TR-ID SoT `tools/broker_probes/probes_real_order.py` imports, and the contract specs (the Setup D walk-forward that also re-exported them retired in Y2). `executor.py` and `shared/kis/client.py` went on 2026-11-13 with the checker that was their only remaining reason to exist, and `shared/http/`, `shared/observability/` and `services/monitoring/` with them. `shared/streaming/` stays: `.importlinter` names it in the forbidden set |
 
 ### No Code Duplication
@@ -176,7 +175,7 @@ by the tool outright — the frozen Setup D witness lives there.
 `shared/strategy/position/` ·
 `shared/strategy/gates/` · `shared/strategy_builder/` · `shared/strategy_lab/` ·
 `shared/regime/` · `shared/notification/` · `shared/features/` ·
-`shared/llm/` (all but `data_classes.py` and `market_context.py`) ·
+`shared/llm/` (the last two type-hint modules went on 2026-12-25) ·
 `shared/backtest/` (all but `market_context_replay.py`) ·
 `shared/storage/runtime_ledger*` · `shared/kis/stock_feed.py` ·
 `shared/collector/` (all but `historical/ohlcv_parser.py`).

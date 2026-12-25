@@ -93,7 +93,6 @@ CLEARED_NON_TOS_PROBES: tuple[str, ...] = (
     "decimal",
     "click",
     "enum",
-    "shared.utils",
     "shared.exceptions",
     "socket",
     "ssl",
