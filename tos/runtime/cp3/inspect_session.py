@@ -46,6 +46,7 @@ from .position_sim import (
     POSITION_MODE_SIMULATED,
     PositionSimulation,
     SimulationConfig,
+    fill_model_for,
     load_simulation_config,
 )
 from .strategy import LoadedStrategyContent, load_strategy_content
@@ -295,6 +296,13 @@ def _simulated_position(
     simulation: PositionSimulation, bar: _JournalBar
 ) -> tuple[_BarPosition, int | None]:
     """``(this bar's simulated position, its declared price)`` — nothing is applied yet."""
+    # SAFETY: the previous bar's pending fill settles BEFORE this bar's context is built — a next-bar fill that landed after the context would leave this bar's rules reading the holding the order had already opened as FLAT
+    simulation.settle(
+        values=bar.fields,
+        as_of_ms=bar.as_of_ms,
+        raw_event_id=bar.raw_event_id,
+        time_kst=bar.time_kst,
+    )
     price = simulation.price_of(bar.fields)
     context, reason = simulation.context(
         price=price, as_of_ms=bar.as_of_ms, raw_event_id=bar.raw_event_id
@@ -499,7 +507,9 @@ def _build_report(
     return InspectReport(
         position_mode=position_mode,
         position_simulation=(
-            None if simulation_config is None else simulation_config.as_json()
+            None
+            if simulation_config is None or simulation is None
+            else simulation_config.as_json(simulation.fill)
         ),
         position_absence_counts=(
             None
@@ -518,6 +528,10 @@ def _build_report(
             else tuple(trip.as_json() for trip in simulation.round_trips)
         ),
         position_open_fill=None if simulation is None else simulation.open_fill,
+        position_pending_fill=None if simulation is None else simulation.pending_fill,
+        position_unfilled=(
+            None if simulation is None else simulation.unfilled_decisions
+        ),
         position_live_gap=None if simulation is None else simulation.live_gap,
         position_entry_refusals=(
             None if simulation is None else simulation.entry_refusals
@@ -627,6 +641,7 @@ def inspect_session(
     window_from: str | None = None,
     window_to: str | None = None,
     session_name: str | None = None,
+    next_bar_fill_field: str | None = None,
 ) -> InspectReport:
     """Inspect one recorded session's bars against its own authored policy."""
     declared = load_simulation_config(_config_dir(bindings_path))
@@ -655,10 +670,19 @@ def inspect_session(
         PositionSimulation(
             declared,
             side=_held_side(content.direction, strategy_path=strategy_path),
+            fill=fill_model_for(next_bar_fill_field),
         )
         if declared is not None and data_dir is None
         else None
     )
+    if next_bar_fill_field is not None and simulation is None:
+        # SAFETY: a research fill model with nothing to fill is refused, not ignored — a report that silently kept the recorded (or absent) position would be read as the next-bar model's table, and the next step picks stop/target bounds off exactly that table (plan §4.3: a research tree turns position_context on)
+        raise Cp3RunnerRefusal(
+            f"{bindings_path.parent}: a next-bar fill field was named, but this "
+            "inspection simulates no position — either the tree declares no "
+            "position_context.enabled, or --data-dir asked for a recorded session, "
+            "whose stored position is what the engine read and is never re-filled"
+        )
     position_mode = _position_mode(declared, simulation)
     rows = _evaluate_bars(
         bars,
@@ -712,6 +736,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--from", dest="window_from", default=None, metavar="HH:MM")
     parser.add_argument("--to", dest="window_to", default=None, metavar="HH:MM")
     parser.add_argument("--session-name", default=None)
+    parser.add_argument(
+        "--next-bar-fill-field",
+        default=None,
+        metavar="FIELD_KEY",
+        help=(
+            "research fill model (plan §4.3): fill bar t's decision at bar t+1's "
+            "value of this published field instead of on the decision bar itself"
+        ),
+    )
     parser.add_argument("--json", dest="as_json", action="store_true")
     return parser
 
@@ -728,6 +761,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             window_from=args.window_from,
             window_to=args.window_to,
             session_name=args.session_name,
+            next_bar_fill_field=args.next_bar_fill_field,
         )
     except Cp3RunnerRefusal as exc:
         print(f"inspect refused: {exc}", file=sys.stderr)

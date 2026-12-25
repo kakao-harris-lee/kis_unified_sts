@@ -186,6 +186,8 @@ class InspectReport:
     position_absence_counts: Mapping[str, int] | None = None
     round_trips: tuple[Mapping[str, object], ...] = ()
     position_open_fill: Mapping[str, object] | None = None
+    position_pending_fill: Mapping[str, object] | None = None
+    position_unfilled: Mapping[str, int] | None = None
     position_live_gap: Mapping[str, int] | None = None
     position_entry_refusals: Mapping[str, int] | None = None
 
@@ -477,6 +479,16 @@ def _round_trip_lines(report: InspectReport) -> list[str]:
         return lines
     lines.append(_live_gap_line(report))
     lines.append(_tally_line("entry refused", report.position_entry_refusals or {}))
+    unfilled = report.position_unfilled
+    if unfilled is not None:
+        lines.append(_tally_line("decisions not filled", unfilled))
+    pending = report.position_pending_fill
+    if pending is not None:
+        lines.append(
+            f"  still pending: {value_text(pending.get('decided_time_kst'))} "
+            f"{value_text(pending.get('rule_id'))} "
+            f"{value_text(pending.get('decision_kind'))} — 체결할 다음 봉이 없다"
+        )
     if not report.round_trips and report.position_open_fill is None:
         lines.append("  simulated round trips: (none)")
         return lines
@@ -680,6 +692,16 @@ def render_json(report: InspectReport) -> str:
                 None
                 if report.position_open_fill is None
                 else dict(report.position_open_fill)
+            ),
+            "pending_fill": (
+                None
+                if report.position_pending_fill is None
+                else dict(report.position_pending_fill)
+            ),
+            "unfilled": (
+                None
+                if report.position_unfilled is None
+                else dict(report.position_unfilled)
             ),
             "live_gap": (
                 None

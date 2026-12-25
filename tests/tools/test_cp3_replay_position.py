@@ -133,6 +133,53 @@ def disabled() -> rp.ReplayResult:
     return rp.replay(OFF_TREE, symbol=OFF_SYMBOL, bars=_frame(), min_bars_per_day=0)
 
 
+FILL_FIELD = "open_x100"
+
+# SAFETY: `tos/runtime/cp3/position_sim.py::FILL_MODEL_NEXT_BAR` 의 값을 여기 적어 둔다(`tools/` 는 방화벽 때문에 그것을 import 하지 못한다) — 두 값이 어긋나면 정답 머리가 연구 모델의 표를 참고 모델의 것으로 적고 이 시험은 그대로 통과한다
+NEXT_BAR_FILL_MODEL_ID = "next_bar_price"
+
+
+@pytest.fixture(scope="module")
+def research() -> rp.ReplayResult:
+    """`shipped` 와 같은 트리 · 같은 프레임을 연구 체결 모델로 — 다른 것은 체결 가격뿐이다."""
+    return rp.replay(
+        SHIPPED_TREE.name,
+        symbol=SYMBOL,
+        bars=_frame(up=REACHING_UP, down=REACHING_DOWN),
+        min_bars_per_day=0,
+        next_bar_fill_field=FILL_FIELD,
+    )
+
+
+def test_the_research_model_prices_each_fill_at_its_own_bars_fill_field(
+    research: rp.ReplayResult,
+) -> None:
+    """체결 봉의 `open_x100` 이 체결가다 — 결정 봉의 기준가가 아니라."""
+    by_label = {str(bar.get("time_kst")): bar for bar in research.bars}
+    assert research.round_trips, "왕복이 없으면 체결가를 비교할 것이 없다"
+    for trip in research.round_trips:
+        entry_bar = by_label[str(trip["entry_time_kst"])]
+        exit_bar = by_label[str(trip["exit_time_kst"])]
+        assert trip["entry_price"] == entry_bar["fields"][FILL_FIELD]
+        assert trip["exit_price"] == exit_bar["fields"][FILL_FIELD]
+
+
+def test_only_the_research_run_names_its_fill_model_in_the_golden_header(
+    research: rp.ReplayResult, shipped: rp.ReplayResult
+) -> None:
+    """참고 모델의 정답은 바이트 그대로 남고, 연구 모델의 표는 머리에서 자기를 밝힌다."""
+    header = dict(rp.golden_header(research))
+    assert header["position_fill_model"] == NEXT_BAR_FILL_MODEL_ID
+    assert header["position_fill_price_field"] == FILL_FIELD
+    assert header[f"position_{rp.FILL_PRICE_UNUSABLE}"] == "0"
+    assert "position_fill_model" not in dict(rp.golden_header(shipped))
+
+
+def test_the_golden_mode_refuses_the_research_fill_model() -> None:
+    """정답은 참고 모델의 표 하나뿐이다 — 다른 체결 가정으로 갱신되면 안 된다."""
+    assert rp.main(["--golden", "check", "--next-bar-fill-field", FILL_FIELD]) == 2
+
+
 def test_the_replay_simulates_a_position_and_says_so(
     enabled: rp.ReplayResult,
 ) -> None:

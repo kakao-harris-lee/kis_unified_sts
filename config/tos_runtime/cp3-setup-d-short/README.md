@@ -145,6 +145,14 @@ FLAT 규칙의 `direction` 은 **닫는 액션의 방향**이고(`tos/src/tos/ds
 > (「short 전략 파일로 다시 돌려줘」)로 B1b 를 SHORT 로 돌려 B3 를 다시 냈고, 아래가 그
 > 수치다. **남은 공백은 §3.3-2 하나**(regime 가드)이고 그것은 이 비교가 **원리상** 볼 수
 > 없는 종류의 차이라는 것까지 실측됐다.
+>
+> ⚠ **이 절은 2026-10-09 의 기록이다 — 여기 인용된 비교 장치는 더 이상 없다.** 레거시
+> Setup D 증인 · 그 전략 YAML(`config/strategies/futures/setup_d_vwap_reversion.yaml`) ·
+> 어댑터(`shared/strategy/entry/setup_d_adapter.py`) · B2 방출기
+> (`tools/tos_cp3/emit_legacy_decisions.py`) · B1b 배포 사본
+> (`tos/runtime/cp3/{long,short}/strategies/`) 는 YAML 단일화 **Y2** 에서,
+> B3 대조는 2026-11-13 에 퇴역했다. 아래 경로는 전부 git 이력에서만 읽을 수 있다. 수치는
+> 그대로 두되 현행 지침으로 읽지 말 것 — 필드 값의 정본은 이 트리의 `fields.yaml` 하나다.
 
 1. ✅ **SHORT 규칙 수준 진입 일치 176/176 = 100 %** (`101S6000` 2025-12-01~2026-04-30,
    35,612 봉 · 깨끗한 분리 워크트리 `dirty:false`). 레거시 FIRED 550 = **LONG 374 /
@@ -159,7 +167,9 @@ FLAT 규칙의 `direction` 은 **닫는 액션의 방향**이고(`tos/src/tos/ds
    `"TBD"` 라 적재되지 않는다, §5 1), 둘이 **좌표 정규화 뒤 같은 파싱 YAML** 이라는 것은
    `tos/runtime/cp3/tests/test_cp3_short_strategy_content.py` 의 드리프트 가드가 고정했다
    (레드 증명 다섯). 그 가드는 이 PR 전까지 **LONG 쪽에도 없었다**.
-   ⚠ **그 가드는 #1076 에서 삭제됐다**(git 이력) — 두 사본을 대조하는 테스트는 지금 없다.
+   ⚠ **그 가드는 #1076 에서 삭제됐고, 대조하던 B1b 배포 사본 자체가 Y2 에서 퇴역했다** —
+   대조할 두 사본이 없다. 지금 이 트리의 전략 파일은 `strategies/setup_d_short.strategy.yaml`
+   하나이고 그것이 정본이다.
 2. **레거시의 SHORT 전용 가드가 삭제됐다 — 결정 5 의 의도된 차이.** 레거시
    `config/strategies/futures/setup_d_vwap_reversion.yaml` 은
    `short_blocked_regimes: ["BULL_STRONG"]` 를 들고 있고(`long_blocked_regimes` 는 **빈
@@ -187,9 +197,9 @@ FLAT 규칙의 `direction` 은 **닫는 액션의 방향**이고(`tos/src/tos/ds
    어댑터를 타므로 차이는 **거기서** 실재한다. 이 문단은 `B1b-D8` 의 note 와
    `test_cp3_short_strategy_content.py::test_the_regime_guard_difference_says_why_it_cannot_show_up`
    이 고정했다(그 테스트도 #1076 에서 삭제 — git 이력) — 그 테스트는 어댑터에서
-   `check()` 가 블록보다 **앞**인지, 그리고
-   `shared/decision/setups/vwap_reversion.py` 안에 regime 블록이 **없는지**(음의 단언)까지
-   읽는다.
+   `check()` 가 블록보다 **앞**인지, 그리고 당시의 증인 모듈
+   (`shared/decision/setups/vwap_reversion.py` — Y2 에서 퇴역, git 이력) 안에 regime 블록이
+   **없는지**(음의 단언)까지 읽었다.
 3. **ATR 스톱(1.5×)과 `min_confidence` 는 LONG 과 같은 이유로 없다** — 결정 6 · B1a-D1.
    대칭이므로 SHORT 전용 공백은 아니다. `min_confidence` 는 위 1 의 초과 12 로 **관측됐다**
    (B1a-D1·B2-L9 을 인용하는 귀속 규칙이 **있기** 때문에 그 12 는 측정값이다).
