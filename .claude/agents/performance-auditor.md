@@ -30,7 +30,7 @@ model: sonnet
 ## 참조 구조
 - 라이브 생산자: `tools/tos_cp3/live_producer/` (`producer.py`, `line.py`, `frame.py`)
 - 필드 평가: `shared/indicators/fields/evaluator.py`, `stateful.py`
-- 지표 엔진: `shared/indicators/engine/`, `shared/indicators/streaming/engine.py`
+- 지표 엔진: `shared/indicators/engine/`
 - look-ahead: `shared/determinism/lookahead_guard.py`
 - 데이터 경로: `shared/storage/market_data_store.py`
 - 측정 도구: `tools/tos_cp3/perf.py` (`sts tos perf`)
