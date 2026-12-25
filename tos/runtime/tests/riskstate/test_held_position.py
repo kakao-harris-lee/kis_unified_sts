@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from tos.engine.records import InstrumentKey
@@ -93,7 +94,7 @@ def _cell(
     )
 
 
-def _publish(
+def _publish_outcome(
     cell: HeldPositionCell,
     snapshot: WitnessSnapshot | None = None,
     *,
@@ -103,21 +104,27 @@ def _publish(
     confirming_age_origin_ms: int | None = 950,
     trading_date: str = _DATE,
     rcl_tip_at_start: RclTip | None = _RCL_TIP,
-) -> bool:
+) -> HeldPositionRefresh:
+    """What one publication did to the cell, for the callers that assert the exact outcome."""
     pending_token = cell.mark_pending(scope)
-    return (
-        cell.publish(
-            scope,
-            snapshot if snapshot is not None else _snapshot(),
-            confirming_snapshot=confirming_snapshot,
-            age_origin_ms=age_origin_ms,
-            confirming_age_origin_ms=confirming_age_origin_ms,
-            trading_date=trading_date,
-            rcl_tip_at_start=rcl_tip_at_start,
-            pending_token=pending_token,
-        )
-        is HeldPositionRefresh.PUBLISHED
+    return cell.publish(
+        scope,
+        snapshot if snapshot is not None else _snapshot(),
+        confirming_snapshot=confirming_snapshot,
+        age_origin_ms=age_origin_ms,
+        confirming_age_origin_ms=confirming_age_origin_ms,
+        trading_date=trading_date,
+        rcl_tip_at_start=rcl_tip_at_start,
+        pending_token=pending_token,
     )
+
+
+def _publish(
+    cell: HeldPositionCell,
+    snapshot: WitnessSnapshot | None = None,
+    **keys: Any,
+) -> bool:
+    return _publish_outcome(cell, snapshot, **keys) is HeldPositionRefresh.PUBLISHED
 
 
 def _consume(
@@ -525,13 +532,13 @@ def test_a_scheduled_refresh_keeps_the_previous_proof_until_a_newer_one_publishe
     assert replacing.age_origin_ms == 1_250
 
 
-@pytest.mark.parametrize(
-    "end_refresh",
-    [
-        pytest.param(lambda cell: cell.mark_pending(_SCOPE), id="still-in-flight"),
-        pytest.param(_unread_refresh, id="never-read"),
-    ],
-)
+_END_REFRESH = [
+    pytest.param(lambda cell: cell.mark_pending(_SCOPE), id="still-in-flight"),
+    pytest.param(_unread_refresh, id="never-read"),
+]
+
+
+@pytest.mark.parametrize("end_refresh", _END_REFRESH)
 def test_a_retained_proof_is_still_refused_once_it_is_past_max_age(
     end_refresh: Callable[[HeldPositionCell], object],
 ) -> None:
@@ -544,15 +551,26 @@ def test_a_retained_proof_is_still_refused_once_it_is_past_max_age(
     assert _consume(cell, _SCOPE, PositionSide.LONG) is None
 
 
-def test_a_scheduled_refresh_keeps_a_proof_awaiting_its_commit_fence() -> None:
+@pytest.mark.parametrize("end_refresh", _END_REFRESH)
+def test_a_scheduled_refresh_keeps_a_proof_awaiting_its_commit_fence(
+    end_refresh: Callable[[HeldPositionCell], object],
+) -> None:
     """The step-9 fence outlives the next plan too: only the consumed proof's own age, date"""
     cell, _ = _cell()
     assert _publish(cell)
     proof = _consume(cell, _SCOPE, PositionSide.LONG)
     assert proof is not None
 
-    cell.mark_pending(_SCOPE)
+    end_refresh(cell)
     assert cell.validate_consumed(proof) is not None
+
+
+def test_a_refresh_that_found_no_cached_proof_says_so_instead_of_keeping_one() -> None:
+    """#1444 (1): the empty cache's own outcome, so HELD_POSITION_REFRESH's KEPT share counts"""
+    cell, _ = _cell()
+
+    assert _unread_refresh(cell) is HeldPositionRefresh.NOTHING_TO_KEEP
+    assert _consume(cell, _SCOPE, PositionSide.LONG) is None
 
 
 def test_invalidation_or_a_refused_publication_burns_the_previous_proof() -> None:
@@ -562,7 +580,9 @@ def test_invalidation_or_a_refused_publication_burns_the_previous_proof() -> Non
     assert _consume(cell, _SCOPE, PositionSide.LONG) is None
 
     assert _publish(cell)
-    assert not _publish(cell, _snapshot(positions=()))
+    assert (
+        _publish_outcome(cell, _snapshot(positions=())) is HeldPositionRefresh.REJECTED
+    )
     assert _consume(cell, _SCOPE, PositionSide.LONG) is None
 
 
@@ -649,7 +669,9 @@ def test_stock_witness_cannot_claim_short_position_side() -> None:
 def test_complete_flat_stock_snapshot_cannot_supply_positive_close_quantity() -> None:
     cell, _ = _cell()
 
-    assert not _publish(cell, _snapshot(positions=()))
+    assert (
+        _publish_outcome(cell, _snapshot(positions=())) is HeldPositionRefresh.REJECTED
+    )
     assert _consume(cell, _SCOPE, PositionSide.LONG) is None
 
 
