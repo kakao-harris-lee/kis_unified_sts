@@ -9,8 +9,10 @@ from typing import Any
 import pytest
 import tos_runtime.compose.root as compose_root
 import yaml
+from tos.dsl import ContextValue
 from tos.egressgw import derive_economic_effect_envelope
-from tos.engine.vocabulary import CommitmentStep, StageOutcome
+from tos.engine import EngineEvent
+from tos.engine.vocabulary import CommitmentStep, EventKind, StageOutcome
 from tos.rcl import CapacityState, CapacityVector
 from tos_runtime.risk.ledger_stages import CloseProofCommitFence
 
@@ -42,6 +44,12 @@ pytestmark = pytest.mark.usefixtures(
 _EXIT_CLOSE = fx.UPPER_BAND + 1_000
 _ENTRY_ONLY_MAPPING = fx.band_reversion_strategy_mapping
 _ENTRY_DISCHARGE_PENDING = "ENTRY_DISCHARGE_PENDING"
+
+#: #1446's separate exit-price field: a second admitted price the CLOSE arm reads
+#: instead of ``close``, five 10.00-point rungs under this suite's exit close.
+_EXIT_PRICE_FIELD_KEY = "exit_price"
+_EXIT_PRICE = _EXIT_CLOSE - 5_000
+_CONSTRUCTION_CONFIG = fx.construction_config
 
 
 def _boot(tmp_path, config_dir, data_dir, custody_root):
@@ -411,6 +419,152 @@ def test_a_per_proposal_approval_of_a_close_sends_a_sell_never_a_buy(
     assert _tr_ids(server).count(transport["tr_id_buy"]) == 1
     assert _sealed(runtime)[-1]["outbound_side"] == "SELL"
     _close(runtime)
+
+
+def _compose_with_a_close_price_key(monkeypatch, key: str | None) -> None:
+    """Compose this suite's runtime with ``construction.yaml``'s #1446 key set to ``key``."""
+    monkeypatch.setattr(
+        fx,
+        "construction_config",
+        lambda **overrides: _CONSTRUCTION_CONFIG(
+            close_price_field_key=key, **overrides
+        ),
+    )
+
+
+def _exit_tick_carrying_its_own_price(seq: int = 1, *, priced: bool = True):
+    """The exit tick, with #1446's separate exit-price field aboard (or deliberately not)."""
+    event = _exit_tick(seq)
+    payload = event.decision_tick
+    assert payload is not None
+    view = payload.value_view
+    assert view is not None
+    if not priced:
+        return event
+    return EngineEvent(
+        kind=EventKind.DECISION_TICK,
+        decision_tick=payload.model_copy(
+            update={
+                "value_view": view.model_copy(
+                    update={
+                        "values": view.values
+                        + (
+                            ContextValue(
+                                field_key=_EXIT_PRICE_FIELD_KEY,
+                                value=_EXIT_PRICE,
+                                as_of=seq,
+                                payload_digest=f"payload-digest-{seq}",
+                                observation_ref=f"raw-compose-{seq}",
+                            ),
+                        )
+                    }
+                )
+            }
+        ),
+    )
+
+
+def _entry_then_exit(
+    tmp_path, config_dir, data_dir, custody_root, monkeypatch, server, *, exit_event
+):
+    """Boot, send the entry, fill it, then run ``exit_event`` — the state a close needs."""
+    _deployed(config_dir, custody_root, server, monkeypatch)
+    _standing_cycle_artifact(config_dir, custody_root)
+    runtime = _boot(tmp_path, config_dir, data_dir, custody_root)
+    broker = _Broker(server, config_dir)
+
+    _order_response(server, "0000000501")
+    (entry,) = runtime.run_once((_entry_tick(),))
+    assert entry.flow.handed_off is True
+    broker.fill(runtime, odno="0000000501")
+
+    _order_response(server, "0000000502")
+    (exit_,) = runtime.run_once((exit_event,))
+    return runtime, entry, exit_
+
+
+def test_the_close_arm_sends_and_is_judged_on_the_close_price_key(
+    config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
+) -> None:
+    """#1446: a CLOSE sends the exit price field; the OPEN before it keeps the base key."""
+    _compose_with_a_close_price_key(monkeypatch, _EXIT_PRICE_FIELD_KEY)
+    runtime, _entry, exit_ = _entry_then_exit(
+        tmp_path,
+        config_dir,
+        data_dir,
+        custody_root,
+        monkeypatch,
+        server,
+        exit_event=_exit_tick_carrying_its_own_price(),
+    )
+
+    _assert_close_proposal(exit_)
+    assert exit_.flow.handed_off is True
+    assert runtime.construction_stage.attempt.position_effect == "CLOSE"
+    entry_seal, close_seal = _sealed(runtime)
+    assert Decimal(entry_seal["outbound_price"]) == fx.CROSSING_CLOSE
+    assert Decimal(close_seal["outbound_price"]) == _EXIT_PRICE
+    resolved = runtime.venue_stage.resolved_shape
+    assert resolved is not None and resolved.price == _EXIT_PRICE
+    assert Decimal(close_seal["outbound_price"]) == resolved.price
+    _close(runtime)
+
+
+def test_a_close_whose_price_key_is_absent_constructs_nothing_and_sends_nothing(
+    config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
+) -> None:
+    """Fail-closed: no exit price on that bar is no command, so the close is not sent."""
+    _compose_with_a_close_price_key(monkeypatch, _EXIT_PRICE_FIELD_KEY)
+    runtime, _entry, exit_ = _entry_then_exit(
+        tmp_path,
+        config_dir,
+        data_dir,
+        custody_root,
+        monkeypatch,
+        server,
+        exit_event=_exit_tick_carrying_its_own_price(priced=False),
+    )
+
+    assert _verdict(exit_, CommitmentStep.CANDIDATE_COMMAND_CONSTRUCTION).outcome is (
+        StageOutcome.DENY
+    )
+    construction = runtime.construction_stage.construction
+    assert construction is not None and construction.command is None
+    assert exit_.flow.handed_off is False
+    assert len(_sealed(runtime)) == 1
+    _close(runtime)
+
+
+def test_a_leaf_holding_a_sent_close_reboots_under_the_new_key_without_diverging(
+    config_dir, data_dir, custody_root, tmp_path, monkeypatch, server
+) -> None:
+    """Design §6: boot replay reads each stage's RECORDED result, so adding the key to a"""
+    _compose_with_a_close_price_key(monkeypatch, None)
+    runtime, _entry, exit_ = _entry_then_exit(
+        tmp_path,
+        config_dir,
+        data_dir,
+        custody_root,
+        monkeypatch,
+        server,
+        exit_event=_exit_tick_carrying_its_own_price(),
+    )
+    _assert_close_proposal(exit_)
+    assert exit_.flow.handed_off is True
+    assert Decimal(_sealed(runtime)[-1]["outbound_price"]) == _EXIT_CLOSE
+    digests = [row["outcome_digest"] for row in _rows(runtime, "EVENT_CONSUMED")]
+    assert any(digests), "nothing recorded — the replay compare below would be trivial"
+    _close(runtime)
+
+    _compose_with_a_close_price_key(monkeypatch, _EXIT_PRICE_FIELD_KEY)
+    rebooted = _boot(tmp_path, config_dir, data_dir, custody_root)
+    assert [row["outcome_digest"] for row in _rows(rebooted, "EVENT_CONSUMED")] == (
+        digests
+    )
+    *_, replayed = _rows(rebooted, "REPLAY_VERDICT_IDENTICAL")
+    assert replayed["total_compared"] == len(digests)
+    assert not _rows(rebooted, "REPLAY_DIVERGED")
+    _close(rebooted)
 
 
 def _approve(runtime, custody_root, result) -> None:

@@ -475,8 +475,13 @@ def test_construction_price_field_keys_match_the_deployed_critical_input_policy(
     )
     construction = _mapping(CONSTRUCTION_CONFIG_NAME)
     declared = _critical_input_field_keys(_DEPLOY_DIR)
-    assert construction["price_field_key"] in declared
-    assert construction["shape_price_field_key"] in declared
+    for key_name in (
+        "price_field_key",
+        "shape_price_field_key",
+        "close_price_field_key",
+    ):
+        key = construction.get(key_name)
+        assert key is None or key in declared, (key_name, key)
 
 
 def test_unrendered_fixtures_refuse_through_their_own_loaders_naming_the_key() -> None:
