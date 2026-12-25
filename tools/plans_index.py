@@ -13,12 +13,14 @@ END = "<!-- plans-index:end -->"
 MISSING_STATUS = "상태 없음"
 
 _STATUS_LINE = re.compile(
-    r"^\s*(?:>\s*)?(?:-\s*)?(?:\*\*)?(?:상태|Status)\s*:"
-    r"(?:\*\*)?\s*(?P<status>.*?)\s*$"
+    r"^\s*(?:>\s*)?(?:-\s*)?(?P<bold>\*\*)?(?:상태|Status)\s*:"
+    r"(?P<closed>\*\*)?\s*(?P<status>.*?)\s*$"
 )
 _STATUS_INLINE = re.compile(
-    r"(?:^|·)\s*(?:\*\*)?(?:상태|Status)\s*:(?:\*\*)?\s*" r"(?P<status>.*?)\s*$"
+    r"(?:^|·)\s*(?P<bold>\*\*)?(?:상태|Status)\s*:(?P<closed>\*\*)?\s*"
+    r"(?P<status>.*?)\s*$"
 )
+_PARAGRAPH_END = re.compile(r"^\s*$|^\s*(?:[-*+]|#{1,6}|\d+[.)])\s")
 
 
 class PlansIndexError(RuntimeError):
@@ -32,6 +34,19 @@ class PlanRow:
     status: str
 
 
+def _status_paragraph(match: re.Match[str], rest: list[str]) -> str:
+    """The whole status paragraph: its own line plus the lines that continue it."""
+    status = match.group("status")
+    if match.group("bold") and not match.group("closed"):
+        status = status.replace("**", "", 1)
+    parts = [status]
+    for line in rest:
+        if _PARAGRAPH_END.match(line):
+            break
+        parts.append(line.strip())
+    return " ".join(part for part in parts if part)
+
+
 def _read_plan(path: Path) -> PlanRow:
     lines = path.read_text(encoding="utf-8").splitlines()
     try:
@@ -40,10 +55,11 @@ def _read_plan(path: Path) -> PlanRow:
         raise PlansIndexError(f"{path}: first-level title is missing") from error
     title = lines[title_index][2:].strip()
     status = MISSING_STATUS
-    for line in lines[title_index + 1 : title_index + 16]:
+    for index in range(title_index + 1, min(title_index + 16, len(lines))):
+        line = lines[index]
         match = _STATUS_LINE.match(line) or _STATUS_INLINE.search(line)
         if match is not None:
-            status = match.group("status") or MISSING_STATUS
+            status = _status_paragraph(match, lines[index + 1 :]) or MISSING_STATUS
             break
     return PlanRow(path.name, title, status)
 

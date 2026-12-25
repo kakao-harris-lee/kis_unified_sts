@@ -56,27 +56,27 @@
 현재 런타임 스냅샷은 [../PROJECT_STATUS.md](../PROJECT_STATUS.md), TOS 로드맵은
 [2026-11-11-tos-platform-roadmap.md](2026-11-11-tos-platform-roadmap.md) 다.
 
-## Active
+## 모든 계획 문서 (생성됨)
 
 <!-- plans-index:begin -->
 | Plan | Status |
 |---|---|
 | [2026-07-20-tos-boundary-and-import-firewall-design.md](2026-07-20-tos-boundary-and-import-firewall-design.md) | **설계 문서 #1 — tos/ 경계 & import-firewall 계약 (v2, 비준 대상)** — IMPLEMENTATION-PLAN-002 §2 그린필드 경계의 프로젝트 측 확정 입력물. §1 관계 모델(격리 동거→콘텐츠 이주→역전; 운영↔tos 양방향 import 금지, dual-use는 커먼즈 승격), §2 경계 3분류, §3 import 정의(직접=default-deny/내부 금지=전이 포함) + 허용목록 v2 + 3층 강제(커스텀 AST 게이트·import-linter 전이 검출·required CI check) + §3.4 `shared/determinism` 추출 선행 작업, §4 SAFE-045 계층 방어(자격증명·라우트 부재 1차, 잔여 리스크 정직 기록), §5 독립 배포 단위+VER §2.3/§3/§9 정렬 run manifest 7항목, §6 개정 로그+repo 분리 트리거, §7 비준 체크리스트 8항목. v1은 독립 비평 리뷰 REJECT(CRITICAL 2 실증: backtest 허용 모듈의 `shared.execution`·MLflow 전이 import) → v2 전 findings 반영. **2026-07-20 운영자 비준(v2) — 효력 발생.** Phase 1(EV-L1 비전송) 코드/테스트 착수 승인. §6.3 선행 작업 2건 완료(2026-07-20): `shared/determinism` 신설(+`ContractSpec`→`shared/instruments`), 3층 게이트(`tools/tos_firewall_check.py`·`.importlinter`·CI `tos-firewall`)+최소 `tos/` 스켈레톤. **다음(설계 #2)도 2026-07-20 비준 완료.** |
-| [2026-10-07-tos-cp3-first-tenant-kickoff.md](2026-10-07-tos-cp3-first-tenant-kickoff.md) | **조사 완료 · 운영자 승인 2026-10-07 · 결정 9 는 10-08 (a) 로 재결정 · §5 1 (B1a)·2 (B1b·B2·B3) 구현** (6회차: #874·#876·#877 리뷰 처분 + #879 결정 9 + B3 반영). 상위 계획(`2026-10-06-tos-control-plane-and-first-tenant-plan.md` |
+| [2026-10-07-tos-cp3-first-tenant-kickoff.md](2026-10-07-tos-cp3-first-tenant-kickoff.md) | **조사 완료 · 운영자 승인 2026-10-07 · 결정 9 는 10-08 (a) 로 재결정 · §5 1 (B1a)·2 (B1b·B2·B3) 구현** (6회차: #874·#876·#877 리뷰 처분 + #879 결정 9 + B3 반영). 상위 계획(`2026-10-06-tos-control-plane-and-first-tenant-plan.md` §3 CP-3 — 2026-11-20 은퇴, `git log --diff-filter=D -- docs/plans/`)이 「전략 선택은 미정 · 후보 비교표 필요」로 남긴 자리를 이 문서가 채운다. 이 문서는 실행·배포·live 승인 문서가 아니다. 실전 선물 주문·증거금 투입은 영구 정책 차단이다. |
 | [2026-10-08-tos-cp3-band-source-wave-plan.md](2026-10-08-tos-cp3-band-source-wave-plan.md) | 상태 없음 |
 | [2026-10-08-tos-cp3-venue-limit-source-and-probe-design.md](2026-10-08-tos-cp3-venue-limit-source-and-probe-design.md) | 상태 없음 |
 | [2026-10-09-tos-cp3-tenant-render-and-boot-path-plan.md](2026-10-09-tos-cp3-tenant-render-and-boot-path-plan.md) | 상태 없음 |
-| [2026-10-10-tos-cp3-live-field-producer-plan.md](2026-10-10-tos-cp3-live-field-producer-plan.md) | v8 (2026-10-14, §3.2a 월물 교차 시드 추가 — §6.2 운영자 결정 반영, 독립 리뷰 세 라운드 처분 §9; v4 = 2026-10-10 독립 |
+| [2026-10-10-tos-cp3-live-field-producer-plan.md](2026-10-10-tos-cp3-live-field-producer-plan.md) | v8 (2026-10-14, §3.2a 월물 교차 시드 추가 — §6.2 운영자 결정 반영, 독립 리뷰 세 라운드 처분 §9; v4 = 2026-10-10 독립 리뷰 세 라운드 처분 — §8, 그 LOW 반영분이 「v5」) · 저자: 세션 모델 단독(운영자 지시 2026-09-04) · 검토: 운영자 |
 | [2026-10-15-tos-cp3-band-via-producer-plan.md](2026-10-15-tos-cp3-band-via-producer-plan.md) | 상태 없음 |
-| [2026-10-22-tos-rescope-plan.md](2026-10-22-tos-rescope-plan.md) | 채택 — 운영자 2026-10-22 「계획 채택해, R1~R7 CLAUDE.md 반영 PR 진행해.」** (§6 결정 1·3 처분됨, |
+| [2026-10-22-tos-rescope-plan.md](2026-10-22-tos-rescope-plan.md) | 채택 — 운영자 2026-10-22 「계획 채택해, R1~R7 CLAUDE.md 반영 PR 진행해.」 (§6 결정 1·3 처분됨, 2·4 는 남음) |
 | [2026-10-24-tos-stock-mock-activation-record.md](2026-10-24-tos-stock-mock-activation-record.md) | **운영자 승인 기록 (2026-10-24).** KIS 모의 주식 테넌트 활성화 — `tests/unit/scripts/test_render_stock_tenant_mock_boot.py` 가 이 승인을 인용한다. |
 | [2026-10-31-tos-synthetic-venue-ledger-plan.md](2026-10-31-tos-synthetic-venue-ledger-plan.md) | **운영자 승인 2026-10-31** — §6 결정 1 안 A 채택 · 2 독립성 의미 인정 · 3 켜는 날 11-13 이후 첫 거래일(추천대로). |
 | [2026-11-01-tos-unsent-reservation-release-plan.md](2026-11-01-tos-unsent-reservation-release-plan.md) | **운영자 승인 2026-11-01** — §6 결정 1 지금 구현(10-29 보류 결정 대체) · 2 커널 변경 승인 · 3 Codex 없음, Claude 측 1회(추천대로). |
 | [2026-11-04-tos-flat-exit-held-quantity-plan.md](2026-11-04-tos-flat-exit-held-quantity-plan.md) | **운영자 승인 2026-11-03**(안 A — step 6 과 같은 원천을 step 2 에 준다). 커널 `tos/src` 변경 **없음**(§2 참고). |
-| [2026-11-07-legacy-removal-plan.md](2026-11-07-legacy-removal-plan.md) | 채택 — 운영자 2026-11-07 «Approve, start with L1».** §7 결정 처분됨(아래). 운영자 지시 2026-11-07 「TOS 를 만들기 전의 레거시 코드로 남아 있는 불필요한 |
+| [2026-11-07-legacy-removal-plan.md](2026-11-07-legacy-removal-plan.md) | 채택 — 운영자 2026-11-07 «Approve, start with L1». §7 결정 처분됨(아래). 운영자 지시 2026-11-07 「TOS 를 만들기 전의 레거시 코드로 남아 있는 불필요한 코드들을 제거 정리 계획 진행해」. |
 | [2026-11-11-tos-p2-declarative-fields.md](2026-11-11-tos-p2-declarative-fields.md) | 상태 없음 |
 | [2026-11-11-tos-paper-ready-relaxation.md](2026-11-11-tos-paper-ready-relaxation.md) | 상태 없음 |
-| [2026-11-11-tos-platform-roadmap.md](2026-11-11-tos-platform-roadmap.md) | 채택 — 운영자 2026-11-11 (§7 세 결정 모두 추천안)** |
+| [2026-11-11-tos-platform-roadmap.md](2026-11-11-tos-platform-roadmap.md) | 채택 — 운영자 2026-11-11 (§7 세 결정 모두 추천안) |
 | [2026-11-12-phase0-retirement-plan.md](2026-11-12-phase0-retirement-plan.md) | 상태 없음 |
 | [2026-11-13-tos-code-halving-plan.md](2026-11-13-tos-code-halving-plan.md) | 운영자 지시로 실행 중(계획 승인 위임, 메모리 11-11) |
 | [2026-11-19-tos-usage-plan.md](2026-11-19-tos-usage-plan.md) | 상태 없음 |
@@ -87,7 +87,7 @@
 | [2026-11-28-tos-wiring-legacy-retirement-plan.md](2026-11-28-tos-wiring-legacy-retirement-plan.md) | **리뷰 — 검증 반영(§10).** 배선 정합성·레거시 퇴역: 죽은 안전 설정 · 모니터링 · 테스트 오탐 · 생산자 import · 미사용 코드/패키지 · W0~W6. 언제 하는지는 한 바퀴 계획 §5 가 정한다. |
 | [2026-11-29-codex-task-briefs.md](2026-11-29-codex-task-briefs.md) | (배정 종료 2026-12-01 — 재정렬 계획 §2) Codex 에게 줄 도구 · 정리 · 전략 초안 지시문 D1–D5 · D9–D11. |
 | [2026-11-29-kimi-ux-briefs.md](2026-11-29-kimi-ux-briefs.md) | Kimi 에게 줄 `/tos` 화면 작업 지시문 K1–K5(거래 일지 · 포지션 표시 · 거래 없는 이유 · 안 닫힌 것 경고 · 휴대폰). `tos-days/1` 문서 계약 포함. |
-| [2026-11-29-tos-full-loop-trial-plan.md](2026-11-29-tos-full-loop-trial-plan.md) | **현행 — 구간 1 의 절차.** 운영자가 며칠 연속 거래를 돌려 진입 → 청산 → 성과를 직접 확인한다. 운영 리비전 고정 · 준비 A1–A6(11-30~12-02) · 운영 구간 1(12-03~12-09, 5거래일) · 두 리뷰 항목의 배치 · 외부 위임 D1–D11 · 운영자 결정 6건. |
+| [2026-11-29-tos-full-loop-trial-plan.md](2026-11-29-tos-full-loop-trial-plan.md) | **구간 1 종료(2026-12-09) — 절차 기록.** 판정은 [구간 1 Gate 1 기록](2026-12-09-tos-window1-gate-record.md)이다. 운영자가 며칠 연속 거래를 돌려 진입 → 청산 → 성과를 직접 확인한다. 운영 리비전 고정 · 준비 A1–A6(11-30~12-02) · 운영 구간 1(12-03~12-09, 5거래일) · 두 리뷰 항목의 배치 · 외부 위임 D1–D11 · 운영자 결정 6건. |
 | [2026-11-30-kimi-followup-briefs.md](2026-11-30-kimi-followup-briefs.md) | Kimi 에게 줄 `/tos` 화면 작업 2차 K6–K10(#1218 후속 · 남은 표 세 개의 휴대폰 읽기 · 일지 날짜에서 봉 근거로 내려가기 · K6–K8 리뷰 잔여와 포지션 카드의 봉 시각 · K10 선물 무전송 측정 메모(A6))과 이번에 주지 않는 것. |
 | [2026-11-30-tos-risk-first-realignment-plan.md](2026-11-30-tos-risk-first-realignment-plan.md) | **현행 — 구간 1 뒤의 순서.** 신규 전략·예측·자율주문을 동결하고 운영 구간 1 만 마친 뒤 측정 → 청산 안전 → 계좌 위험 → 독립 표본 연구(R0~R5). `ORDER_PATH` 와 `STRATEGY_ALPHA` 를 따로 판정한다. Codex 검토 반영(§8). |
 | [2026-12-01-tos-futures-no-send-memo.md](2026-12-01-tos-futures-no-send-memo.md) | A6 측정 기록 — 선물 LONG·SHORT의 날짜별 봉·진입·청산·전송과 정지 사유, 진입 차단 비교식, #1212 대응 및 잔여 막힘. |
@@ -109,7 +109,7 @@
 | [2026-12-05-tos-operational-necessity-and-modularization-plan.md](2026-12-05-tos-operational-necessity-and-modularization-plan.md) | **로드맵 편입(운영자 결정 2026-12-06) — 운영 필요성과 모듈화.** 12-05 실측상 backtest 2,574줄을 제외한 409모듈이 `compose.cli` import 시 모두 적재된다. 시험·명세 표면과 재노출을 먼저 정리하고 composition·전송·체결을 결정/증거/복구 동등성 아래 단계적으로 분해한다. M0·M1은 12-10 승격 뒤에, 동결 대상인 M2~M4는 문서 §8의 조건 뒤에 착수한다(M3·M4는 등급 A). 크기 예산 예외 11건의 만료일은 2027-03-31. |
 | [2026-12-05-tos-r2-3-briefs.md](2026-12-05-tos-r2-3-briefs.md) | R2.3 작업 지시 — 계좌 위험 1단계의 구현 단위 A1 ~ A5 와 설계 리뷰 잔여 여섯(#1324)의 결정 |
 | [2026-12-08-tos-modularization-m0-record.md](2026-12-08-tos-modularization-m0-record.md) | 위 계획의 M0 기록 — 소비자(프로세스 진입점 둘, 방화벽 예외 없음) · 후보 분류(다섯 파일의 운영 소비자 없는 공개 정의 78) · 행동 고정의 빈 곳 넷(C1 ~ C4) · 기준선 재측정 · M1 의 후보와 순서. M1 의 모든 항목은 `expected_code_digest` 를 바꾸므로 구간의 고정 뒤에 `main` 에 머지한다. |
-| [2026-12-09-tos-day-order-expiry-design.md](2026-12-09-tos-day-order-expiry-design.md) | **운영자 승인 대기** — 날 넘긴 미체결 지정가 종결 설계(등급 A · DR-0007 안) — #1348. 거래일이 끝난 접수 주문을 그 날짜의 조회가 «체결 0» 을 두 번 말할 때 `EXPIRED` 로 닫는다. 증인과 관측자가 술어 하나를 함께 쓴다. 측정(12-09): 만료된 행은 잔여 수량이 그대로 남고 체결된 행은 체결로 보인다. 구현은 승인 뒤 |
+| [2026-12-09-tos-day-order-expiry-design.md](2026-12-09-tos-day-order-expiry-design.md) | **구현됨 — 운영자 결정 2026-12-11 · #1382 로 머지 · #1385 로 주식 세 트리에 켜짐** — 날 넘긴 미체결 지정가 종결 설계(등급 A · DR-0007 안) — #1348. 거래일이 끝난 접수 주문을 그 날짜의 조회가 «체결 0» 을 두 번 말할 때 `EXPIRED` 로 닫는다. 증인과 관측자가 술어 하나를 함께 쓴다. 측정(12-09): 만료된 행은 잔여 수량이 그대로 남고 체결된 행은 체결로 보인다. |
 | [2026-12-09-tos-window1-gate-record.md](2026-12-09-tos-window1-gate-record.md) | 구간 1(12-03 ~ 12-09) Gate 1 기록 — 000660 · 005380 모두 `WINDOW_INCOMPLETE`(12-04 호스트 재부팅) · `ORDER_PATH_PASS` · `STRATEGY_ALPHA_UNPROVEN`. 손절 집행 OBSERVED 8 · NOT_SENT 9. 계속 · 수정 · 중단은 운영자 결정(§6) |
 | [2026-12-12-tos-yaml-native-futures-strategy-plan.md](2026-12-12-tos-yaml-native-futures-strategy-plan.md) | **운영자 방향 결정 반영, 구현 전** — 레거시 Setup D 백테스트·전략 클래스·과거 성과를 퇴역시키고 tenant YAML을 생산·리플레이·연구의 단일 정본으로 완성한다. fields 시드 선언, KIS GET-only mini 데이터, 다음 봉·비용·미체결·독립 표본 검증을 Y1 동등성 → Y2 삭제 → Y3 측정 → Y4 Gate 3 순서로 진행한다. |
 | [2026-12-16-process-improvement-plan.md](2026-12-16-process-improvement-plan.md) | **운영자 지시 2026-12-16 — 과정 개선.** 11개월 이력 · 방어 코드 · 유사 코드 측정을 바탕으로: 재사용 우선(공식 KIS 예제 → 선언된 의존성 · 유지되는 라이브러리 → 직접 구현, PR 본문의 «재사용 확인») · 장부 줄이기(코드 지문 · 크기 예산 · 이 색인) · 리뷰와 시험의 반복 줄이기. 규칙은 루트 `CLAUDE.md` 에 반영. 운영자 결정 넷은 §8. |
@@ -122,7 +122,7 @@
 
 1. Add new plans at `docs/plans/2026-MM-DD-<slug>.md`, at most 300 lines
    (CLAUDE.md R4 — 넘으면 범위를 쪼갠다).
-2. Put the new plan in **Active** while work is underway or operator decisions
-   remain open.
+2. 문서 머리의 `상태:` 한 문단이 위 표의 칸이 된다(`tools/plans_index.py --write`
+   가 다시 만든다) — 끝났으면 끝났다고 적는다.
 3. 끝났고 코드·설정·CI 가 그 경로를 인용하지 않게 된 기록은 **지운다** —
    git 이력이 보존한다. `archive/` 는 2026-11-13 에 없어졌다.
