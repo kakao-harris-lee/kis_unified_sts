@@ -7,10 +7,17 @@ import os
 import shutil
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 import yaml
-from pydantic import BaseModel, ConfigDict, PositiveInt
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    ValidationError,
+)
 
 from tos_runtime._named_tbd import reject_named_tbd
 from tos_runtime.custody.ports import CustodyError
@@ -33,6 +40,7 @@ from tos_runtime.operations.backup_set import (
 )
 from tos_runtime.operations.key_rotation import KeyContinuityRefused
 from tos_runtime.operations.schema_ledger import SchemaVersionRefused
+from tos_runtime.venue._policy_primitives import render_validation_error
 
 __all__ = [
     "COLD_BACKUP_CONFIG_NAME",
@@ -42,6 +50,7 @@ __all__ = [
     "ColdBackupReport",
     "ColdBackupUnchanged",
     "FilesystemFreeSpace",
+    "HostVolumeFloor",
     "cold_backup",
     "load_cold_backup_config",
 ]
@@ -61,6 +70,8 @@ _FREE_BYTES_KEY = "minimum_free_bytes"
 _XZ_PRESET_KEY = "xz_preset"
 
 _KEEP_UNCOMPRESSED_KEY = "keep_uncompressed_generations"
+
+_HOST_VOLUME_FLOOR_KEY = "host_volume_floor"
 
 
 class ColdBackupRefused(RuntimeError):
@@ -110,6 +121,34 @@ class FilesystemFreeSpace(BaseModel):
     free_bytes: int
 
 
+def _refuse_relative_or_tilde(value: Path) -> Path:
+    """Admit only a path taken verbatim — the loader expands neither ``~`` nor a relative root."""
+    if value.parts and value.parts[0].startswith("~"):
+        raise ValueError(
+            f"starts with {value.parts[0]!r} and this loader performs no tilde expansion, "
+            "so the path would be taken literally; write the real absolute path"
+        )
+    if not value.is_absolute():
+        raise ValueError(
+            "is not an absolute path, so which volume is measured would depend on the working "
+            "directory of whoever happened to run the cron line"
+        )
+    return value
+
+
+class HostVolumeFloor(BaseModel):
+    """The optional ``host_volume_floor`` block — a floor on a volume this run CONTAINS its"""
+
+    # SAFETY: extra='forbid' — a misspelled key inside this block would leave the floor
+    # measuring nothing while the file looked filled in, which is the 2026-12-22 failure.
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: Annotated[Path, AfterValidator(_refuse_relative_or_tilde)]
+    # SAFETY: strict, so a quoted number is refused rather than coerced — the same answer
+    # minimum_free_bytes gives, or two floors in one file would disagree about '50'.
+    minimum_free_bytes: Annotated[int, Field(gt=0, strict=True)]
+
+
 class ColdBackupConfig(BaseModel):
     """The loaded ``evidence_cold_backup.yaml`` (see that file's example for each key's"""
 
@@ -123,6 +162,7 @@ class ColdBackupConfig(BaseModel):
     # SAFETY: PositiveInt, not int — 0 would make the prune include the newest generation,
     # whose uncompressed copies are the proof an unchanged night is granted on.
     keep_uncompressed_generations: PositiveInt | None = None
+    host_volume_floor: HostVolumeFloor | None = None
 
 
 class ColdBackupReport(BaseModel):
@@ -267,6 +307,20 @@ def _resolve_keep_uncompressed(raw: Mapping[str, object], path: Path) -> int | N
     return value
 
 
+def _resolve_host_volume_floor(
+    raw: Mapping[str, object], path: Path
+) -> HostVolumeFloor | None:
+    """The optional ``host_volume_floor`` block — absent is ``None``: measure no other volume."""
+    if _HOST_VOLUME_FLOOR_KEY not in raw:
+        return None
+    try:
+        return HostVolumeFloor.model_validate(raw[_HOST_VOLUME_FLOOR_KEY])
+    except ValidationError as exc:
+        raise ColdBackupRefused(
+            render_validation_error(exc, path, f"{_HOST_VOLUME_FLOOR_KEY!r}")
+        ) from exc
+
+
 def load_cold_backup_config(path: Path) -> ColdBackupConfig:
     """Load ``evidence_cold_backup.yaml`` fail-closed."""
     if not path.is_file():
@@ -290,6 +344,7 @@ def load_cold_backup_config(path: Path) -> ColdBackupConfig:
         minimum_free_bytes=_require_free_bytes(raw, path),
         xz_preset=_resolve_xz_preset(raw, path),
         keep_uncompressed_generations=_resolve_keep_uncompressed(raw, path),
+        host_volume_floor=_resolve_host_volume_floor(raw, path),
     )
 
 
@@ -680,10 +735,61 @@ def _preflight_destinations(
     return roots
 
 
+def _volume_reading(path: Path) -> tuple[int, int]:
+    """``(free bytes, device id)`` of the filesystem holding ``path`` — same call as :func:`_free_space`."""
+    return shutil.disk_usage(path).free, path.stat().st_dev
+
+
+def _refuse_host_volume_below_floor(
+    roots: Mapping[str, Path], floor: HostVolumeFloor | None
+) -> None:
+    """Refuse before any write when the declared containing volume is unmeasurable, is the roots' own filesystem, or is below its floor."""
+    if floor is None:
+        return
+    try:
+        free_bytes, floor_device = _volume_reading(floor.path)
+        root_devices = {
+            label: _measurable_ancestor(root).stat().st_dev
+            for label, root in roots.items()
+        }
+    except OSError as exc:
+        # SAFETY: a declared floor that cannot be measured is refused, never read as room — a
+        # path that is gone, unreadable or on an unreachable mount would otherwise leave this
+        # alarm off while the file looked filled in.
+        raise ColdBackupRefused(
+            f"cold_backup: {_HOST_VOLUME_FLOOR_KEY} names {floor.path}, which could not be "
+            f"measured ({exc!r}) — refused before anything is written. This file declares that "
+            "volume, so one that cannot be read is a broken alarm, not free space"
+        ) from exc
+    shared = sorted(
+        label for label, device in root_devices.items() if device == floor_device
+    )
+    if shared:
+        # SAFETY: an unmounted mount point is an ordinary directory, so it measures the
+        # filesystem UNDER it — the inner one minimum_free_bytes already watches, which is the
+        # wrong device the 2026-12-22 floor measured (#1445).
+        raise ColdBackupRefused(
+            f"cold_backup: {_HOST_VOLUME_FLOOR_KEY} names {floor.path}, which is on the same "
+            f"filesystem as {'+'.join(shared)} — refused before anything is written. That "
+            f"filesystem is the one {_FREE_BYTES_KEY} already measures, so this floor would "
+            "watch the wrong device; name the CONTAINING volume (on WSL2, where the "
+            "ext4.vhdx sits), and check it is mounted"
+        )
+    if free_bytes < floor.minimum_free_bytes:
+        raise ColdBackupRefused(
+            f"cold_backup: the volume at {floor.path} has {free_bytes} bytes free, below the "
+            f"configured {_HOST_VOLUME_FLOOR_KEY} of {floor.minimum_free_bytes} — refused "
+            "before anything is written. This run's writes land inside that volume even though "
+            f"it holds none of the three roots {_FREE_BYTES_KEY} measures; free space on it, or "
+            "move existing archives to another medium"
+        )
+
+
 def _preflight_free_space(
     roots: Mapping[str, Path], config: ColdBackupConfig
 ) -> tuple[FilesystemFreeSpace, ...]:
     """Measure every filesystem the run writes to and refuse if any is below the floor."""
+    _refuse_host_volume_below_floor(roots, config.host_volume_floor)
     free_before = _free_space(roots)
     below = _below_floor(free_before, config.minimum_free_bytes)
     if below:

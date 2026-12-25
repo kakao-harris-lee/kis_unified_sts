@@ -5,8 +5,9 @@
 #
 # Read by `cold-backup --config-dir <dir>` as <dir>/evidence_cold_backup.yaml
 # (tos_runtime.operations.cold_backup.load_cold_backup_config). Every key below
-# is REQUIRED and must be FILLED except `xz_preset` — a `null` destination or a
-# `null` free-space floor refuses to load. The loader invents nothing: a guessed
+# is REQUIRED and must be FILLED except the three commented-out ones
+# (`host_volume_floor`, `xz_preset`, `keep_uncompressed_generations`) — a `null`
+# destination or a `null` free-space floor refuses to load. The loader invents nothing: a guessed
 # destination is worse than no cold backup, because it looks like one.
 #
 # Paths must be ABSOLUTE and are used verbatim: no `~` expansion, no relative
@@ -59,7 +60,37 @@ verify_root: null
 # is never true, so a zero here would leave the alarm off while this file looked
 # filled in. Fill it from this host's actual storage and the daily growth above —
 # e.g. 53687091200 for 50 GiB.
+#
+# It measures only the filesystem the three roots are ON. When that filesystem is
+# itself a file on another volume — a WSL2 `ext4.vhdx`, a disk image, a thin LV —
+# the volume underneath fills FIRST and this floor cannot see it:
+# `host_volume_floor` below is what watches that one.
 minimum_free_bytes: null
+
+# OPTIONAL, and host coordinates like the three paths above, so this template
+# leaves it out rather than shipping a value: a second floor, on a volume this
+# run writes no file to but whose free space its writes consume.
+#
+# `path` is a directory ON that volume and is measured verbatim (no `~`
+# expansion, no relative resolution); `minimum_free_bytes` is its floor in bytes,
+# strict (a quoted number is refused, not coerced). When the volume has fewer
+# than that many bytes free, the run refuses BEFORE writing anything, exactly as
+# the floor above does. A path that cannot be measured — gone, unreadable, an
+# unreachable mount — is also REFUSED, never read as room: this file declaring a
+# volume and the run not measuring it is a broken alarm.
+#
+# The path must be on a DIFFERENT filesystem from the three roots. One that
+# shares theirs is refused, because `minimum_free_bytes` already watches that
+# device — and because an unmounted mount point is an ordinary directory, which
+# would silently measure the filesystem under it.
+#
+# Basis: 2026-12-22 (issue #1445). This host's `ext4.vhdx` sits on the Windows C:
+# volume; a night's cold backup filled that volume, Windows detached the vhdx and
+# all of WSL went down. `minimum_free_bytes` saw 253 GB free on the filesystem
+# INSIDE the image while the volume holding it had 4 GB, so it could not ring.
+# host_volume_floor:
+#   path: /mnt/c
+#   minimum_free_bytes: 53687091200   # 50 GiB
 
 # OPTIONAL, unlike the four above. Absent means stdlib lzma's own preset 6
 # (tos_runtime.operations.backup_archive.DEFAULT_XZ_PRESET), which the plan's §1
