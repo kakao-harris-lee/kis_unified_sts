@@ -48,11 +48,7 @@ print(json.dumps({
 
 
 def _env_body(port: str) -> str:
-    """The non-credential half of a ``.env``.
-
-    ``DASHBOARD_HOST_PORT`` differs per ``.env`` on purpose, so an assertion on
-    the value names which file supplied it and not merely that something loaded.
-    """
+    """The non-credential half of a ``.env``: a per-file distinguishing value."""
     return f"DASHBOARD_HOST_PORT={port}\n"
 
 
