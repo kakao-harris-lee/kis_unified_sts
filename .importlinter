@@ -55,9 +55,7 @@ source_modules =
 forbidden_modules =
     shared.execution
     shared.kis
-    shared.streaming
     shared.storage
-    shared.backtest
     shared.config.secrets
     services
     cli

@@ -201,9 +201,9 @@ class FieldEvaluator:
     def warm(self, bar: FieldBar) -> None:
         """Advance the FRAME-WIDE window indicators and evaluate nothing.
 
-        This is the bar the witness reads but never decides on. ``shared/backtest
-        /market_context_replay.py::MarketContextReplay`` precomputes ``atr`` and
-        the session VWAP over the *whole* frame, and then
+        This was the bar the witness read but never decided on. ``shared/backtest
+        /market_context_replay.py::MarketContextReplay`` (deleted 2026-12-25)
+        precomputed ``atr`` and the session VWAP over the *whole* frame, and then
         :meth:`iter_contexts` yields from the 60th bar onward and additionally
         skips every bar whose session has no previous session — so the legacy
         setup's ``check()`` is never called on those bars, and its causal

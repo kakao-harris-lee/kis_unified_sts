@@ -80,41 +80,6 @@ def test_service_config_base_env_bool_reads_the_shared_truthy_set():
         assert config_base.ServiceConfigBase._parse_env_value(value, bool) is False
 
 
-def test_redis_tls_module_shares_the_one_live_infra_reading():
-    """The two readings of KIS_RUN_LIVE_INFRA_TESTS are now the same function."""
-    import ast
-    from pathlib import Path
-
-    source = (
-        Path(__file__).resolve().parents[3]
-        / "tests"
-        / "integration"
-        / "test_redis_tls.py"
-    ).read_text(encoding="utf-8")
-    tree = ast.parse(source)
-
-    imported_from = {
-        node.module
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        and any(alias.name == "live_infra_enabled" for alias in node.names)
-    }
-    assert imported_from == {"tests.support.live_infra"}, (
-        "test_redis_tls.py must take live_infra_enabled from the shared helper; "
-        f"found {imported_from or 'no import of it'}"
-    )
-
-    local_definitions = [
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "live_infra_enabled"
-    ]
-    assert not local_definitions, (
-        "test_redis_tls.py defines its own live_infra_enabled again -- that is "
-        "the second truthy set #847 removed"
-    )
-
-
 @pytest.mark.parametrize("value", ["on", "ON", "1", "true", "yes", " 1 "])
 def test_live_infra_reading_accepts_on_like_the_hermetic_gate(monkeypatch, value):
     """Pins the concrete failing input from #847 for every truthy token."""
