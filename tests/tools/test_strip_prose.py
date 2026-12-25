@@ -398,12 +398,28 @@ def test_an_inline_safety_comment_does_not_start_a_block():
     assert "ordinary prose" not in stripped
 
 
+_REFUSED_SOURCES = [
+    pytest.param(
+        '"""Summary.\n\nSAFETY: rationale\n"""\nvalue = 1  # prose\n', id="body"
+    ),
+    pytest.param(
+        '"""Summary.\n\n# SAFETY: rationale\n"""\nvalue = 1  # prose\n',
+        id="body-comment-marker",
+    ),
+    pytest.param(
+        'def f():\n    """\n    SAFETY: rationale\n    more\n    """\n    return 1  # prose\n',
+        id="summary-line-with-a-continuation",
+    ),
+]
+
+
 @pytest.mark.parametrize("mode", ["--check", "--verify"])
-@pytest.mark.parametrize("safety", ["SAFETY: rationale", "# SAFETY: rationale"])
-def test_docstring_body_safety_is_refused(mode, safety, tmp_path, capsys):
+@pytest.mark.parametrize("original", _REFUSED_SOURCES)
+def test_docstring_safety_that_would_lose_a_line_is_refused(
+    mode, original, tmp_path, capsys
+):
     path = tmp_path / "tools" / "mod.py"
     path.parent.mkdir()
-    original = f'"""Summary.\n\n{safety}\n"""\nvalue = 1  # prose\n'
     path.write_bytes(original.encode())
 
     assert sp.main([mode, "--root", str(tmp_path), "tools/mod.py"]) == 3
@@ -412,11 +428,21 @@ def test_docstring_body_safety_is_refused(mode, safety, tmp_path, capsys):
     assert any("tools/mod.py" in line and "3" in line for line in output)
 
 
-@pytest.mark.parametrize("safety", ["SAFETY: rationale", "# SAFETY: rationale"])
-def test_docstring_body_safety_makes_write_a_no_op(safety, tmp_path, capsys):
+def test_a_summary_only_safety_docstring_is_not_refused(tmp_path, capsys):
     path = tmp_path / "tools" / "mod.py"
     path.parent.mkdir()
-    original = f'"""Summary.\n\n{safety}\n"""\nvalue = 1  # prose\n'
+    original = '"""SAFETY: rationale"""\nvalue = 1\n'
+    path.write_bytes(original.encode())
+
+    assert sp.main(["--check", "--root", str(tmp_path), "tools/mod.py"]) == 0
+    assert path.read_bytes() == original.encode()
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("original", _REFUSED_SOURCES)
+def test_docstring_safety_makes_write_a_no_op(original, tmp_path, capsys):
+    path = tmp_path / "tools" / "mod.py"
+    path.parent.mkdir()
     path.write_bytes(original.encode())
     other = tmp_path / "tools" / "other.py"
     other_original = '"""Other.\n\nprose\n"""\n'

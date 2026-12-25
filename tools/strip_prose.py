@@ -7,10 +7,12 @@ shebang, or an encoding cookie.
 
 ``# SAFETY: ...`` survives too (matched case-insensitively, like every marker).
 Immediately following comment-only lines at the same indentation survive as part
-of its block. A non-first docstring line starting with ``SAFETY:`` (or
-``# SAFETY:``) is refused: move that rationale to a following ``# SAFETY:``
-comment manually. Every mode exits 3 for this refusal and ``--write`` writes
-nothing.
+of its block. A docstring line starting with ``SAFETY:`` (or ``# SAFETY:``) is
+refused whenever stripping would drop a line: every non-first such line, and a
+first line followed by any further non-empty line. Move that rationale to a
+following ``# SAFETY:`` comment manually. A docstring whose only line is
+``SAFETY: ...`` is kept as it is. Every mode exits 3 for this refusal and
+``--write`` writes nothing.
 
 The transformation is AST + tokenize based, idempotent (a second run is a
 no-op), and behaviour preserving: ``--verify`` re-parses each file before and
@@ -21,7 +23,7 @@ so any change outside docstring text is a hard failure.
     python tools/strip_prose.py --verify           # AST equivalence only, no writes
     python tools/strip_prose.py --write            # rewrite in place (verifies first)
     python tools/strip_prose.py --write tos/src    # explicit paths override the scope
-    # exit 3: move docstring-body SAFETY to a following # SAFETY: comment
+    # exit 3: move a docstring SAFETY rationale to a following # SAFETY: comment
 
 Scope started as the S4 scope of
 ``docs/plans/2026-11-13-tos-code-halving-plan.md`` (the tos trees and the tos
@@ -95,7 +97,7 @@ _ENCODING_COOKIE = re.compile(r"coding[:=]\s*([-\w.]+)")
 _SAFETY_COMMENT = re.compile(r"#\s*:?\s*safety:", re.IGNORECASE)
 _DOCSTRING_SAFETY = re.compile(r"(?:#\s*)?safety:", re.IGNORECASE)
 _DOCSTRING_SAFETY_MESSAGE = (
-    "move docstring-body SAFETY to a '# SAFETY:' comment below it"
+    "move this docstring SAFETY rationale to a '# SAFETY:' comment below it"
 )
 
 _DOC_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
@@ -231,11 +233,17 @@ def _docstring_safety_lines(source: str) -> list[int]:
         first_line = next(
             (index for index, line in enumerate(doc_lines) if line.strip()), None
         )
+        if first_line is None:
+            continue
         found.extend(
             stmt.lineno + index
             for index, line in enumerate(doc_lines)
             if index != first_line and _DOCSTRING_SAFETY.match(line.strip())
         )
+        if _DOCSTRING_SAFETY.match(doc_lines[first_line].strip()) and any(
+            line.strip() for line in doc_lines[first_line + 1 :]
+        ):
+            found.append(stmt.lineno + first_line)
     return sorted(found)
 
 
