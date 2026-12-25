@@ -573,11 +573,13 @@ def _parse_field(
                 declared=declared,
             )
 
-    raw_params = mapping.get("params")
+    # SAFETY: only an ABSENT `params` means «declares none» — a key written with an empty
+    # value asked for parameters and named none, and reading it as absent silently takes
+    # every default (reachable on the ops whose params are all optional)
     params_mapping = (
-        {}
-        if raw_params is None
-        else _require_mapping(raw_params, f"field {name!r} params")
+        _require_mapping(mapping["params"], f"field {name!r} params")
+        if "params" in mapping
+        else {}
     )
     params = _validate_params(
         field_name=name,
@@ -690,8 +692,14 @@ def _parse_publish(
             "every bar; resolve it with 'permissive' first"
         )
     kind = spec.returns
-    raw_scale = mapping.get("scale")
-    raw_snap = mapping.get("snap")
+    # SAFETY: only an ABSENT key means «not declared» — one written with an empty value
+    # (`snap:`, `~`, `null`) asked for a grid or a scale and said nothing. Reading snap as
+    # absent publishes a price that was neither snapped nor walked; reading either as
+    # absent on a field that may carry neither drops the refusal that says so
+    has_scale = "scale" in mapping
+    has_snap = "snap" in mapping
+    raw_scale = mapping["scale"] if has_scale else None
+    raw_snap = mapping["snap"] if has_snap else None
     if kind is ValueKind.NUMBER:
         if raw_scale is None:
             raise FieldSpecError(
@@ -699,14 +707,14 @@ def _parse_publish(
                 "compare — it needs a scale {mult, round}"
             )
         scale: ScaleSpec | None = _parse_scale(raw_scale, where=where)
-        snap = None if raw_snap is None else _parse_snap(raw_snap, where=where)
+        snap = _parse_snap(raw_snap, where=where) if has_snap else None
     else:
-        if raw_scale is not None:
+        if has_scale:
             raise FieldSpecError(
                 f"publish: {where} carries {kind.value}, which is published as "
                 "is — a scale is meaningless for it"
             )
-        if raw_snap is not None:
+        if has_snap:
             raise FieldSpecError(
                 f"publish: {where} carries {kind.value}, which sits on no price "
                 "grid — a snap is meaningless for it"
@@ -883,8 +891,12 @@ def parse_fields_document(raw: Any) -> FieldsDocument:
         taken[publish_spec.name] = publish_spec.field
         published.append(publish_spec)
 
-    raw_seed = document.get("seed")
-    seed = None if raw_seed is None else _parse_seed(raw_seed, declared=declared)
+    # SAFETY: only an ABSENT `seed` means «no seed block» — a key written with an empty
+    # value asked for a seed window and sized none, and reading it as absent starts the
+    # tenant deciding on the first bar with no warmup gating at all
+    seed = (
+        _parse_seed(document["seed"], declared=declared) if "seed" in document else None
+    )
 
     return FieldsDocument(
         fields=tuple(specs),

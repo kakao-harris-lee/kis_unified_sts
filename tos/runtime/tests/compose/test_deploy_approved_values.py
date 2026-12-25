@@ -475,13 +475,13 @@ def test_construction_price_field_keys_match_the_deployed_critical_input_policy(
     )
     construction = _mapping(CONSTRUCTION_CONFIG_NAME)
     declared = _critical_input_field_keys(_DEPLOY_DIR)
-    for key_name in (
-        "price_field_key",
-        "shape_price_field_key",
-        "close_price_field_key",
-    ):
-        key = construction.get(key_name)
-        assert key is None or key in declared, (key_name, key)
+    for key_name in ("price_field_key", "shape_price_field_key"):
+        assert construction[key_name] in declared, (key_name, construction[key_name])
+    # `close_price_field_key` is the one price key the loader admits as absent (#1446),
+    # and this deployment does not carry it — the two above are required
+    if "close_price_field_key" in construction:
+        key = construction["close_price_field_key"]
+        assert key in declared, ("close_price_field_key", key)
 
 
 def test_unrendered_fixtures_refuse_through_their_own_loaders_naming_the_key() -> None:
