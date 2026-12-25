@@ -3127,6 +3127,48 @@ def test_m3_not_flat_shares_while_the_evidence_says_zero_is_the_finding(
     )
 
 
+def test_m3_not_flat_with_a_different_count_than_the_evidence_is_the_finding(
+    world: World,
+) -> None:
+    """12-09 는 증거가 보유 1 로 끝난 날이다 — 브로커가 2 주면 둘 중 하나가 틀렸다."""
+    write_end_check(
+        world,
+        "20261209",
+        outcome=dr.END_CHECK_NOT_FLAT,
+        holding_qty=2,
+        open_order_count=0,
+    )
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-09")
+
+    assert day["holding_at_close"] == 1
+    assert f"2026-12-09 종료 점검 — {dr.END_CHECK_DISAGREEMENT}" in dr.render_text(
+        document, notes=notes
+    )
+    assert any(
+        dr.END_CHECK_DISAGREEMENT in note.text and note.blocking for note in notes
+    )
+
+
+def test_m3_not_flat_with_the_same_count_as_the_evidence_is_not_a_disagreement(
+    world: World,
+) -> None:
+    """같은 수면 어긋남이 아니다 — 평탄하지 않다는 사실만 그 날을 깨끗한 날에서 뺀다."""
+    write_end_check(
+        world,
+        "20261209",
+        outcome=dr.END_CHECK_NOT_FLAT,
+        holding_qty=1,
+        open_order_count=0,
+    )
+    document, notes = _build(world)
+    day = _day(_tenant(document, STRATEGY_TREE), "2026-12-09")
+
+    assert day["holding_at_close"] == 1
+    assert day["clean"] is False
+    assert dr.END_CHECK_DISAGREEMENT not in dr.render_text(document, notes=notes)
+
+
 @pytest.mark.parametrize(
     "written",
     [
