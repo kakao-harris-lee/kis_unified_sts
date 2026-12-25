@@ -97,7 +97,8 @@ _DOCUMENT_KEYS: Final[frozenset[str]] = frozenset(
 _FIELD_KEYS: Final[frozenset[str]] = frozenset({"name", "op", "inputs", "params"})
 _PUBLISH_KEYS: Final[frozenset[str]] = frozenset({"field", "as", "scale", "snap"})
 _SCALE_KEYS: Final[frozenset[str]] = frozenset({"mult", "round"})
-_SNAP_KEYS: Final[frozenset[str]] = frozenset({"grid", "to"})
+_SNAP_KEYS: Final[frozenset[str]] = frozenset({"grid", "to", "offset_ticks"})
+_SNAP_REQUIRED_KEYS: Final[frozenset[str]] = frozenset({"grid", "to"})
 _SEED_KEYS: Final[frozenset[str]] = frozenset(
     {"min_samples", "sample_when", "skip_first_session"}
 )
@@ -133,10 +134,14 @@ class SnapSpec:
             :data:`~shared.indicators.fields.scaling.GRID_NAMES`.
         to: Direction, a key of
             :data:`~shared.indicators.fields.scaling.SNAP_DIRECTIONS`.
+        offset_ticks: Rungs to walk along the grid after the snap — negative
+            down, positive up, ``None`` when the declaration does not ask for a
+            walk. Its sign IS its direction; there is no second key for that.
     """
 
     grid: str
     to: str
+    offset_ticks: int | None = None
 
 
 @dataclass(frozen=True)
@@ -609,7 +614,7 @@ def _parse_scale(raw: Any, *, where: str) -> ScaleSpec:
 def _parse_snap(raw: Any, *, where: str) -> SnapSpec:
     mapping = _require_mapping(raw, f"{where} snap")
     _reject_unknown_keys(mapping, _SNAP_KEYS, f"{where} snap")
-    missing = sorted(_SNAP_KEYS - set(mapping))
+    missing = sorted(_SNAP_REQUIRED_KEYS - set(mapping))
     if missing:
         raise FieldSpecError(f"publish: {where} snap is missing {missing}")
     grid = mapping["grid"]
@@ -624,7 +629,20 @@ def _parse_snap(raw: Any, *, where: str) -> SnapSpec:
             f"publish: {where} snap to={direction!r} is unknown; "
             f"known directions: {sorted(SNAP_DIRECTIONS)}"
         )
-    return SnapSpec(grid=grid, to=direction)
+    raw_offset = mapping.get("offset_ticks")
+    if raw_offset is None:
+        return SnapSpec(grid=grid, to=direction)
+    if isinstance(raw_offset, bool) or not isinstance(raw_offset, int):
+        raise FieldSpecError(
+            f"publish: {where} snap offset_ticks={raw_offset!r} must be an "
+            "integer — a rung count is whole, and the sign is the direction"
+        )
+    if raw_offset == 0:
+        raise FieldSpecError(
+            f"publish: {where} snap offset_ticks=0 moves nothing; omit the key "
+            "rather than declaring a walk that does not happen"
+        )
+    return SnapSpec(grid=grid, to=direction, offset_ticks=raw_offset)
 
 
 def _parse_publish(

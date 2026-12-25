@@ -464,3 +464,42 @@ def test_the_stock_declaration_adds_only_the_snapped_price_to_the_published_set(
             for name, value in record.fields.items()
             if name != "close_tick_x100"
         } == before.fields
+
+
+def test_the_producer_publishes_a_snap_walked_off_the_close() -> None:
+    """``offset_ticks`` reaches the journal through the live producer's own grid.
+
+    The committed 005930 frame stays inside the 100원 rung (64,700~73,600원), so
+    five rungs down is exactly 500원 — no boundary is crossed and the expected
+    value does not restate the walk.
+    """
+    tree = produce_fields.REPO_ROOT / "config" / "tos_runtime" / _STOCK_TREE
+    document = load_fields_file(tree / "fields.yaml")
+    snapped = next(entry for entry in document.publish if entry.snap is not None)
+    snap = snapped.snap
+    assert snap is not None
+    walked = dataclasses.replace(
+        document,
+        publish=document.publish
+        + (
+            dataclasses.replace(
+                snapped,
+                name="exit_sell_price_x100",
+                snap=dataclasses.replace(snap, offset_ticks=-5),
+            ),
+        ),
+    )
+    frame = rp.load_bars_csv(
+        rp.load_golden_config()[0].bars_path.parent / f"{_STOCK_SYMBOL}.csv.gz"
+    )
+
+    records = produce_bars_declarative(
+        frame, symbol=_STOCK_SYMBOL, document=walked, grids=tenant_grids(tree, walked)
+    ).records
+
+    assert records
+    for record in records:
+        assert (
+            record.fields["exit_sell_price_x100"]
+            == record.fields["close_tick_x100"] - 5 * 10_000
+        )

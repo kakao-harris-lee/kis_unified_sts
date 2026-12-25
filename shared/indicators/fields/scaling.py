@@ -107,6 +107,34 @@ def snap_floor(scaled: int, tick: int) -> int:
 #: rather than a free choice of whoever writes the declaration.
 SNAP_DIRECTIONS = {"floor": snap_floor}
 
+
+def walk_ticks(scaled: int, grid: PriceGrid, steps: int) -> int | None:
+    """*scaled* moved *steps* rungs along *grid*, or ``None`` when off-table.
+
+    Negative *steps* walk down, positive up. One rung is not a constant: the
+    grid's step changes with the price band, so ``scaled + steps * tick`` is the
+    wrong price for any walk that crosses a boundary. Each rung asks the grid
+    again — downward from the price just BELOW the current one, because a
+    boundary price belongs to the band above it, so the rung leaving it is the
+    coarser band's step only when the walk goes up.
+
+    Used for the ``offset_ticks`` of a ``snap``, whose reason for existing is in
+    ``docs/plans/2026-12-25-tos-exit-limit-adverse-ticks-design.md`` §3.2.
+    """
+    price = scaled
+    for _ in range(abs(steps)):
+        tick = grid.tick_for(price - 1 if steps < 0 else price)
+        if tick is None:
+            return None
+        price = price - tick if steps < 0 else price + tick
+    # SAFETY: a walk that ARRIVES off-table publishes no value — the rung above the
+    # ladder's top row is a price the venue has no quote for, and offering the
+    # last in-table price instead would send an order at a price nobody declared
+    if grid.tick_for(price) is None:
+        return None
+    return price
+
+
 #: The grid name a ``publish`` entry may snap to: the tenant tree's own venue
 #: constraint policy ladder. A name is used rather than the table itself so the
 #: declaration says WHICH grid without becoming a second copy of it.
@@ -127,4 +155,5 @@ __all__ = [
     "scaled_int_half_up",
     "scaled_int_toward_zero",
     "snap_floor",
+    "walk_ticks",
 ]

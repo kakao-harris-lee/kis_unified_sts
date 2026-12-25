@@ -84,6 +84,7 @@ from shared.indicators.fields.scaling import (
     scaled_int_half_up,
     scaled_int_toward_zero,
     snap_floor,
+    walk_ticks,
 )
 from shared.indicators.fields.schema import (
     SCHEMA_VERSION,
@@ -151,4 +152,5 @@ __all__ = [
     "scaled_int_half_up",
     "scaled_int_toward_zero",
     "snap_floor",
+    "walk_ticks",
 ]
