@@ -132,6 +132,8 @@ class EngineDriver:
         self._after_turn_failures = 0
         self._after_turn_last_error: str | None = None
         self._draining = False
+        self._consumed_receipts: dict[str, tuple[int, int]] = {}
+        self._consumed_receipt_tip = -1
 
     def bind_release_consumer(self, consumer: FinalityReleaseConsumer) -> None:
         """Attach the TOS Phase 5 W2-R finality release consumer this driver's finality-"""
@@ -180,17 +182,23 @@ class EngineDriver:
         return EngineEvent(kind=EventKind.EGRESS_RESULT, egress_result=stamped_egress)
 
     def _find_consumed_receipt(self, event_id: str) -> tuple[int, int] | None:
-        """Scan the evidence store for an existing ``EVENT_CONSUMED`` receipt for ``event_id``."""
+        """``event_id``'s own ``EVENT_CONSUMED`` receipt, from the incrementally built index."""
         cur = self._evidence_store.connection.execute(
             "SELECT seq, key_generation, payload_json FROM entries "
-            "WHERE kind = ? ORDER BY seq ASC",
-            (_EVENT_CONSUMED_KIND,),
+            "WHERE kind = ? AND seq > ? ORDER BY seq ASC",
+            (_EVENT_CONSUMED_KIND, self._consumed_receipt_tip),
         )
         for seq, key_generation, payload_json in cur:
-            payload = json.loads(payload_json).get("payload", {})
-            if payload.get("event_id") == event_id:
-                return seq, key_generation
-        return None
+            self._consumed_receipt_tip = seq
+            consumed_event_id = (
+                json.loads(payload_json).get("payload", {}).get("event_id")
+            )
+            if isinstance(consumed_event_id, str):
+                # SAFETY: setdefault, never assignment — this index answers what a full ascending scan answered, the LOWEST-seq receipt; letting a later duplicate win would mark the inbox row consumed against a receipt that does not cover the crash window being recovered
+                self._consumed_receipts.setdefault(
+                    consumed_event_id, (seq, key_generation)
+                )
+        return self._consumed_receipts.get(event_id)
 
     def _send_evidence_exists_after(self, marker_seq: int) -> bool:
         """Whether any ``SEND_STARTED``/``SEND_HANDED_OFF`` evidence was durably recorded after"""

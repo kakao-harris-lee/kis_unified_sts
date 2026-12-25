@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
@@ -694,3 +695,36 @@ def test_new_risk_halt_latch_refuses_decision_tick_but_not_egress_result(
     )
     egress_result = driver.enqueue_and_run(orphan_result_event)
     assert egress_result.result_disposition is ResultDisposition.ORPHAN_NO_RESERVATION
+
+
+def test_the_consumed_receipt_lookup_reads_the_same_row_count_as_history_grows(
+    inbox: SqliteEventInbox,
+    evidence_store: SqliteEvidenceStore,
+    emergency_log: EmergencyAppendLog,
+    monotonic_source,
+) -> None:
+    """#1450: a pass must not re-read every past ``EVENT_CONSUMED`` receipt."""
+    driver, _core = _make_driver(
+        inbox=inbox,
+        evidence_store=evidence_store,
+        emergency_log=emergency_log,
+        monotonic_source=monotonic_source,
+    )
+    for seq in range(1, 21):
+        driver.enqueue_and_run(fx.decision_tick_event(seq=seq))
+
+    rows_read: Counter[str] = Counter()
+    evidence_store.connection.row_factory = lambda _cursor, row: (
+        rows_read.update("r"),
+        row,
+    )[1]
+
+    driver.enqueue_and_run(fx.decision_tick_event(seq=21))
+    with_20_receipts = rows_read["r"]
+
+    for seq in range(22, 62):
+        driver.enqueue_and_run(fx.decision_tick_event(seq=seq))
+    rows_read.clear()
+    driver.enqueue_and_run(fx.decision_tick_event(seq=62))
+
+    assert rows_read["r"] == with_20_receipts
