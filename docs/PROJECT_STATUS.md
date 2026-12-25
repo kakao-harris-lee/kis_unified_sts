@@ -8,8 +8,8 @@
 
 | 축 | 지금 | 정본 |
 | --- | --- | --- |
-| 실행 권한 | TOS 커널(`tos/`) + 런타임(`tos/runtime/`). 레거시 거래 런타임은 없다(L1–L7, 코드는 태그 `legacy-final` `6fc17c0f8d25`) | [legacy removal](plans/2026-11-07-legacy-removal-plan.md) |
-| 운영자 표면 | `sts tos status` · `inspect` · `replay` · `perf` · `day` · `account-risk` · `ingest-bars` · `export-bars` · `export-days` · `export-symbols` · `export-status`, 대시보드 `/api/tos/*`+`/health`, UI `/tos`(상태 띠 · tenant 카드 · 판단 근거 · 거래 현황 · 사건 기록 · 계좌 위험 · 시스템 내부, 장중 5분 갱신). 전부 읽기 전용이다 | [public interfaces](architecture/tos-public-interfaces.md) |
+| 실행 권한 | TOS 커널(`tos/`) + 런타임(`tos/runtime/`). 레거시 거래 런타임은 없다(L1–L7). 그 코드와 태그 `legacy-final` 은 2026-11-25 squash 이전 이력에만 있다 — 꺼내는 법은 [INDEX](INDEX.md) 머리말 | [legacy removal](plans/2026-11-07-legacy-removal-plan.md) |
+| 운영자 표면 | `sts tos status` · `inspect` · `replay` · `perf` · `day` · `account-risk` · `ingest-bars` · `export-bars` · `export-days` · `export-symbols` · `export-status`, 대시보드 `/api/tos/*`+`/health`, UI `/tos`(상태 띠 · tenant 카드 · 판단 근거 · 거래 현황 · 사건 기록 · 계좌 위험 · 시스템 내부 — 호스트 내보내기는 장중 5분 주기, 화면 조회는 15초). 전부 읽기 전용이다 | [public interfaces](architecture/tos-public-interfaces.md) |
 | 웹 입구 | Caddy 호스트 `DASHBOARD_HOST_PORT=5081` 하나. `dashboard:8001` · `strategy-builder-ui:3100` 은 내부 전용 | [ports](ports.md) |
 | 실주문 | **0.** 실전 키는 GET 전용, 선물은 SYNTHETIC(결정만 · 전송 꺼짐), 실전 선물 주문·증거금은 영구 정책 차단 | CLAUDE.md 비협상 규칙 |
 
@@ -25,7 +25,8 @@
 | `cp3-setup-d-stock-005380` | KIS **MOCK** 주식 | 실험 B — RSI / Williams %R 되돌림 · YAML 손절 −300bp · 목표 +100bp | 08:57 |
 
 - 주식 셋은 1주 단위다. 시간 청산과 일괄 장 마감 청산은 없고, 청산은 tenant 가 선언한 규칙이 낸다.
-- **전략은 tenant YAML 뿐이다.** 생산자와 리플레이는 그 트리의 `fields.yaml` · 전략 YAML · 바인딩만 읽는다.
+- **전략은 tenant YAML 뿐이다.** 전략 파라미터의 정본은 그 트리 안(`fields.yaml` · `strategies/` ·
+  `strategy_bindings.yaml`)에만 있다.
   레거시 Setup D 증인과 전략 파일은 퇴역했다(YAML 단일화 Y0–Y2 · #1380 · #1383 · #1392).
 - **tenant 다섯은 고정 리비전에서 부팅한다**(`~/.config/kis-probes/tos-session-ref` ·
   `tools/tos_cp3/ops/session_pin.sh` · [런북](runbooks/tos-paper-boot.md) §7.2-e-1). 상주 paper 세션과 콜드
@@ -62,9 +63,9 @@ LLM 주문 도구 · 커널 재작성 · 모듈화 M2~M4.
 | 무엇 | 영향 | 자리 |
 | --- | --- | --- |
 | 청산 지정가가 미체결로 걸리면 그날의 청산이 전부 막힌다 | 손절이 필요한 날 포지션이 다음 날로 넘어간다(12-23 005930 실제 발생). 다음 거래일 부팅에서 만료로 풀린다 | #1446 — 방향은 운영자 결정 |
-| 재시작을 건넌 체결 · 취소 첫 관측이 신규 위험 정지에 걸린다 | 발생 0건. 걸리면 운영자 확인 뒤 재무장 | #1413 |
+| 재시작을 건넌 체결 · 취소 첫 관측이 신규 위험 정지에 걸린다 | 발생 0건 | #1413 — 그대로 둘지 고칠지는 운영자 결정 |
 | 부분 체결된 진입은 잔량이 닫힐 때까지 청산도 진입도 막힌다 | 수량 1주인 동안 닿지 않는다 | #1244 |
-| 체결 뒤 예약 해제가 늦다(해제 스냅샷 나이 상한) | 상한을 6초 → 20초로 올렸다(#1459). 효과는 그 고정의 첫 거래일에 다시 잰다 | #1459 |
+| 체결 뒤 예약 해제가 늦다(해제 스냅샷 나이 상한) | 상한을 6초 → 20초로 올렸다(#1459). 효과는 그 고정의 첫 거래일에 다시 잰다 | #1449(닫힘) · #1459 |
 
 ## CI 가 막는 것
 
@@ -85,7 +86,7 @@ LLM 주문 도구 · 커널 재작성 · 모듈화 M2~M4.
   리비전으로 고정을 옮기려면 잎 절차가 먼저다(런북 §7.2-f-1). 잎당 부팅 재도출이 60초를 넘으면 창을 줄일지
   다시 논의한다(운영자 결정 2026-11-28).
 - **paper 잎은 genesis 없이 이어 쓴다.** 이력에 비례하는 비용이 여기서 먼저 드러난다 — 소비 영수증 조회가
-  5만 행에서 패스 예산을 넘겼고(#1450 · #1465 로 고침), 저널 다시 읽기가 남아 있다(#1467).
+  4만 행 무렵부터 패스 예산을 넘겼고(#1450 · #1465 로 고침), 저널 다시 읽기가 남아 있다(#1467).
 - **모의 계좌는 만료된다.** 2026-12-18 에 주식 모의 계좌를 새로 받았고, 12-21 세션부터 주식 잎 셋이 새 잎이다.
   주문이 계좌 오류로 거절되면 그날 계좌부터 의심한다.
 - **호스트는 WSL 한 대다.** Windows 쪽 디스크가 가득 차면 세션이 통째로 죽는다(2026-12-22 · #1445).
