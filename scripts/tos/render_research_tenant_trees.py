@@ -18,12 +18,40 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:  # direct-script invocation and test imports alike
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from render_paper_config import (  # noqa: E402
+    RenderError,
+    is_host_tool_state,
+    is_host_tool_state_dir,
+)
 
 DEFAULT_LIST = "config/tos_research_tenants/TREES.yaml"
 
+RENDER_MANIFEST_NAME = "RENDER.yaml"
 
-class RenderError(RuntimeError):
-    """The declaration, the base trees or the committed trees refuse the render."""
+__all__ = [
+    "DEFAULT_LIST",
+    "RENDER_MANIFEST_NAME",
+    "Overlay",
+    "RenderError",
+    "ResearchTree",
+    "ResearchTrees",
+    "base_tree",
+    "check",
+    # Re-exported from `render_paper_config`, where the predicate lives so both renderers run
+    # the SAME one (#1209). `tests/tools/test_tos_research_tenant_render.py` reads them here.
+    "is_host_tool_state",
+    "is_host_tool_state_dir",
+    "load_trees",
+    "main",
+    "relative_files",
+    "render_all",
+    "render_tree",
+    "write",
+]
 
 
 class Overlay(BaseModel):
@@ -98,22 +126,55 @@ def base_tree(
 
 
 def relative_files(root: Path) -> tuple[str, ...]:
+    """Every tenant-content file of *root*, root-relative. Host tool state is not content."""
     return tuple(
         sorted(
-            str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()
+            str(path.relative_to(root))
+            for path in root.rglob("*")
+            if path.is_file() and not is_host_tool_state(path.relative_to(root))
         )
     )
+
+
+def rename_in_manifest(out: Path, *, base_name: str, name: str) -> None:
+    """Rewrite ``RENDER.yaml::tree_id`` from the shipped tree's name to this copy's name.
+
+    # SAFETY: a line edit, not a YAML round-trip, so every comment and byte beside it stays.
+    # The copy must name ITSELF: `tree_id` is what the replay prints and what
+    # `tools/tos_cp3/inspect_session.py` joins the tenant's leaf-store directory from, so a
+    # copy that keeps the shipped id reports research numbers under the shipped tenant's name
+    # and points at the shipped tenant's leaf path (#1512).
+    """
+    manifest = out / RENDER_MANIFEST_NAME
+    text = manifest.read_text(encoding="utf-8")
+    line = f'tree_id: "{base_name}"'
+    if text.count(line) != 1:
+        raise RenderError(
+            f"{name}: {RENDER_MANIFEST_NAME} holds {text.count(line)} {line!r} lines, "
+            "expected exactly 1 — the render cannot tell which one names the tree"
+        )
+    manifest.write_text(text.replace(line, f'tree_id: "{name}"', 1), encoding="utf-8")
 
 
 def render_tree(
     spec: ResearchTrees, tree: ResearchTree, out_root: Path, *, repo_root: Path
 ) -> Path:
-    """Copy one shipped tree, drop the omitted files, append the overlay."""
+    """Copy one shipped tree, drop the omitted files, rename it, append the overlay."""
     base = base_tree(spec, tree, repo_root=repo_root)
     out = out_root / tree.name
-    shutil.copytree(base, out)
-    for name in spec.omit:
-        (out / name).unlink(missing_ok=True)
+    content = relative_files(base)
+    absent = sorted(set(spec.omit) - set(content))
+    if absent:
+        # SAFETY: an omit entry that matches nothing is a typo that silently SHIPS the file it
+        # was meant to drop — `release.yaml` carrying a pin the copy cannot keep current.
+        raise RenderError(f"{tree.name}: declared omit {absent} is not in {base}")
+    for relative in content:
+        if relative in spec.omit:
+            continue
+        target = out / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(base / relative, target)
+    rename_in_manifest(out, base_name=base.name, name=tree.name)
     target = out / spec.overlay.file
     before = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
     added = yaml.safe_load(spec.overlay.append) or {}

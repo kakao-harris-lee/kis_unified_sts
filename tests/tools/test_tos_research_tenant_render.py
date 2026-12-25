@@ -37,10 +37,16 @@ def test_a_research_tree_differs_from_its_shipped_tree_only_by_the_overlay(
         base = rrt.base_tree(spec, tree)
         committed = _COMMITTED_ROOT / tree.name
         shipped = set(rrt.relative_files(base)) - set(spec.omit)
+        edited = {spec.overlay.file, rrt.RENDER_MANIFEST_NAME}
 
         assert set(rrt.relative_files(committed)) == shipped
-        for rel in sorted(shipped - {spec.overlay.file}):
+        for rel in sorted(shipped - edited):
             assert (committed / rel).read_bytes() == (base / rel).read_bytes()
+        assert (committed / rrt.RENDER_MANIFEST_NAME).read_text(encoding="utf-8") == (
+            (base / rrt.RENDER_MANIFEST_NAME)
+            .read_text(encoding="utf-8")
+            .replace(f'tree_id: "{base.name}"', f'tree_id: "{tree.name}"', 1)
+        )
         assert (committed / spec.overlay.file).read_text(encoding="utf-8") == (
             (base / spec.overlay.file).read_text(encoding="utf-8").rstrip("\n")
             + "\n\n"
@@ -63,11 +69,82 @@ def test_the_overlay_turns_the_position_context_on(spec: rrt.ResearchTrees) -> N
         assert document["position_context"] == added["position_context"]
 
 
-def test_a_research_tree_carries_no_release_pin(spec: rrt.ResearchTrees) -> None:
-    """핀을 들고 있으면 커널·런타임 지문을 재도출하는 PR 마다 이 사본이 낡는다."""
-    assert "release.yaml" in spec.omit
+@pytest.mark.parametrize(
+    ("omitted", "why"),
+    [
+        ("release.yaml", "핀을 들고 있으면 지문을 재도출하는 PR 마다 이 사본이 낡는다"),
+        ("README.md", "출하 트리의 README 는 자기를 출하 tenant 로 소개한다"),
+    ],
+)
+def test_a_research_tree_drops_the_declared_files(
+    spec: rrt.ResearchTrees, omitted: str, why: str
+) -> None:
+    assert omitted in spec.omit, why
     for tree in spec.trees:
-        assert not (_COMMITTED_ROOT / tree.name / "release.yaml").exists()
+        assert not (_COMMITTED_ROOT / tree.name / omitted).exists(), why
+    assert (_COMMITTED_ROOT / "README.md").is_file()
+
+
+def test_a_research_tree_names_itself_in_its_render_manifest(
+    spec: rrt.ResearchTrees,
+) -> None:
+    """리플레이가 찍는 이름이자 점검이 잎 저장소 경로를 잇는 값이다 (#1512)."""
+    for tree in spec.trees:
+        manifest = yaml.safe_load(
+            (_COMMITTED_ROOT / tree.name / rrt.RENDER_MANIFEST_NAME).read_text(
+                encoding="utf-8"
+            )
+        )
+        assert manifest["tree_id"] == tree.name
+        base = rrt.base_tree(spec, tree)
+        shipped = yaml.safe_load(
+            (base / rrt.RENDER_MANIFEST_NAME).read_text(encoding="utf-8")
+        )
+        assert shipped["tree_id"] == base.name
+
+
+def test_host_tool_state_in_a_base_tree_is_neither_copied_nor_reported(
+    spec: rrt.ResearchTrees, tmp_path: Path
+) -> None:
+    """호스트에만 있는 `.omc/` 는 트리 내용이 아니다 — 읽으면 복사된다 (#1209 · #1512)."""
+    base = tmp_path / "config" / "tos_runtime" / "cp3-setup-d-long"
+    (base / ".omc" / "state").mkdir(parents=True)
+    (base / ".omc" / "state" / "notes.json").write_text("{}", encoding="utf-8")
+    (base / spec.overlay.file).write_text("engine: {}\n", encoding="utf-8")
+    (base / rrt.RENDER_MANIFEST_NAME).write_text(
+        'tree_id: "cp3-setup-d-long"\n', encoding="utf-8"
+    )
+    tree = rrt.ResearchTree(
+        name="cp3-research-d-long", base="config/tos_runtime/cp3-setup-d-long"
+    )
+    spec_without_omits = spec.model_copy(update={"omit": ()})
+
+    out = rrt.render_tree(
+        spec_without_omits, tree, tmp_path / "out", repo_root=tmp_path
+    )
+
+    assert ".omc/state/notes.json" not in rrt.relative_files(base)
+    assert not (out / ".omc").exists()
+    assert set(rrt.relative_files(out)) == {spec.overlay.file, rrt.RENDER_MANIFEST_NAME}
+
+
+def test_an_omitted_file_the_base_does_not_hold_is_refused(
+    spec: rrt.ResearchTrees, tmp_path: Path
+) -> None:
+    """오타 난 omit 는 빼려던 파일을 조용히 싣는다."""
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / spec.overlay.file).write_text("engine: {}\n", encoding="utf-8")
+    (base / rrt.RENDER_MANIFEST_NAME).write_text('tree_id: "base"\n', encoding="utf-8")
+    tree = rrt.ResearchTree(name="cp3-research-d-typo", base="base")
+
+    with pytest.raises(rrt.RenderError):
+        rrt.render_tree(
+            spec.model_copy(update={"omit": ("relase.yaml",)}),
+            tree,
+            tmp_path / "out",
+            repo_root=tmp_path,
+        )
 
 
 def test_the_research_trees_are_outside_every_shipped_tree_glob(
