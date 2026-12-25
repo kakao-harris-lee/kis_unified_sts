@@ -9,11 +9,11 @@ established compat-backend pattern (:mod:`daily_backend`, :mod:`momentum_backend
 :mod:`streaming_backend`), this backend hosts those exact conventions —
 **reproduced bit-for-bit, moved verbatim** — behind the ``IndicatorBackend``
 interface so the indicator package is the single owner of the math. The
-adapters become thin delegates; the golden regression
-``tests/unit/backtest/test_replay_atr_golden.py`` pins bit-identity for the one
-adapter that survived the legacy removal L7 (``market_context_replay``; the
-daily/live adapter pins went with their modules —
-docs/plans/2026-11-07-legacy-removal-plan.md §3).
+adapters became thin delegates; the golden regression
+``tests/unit/backtest/test_replay_atr_golden.py`` pinned bit-identity for the
+last adapter (``market_context_replay``) until both were deleted on 2026-12-25
+(no production importer). The daily/live adapter pins went with their modules
+earlier — docs/plans/2026-11-07-legacy-removal-plan.md §3.
 
 Convention notes (each id documents where it deliberately differs from the
 standard/reference implementations — P1-c convention-flip candidates):

@@ -23,19 +23,24 @@ module does instead, per value:
   recurrence held incrementally: a ``deque(maxlen=period)`` of true ranges holds
   exactly ``tr[max(0, i-period+1) : i+1]`` after bar ``i``, and the mean is taken
   with numpy over that same contiguous ordering. Bit-equality with the engine op
-  — and so with the witness — was pinned by
-  ``tests/unit/indicators/fields/test_replay_parity.py`` until 2026-12-25; the
-  remaining pins are ``tests/unit/indicators/fields/test_stateful_ops.py`` and
-  the CP-3 golden decisions.
+  was pinned by ``tests/unit/indicators/fields/test_replay_parity.py`` until
+  2026-12-25; it was NOT restated there afterwards, because ``atr_partial`` has
+  no production caller of its own. What pins this recurrence now is the hand
+  computation in ``tests/unit/indicators/fields/test_catalog_ops.py``
+  (``TestAtr``) and the CP-3 golden decisions.
 * ``session.vwap_typical`` — the witness computed it inline inside
   ``iter_contexts``; there was no helper to call, and extracting one would have
   edited a byte-frozen file. :class:`SessionVwapTypical` repeats the same operation
   sequence (full-session slice, elementwise typical price, ``.sum()`` of the
   whole slice — NOT a running accumulator, which would round differently) and
-  the same ``total_volume <= 0 -> close`` fallback, under the same pins.
+  the same ``total_volume <= 0 -> close`` fallback. The whole-slice summation is
+  pinned bit for bit by ``TestSessionVwapTypical`` in
+  ``tests/unit/indicators/fields/test_catalog_ops.py``, which restates the same
+  expression over a 300+ bar synthetic frame.
 * ``session.minutes_since_open`` — the witness's value came from
   ``MarketContext.minutes_since_open`` in ``shared.decision``, which is not in
-  the pure set either. The expression is repeated verbatim, under the same pins.
+  the pure set either. The expression is repeated verbatim and pinned by
+  ``TestMinutesSinceOpen`` in the same module.
 
 The session boundary itself IS reused: ``shared.determinism.replay.session_date``
 (a ratified commons package) was the witness's own session predicate.
