@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -26,12 +25,12 @@ CHECKOUT_PORT = "5999"
 
 _COPIED = (
     "shared/config/dotenv_guard.py",
-    # SAFETY: the probe must read the loaded values back through a config
-    # reader that real code uses, not through os.environ alone — an
-    # os.environ-only probe still passes if the loader stops feeding the
-    # readers. shared/config/tls.py is that reader (shared/streaming/client.py
-    # calls build_redis_tls_params) and it is self-contained stdlib, so the
-    # minimal checkout below can hold it.
+    # SAFETY: the probe must read the loaded values back through a real config
+    # reader, not through os.environ alone — an os.environ-only probe still
+    # passes if the loader stops feeding the readers. shared/config/tls.py is
+    # that reader: it is self-contained stdlib, so the minimal checkout below
+    # can hold it. Its production caller (shared/streaming/client.py) was
+    # deleted on 2026-12-25, so this probe is now its only reader.
     "shared/config/tls.py",
 )
 _PACKAGE_MARKERS = (
@@ -453,16 +452,6 @@ def test_hermeticity_does_not_depend_on_the_live_infra_gate(
     assert leaked == []
 
 
-def test_redis_is_not_pinged_unless_the_live_infra_gate_is_open(
-    hermetic_session_state,
-):
-    """No real socket to Redis DB 1 — which the paper runtime shares — unless"""
-    if hermetic_session_state.live_infra_enabled:
-        pytest.skip("the operator opened the gate; probing is the point")
-
-    assert hermetic_session_state.redis_probed() is False
-
-
 def test_basetemp_outside_the_system_temp_dir_must_be_registered(tmp_path, monkeypatch):
     """A relocated basetemp is not sandboxed until the session registers it."""
     fake_system_tmp = tmp_path / "system-tmp"
@@ -546,69 +535,3 @@ def test_scrub_keeps_redis_connection_variables():
         "REDIS_URL": "redis://redis.example:6399/1",
         hermetic_env.LIVE_INFRA_ENV: "1",
     }
-
-
-_GATED_MODULE = "tests/integration/test_redis_tls.py"
-
-
-def _run_gated_module(*, flag: str | None, args: tuple[str, ...] = ()) -> str:
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", ""),
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "REDIS_HOST": "127.0.0.1",
-        "REDIS_PORT": "1",
-        "REDIS_DB": "1",
-    }
-    if flag is not None:
-        env[hermetic_env.LIVE_INFRA_ENV] = flag
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            _GATED_MODULE,
-            "-x",
-            "-q",
-            "-rsf",
-            "--no-header",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            "no:warnings",
-            "-p",
-            "no:randomly",
-            *args,
-        ],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=600,
-    )
-    return result.stdout + result.stderr
-
-
-def test_live_infra_item_skips_without_the_flag():
-    """The default session must not touch Redis DB 1, which paper shares."""
-    collected = _run_gated_module(
-        flag=None, args=("--collect-only", "-m", "live_infra")
-    )
-    selected = re.search(rf"{re.escape(_GATED_MODULE)}: (\d+)", collected)
-    assert selected is not None, collected
-    assert int(selected.group(1)) > 0
-
-    output = _run_gated_module(flag=None)
-
-    assert "SKIPPED" in output
-    assert "is unreachable" not in output
-
-
-def test_live_infra_item_runs_when_the_flag_is_set():
-    """With the flag set the item RUNS — the hermetic session must not close"""
-    output = _run_gated_module(flag="1")
-
-    assert f"{hermetic_env.LIVE_INFRA_ENV} is set" in output
-    assert "is unreachable" in output
-    assert "SKIPPED" not in output

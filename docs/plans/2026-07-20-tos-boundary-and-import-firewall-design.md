@@ -137,18 +137,20 @@
 - `shared/models` (어휘 수준 dataclass)
 - `shared/exceptions` (`shared/resilience`·`shared/utils`는 **재사용 대상에서
   제외**한다 — 2026-12-17, §3.2/§6.1 개정: 두 패키지 모두 삭제됐다)
-- `shared/determinism` (**신설 예정**, §3.4) — LookaheadGuard·결정론 리플레이
-  프리미티브의 무의존 추출본. **추출 완료 전까지 `shared/backtest` 계열은 tos에서
-  import 전면 금지**(v1의 모듈 한정 허용은 전이 import 실증 문제로 철회 — §6.1).
+- `shared/determinism` — LookaheadGuard·결정론 리플레이 프리미티브의 무의존
+  추출본(§3.4 추출 완료). 추출의 출처였던 `shared/backtest` 는 2026-12-25 에
+  삭제됐다(§6.1) — v1의 모듈 한정 허용은 그 전에 전이 import 실증 문제로
+  철회됐다.
 
 ### 2.3 경계 밖 — 운영 시스템 전용 (tos가 직접·전이 모두 import하지 않음)
 
-- `shared/execution`, `shared/kis`, `shared/streaming`,
-  `shared/storage`, `shared/backtest`(§3.4 추출 전까지), `services/*`, `cli/*` —
+- `shared/execution`, `shared/kis`,
+  `shared/storage`, `services/*`, `cli/*` —
   사유는 재사용 분석 §2(F1·F2 판정, S1~S5). KIS 지식은 2단계에서 Capability
   Profile로 **재저작**되어 들어오지, import로 들어오지 않는다. LLM 값은 Capsule
   데이터로 pre-capture되어 들어온다(ADR-DEV-003) — 그 값을 담던 `shared/llm`은
-  2026-12-25 삭제돼 이 목록에서 빠졌다(§6.1).
+  2026-12-25 삭제돼 이 목록에서 빠졌고, 같은 날 `shared/streaming`과
+  `shared/backtest`도 삭제돼 함께 빠졌다(§6.1).
 
 ### 2.4 `tos/` 레이아웃 (초기)
 
@@ -258,8 +260,8 @@ convention은 금지다(재사용 분석 S4: convention 순수성은 이미 실�
    검사기 실행이 추가되지 않는다.
 2. **② import-linter (2차, 내부 금지 패키지의 전이 방어)** — repo 루트
    `.importlinter`에 forbidden contract: source `tos`, `tos_runtime` →
-   forbidden `shared.execution`, `shared.kis`, `shared.streaming`,
-   `shared.storage`, `shared.backtest`, `services`, `cli`
+   forbidden `shared.execution`, `shared.kis`,
+   `shared.storage`, `shared.config.secrets`, `services`, `cli`
    (설계 #40 D1.3 item 4, 2026-09-08 운영자 비준 — `tos_runtime` 을 `root_packages`와
    이 계약의 `source_modules`에 추가해 런타임에도 같은 전이 방어를 적용).
    **간접(전이) 검출 활성 상태로 운영한다**
@@ -545,6 +547,22 @@ ADR-002-007/025 게이트를 통해서만, 별도 비준으로 추가된다. 그
     의 `shared.llm` 항목 — 문자열 비교라 없는 모듈에도 해석 가능하므로 **남겨
     두었다**. `shared/llm`을 다시 만드는 PR 은 이 줄을 §2.3 · §3.3-② ·
     `.importlinter` 에 되살린다.
+  - 2026-12-25 (2): `shared.streaming`과 `shared.backtest`를 §2.3 운영 전용
+    목록과 §3.3-② `.importlinter` forbidden contract에서 **제거** — 두 패키지
+    (`shared/streaming` 371줄 · `shared/backtest` 338줄)를 운영 코드에서
+    import하는 곳이 하나도 없어 삭제했다(운영자 결정 2026-12-25, #1431 ⑩).
+    바로 위 `shared.llm` 항목과 같은 사유다: 열거식 금지 목록에 없는 모듈을 두면
+    import-linter 2.18 이 `Module '…' does not exist.` 로 종료 코드 1 을 낸다.
+    커널은 2026-09-04 이래 커먼즈를 하나도 import하지 않으므로 거동 변화 없음.
+    §2.2 의 `shared/determinism` 줄에서 "추출 완료 전까지 `shared/backtest`
+    import 금지"도 같은 이유로 사실대로 고쳤다(추출은 완료됐고 출처는 삭제됐다).
+    **남는 방어 둘**: ① AST 게이트(§3.3-①)의 default-deny — 두 패키지를
+    되살려 `tos/`에서 직접 import하면 허용목록에 없으므로 그대로 거부된다.
+    ② 폐포 시험(`tests/unit/determinism/test_import_closure.py` ·
+    `tos/tests/_closure_policy.py` · `tos/tests/_closure_table.py`)의
+    `shared.streaming` · `shared.backtest` 항목 — 문자열 비교라 없는 모듈에도
+    해석 가능하므로 **남겨 두었다**. 두 패키지를 다시 만드는 PR 은 이 줄을
+    §2.3 · §3.3-② · `.importlinter` 에 되살린다.
 
 ### 6.2 repo 분리(전략 C) 재검토 트리거 — 아래 중 하나라도 발생 시
 

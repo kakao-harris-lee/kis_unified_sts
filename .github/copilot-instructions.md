@@ -59,13 +59,13 @@ Tenant Content under `config/tos_runtime/`. Do not reintroduce any of it here.
 
 | Area | Purpose |
 | --- | --- |
-| `shared/backtest/market_context_replay.py`, `shared/decision/` | the offline MarketContext replay and the context builder. The legacy Setup D witness that used to live under `shared/decision/setups/` retired in Y2 of `docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`; nothing here is byte-frozen any more. `tools/strip_prose.py` still refuses `shared/` wholesale |
+| `shared/decision/` | the MarketContext builder. The legacy Setup D witness that used to live under `shared/decision/setups/` retired in Y2 of `docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`, and the offline replay it was compared against (`shared/backtest/`) went on 2026-12-25; nothing here is byte-frozen any more. `tools/strip_prose.py` still refuses `shared/` wholesale |
 | `shared/indicators/fields/` | the **declarative field catalog** the live CP-3 producer evaluates (P2-c). This is where a strategy's indicators live now |
 | `shared/{models,indicators,exceptions,determinism}/` | the four packages the tos import firewall allows. Narrowing that surface is a boundary-design change: `shared/resilience/` and `shared/utils/` were the fifth and sixth until 2026-12-17, when both were deleted (no importer) with §6.1 revision-log lines in the firewall design doc |
 | `shared/instruments/` | futures contract specs the witness reads |
 | `shared/kis/auth.py` | KIS auth for the CP-3 quote client |
 | `shared/storage/{config,market_data_store}.py` | Parquet/DuckDB market-data store |
-| `shared/execution/{tr_ids,contract_spec}.py` | the TR-ID SoT `tools/broker_probes/probes_real_order.py` imports, and the contract specs (the Setup D walk-forward that also re-exported them retired in Y2). `executor.py` and `shared/kis/client.py` went on 2026-11-13 with the checker that was their only remaining reason to exist, and `shared/http/`, `shared/observability/` and `services/monitoring/` with them. `shared/streaming/` stays: `.importlinter` names it in the forbidden set |
+| `shared/execution/{tr_ids,contract_spec}.py` | the TR-ID SoT `tools/broker_probes/probes_real_order.py` imports, and the contract specs (the Setup D walk-forward that also re-exported them retired in Y2). `executor.py` and `shared/kis/client.py` went on 2026-11-13 with the checker that was their only remaining reason to exist, and `shared/http/`, `shared/observability/` and `services/monitoring/` with them. `shared/streaming/` went on 2026-12-25 — no production importer; the `.importlinter` line that named it went with it |
 
 ### No Code Duplication
 
@@ -176,7 +176,7 @@ by the tool outright — the frozen Setup D witness lives there.
 `shared/strategy/gates/` · `shared/strategy_builder/` · `shared/strategy_lab/` ·
 `shared/regime/` · `shared/notification/` · `shared/features/` ·
 `shared/llm/` (the last two type-hint modules went on 2026-12-25) ·
-`shared/backtest/` (all but `market_context_replay.py`) ·
+`shared/backtest/` · `shared/streaming/` · `shared/risk/` (all on 2026-12-25) ·
 `shared/storage/runtime_ledger*` · `shared/kis/stock_feed.py` ·
 `shared/collector/` (all but `historical/ohlcv_parser.py`).
 

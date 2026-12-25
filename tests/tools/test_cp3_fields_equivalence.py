@@ -28,6 +28,8 @@ TREE_ANCHORS = {
     "cp3-setup-d-stock-005930": (9, 0),
 }
 
+ATR_PERIOD = 14
+
 
 def _fields_yaml(tree: str) -> Path:
     return REPO_ROOT / "config" / "tos_runtime" / tree / "fields.yaml"
@@ -45,11 +47,9 @@ class TestTheShippedDeclarationsLoadAndPublishWhatTheyMust:
         assert document.publish
 
     def test_atr_period(self, tree: str) -> None:
-        """14 — the replay's ``_ATR_PERIOD``, which the witness pins."""
-        from shared.backtest.market_context_replay import _ATR_PERIOD
-
+        """14 — the period every shipped tree has carried since Y0."""
         spec = _by_name(load_fields_file(_fields_yaml(tree)))["atr"]
-        assert spec.params["period"] == _ATR_PERIOD
+        assert spec.params["period"] == ATR_PERIOD
 
     def test_open_anchor_is_this_tree_s(self, tree: str) -> None:
         spec = _by_name(load_fields_file(_fields_yaml(tree)))["mso"]
