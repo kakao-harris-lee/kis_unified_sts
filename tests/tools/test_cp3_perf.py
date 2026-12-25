@@ -16,7 +16,7 @@ from tools.tos_cp3 import inspect_session as insp
 from tools.tos_cp3 import session_inputs as si
 
 SYMBOL = "005930"
-ACCOUNT = "5020591501"
+ACCOUNT = "1122334401"
 PRICE_SCALE = 100
 
 

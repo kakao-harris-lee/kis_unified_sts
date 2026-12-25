@@ -56,10 +56,10 @@ def test_the_fixture_is_not_empty() -> None:
 
 def test_configured_account_values_are_removed_even_when_the_pattern_misses() -> None:
     """패턴은 모양만 안다 — 실제로 설정된 값은 모양과 상관없이 지운다."""
-    env = {"KIS_STOCK_ACCOUNT_NO": "50205915", "HOME": "/home/deploy"}
+    env = {"KIS_STOCK_ACCOUNT_NO": "11223344", "HOME": "/home/deploy"}
     values = r.account_values_from_env(env)
-    assert values == {"50205915"}
-    assert "50205915" not in r.redact_text("acct 50205915", account_values=values)
+    assert values == {"11223344"}
+    assert "11223344" not in r.redact_text("acct 11223344", account_values=values)
     assert r.account_values_from_env({"HOME": "/home/deploy"}) == frozenset()
 
 
@@ -115,7 +115,7 @@ def test_an_extra_path_that_is_a_substring_of_a_key_renames_nothing() -> None:
 def test_the_pattern_and_configured_account_rules_still_reach_keys() -> None:
     """키에서 빠지는 것은 호출자가 건넨 ``extra_paths`` 뿐이고 나머지는 그대로다."""
     out = r.redact_document(
-        {"계좌 50205915": 1, "5020591501": 2}, account_values={"5020591501"}
+        {"계좌 11223344": 1, "1122334401": 2}, account_values={"1122334401"}
     )
     assert set(out) == {f"계좌 {r.ACCOUNT_PLACEHOLDER}", r.ACCOUNT_PLACEHOLDER}
 
@@ -132,7 +132,7 @@ def test_a_broker_order_number_survives_but_the_same_digits_in_prose_do_not() ->
 def test_a_real_account_value_is_removed_even_from_an_identifier_key() -> None:
     """면제는 패턴 추측에만 해당한다 — 실제 계좌 값은 어느 키에서도 지운다."""
     out = r.redact_document(
-        {"broker_execution_id": "5020591501"}, account_values={"5020591501"}
+        {"broker_execution_id": "1122334401"}, account_values={"1122334401"}
     )
     assert out["broker_execution_id"] == "<계좌>"
 
@@ -142,15 +142,15 @@ def test_a_policy_can_leave_the_schema_names_alone_and_still_redact_values() -> 
     out = r.redact_document(
         {
             "tax_krw": "/home/deploy/x",
-            "계좌 50205915": {"5020591501": "acct 5020591501"},
+            "계좌 11223344": {"1122334401": "acct 1122334401"},
         },
-        account_values={"5020591501"},
+        account_values={"1122334401"},
         policy=r.DocumentPolicy(mask_keys=False),
     )
-    assert list(out) == ["tax_krw", "계좌 50205915"]
+    assert list(out) == ["tax_krw", "계좌 11223344"]
     assert out["tax_krw"] == r.PATH_PLACEHOLDER
-    assert list(out["계좌 50205915"]) == ["5020591501"]
-    assert out["계좌 50205915"]["5020591501"] == f"acct {r.ACCOUNT_PLACEHOLDER}"
+    assert list(out["계좌 11223344"]) == ["1122334401"]
+    assert out["계좌 11223344"]["1122334401"] == f"acct {r.ACCOUNT_PLACEHOLDER}"
 
 
 def test_a_declared_vocabulary_is_exempt_only_when_the_value_has_its_shape() -> None:
@@ -177,10 +177,10 @@ def test_a_count_map_has_its_data_keys_redacted_and_merged() -> None:
     """키가 **자료**인 셈 매핑은 키도 지운다 — 같아진 칸은 더해서 합친다."""
     out = r.redact_document(
         {
-            "exits_by_rule": {"R-50205915-A": 2, "R-50205915-B": 3, "R-OTHER": 1},
-            "contract": {"50205915": 1},
+            "exits_by_rule": {"R-11223344-A": 2, "R-11223344-B": 3, "R-OTHER": 1},
+            "contract": {"11223344": 1},
         },
-        account_values={"50205915"},
+        account_values={"11223344"},
         policy=r.DocumentPolicy(
             count_maps=frozenset({"exits_by_rule"}), mask_keys=False
         ),
@@ -191,11 +191,11 @@ def test_a_count_map_has_its_data_keys_redacted_and_merged() -> None:
         "R-OTHER": 1,
     }
     merged = r.redact_document(
-        {"exits_by_rule": {"R-50205915-A": 2, "R-50205916-A": 3}},
-        account_values={"50205915", "50205916"},
+        {"exits_by_rule": {"R-11223344-A": 2, "R-11223345-A": 3}},
+        account_values={"11223344", "11223345"},
         policy=r.DocumentPolicy(
             count_maps=frozenset({"exits_by_rule"}), mask_keys=False
         ),
     )
     assert merged["exits_by_rule"] == {f"R-{r.ACCOUNT_PLACEHOLDER}-A": 5}
-    assert out["contract"] == {"50205915": 1}
+    assert out["contract"] == {"11223344": 1}

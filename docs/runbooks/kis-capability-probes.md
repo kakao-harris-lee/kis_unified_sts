@@ -616,13 +616,13 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
 | # | 대상 | 명령 | 소싱할 파일 |
 |---|---|---|---|
 | 1 | **실전 주식** (중요한 대상) | `python -m tools.broker_probes.run P-BAL --asset stock --env real --confirm` | **`.env.real`** (Plan A, 2026-07-31 — 실전 주식 쌍 지문 `a43943c80cc3`, 운영자 확정. 종전 `.env.paper` 소싱은 런타임 파일과의 결합 때문에 폐기) |
-| 2 | 모의 주식 | `python -m tools.broker_probes.run P-BAL --asset stock --env mock --confirm` | **`.env.mock`** (Plan A — 모의 주식 쌍, 계좌 `50187672-01`. 레포 밖 p11 사본은 rotate 전까지 백업으로만 보존) |
+| 2 | 모의 주식 | `python -m tools.broker_probes.run P-BAL --asset stock --env mock --confirm` | **`.env.mock`** (Plan A — 모의 주식 쌍, 계좌 `<계좌>`. 레포 밖 p11 사본은 rotate 전까지 백업으로만 보존) |
 | 3 | 실전 선물 | `python -m tools.broker_probes.run P-BAL --asset futures --env real --confirm` | **`.env.real`**의 `KIS_FUTURES_*` (2026-07-29 발급된 실전 키, 계좌 지문 `00bcc5b3a87b`) |
 | — | 모의 선물 | (실행해도 됨 — 자동 **SKIP**) | 없음. 브로커가 모의에서 선물 잔고를 서비스하지 않는다 (`client.py:1026` NOTE + 가드 `:1031-1033`). 오류가 아니라 스킵으로 남으며, **"위험 없음"으로 읽으면 안 된다** |
 
 > **⚠ 실행 전 반드시 확인 — wave-4(2026-07-31)에서 해소된 항목.** 지문 대조
 > 결과(캠페인 README §wave-4 census 갱신): **`.env`의 `KIS_STOCK_ACCOUNT_NO`는 모의
-> 주식 계좌번호(`50187672-01`, 지문 `54e7f8a5d841`)와 동일**하다 — 이 런북 초판이
+> 주식 계좌번호(`<계좌>`, 지문 `54e7f8a5d841`)와 동일**하다 — 이 런북 초판이
 > 경고했던 혼동이 실재였다. 실전 주식 앱키 + 단일 파일 정합 계좌 쌍은
 > **`.env.paper`**(계좌 지문 `a43943c80cc3`, 마스킹 `47******01`)이며 wave-4가 이
 > 배선으로 실행했다. **운영자 확인 완료(2026-07-31 야간): `a43943c80cc3` = 의도한

@@ -412,14 +412,14 @@ def test_an_account_shaped_value_does_not_pass_through(
         {
             "level": "막힘",
             "where": "paper",
-            "text": "INVALID_CHECK_ACNO 5020591501 / 12345678-01",
+            "text": "INVALID_CHECK_ACNO 1122334401 / 12345678-01",
         }
     )
     _write(document, payload)
     body = _get(client)
     assert body["redacted"] is True
     rendered = json.dumps(body, ensure_ascii=False)
-    assert "5020591501" not in rendered
+    assert "1122334401" not in rendered
     assert "12345678-01" not in rendered
     assert "INVALID_CHECK_ACNO" in rendered
 

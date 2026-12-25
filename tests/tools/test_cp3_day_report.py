@@ -1198,7 +1198,7 @@ def test_a_pinned_sha_carrying_a_ten_digit_run_survives_the_redactor(
 
 def test_an_account_shaped_pin_value_is_still_masked(world: World) -> None:
     """고정 파일 한 줄은 아무도 검증하지 않는다 — sha 모양이 아니면 그대로 가린다."""
-    world.pin.write_text("5020591501\n", encoding="utf-8")
+    world.pin.write_text("1122334401\n", encoding="utf-8")
     assert _document(world)["revision"]["sha"] == "<계좌>"
 
 

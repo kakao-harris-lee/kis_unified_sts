@@ -177,7 +177,7 @@ def _with_abort_lines(state: Path) -> list[str]:
 def _leaks(rendered: str, state: Path) -> list[str]:
     """문서에 남으면 안 되는 것들 — 발견된 것만 돌려준다."""
     found = []
-    for needle in ("/home", "/tmp", "~/", str(state), "5020591501", "12345678-01"):
+    for needle in ("/home", "/tmp", "~/", str(state), "1122334401", "12345678-01"):
         if needle in rendered:
             found.append(needle)
     return found
@@ -263,12 +263,12 @@ def test_an_account_value_in_free_text_never_reaches_the_document(
         {
             "level": sb.BLOCK,
             "where": "long-20261022",
-            "text": "INVALID_CHECK_ACNO for 5020591501 (12345678-01)",
+            "text": "INVALID_CHECK_ACNO for 1122334401 (12345678-01)",
         }
     )
     rendered = json.dumps(
         ex.build_document(
-            board, state_dir=str(cfg.state_dir), account_values=["5020591501"]
+            board, state_dir=str(cfg.state_dir), account_values=["1122334401"]
         ),
         ensure_ascii=False,
     )
