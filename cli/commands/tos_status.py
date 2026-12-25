@@ -238,6 +238,14 @@ def tos_inspect(
 )
 @click.option("--market-open", default=None, help="개장 앵커 HH:MM, 또는 auto")
 @click.option(
+    "--next-bar-fill-field",
+    default=None,
+    help=(
+        "연구 체결 모델: 봉 t 의 결정을 t+1 봉의 이 발행 필드 값에 체결한다 "
+        "(예: open_x100). 없으면 그 봉 가격 전량 체결"
+    ),
+)
+@click.option(
     "--golden",
     type=click.Choice(["check", "update"]),
     default=None,
@@ -258,6 +266,7 @@ def tos_replay(
     seed_sessions: int | None,
     min_bars_per_day: int | None,
     market_open: str | None,
+    next_bar_fill_field: str | None,
     golden: str | None,
     only: tuple[str, ...],
     as_runs: bool,
@@ -305,6 +314,7 @@ def tos_replay(
         ("--seed-sessions", seed_sessions),
         ("--min-bars-per-day", min_bars_per_day),
         ("--market-open", market_open),
+        ("--next-bar-fill-field", next_bar_fill_field),
         ("--golden", golden),
     ):
         if value is not None:

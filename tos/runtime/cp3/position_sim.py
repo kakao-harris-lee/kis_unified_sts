@@ -62,14 +62,21 @@ __all__ = [
     "ENTRY_UNIT_UNAVAILABLE",
     "FIELD_UNIT_SOURCE",
     "FILL_MODEL",
+    "FILL_MODEL_NEXT_BAR",
+    "FILL_MODEL_SAME_BAR",
+    "FILL_PRICE_UNUSABLE",
     "GAP_EXIT_FIRST_VISIBLE_BAR",
     "GAP_REENTRY_NEXT_BAR",
+    "NEXT_BAR_FILL_MODEL",
     "POSITION_MODE_RECORDED",
     "POSITION_MODE_SIMULATED",
+    "SAME_BAR_FILL",
     "SCHEME",
+    "FillModel",
     "PositionSimulation",
     "RoundTrip",
     "SimulationConfig",
+    "fill_model_for",
     "load_simulation_config",
 ]
 
@@ -94,6 +101,26 @@ FILL_MODEL = (
     "지정가는 라이브에서 포지션이 되지 않는다. 그래서 시뮬레이션이 보이는 «포지션이 처음 "
     "보인 봉의 청산»과 «청산 다음 봉의 재진입»은 라이브가 미루거나 아예 내지 않을 "
     f"결정이고, 그 수가 {GAP_EXIT_FIRST_VISIBLE_BAR} · {GAP_REENTRY_NEXT_BAR} 다."
+)
+
+FILL_MODEL_SAME_BAR = "same_bar_price"
+
+FILL_MODEL_NEXT_BAR = "next_bar_price"
+
+FILL_PRICE_UNUSABLE = "fill_price_unusable"
+
+NEXT_BAR_FILL_MODEL = (
+    "연구용 체결 모델(계획 §4.3): 봉 t 의 ACTION · FLAT 결정은 그 봉에서 체결되지 않고 "
+    "다음 봉 t+1 의 {field} 값에 전량 체결된다 — 그 필드가 시가면 계획이 말하는 «다음 봉 "
+    "시가» 모델이고, 다른 필드를 주면 그 필드의 값이다. 체결된 포지션은 체결 봉 t+1 "
+    "부터 보인다. 마지막 봉의 결정은 체결할 다음 봉이 없어 미체결로 남고, t+1 에 그 "
+    f"필드 값이 쓸 수 없으면 그 결정은 {FILL_PRICE_UNUSABLE} 로 세고 버린다(나중 봉에 "
+    "체결하지 않는다). unrealized 는 이 모델에서도 트리가 선언한 price_field_key 로 "
+    "재고, entry_price_basis 는 ORDER 그대로다 — 규칙이 읽는 이름공간의 모양을 모델이 "
+    "바꾸지 않게 하려는 것이고, 그래서 두 모델의 차이는 체결 «가격» 뿐이다. 실제 TOS 는 "
+    "LIMIT 를 보내므로 이 모델은 미체결 · 부분 체결 · 재지정을 아직 보지 않는다(그것은 "
+    "보수 시나리오의 일이고, 그것 없이는 Gate 3 를 열지 않는다). 라이브와의 공백은 "
+    f"{GAP_EXIT_FIRST_VISIBLE_BAR} · {GAP_REENTRY_NEXT_BAR} 로 참고 모델과 같게 센다."
 )
 
 ENTRY_PRICE_BASIS_NOTE = (
@@ -137,6 +164,44 @@ _UNREADABLE_POLICY: tuple[type[Exception], ...] = (
 
 
 @dataclass(frozen=True)
+class FillModel:
+    """Which bar's which field one simulated decision is filled at."""
+
+    name: str
+    price_field_key: str | None
+    note: str
+
+    @property
+    def fills_next_bar(self) -> bool:
+        """Whether a decision waits for the next bar instead of filling on its own."""
+        return self.price_field_key is not None
+
+    def as_json(self) -> dict[str, object]:
+        """The model facts every report carries, so no table is read as the other model's."""
+        return {
+            "fill_model_id": self.name,
+            "fill_price_field_key": self.price_field_key,
+            "fill_model": self.note,
+        }
+
+
+SAME_BAR_FILL = FillModel(
+    name=FILL_MODEL_SAME_BAR, price_field_key=None, note=FILL_MODEL
+)
+
+
+def fill_model_for(next_bar_fill_field: str | None) -> FillModel:
+    """The fill model this run uses — the reference one unless a next-bar field is named."""
+    if next_bar_fill_field is None:
+        return SAME_BAR_FILL
+    return FillModel(
+        name=FILL_MODEL_NEXT_BAR,
+        price_field_key=next_bar_fill_field,
+        note=NEXT_BAR_FILL_MODEL.format(field=next_bar_fill_field),
+    )
+
+
+@dataclass(frozen=True)
 class SimulationConfig:
     """What the tree declares that the simulated position stands on."""
 
@@ -148,7 +213,7 @@ class SimulationConfig:
     per_unit_risk_field_key: str | None = None
     sizing_bound: SizingBound | None = None
 
-    def as_json(self) -> dict[str, object]:
+    def as_json(self, fill: FillModel = SAME_BAR_FILL) -> dict[str, object]:
         """The facts the report publishes so a reader can check the fill model."""
         return {
             "price_field_key": self.price_field_key,
@@ -159,8 +224,8 @@ class SimulationConfig:
             "per_unit_risk_field_key": self.per_unit_risk_field_key,
             "entry_price_basis": ENTRY_PRICE_BASIS,
             "entry_price_basis_note": ENTRY_PRICE_BASIS_NOTE,
-            "fill_model": FILL_MODEL,
             "carries_across_sessions": CARRIES_ACROSS_SESSIONS,
+            **fill.as_json(),
         }
 
 
@@ -210,6 +275,27 @@ class _OpenFill:
     held_qty: int
     as_of_ms: int
     ordinal: int
+
+
+@dataclass(frozen=True)
+class _PendingFill:
+    """The decision one bar made, waiting for the next bar's fill price."""
+
+    decision_kind: str
+    rule_id: str | None
+    held_qty: int | None
+    decided_raw_event_id: str
+    decided_time_kst: str
+
+    def as_json(self) -> dict[str, object]:
+        """The decision no bar filled, as the report publishes it."""
+        return {
+            "decision_kind": self.decision_kind,
+            "rule_id": self.rule_id,
+            "held_qty": self.held_qty,
+            "decided_raw_event_id": self.decided_raw_event_id,
+            "decided_time_kst": self.decided_time_kst,
+        }
 
 
 def _exact_positive_int(value: object) -> int | None:
@@ -317,13 +403,16 @@ class PositionSimulation:
         config: SimulationConfig,
         *,
         side: PositionSide,
+        fill: FillModel = SAME_BAR_FILL,
         scheme: CanonicalizationScheme = SCHEME,
     ) -> None:
         """Bind the simulation to the tree's declared inputs and its one ACTION direction."""
         self._config = config
         self._side = side
+        self._fill = fill
         self._scheme = scheme
         self._open: _OpenFill | None = None
+        self._pending: _PendingFill | None = None
         self._round_trips: list[RoundTrip] = []
         self._ordinal = 0
         self._exit_ordinal: int | None = None
@@ -333,11 +422,28 @@ class PositionSimulation:
             ENTRY_UNIT_UNAVAILABLE: 0,
             ENTRY_SIZE_DENIED: 0,
         }
+        self._unfilled: dict[str, int] = {FILL_PRICE_UNUSABLE: 0}
+
+    @property
+    def fill(self) -> FillModel:
+        """The fill model this run was bound to."""
+        return self._fill
 
     @property
     def round_trips(self) -> tuple[RoundTrip, ...]:
         """Every round trip the simulated fills closed, oldest first."""
         return tuple(self._round_trips)
+
+    @property
+    def pending_fill(self) -> dict[str, object] | None:
+        """The decision still waiting for a fill bar at the end of the replay, or ``None``."""
+        pending = self._pending
+        return None if pending is None else pending.as_json()
+
+    @property
+    def unfilled_decisions(self) -> dict[str, int] | None:
+        """The decisions no bar filled, or ``None`` where the model fills on the decision bar."""
+        return dict(self._unfilled) if self._fill.fills_next_bar else None
 
     @property
     def live_gap(self) -> dict[str, int]:
@@ -520,55 +626,90 @@ class PositionSimulation:
         except ArtifactIntegrityError:
             return None, PositionContextReason.PROJECTION_REFUSED.value
 
-    def apply(
+    def settle(
         self,
         *,
-        decision_kind: str | None,
-        rule_id: str | None,
-        price: int | None,
         values: Mapping[str, ScalarValue],
-        quantity_basis: str | None,
         as_of_ms: int,
         raw_event_id: str,
         time_kst: str,
     ) -> None:
-        """Fill this bar's decision at ``price`` — the result is visible from the NEXT bar."""
-        # SAFETY: the ordinal counts EVERY replayed bar, a priceless one included — the two live-gap counts below are bar DISTANCES, so skipping a bar here would print an exit two bars after its entry as one on the first bar the position was visible
-        self._ordinal += 1
-        if price is None or decision_kind is None:
+        """Fill what the previous bar left pending — called BEFORE this bar's :meth:`context`."""
+        pending, self._pending = self._pending, None
+        if pending is None:
             return
-        held = self._open
-        if decision_kind == ACTION_KIND and held is None:
-            unit, refused = self._entry_unit(
-                values,
-                quantity_basis=quantity_basis,
+        field_key = self._fill.price_field_key
+        assert field_key is not None
+        price = _exact_positive_int(values.get(field_key))
+        if price is None:
+            # SAFETY: a decision whose own fill bar has no usable price is counted and DROPPED, never carried to a later bar — filling it further on would report an entry at a price this model never named, and dropping it silently would make the day look as though it decided less than it did
+            self._unfilled[FILL_PRICE_UNUSABLE] += 1
+            return
+        # SAFETY: this bar is self._ordinal + 1 because apply() has not counted it yet — the two live-gap counts are bar DISTANCES from the fill, so a fill recorded one ordinal early would miss both
+        ordinal = self._ordinal + 1
+        if pending.decision_kind == ACTION_KIND:
+            assert pending.held_qty is not None
+            self._enter(
+                rule_id=pending.rule_id,
                 price=price,
+                held_qty=pending.held_qty,
                 as_of_ms=as_of_ms,
-                raw_event_id=raw_event_id,
-            )
-            if unit is None:
-                # SAFETY: a size live's own derivation refuses opens NO simulated entry — the kernel decides it here (egressgw resolve_field_per_unit_risk + derive_order_size), so opening one would show a holding, a declared stop and a round trip live never had
-                assert refused is not None
-                self._refusals[refused] += 1
-                return
-            if self._exit_ordinal == self._ordinal - 1:
-                self._reentry_next_bar += 1
-            self._open = _OpenFill(
                 raw_event_id=raw_event_id,
                 time_kst=time_kst,
-                rule_id=rule_id,
-                price=price,
-                held_qty=unit,
-                as_of_ms=as_of_ms,
-                ordinal=self._ordinal,
+                ordinal=ordinal,
             )
             return
-        if decision_kind != FLAT_KIND or held is None:
-            # SAFETY: ACTION while held and FLAT while flat are both no-ops — live halts the second entry at the capacity stage (AT_MOST_ONE_EXPOSURE_HELD) and sends no exit with nothing to close, so stacking here would invent a round trip and a position size the kernel would never have produced
-            return
-        if held.ordinal == self._ordinal - 1:
+        held = self._open
+        assert held is not None
+        self._close(
+            held,
+            rule_id=pending.rule_id,
+            price=price,
+            as_of_ms=as_of_ms,
+            raw_event_id=raw_event_id,
+            time_kst=time_kst,
+            ordinal=ordinal,
+        )
+
+    def _enter(
+        self,
+        *,
+        rule_id: str | None,
+        price: int,
+        held_qty: int,
+        as_of_ms: int,
+        raw_event_id: str,
+        time_kst: str,
+        ordinal: int,
+    ) -> None:
+        """Open one simulated fill at ``price``, counting the re-entry live may not make."""
+        if self._exit_ordinal == ordinal - 1:
+            self._reentry_next_bar += 1
+        self._open = _OpenFill(
+            raw_event_id=raw_event_id,
+            time_kst=time_kst,
+            rule_id=rule_id,
+            price=price,
+            held_qty=held_qty,
+            as_of_ms=as_of_ms,
+            ordinal=ordinal,
+        )
+
+    def _close(
+        self,
+        held: _OpenFill,
+        *,
+        rule_id: str | None,
+        price: int,
+        as_of_ms: int,
+        raw_event_id: str,
+        time_kst: str,
+        ordinal: int,
+    ) -> None:
+        """Close ``held`` at ``price`` and record the round trip the hypothetical PnL counts."""
+        if held.ordinal == ordinal - 1:
             self._exit_first_visible_bar += 1
-        self._exit_ordinal = self._ordinal
+        self._exit_ordinal = ordinal
         projected, _absent = self._projected(held, price=price, as_of_ms=as_of_ms)
         self._open = None
         self._round_trips.append(
@@ -588,4 +729,77 @@ class PositionSimulation:
                     0 if projected is None else int(projected.unrealized_bp or 0)
                 ),
             )
+        )
+
+    def apply(
+        self,
+        *,
+        decision_kind: str | None,
+        rule_id: str | None,
+        price: int | None,
+        values: Mapping[str, ScalarValue],
+        quantity_basis: str | None,
+        as_of_ms: int,
+        raw_event_id: str,
+        time_kst: str,
+    ) -> None:
+        """Fill this bar's decision at ``price``, or hold it for the next bar's fill price."""
+        # SAFETY: the ordinal counts EVERY replayed bar, a priceless one included — the two live-gap counts are bar DISTANCES, so skipping a bar here would print an exit two bars after its entry as one on the first bar the position was visible
+        self._ordinal += 1
+        if price is None or decision_kind is None:
+            return
+        held = self._open
+        if decision_kind == ACTION_KIND and held is None:
+            unit, refused = self._entry_unit(
+                values,
+                quantity_basis=quantity_basis,
+                price=price,
+                as_of_ms=as_of_ms,
+                raw_event_id=raw_event_id,
+            )
+            if unit is None:
+                # SAFETY: a size live's own derivation refuses opens NO simulated entry — the kernel decides it here (egressgw resolve_field_per_unit_risk + derive_order_size), so opening one would show a holding, a declared stop and a round trip live never had
+                assert refused is not None
+                self._refusals[refused] += 1
+                return
+            if self._fill.fills_next_bar:
+                # SAFETY: the size is derived HERE, on the decision bar live would have built the order from, and carried to the fill — re-deriving it on the fill bar would size the entry off a risk unit live never read for that order
+                self._pending = _PendingFill(
+                    decision_kind=ACTION_KIND,
+                    rule_id=rule_id,
+                    held_qty=unit,
+                    decided_raw_event_id=raw_event_id,
+                    decided_time_kst=time_kst,
+                )
+                return
+            self._enter(
+                rule_id=rule_id,
+                price=price,
+                held_qty=unit,
+                as_of_ms=as_of_ms,
+                raw_event_id=raw_event_id,
+                time_kst=time_kst,
+                ordinal=self._ordinal,
+            )
+            return
+        if decision_kind != FLAT_KIND or held is None:
+            # SAFETY: ACTION while held and FLAT while flat are both no-ops — live halts the second entry at the capacity stage (AT_MOST_ONE_EXPOSURE_HELD) and sends no exit with nothing to close, so stacking here would invent a round trip and a position size the kernel would never have produced
+            return
+        if self._fill.fills_next_bar:
+            self._pending = _PendingFill(
+                decision_kind=FLAT_KIND,
+                rule_id=rule_id,
+                held_qty=None,
+                decided_raw_event_id=raw_event_id,
+                decided_time_kst=time_kst,
+            )
+            return
+        self._close(
+            held,
+            rule_id=rule_id,
+            price=price,
+            as_of_ms=as_of_ms,
+            raw_event_id=raw_event_id,
+            time_kst=time_kst,
+            ordinal=self._ordinal,
         )

@@ -64,6 +64,8 @@ __all__ = [
     "ENTRY_UNIT_UNAVAILABLE",
     "FAKE_ACCOUNT",
     "FAKE_REVISION",
+    "FILL_MODEL_SAME_BAR",
+    "FILL_PRICE_UNUSABLE",
     "GAP_EXIT_FIRST_VISIBLE_BAR",
     "GAP_REENTRY_NEXT_BAR",
     "GOLDEN_COLUMNS",
@@ -141,6 +143,12 @@ GAP_EXIT_FIRST_VISIBLE_BAR = "exit_first_visible_bar"
 
 ENTRY_UNIT_UNAVAILABLE = "entry_unit_unavailable"
 ENTRY_SIZE_DENIED = "entry_size_denied"
+
+# SAFETY: 아래 두 값은 `tos/runtime/cp3/position_sim.py` 의 같은 이름 상수와 같은
+# 문자열이어야 한다 — `tools/` 는 방화벽 때문에 런타임을 import 하지 못하므로 사본이고,
+# 어긋나면 정답 머리가 연구 모델로 돈 표를 참고 모델의 표로 적는다
+FILL_MODEL_SAME_BAR = "same_bar_price"
+FILL_PRICE_UNUSABLE = "fill_price_unusable"
 
 NOT_AN_ORDER = (
     "리플레이는 신호만 본다 — 승인 · 예약 · venue 한도 · 시간 인정 같은 커널 단계는 "
@@ -255,6 +263,20 @@ class ReplayResult:
             key: int(source.get(key) or 0)
             for key in (ENTRY_UNIT_UNAVAILABLE, ENTRY_SIZE_DENIED)
         }
+
+    @property
+    def unfilled(self) -> dict[str, int]:
+        """연구 체결 모델이 어느 봉에서도 체결하지 못한 결정의 수 — 참고 모델은 비어 있다."""
+        raw = self.position.get("unfilled")
+        if not isinstance(raw, dict):
+            return {}
+        return {key: int(value or 0) for key, value in raw.items()}
+
+    @property
+    def pending_fill(self) -> dict[str, Any] | None:
+        """마지막 봉이 낸, 체결할 다음 봉이 없어 미체결로 남은 결정, 또는 ``None``."""
+        raw = self.position.get("pending_fill")
+        return dict(raw) if isinstance(raw, dict) else None
 
     @property
     def simulation(self) -> dict[str, Any] | None:
@@ -529,6 +551,7 @@ def replay(
     market_open: str = "auto",
     seed_sessions: int = 0,
     bars_source: str = MISSING,
+    next_bar_fill_field: str | None = None,
     workdir: Path | None = None,
 ) -> ReplayResult:
     """분봉 → 필드 → 결정 → 가상 손익. 임시 디렉터리 하나만 쓴다."""
@@ -543,6 +566,7 @@ def replay(
             market_open=market_open,
             seed_sessions=seed_sessions,
             bars_source=bars_source,
+            next_bar_fill_field=next_bar_fill_field,
         )
     with tempfile.TemporaryDirectory(prefix="tos-replay-") as temporary:
         return _replay_in(
@@ -554,6 +578,7 @@ def replay(
             market_open=market_open,
             seed_sessions=seed_sessions,
             bars_source=bars_source,
+            next_bar_fill_field=next_bar_fill_field,
         )
 
 
@@ -567,6 +592,7 @@ def _replay_in(
     market_open: str,
     seed_sessions: int,
     bars_source: str = MISSING,
+    next_bar_fill_field: str | None = None,
 ) -> ReplayResult:
     """:func:`replay` 의 본체 — 작업 디렉터리가 정해진 뒤."""
     try:
@@ -601,7 +627,11 @@ def _replay_in(
         raise ReplayError(f"{facts.tree_id}: {exc}") from exc
 
     inspected, render_dir = _inspect_rendered(
-        workdir, facts, symbol=symbol, records=produced.records
+        workdir,
+        facts,
+        symbol=symbol,
+        records=produced.records,
+        next_bar_fill_field=next_bar_fill_field,
     )
     bars = inspected.get("bars")
     bars = bars if isinstance(bars, list) else []
@@ -651,6 +681,12 @@ def _relabel_fills(
             open_entry["entry_time_kst"] = label
     else:
         open_entry = None
+    pending = position.get("pending_fill")
+    if isinstance(pending, dict):
+        label = labels.get(str(pending.get("decided_raw_event_id")))
+        if label is not None:
+            pending["decided_time_kst"] = label
+    # SAFETY: 미체결 결정은 `open_entry` 로 넘기지 않는다 — 체결된 적이 없으므로 가상 손익이 그것을 거래로 세면 없던 진입이 합계에 들어간다
     return {"round_trips": round_trips, "open_entry": open_entry}
 
 
@@ -660,6 +696,7 @@ def _inspect_rendered(
     *,
     symbol: str,
     records: Sequence[FieldRecord],
+    next_bar_fill_field: str | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """저널을 쓰고 트리를 렌더해, ``sts tos inspect`` 와 같은 하위 프로세스로 넘긴다."""
     session_dir = workdir / f"replay-{facts.tree_id}"
@@ -685,7 +722,10 @@ def _inspect_rendered(
     # SAFETY: 증거 없이(`with_evidence=False`) 돈다 — 이 세션은 엔진이 돈 적이 없으므로
     # 잎을 열라고 하면 거부되고, 열 수 있는 잎이 있으면 다른 날의 증거를 붙인다
     outcome = inspect_session.run(
-        session=str(session_dir), as_json=True, with_evidence=False
+        session=str(session_dir),
+        as_json=True,
+        with_evidence=False,
+        next_bar_fill_field=next_bar_fill_field,
     )
     if outcome.exit_code != 0:
         raise ReplayError(
@@ -757,7 +797,7 @@ def _position_header(result: ReplayResult) -> tuple[tuple[str, str], ...]:
     if facts is None:
         return ()
     gap = result.live_gap
-    return (
+    rows: tuple[tuple[str, str], ...] = (
         ("position", SIMULATED_MODE),
         ("position_price_field", str(facts.get("price_field_key"))),
         ("position_bar_interval_ms", str(facts.get("bar_interval_ms"))),
@@ -768,6 +808,17 @@ def _position_header(result: ReplayResult) -> tuple[tuple[str, str], ...]:
         (
             f"position_{GAP_EXIT_FIRST_VISIBLE_BAR}",
             str(gap[GAP_EXIT_FIRST_VISIBLE_BAR]),
+        ),
+    )
+    if facts.get("fill_model_id") == FILL_MODEL_SAME_BAR:
+        return rows
+    # SAFETY: 연구 체결 모델로 돈 표만 이 세 줄을 갖는다 — 참고 모델의 커밋된 정답은 바이트 그대로 남고, 연구 모델의 표는 자기가 그 모델의 것임을 머리에 적는다. 적지 않으면 다음 단계가 다른 체결 가정의 표에서 손절·목표 임계를 고른다
+    return rows + (
+        ("position_fill_model", str(facts.get("fill_model_id"))),
+        ("position_fill_price_field", str(facts.get("fill_price_field_key"))),
+        (
+            f"position_{FILL_PRICE_UNUSABLE}",
+            str(result.unfilled.get(FILL_PRICE_UNUSABLE, 0)),
         ),
     )
 
@@ -1181,11 +1232,25 @@ def _round_trip_lines(result: ReplayResult) -> list[str]:
                 ]
             )
         )
+    unfilled = result.unfilled
+    if unfilled:
+        lines.append(
+            "체결되지 않은 결정: "
+            + " · ".join(f"{key} {unfilled[key]}" for key in sorted(unfilled))
+            + " — 체결 봉에 그 필드 값이 쓸 수 없었다"
+        )
     open_fill = result.position.get("open_fill")
     if isinstance(open_fill, dict):
         lines.append(
             f"미청산: {open_fill.get('entry_time_kst')} "
             f"{open_fill.get('entry_rule_id')} @ {open_fill.get('entry_price')}"
+        )
+    pending = result.pending_fill
+    if pending is not None:
+        lines.append(
+            f"미체결: {pending.get('decided_time_kst')} "
+            f"{pending.get('rule_id')} {pending.get('decision_kind')} — "
+            "체결할 다음 봉이 없다"
         )
     return lines
 
@@ -1301,6 +1366,15 @@ def _parser() -> argparse.ArgumentParser:
         default="auto",
         help="개장 앵커 HH:MM, 또는 'auto'(선물은 시대 규칙, 주식은 설정의 정규장 개장)",
     )
+    parser.add_argument(
+        "--next-bar-fill-field",
+        default=None,
+        metavar="FIELD_KEY",
+        help=(
+            "연구 체결 모델(계획 §4.3): 봉 t 의 결정을 그 봉이 아니라 t+1 봉의 이 발행 "
+            "필드 값에 체결한다 (예: open_x100). 없으면 그 봉 가격 전량 체결(참고 모델)"
+        ),
+    )
     parser.add_argument("--json", dest="as_json", action="store_true")
     parser.add_argument(
         "--runs", action="store_true", help="결정 구간표만 (정답 파일과 같은 모양)"
@@ -1373,6 +1447,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"wrote {_relative(target)} ({rows} synthetic bars)")
             return 0
         if args.golden is not None:
+            if args.next_bar_fill_field is not None:
+                # SAFETY: 정답은 참고 모델의 것 하나뿐이다 — 연구 모델로 `--golden update` 를 돌리면 커밋된 정답이 다른 체결 가정의 표로 조용히 바뀐다
+                raise ReplayError(
+                    "--golden 은 --next-bar-fill-field 와 함께 쓰지 않는다. 커밋된 "
+                    "정답은 참고 체결 모델의 표다 — 연구 모델의 표는 --tree 로 따로 "
+                    "돌려 그 머리의 position_fill_model 로 구분한다"
+                )
             text, code = run_golden(
                 args.golden, config_path=args.golden_config, only=args.only
             )
@@ -1398,6 +1479,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             market_open=args.market_open,
             seed_sessions=args.seed_sessions,
             bars_source=_bars_source_of(args),
+            next_bar_fill_field=args.next_bar_fill_field,
         )
     except ReplayError as exc:
         print(f"replay refused: {exc}", file=sys.stderr)
