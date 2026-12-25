@@ -54,6 +54,7 @@ from shared.indicators.fields.scaling import (
     ROUNDING_MODES,
     SNAP_DIRECTIONS,
     PriceGrid,
+    walk_ticks,
 )
 from shared.indicators.fields.schema import FieldsDocument, FieldSpec
 from shared.indicators.fields.stateful import (
@@ -394,11 +395,17 @@ class FieldEvaluator:
             number = _as_number(value, field=entry.field, what="published value")
             scaled = ROUNDING_MODES[entry.scale.rounding](number, entry.scale.mult)
             if entry.snap is not None:
-                tick = self._grids[entry.snap.grid].tick_for(scaled)
+                grid = self._grids[entry.snap.grid]
+                tick = grid.tick_for(scaled)
                 # SAFETY: a price the grid has no row for publishes NO value — the consumer then reads the key as absent and refuses, where sending the nearest in-table price would be an order at a price nobody asked for
                 if tick is None:
                     continue
                 scaled = SNAP_DIRECTIONS[entry.snap.to](scaled, tick)
+                if entry.snap.offset_ticks is not None:
+                    walked = walk_ticks(scaled, grid, entry.snap.offset_ticks)
+                    if walked is None:
+                        continue
+                    scaled = walked
             published[entry.name] = scaled
         return published
 

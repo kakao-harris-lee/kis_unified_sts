@@ -829,6 +829,38 @@ class TestPublish:
             "snap to='nearest' is unknown",
         )
 
+    @pytest.mark.parametrize(
+        ("offset_ticks", "match"),
+        [
+            (0, "offset_ticks=0 moves nothing"),
+            (1.5, "offset_ticks=1.5 must be an integer"),
+            (True, "offset_ticks=True must be an integer"),
+        ],
+        ids=["zero", "float", "bool"],
+    )
+    def test_an_offset_that_is_not_a_nonzero_integer(
+        self, offset_ticks: Any, match: str
+    ) -> None:
+        """A rung count is whole and moves: anything else would publish a price."""
+        _refuse(
+            document(
+                [_CLOSE, _POSITIVE],
+                [
+                    {
+                        "field": "close",
+                        "as": "close_tick_x100",
+                        "scale": {"mult": 100, "round": "half_up"},
+                        "snap": {
+                            "grid": "venue_tick_ladder",
+                            "to": "floor",
+                            "offset_ticks": offset_ticks,
+                        },
+                    }
+                ],
+            ),
+            match,
+        )
+
     def test_unknown_rounding_mode(self) -> None:
         _refuse(
             document(
