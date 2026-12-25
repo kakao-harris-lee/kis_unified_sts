@@ -228,7 +228,7 @@ docs/                architecture, plans, runbooks, broker profiles
 
 | Runbook | Use |
 |---|---|
-| [futures-legal-review.md](docs/runbooks/futures-legal-review.md) | `shared/execution/tr_ids.py` · `config/kis/tr_ids.yaml` 가 §3 을, `config/market_schedule.yaml` 의 `night` 주석이 §4 를 인용하는 TR id · 세션 감사 기록 |
+| [futures-legal-review.md](docs/runbooks/futures-legal-review.md) | `shared/execution/tr_ids.py` · `config/kis/tr_ids.yaml` 가 §3 을, `config/market_schedule.yaml` 의 `night` 를 §4 가 인용하는 TR id · 세션 감사 기록 |
 | [market-structure-policy.md](docs/runbooks/market-structure-policy.md) | `config/market_schedule.yaml` 의 세션 창 정책 — `shared/decision/context.py` · `tools/tos_cp3/produce_fields.py` · `tools/tos_cp3/replay.py` 가 그 설정을 읽는다 |
 
 ## Documentation

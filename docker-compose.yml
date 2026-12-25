@@ -297,7 +297,7 @@ services:
 #   docker compose --profile test run --rm tests
 #
 #   # Ad-hoc subset:
-#   docker compose --profile test run --rm tests pytest tests/unit/strategy -q
+#   docker compose --profile test run --rm tests pytest tests/unit/indicators -q
 #
 #   # Tear down the lingering redis-test afterwards:
 #   docker compose --profile test down

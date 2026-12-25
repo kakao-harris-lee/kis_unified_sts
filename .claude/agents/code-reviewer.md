@@ -45,7 +45,7 @@ model: opus
 - [ ] **실전 선물 실주문 경로 금지**: 미입금 preflight ABORT 는 종결 판정이다.
       `assert_no_live_futures_config` 인터록을 우회·완화하지 않는다
 - [ ] **tos 수입 방화벽**: `tos/` 밖에서 `tos`/`tos_runtime` 를 import 하지 않는다.
-      `tos/` 는 비준된 6개 pure-commons 만 import 한다
+      `tos/` 는 비준된 4개 pure-commons(`shared.models`·`.indicators`·`.exceptions`·`.determinism`) 만 import 한다
 - [ ] **되살리지 말 것**: 전략 레지스트리/팩토리, `sts rl *`·`sts tft *`,
       `shared/ml/{rl,tft}`, 레거시 `services/api`/호스트 `:8000`, 직접 ClickHouse 사용,
       주식 일괄 EOD 청산
