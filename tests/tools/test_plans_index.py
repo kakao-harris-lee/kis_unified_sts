@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tools import plans_index
 
 
@@ -29,6 +31,56 @@ def test_rows_use_filename_order_and_status_variants(tmp_path: Path) -> None:
         ("a.md", "첫째", "완료"),
         ("b.md", "둘째", "**진행 중**"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("plan", "expected"),
+    [
+        pytest.param("상태: 첫 줄\n이어지는 줄\n", "첫 줄 이어지는 줄", id="two-lines"),
+        pytest.param(
+            "상태: 첫 줄\n둘째 줄\n셋째 줄\n", "첫 줄 둘째 줄 셋째 줄", id="three-lines"
+        ),
+        pytest.param(
+            "상태: 첫 줄\n이어지는 줄\n\n다음 문단\n",
+            "첫 줄 이어지는 줄",
+            id="ends-at-a-blank-line",
+        ),
+        pytest.param(
+            "- 상태: 첫 줄\n  이어지는 줄\n- 다음 항목\n",
+            "첫 줄 이어지는 줄",
+            id="ends-at-the-next-list-item",
+        ),
+        pytest.param(
+            "상태: 첫 줄\n이어지는 줄\n## 다음 절\n",
+            "첫 줄 이어지는 줄",
+            id="ends-at-a-heading",
+        ),
+    ],
+)
+def test_a_status_paragraph_is_read_whole(
+    tmp_path: Path, plan: str, expected: str
+) -> None:
+    _plan(tmp_path, "a.md", f"# 계획\n\n{plan}")
+
+    [row] = plans_index.collect_rows(tmp_path)
+
+    assert row.status == expected
+
+
+def test_a_bold_status_label_does_not_leave_half_a_bold_run(tmp_path: Path) -> None:
+    """``**상태: ...**`` wraps the label, so its closing ``**`` is not the status's."""
+    _plan(tmp_path, "a.md", "# 계획\n\n- 작성일: 2026-12-25 · **상태: 채택**\n")
+
+    [row] = plans_index.collect_rows(tmp_path)
+
+    assert row.status == "채택"
+
+
+def test_check_exits_one_when_the_table_is_stale(tmp_path: Path) -> None:
+    _plan(tmp_path, "a.md", "# 계획\n\n상태: 진행 중\n")
+    _index(tmp_path, f"{plans_index.BEGIN}\nstale\n{plans_index.END}\n")
+
+    assert plans_index.main(["--check", "--repo-root", str(tmp_path)]) == 1
 
 
 def test_missing_status_becomes_an_explicit_row(tmp_path: Path) -> None:
