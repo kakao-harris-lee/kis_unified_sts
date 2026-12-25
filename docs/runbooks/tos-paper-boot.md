@@ -1324,17 +1324,29 @@ sqlite3 -readonly $L/evidence.sqlite3 "SELECT seq,kind FROM entries WHERE kind I
 (⚠ 도는 잎은 `-readonly`(=`mode=ro`) 로만 연다 — `immutable=1` 은 WAL 을 무시해 당일 행을 못 본다.)
 
 **재무장 전에 확인한다 (셋 다).**
-1. **그 attempt 의 결과가 종결됐나** — 래치 행의 `event_id` 는 `attempt:<id>` 다. §7.2-f 「장 마감
-   뒤 수용」의 attempt 별 질의로 그 id 에 `EGRESS_RESULT_CONSUMED` · `FILL_OBSERVED` ·
+1. **위반마다 그 attempt 의 결과가 종결됐나** — 래치 행의 `event_id` 는 `attempt:<id>` 다. 다만
+   래치가 걸린 동안 난 **다른** attempt 의 위반은 래치를 바꾸지 못하고(`INSERT OR IGNORE`) 증거에만
+   남으므로, **마지막 해제 뒤의 위반 행을 하나씩** 본다(위 두 번째 질의가 그 목록이다). 그 id 마다
+   §7.2-f 「장 마감 뒤 수용」의 attempt 별 질의로 `EGRESS_RESULT_CONSUMED` · `FILL_OBSERVED` ·
    `POSTTRADE_FINALITY_PROOF` · `ENGINE_PROJECTION_RELEASED` 가 있는지 본다.
 2. **브로커 잔고와 잎의 포지션이 맞나** — §7.2-f-1 의 ①(`mock_flat_check` · GET 전용)으로 그
-   종목의 보유와 그날 책에 남은 주문을 본다. 새 절차를 만들지 않는다.
-3. **미해결 전송이 없나** — `SEND_SEALED` 가 있는데 그 attempt 에 결과 행이 없거나
-   `UNCERTAIN_SEND_LATE_CANDIDATE` 가 있으면 미해결이다.
+   종목의 보유와 그날 책에 남은 주문을 본다. 새 절차를 만들지 않는다. **선물 두 tenant 에는 이
+   확인이 없다** — synthetic venue 라 물어볼 브로커가 없다(§7.2-f-2 와 같은 이유).
+3. **미해결 전송이 없나** — `SEND_SEALED` 가 있는데 그 attempt 에 결과 행이 없으면 미해결이다.
+   ⚠ `UNCERTAIN_SEND_LATE_CANDIDATE` **행이 있다는 것**은 기준이 아니다 — #1129 래치에서는 그
+   행이 곧 래치를 건 증거이고 증거는 지워지지 않으므로, 그것을 미해결로 읽으면 이 확인은 영영
+   통과하지 못한다. 기준은 **늦게 보인 그 주문이 브로커에서 끝났는가**다(그 payload 의
+   `candidate_order_ids` 를 ① 의 책에 남은 주문과 대조 — 체결이면 정리, 미체결이면 취소) **그리고
+   잔고가 잎과 맞는가**.
 
 ⛔ **맞지 않으면 재무장하지 않는다.** 보유가 남았으면 §7.2-f-1 의 ①→②(정규장 안에서), 미체결
 주문이면 모의투자 HTS 에서 손으로 취소하고(런타임에 취소가 없다 · #948), 그날 더 돌리지
-않으려면 §7.2-f 머리의 «끄기 (하루)». 손 주문 · 손 취소를 이 절에서 늘리지 않는다.
+않으려면 §7.2-f 머리의 «끄기 (하루)». 손 주문 · 손 취소를 이 절에서 늘리지 않는다 — **파느냐
+마느냐는 운영자 결정**이다.
+
+⚠ **② 로 팔고 나면 브로커 0주 · 잎 1주라 확인 2 가 반대쪽으로 어긋난다.** 그 상태로는 확인 2 가
+통과하지 않는다 — §7.2-f-1 의 ③→④(잎 보관 · 다음 아침 preflight 가 `absent` 인지)로 새 잎을 열고,
+원장에 남은 lot 의 금액은 §7.12 의 ② `off-ledger-close` 로 적는다.
 
 **승인 파일.** 경로는 `<approvals-dir>/rearm/<seq>.yaml` 로 **고정**이다. tenant 의
 `--approvals-dir` 은 `<custody-root>/approvals` 다(런타임 자신의 관례 — `compose/_wiring.py:164`).
@@ -1378,9 +1390,15 @@ cd $WT && PYTHONPATH=tos/runtime/src:tos/src $MAIN/.venv/bin/python -c "import s
   디렉터리로 rc 0 을 실측했다). 있는 디렉터리를 아무거나 준다.
 - ⚠ **세션이 도는 중에 돌려도 되는지는 코드로 확정하지 못했다.** 두 스토어는 WAL 이고 쓰기는
   `BEGIN IMMEDIATE` 안에서 증거 사슬의 꼬리를 다시 읽으므로 사슬이 갈라지지는 않지만
-  (`evidence/store.py:373-378`), 도는 런타임과 동시에 여는 경로를 덮는 시험이 없다. 래치 중에는
-  결정 틱이 하나도 처리되지 않아 서두를 이유도 없다 — **기본은 그 세션이 멎은 뒤**(그날 마감
-  뒤)이고, 장중에 돌렸으면 그 사실을 그날 기록에 적는다.
+  (`evidence/store.py:373-378`), 도는 런타임과 동시에 여는 경로를 덮는 시험이 없다. 그래서
+  **보유 0 · 미체결 0 이면** 서두를 이유가 없다 — 그날 세션이 멎은 뒤에 돌린다.
+- ⛔ **보유가 있으면 다르다 — 손절이 멎어 있다.** 래치 중에는 청산 결정 틱도 거부되므로
+  (`engine/driver.py:377-391`) 들고 있는 주식의 손절은 **발화하지 않는다**. 그리고 마감 뒤에는
+  §7.2-f-1 ② 의 매도가 시간외라 접수되지 않는다(거부 → rc 1). #1413 의 발생 조건(재시작 뒤 첫
+  `FULL_FILL` 관측)이 바로 이 상태를 만든다. 그러니 **정규장 안에** §7.2-f-1 의 ① 로 보유를
+  확인하고, 팔지 · 장중에 재무장할지 · 손절 없이 들고 넘길지는 **운영자가 그 자리에서 정한다**
+  (손 매도 · 손 취소는 운영자 결정이다 — 이 절이 대신 정하지 않는다). 장중에 재무장했으면 위
+  ⚠ 가 확정하지 못한 자리를 밟은 것이므로 그 사실을 그날 기록에 적는다.
 
 **재무장 뒤.** 잎에 `REARM_APPROVED` → `NEW_RISK_HALT_CLEARED_BY_OPERATOR` 가 남는다(거부면
 `REARM_REFUSED` → `NEW_RISK_HALT_CLEAR_REFUSED`). ⚠ 앞의 행은 **해제 호출 전에** 쓰이므로
