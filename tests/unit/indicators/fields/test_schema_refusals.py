@@ -205,10 +205,18 @@ class TestArityAndKinds:
 
 
 class TestParams:
-    def test_unknown_parameter(self) -> None:
+    @pytest.mark.parametrize(
+        ("params", "match"),
+        [
+            ({"periods": 14}, "unknown parameter"),
+            (None, "params must be a mapping"),
+        ],
+        ids=["unknown-parameter", "empty"],
+    )
+    def test_params_the_loader_cannot_read(self, params: Any, match: str) -> None:
         _refuse(
-            document([{"name": "probe", "op": "atr", "params": {"periods": 14}}]),
-            "unknown parameter",
+            document([{"name": "probe", "op": "atr", "params": params}]),
+            match,
         )
 
     def test_missing_required_parameter(self) -> None:
@@ -773,12 +781,14 @@ class TestPublish:
             "it needs a scale",
         )
 
-    def test_a_bool_must_not_carry_a_scale(self) -> None:
+    @pytest.mark.parametrize(
+        "scale",
+        [{"mult": 100, "round": "half_up"}, None],
+        ids=["filled", "empty"],
+    )
+    def test_a_bool_must_not_carry_a_scale(self, scale: Any) -> None:
         _refuse(
-            document(
-                [_CLOSE, _POSITIVE],
-                [{"field": "positive", "scale": {"mult": 100, "round": "half_up"}}],
-            ),
+            document([_CLOSE, _POSITIVE], [{"field": "positive", "scale": scale}]),
             "a scale is meaningless",
         )
 
@@ -964,10 +974,20 @@ class TestSeed:
     def test_an_unknown_key(self) -> None:
         _refuse(self._with_seed(dict(self._GOOD, window=780)), "unknown key")
 
-    def test_a_missing_key(self) -> None:
-        seed = dict(self._GOOD)
-        del seed["sample_when"]
-        _refuse(self._with_seed(seed), r"seed: missing key\(s\)")
+    @pytest.mark.parametrize(
+        ("seed", "match"),
+        [
+            (
+                {key: value for key, value in _GOOD.items() if key != "sample_when"},
+                r"seed: missing key\(s\)",
+            ),
+            (None, "seed must be a mapping"),
+        ],
+        ids=["missing-key", "empty"],
+    )
+    def test_a_seed_block_the_loader_cannot_read(self, seed: Any, match: str) -> None:
+        """An empty block is not «no seed»: it asked for a window and sized none."""
+        _refuse(self._with_seed(seed), match)
 
     def test_min_samples_must_be_a_positive_integer(self) -> None:
         _refuse(self._with_seed(dict(self._GOOD, min_samples=0)), "must be >= 1")
