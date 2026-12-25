@@ -1222,6 +1222,9 @@ cd $MAIN   # 아래 네 줄 모두 `--write` 를 더하면 실제로 한 줄이 
 #    계좌와 새 계좌 양쪽에 있을 수 있다. `--from-ledger` 는 그 둘을 가리지 않으므로 옛
 #    계좌의 날짜로 적으면 «진입 거래일 … 가 기록 날짜 … 보다 뒤다» 로 거부된다 — 그럴
 #    때는 `--lot` 으로 닫을 lot 만 적는다.
+#    ⚠ 그 종목의 매도가 손 도구로 나간 적이 있으면 남은 lot 은 **가장 최근 매수**이고
+#    적을 금액도 그 lot 으로 센다 — 이 절 끝의 「원장에 매수만 남고 매도가 손 도구로
+#    나갔을 때」를 먼저 읽는다. 기록이 필요 없는 경우가 아니다.
 #    REALIZED 계좌는 그 청산의 실현 손익(원)이 **필수**다 — 없으면 그 날이
 #    PNL_UNKNOWN_DAY 로 남아 계좌가 UNKNOWN 이다. 손익을 정말 모르면 ④ 로 말한다.
 .venv/bin/python -m cli.main tos account-risk record off-ledger-close \
@@ -1285,6 +1288,53 @@ cp ~/.local/state/tos/account-risk/stock-mock.jsonl{,.bak-$(date +%F)}   # 먼�
 통째로 닫지 못한 것이다(손으로 고친 줄). 금액은 그대로 세고 계좌는 `UNKNOWN` 이다 —
 같은 방법으로 그 줄의 `lots` 수량을 원장의 lot 에 맞추거나, 줄을 지우고 `record` 로 다시
 쓴다. 사유의 detail 이 어느 종목 · 진입일인지 말한다.
+
+**원장에 매수만 남고 매도가 손 도구로 나갔을 때.** 같은 계좌에서 어떤 주식의 매도가
+세션이 아니라 손 도구(`mock_flatten` · §7.2-f-1 의 ②)로 나갔으면 그 매도는 원장에
+체결로 들어오지 않는다. 뒤에 그 종목의 왕복이 더 있으면 FIFO 가 한 칸씩 당겨져 — 손으로
+판 그 매수를 **뒤의 세션 매도**가 소모하고 — 끝에 열린 채 남는 lot 은 **가장 최근 매수**가
+된다. 수량은 같지만 **진입가가 다른 lot** 이다(2026-12-21 의 exit-test lot 이 그랬다).
+그 1주는 기록이 필요 없는 것이 아니라, **남은 그 lot 을 가리켜** 닫아야 한다.
+
+```bash
+cd $MAIN && .venv/bin/python -m cli.main tos account-risk record off-ledger-close \
+  --account stock-mock --date <남은 lot 의 진입 거래일 이후> --instrument <종목> \
+  --lot <남은 lot 의 진입 거래일>:<수량> --realized <R> --reason "손 도구로 나간 매도"
+```
+
+- `--realized` 에 적는 R 은 **비용 후** 금액이다. 도구는 그 수를 그대로 누적 실현에 더하고
+  (`account_risk.py::_off_ledger_realized`), 원장에서 나오는 실현도 비용 후다
+  (`account_risk_facts.py::_after_costs`) — 한쪽만 비용 전으로 적으면 누적이 어긋난다.
+- `R = (S − Z) − (Z + S) × commission_rate − S × stock_sell_tax_rate`. S 는 **손 매도의
+  체결 금액**(체결가 × 수량), Z 는 **원장에 남은 lot 의 진입 체결 금액**이다. 두 율은
+  `config/execution.yaml::stock_contract_spec.krx_stock_<종목>.commission_rate`(매수 ·
+  매도 **양쪽**에 같은 율로 걸린다)과 `::cost_assumptions.stock_sell_tax_rate`(매도에만).
+  `costs.py::round_trip_costs` 가 세는 항은 이 둘뿐이다 — 슬리피지는 가정 손익 전용이라
+  들어가지 않는다.
+- ⚠ 「손 매도가 − **그때 산** 가격」을 적지 않는다. 원장에 남은 lot 의 진입가는 그것과
+  다르므로 총 실현이 그 차이만큼 틀리고, 도구는 그것을 잡지 못한다.
+- 이 경우 `--from-ledger` 를 쓰지 않는다 — 그 종목의 열린 lot 을 **전부** 이름 붙이므로
+  다른 구간(계좌를 바꾸기 전)의 lot 까지 닫거나, 그 lot 의 진입일이 기록 날짜보다 뒤라
+  «진입 거래일 … 가 기록 날짜 … 보다 뒤다» 로 거부된다.
+- **손 매도일로는 적히지 않는다.** `--lot` 이 받는 날짜는 그 lot 의 **진입** 거래일이고
+  손 매도일에 진입한 lot 은 없다 — `--lot <손 매도일>:1` 은 «<종목> 의 <손 매도일> 진입
+  lot 은 원장에 0 개뿐이다 — 1 개를 닫을 수 없다» 로 거부된다. `--date` 만 손 매도일로
+  두어도 남은 lot 의 진입일이 그보다 뒤면 위의 «진입 거래일 …» 로 거부된다.
+- **한계.** 그래서 이 기록의 순간은 손 매도일이 아니라 남은 lot 의 날짜(이후)의 마지막
+  닫힌 봉이다. 그 사이의 날들은 그 1주를 여전히 보유로 세고 실현도 그 봉 뒤에야 든다 —
+  일별 실현과 평가 손익이 1주의 가격 차이만큼 어긋난다(총계는 맞는다).
+
+**시작일 앞의 사유는 불완전이 아니라 측정 공백이다.** 어떤 표지가 «불완전» 에서 빠지는
+기준은 ③ `EPOCH_RESET` 이 아니라 **설정의 시작일**
+`config/tos_account_risk.yaml::effective_from` 이다. 그 날 앞의 거래일에 묶인 표지는
+`account_risk_facts.py::_before_start` 가 측정 공백(«시작일 앞 — …»)으로 옮긴다
+(`LIVE_LEAF_UNRESOLVED` 만 그대로 남는다). ③ 이 움직이는 것은 그 다음이다 —
+`epoch_start = max(effective_from, 최신 EPOCH_RESET)`
+(`account_risk.py::_records_and_epoch`)은 **어느 금액과 해제가 세어지는가**를 정하고 표지를
+거르는 데는 쓰이지 않는다. 거래일이 **없는** 표지는 `_before_start` 가 옮기지 않고(날짜를
+요구한다) ④ `PAST_DAY_ACK` 도 (거래일 · 사유) 짝으로만 지우므로, 날짜 없는 사유는 어느
+길로도 닫히지 않는다 — 그래서 날짜 없는 미해결 전송에는 그 주문을 낸 결정 봉의 KST
+날짜를 붙인다(#1489).
 
 ### 7.13 신규 위험 정지 래치 — 확인 → 재무장
 
