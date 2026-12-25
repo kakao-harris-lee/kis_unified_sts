@@ -1,16 +1,13 @@
 """Shared indicator-pipeline constants (single source of truth).
 
-Values here are referenced by both the live streaming runtime and the
-declarative strategy-builder schema so their bounds cannot silently drift
-apart (live/backtest parity).
+Values here are referenced wherever candle-history bounds are capped, so they
+cannot silently drift apart (live/backtest parity).
 """
 
 from __future__ import annotations
 
 # Depth of the live per-symbol candle history, in completed 1-minute bars.
 # Producers/consumers that cap candle history MUST reference this constant:
-# - ``StreamingIndicatorEngine(candle_maxlen=...)`` default
-#   (shared/indicators/streaming/engine.py) — CandleAccumulator deque maxlen.
 # - ``StreamingIndicatorResolver`` ``get_recent_candles(limit=...)``
 #   (shared/indicators/resolver.py) — the ``ohlcv`` window handed to
 #   builder_v1 strategies.

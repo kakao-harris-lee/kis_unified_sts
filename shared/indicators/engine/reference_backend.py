@@ -13,16 +13,16 @@ remains the public import path as a thin re-export shim, so every existing
 consumer keeps working with byte-identical values.
 
 The calculators provide canonically-correct, single-source implementations of
-indicators that the M1 parity harness (``tests/unit/indicators/test_calc_parity``)
-found to be either non-standard or outright defective across the runtime and
-regime paths:
+indicators that the M1 parity harness found to be either non-standard or
+outright defective across the runtime and regime paths (both since deleted:
+``shared/regime/``, and the streaming runtime on 2026-12-26):
 
-    * ``ADXCalculator``            -- textbook Wilder-smoothed ADX. The runtime
-      ``shared.indicators.streaming.calculations._calc_adx`` is already correct
-      Wilder ADX; ``shared/regime/adaptive_detector._calc_adx`` is NOT -- it
-      returns a single, SMA-smoothed DX (no directional-movement rule, no final
-      DX smoothing). This class is the correct implementation the detector should
-      delegate to.
+    * ``ADXCalculator``            -- textbook Wilder-smoothed ADX. The retired
+      runtime ``shared.indicators.streaming.calculations._calc_adx`` computed
+      the same correct Wilder ADX; the retired
+      ``shared/regime/adaptive_detector._calc_adx`` did NOT -- it returned a
+      single, SMA-smoothed DX (no directional-movement rule, no final DX
+      smoothing).
     * ``StochRSICalculator``       -- Stochastic RSI computed on a Wilder RSI
       series. There is currently NO producer of ``stochrsi_k``/``stochrsi_d`` in
       the codebase even though ``StochRSITrendEntry`` consumes them, so that
@@ -91,8 +91,8 @@ def wilder_rma(values: np.ndarray, period: int) -> np.ndarray:
     of Wilder smoothing; because +DI/-DI are ratios of two RMAs the sum-based
     original form (Wilder 1978) yields identical DI values.
 
-    This matches the smoothing used by the (correct) runtime ADX in
-    ``shared.indicators.streaming.calculations._calc_adx``.
+    This matches the smoothing the retired runtime ADX used
+    (``shared.indicators.streaming.calculations._calc_adx``, deleted 2026-12-26).
 
     Args:
         values: 1-D float array.

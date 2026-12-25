@@ -2,19 +2,21 @@
 
 The decoupled/monolith runtime historically computed RSI/Bollinger/MFI/ADX/
 Stochastic/RVOL with hand-rolled ``_calc_*`` methods on
-``shared.indicators.streaming.calculations.IndicatorCalculationMixin``. Those
-carry the runtime's *specific* conventions — first-delta-seeded Wilder RSI,
-sample-std (ddof=1) Bollinger, a lenient ADX warmup, fast %K Stochastic — which
-differ from TA-Lib's standard conventions on the short, early-session windows the
-runtime actually uses (see ``docs/analysis/2026-07-05-shadow-parity-realdata.md``).
+``shared.indicators.streaming.calculations.IndicatorCalculationMixin`` (deleted
+2026-12-26). Those carried the runtime's *specific* conventions —
+first-delta-seeded Wilder RSI, sample-std (ddof=1) Bollinger, a lenient ADX
+warmup, fast %K Stochastic — which differ from TA-Lib's standard conventions on
+the short, early-session windows that runtime used (see
+``docs/analysis/2026-07-05-shadow-parity-realdata.md``).
 
 To retire the duplicated math into the engine *without changing any live signal*,
 this backend hosts those exact algorithms behind the ``IndicatorBackend``
-interface. The runtime ``_calc_*`` become thin delegates to
-:func:`streaming_indicator_engine`; the math lives here, once. The no-code builder
-keeps using :func:`shared.indicators.engine.default_engine` (TA-Lib standard
-conventions) — the two engines are deliberately distinct because the builder wants
-standard indicators while the runtime must preserve its historical values.
+interface; the runtime ``_calc_*`` delegated to
+:func:`streaming_indicator_engine` until the runtime itself was deleted. The
+no-code builder keeps using :func:`shared.indicators.engine.default_engine`
+(TA-Lib standard conventions) — the two engines are deliberately distinct because
+the builder wants standard indicators while the runtime had to preserve its
+historical values.
 
 Each algorithm is copied verbatim from the pre-retirement ``_calc_*`` and pinned
 bit-for-bit by ``tests/unit/indicators/engine/test_streaming_backend_golden.py``.
