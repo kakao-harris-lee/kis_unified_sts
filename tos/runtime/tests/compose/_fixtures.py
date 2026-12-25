@@ -414,6 +414,7 @@ class _ConstructionConfigKwargs(TypedDict):
     outbound_side: str
     price_field_key: str | None
     shape_price_field_key: str | None
+    close_price_field_key: str | None
 
 
 class _ConstructionConfigKwargsPartial(TypedDict, total=False):
@@ -427,6 +428,7 @@ class _ConstructionConfigKwargsPartial(TypedDict, total=False):
     outbound_side: str
     price_field_key: str | None
     shape_price_field_key: str | None
+    close_price_field_key: str | None
 
 
 def construction_config(
@@ -442,6 +444,7 @@ def construction_config(
         "outbound_side": SIDE,
         "price_field_key": PRICE_FIELD_KEY,
         "shape_price_field_key": PRICE_FIELD_KEY,
+        "close_price_field_key": None,
     }
     base.update(overrides)
     return ConstructionConfig(**base)

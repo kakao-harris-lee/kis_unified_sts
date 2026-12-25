@@ -33,6 +33,7 @@ PUBLISHED = (
     "rsi_recovered",
     "eod",
     "close_tick_x100",
+    "exit_sell_price_x100",
 )
 
 
@@ -96,7 +97,7 @@ class TestTheDeclaredParameters:
         assert by_name["entry_window"].params == {"lo": 15, "hi": 345}
         assert str(by_name["eod"].params["at"]) == "15:15:00"
 
-    def test_it_publishes_exactly_the_fourteen_fields(self, document: Any) -> None:
+    def test_it_publishes_exactly_the_fifteen_fields(self, document: Any) -> None:
         assert tuple(entry.name for entry in document.publish) == PUBLISHED
 
 
