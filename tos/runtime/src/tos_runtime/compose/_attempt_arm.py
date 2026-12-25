@@ -9,12 +9,16 @@ from tos.egressgw import OrderConstructionStage, ProposedConstructionEnvelope
 from tos.venue import ActionClass
 
 __all__ = [
+    "CLOSE_EFFECT",
     "AttemptArm",
     "attempt_action_class",
     "attempt_position_effect",
     "attempt_reader",
     "attempt_side",
+    "price_field_key_for",
 ]
+
+CLOSE_EFFECT = "CLOSE"
 
 
 @dataclass(frozen=True)
@@ -53,3 +57,19 @@ def attempt_position_effect(stage: OrderConstructionStage) -> str | None:
     """The current attempt's position effect, or ``None`` when step 2 selected no arm."""
     arm = getattr(stage, "attempt", None)
     return None if arm is None else arm.position_effect
+
+
+def price_field_key_for(
+    arm: AttemptArm | None, *, base_key: str | None, close_key: str | None
+) -> str | None:
+    """``close_key`` for an arm that CLOSES a position, else ``base_key``.
+
+    The ONE rule the order price (step 2) and the shape price step 3 judges both
+    read, so a tenant cannot be composed with the two on different field keys —
+    nothing downstream compares them, so the judgement would pass on one price
+    while the send carried the other
+    (``docs/plans/2026-12-25-tos-exit-limit-adverse-ticks-design.md`` §3.3).
+    """
+    if arm is None or close_key is None:
+        return base_key
+    return close_key if arm.position_effect == CLOSE_EFFECT else base_key

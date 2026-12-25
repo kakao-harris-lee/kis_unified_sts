@@ -430,12 +430,13 @@ def test_min_bars_per_day_gate_drops_a_thin_session(
 
 _STOCK_TREE = "cp3-setup-d-stock-005930"
 _STOCK_SYMBOL = "005930"
+_STOCK_SNAPPED_PRICES = {"close_tick_x100", "exit_sell_price_x100"}
 
 
-def test_the_stock_declaration_adds_only_the_snapped_price_to_the_published_set() -> (
+def test_the_stock_declaration_adds_only_its_snapped_prices_to_the_published_set() -> (
     None
 ):
-    """The shipped stock tree over the committed synthetic frame: the snap entry adds"""
+    """The shipped stock tree over the committed synthetic frame: the snap entries add"""
     tree = produce_fields.REPO_ROOT / "config" / "tos_runtime" / _STOCK_TREE
     document = load_fields_file(tree / "fields.yaml")
     grids = tenant_grids(tree, document)
@@ -458,16 +459,18 @@ def test_the_stock_declaration_adds_only_the_snapped_price_to_the_published_set(
         record.raw_event_id for record in baseline
     ]
     for record, before in zip(snapped, baseline):
-        assert set(record.fields) - set(before.fields) == {"close_tick_x100"}
+        assert set(record.fields) - set(before.fields) == _STOCK_SNAPPED_PRICES
         assert {
             name: value
             for name, value in record.fields.items()
-            if name != "close_tick_x100"
+            if name not in _STOCK_SNAPPED_PRICES
         } == before.fields
 
 
-def test_the_producer_publishes_a_snap_walked_off_the_close() -> None:
-    """``offset_ticks`` reaches the journal through the live producer's own grid.
+def test_the_producer_publishes_the_exit_price_five_rungs_under_the_entry_price() -> (
+    None
+):
+    """The shipped stock declaration's ``offset_ticks`` reaches the journal (#1446).
 
     The committed 005930 frame stays inside the 100원 rung (64,700~73,600원), so
     five rungs down is exactly 500원 — no boundary is crossed and the expected
@@ -475,26 +478,15 @@ def test_the_producer_publishes_a_snap_walked_off_the_close() -> None:
     """
     tree = produce_fields.REPO_ROOT / "config" / "tos_runtime" / _STOCK_TREE
     document = load_fields_file(tree / "fields.yaml")
-    snapped = next(entry for entry in document.publish if entry.snap is not None)
-    snap = snapped.snap
-    assert snap is not None
-    walked = dataclasses.replace(
-        document,
-        publish=document.publish
-        + (
-            dataclasses.replace(
-                snapped,
-                name="exit_sell_price_x100",
-                snap=dataclasses.replace(snap, offset_ticks=-5),
-            ),
-        ),
-    )
     frame = rp.load_bars_csv(
         rp.load_golden_config()[0].bars_path.parent / f"{_STOCK_SYMBOL}.csv.gz"
     )
 
     records = produce_bars_declarative(
-        frame, symbol=_STOCK_SYMBOL, document=walked, grids=tenant_grids(tree, walked)
+        frame,
+        symbol=_STOCK_SYMBOL,
+        document=document,
+        grids=tenant_grids(tree, document),
     ).records
 
     assert records

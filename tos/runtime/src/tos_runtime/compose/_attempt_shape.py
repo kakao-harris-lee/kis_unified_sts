@@ -18,7 +18,7 @@ from tos.egressgw import (
 from tos.engine import StageRequest, StageVerdict
 from tos.venue import ActionClass
 
-from tos_runtime.compose._attempt_arm import AttemptArm
+from tos_runtime.compose._attempt_arm import AttemptArm, price_field_key_for
 from tos_runtime.compose._envelope_wiring import (
     SideDerivationRefused,
     build_construction_envelope,
@@ -131,11 +131,24 @@ class ProposalShapedConstructionStage(OrderConstructionStage):
         arms: tuple[AttemptArm, ...],
         loaded_ocp: LoadedOrderConstructionPolicy,
         entry_close_bound_reader: Callable[[], EntryCloseBound] | None = None,
+        price_field_key: str | None = None,
+        close_price_field_key: str | None = None,
         **stage_kwargs: Any,
     ) -> None:
-        super().__init__(envelope=arms[0].envelope, **stage_kwargs)
+        super().__init__(
+            envelope=arms[0].envelope, price_field_key=price_field_key, **stage_kwargs
+        )
         self._arm_stages = tuple(
-            (arm, OrderConstructionStage(envelope=arm.envelope, **stage_kwargs))
+            (
+                arm,
+                OrderConstructionStage(
+                    envelope=arm.envelope,
+                    price_field_key=price_field_key_for(
+                        arm, base_key=price_field_key, close_key=close_price_field_key
+                    ),
+                    **stage_kwargs,
+                ),
+            )
             for arm in arms
         )
         self._loaded_ocp = loaded_ocp

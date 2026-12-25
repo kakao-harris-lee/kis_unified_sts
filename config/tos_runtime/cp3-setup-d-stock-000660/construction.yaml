@@ -18,3 +18,7 @@ outbound_side: "BUY"
 #         통과하고 전송은 종가로 나간다 (설계 2026-12-16 §3.2)
 price_field_key: "close_tick_x100"
 shape_price_field_key: "close_tick_x100"
+
+# SAFETY: 청산 주문의 명령 가격과 거래소 허용 판정 가격은 둘 다 이 칸에서 읽는다 — 따로 두면
+#         판정은 한 값으로 통과하고 전송은 다른 값으로 나간다 (설계 2026-12-25 §3.3)
+close_price_field_key: "exit_sell_price_x100"

@@ -85,9 +85,12 @@ intended_use: "entry-decision"
 # 실험 B(RSI / Williams %R 되돌림, 운영자 결정 2026-11-19 §8-②)로 바뀌면서 Setup D 의 다섯
 # 필드(`z_x1000` · `hi_vol` · `stall_ok` · `reversal_ok` · `vwap_reverted`)가 빠지고 셋
 # (`rsi_oversold` · `wr_oversold` · `rsi_recovered`)이 들어와 열다섯에서 **열셋**이 됐고,
-# 호가 맞춤 칸 `close_tick_x100`(#1390) 이 더해져 **열넷**이다.
-# 주문 가격 칸은 `close_tick_x100` 이다(`construction.yaml::price_field_key` ·
-# `shape_price_field_key`, #1390). `close_x100` 은 전략과 무관하게 남는다 — 다른 독자가 읽는다.
+# 호가 맞춤 칸 `close_tick_x100`(#1390) 이 더해져 열넷이 됐고, 청산 지정가 칸
+# `exit_sell_price_x100`(#1446) 이 더해져 **열다섯**이다.
+# 진입 주문 가격 칸은 `close_tick_x100`(`construction.yaml::price_field_key` ·
+# `shape_price_field_key`, #1390), 청산 주문 가격 칸은 `exit_sell_price_x100`
+# (`construction.yaml::close_price_field_key`, #1446)이다. `close_x100` 은 전략과 무관하게
+# 남는다 — 다른 독자가 읽는다.
 fields:
   - field_key: "open_x100"
     unit: "index_point"
@@ -169,6 +172,13 @@ fields:
     max_age_ms: 800
   # SAFETY: 이 칸은 종가를 호가 사다리로 내린 값이고, 사다리 밖 가격인 봉에서는 생산자가 칸 자체를 쓰지 않는다 — 그 봉에서 이 칸은 `absent_from_payload` 로 UNKNOWN 이 되고(`tos_runtime/marketfeed/snapshot.py::_derive_field_state`) 이 칸을 읽는 규칙만 거짓이 된다. 빈 값·0 으로 채우면 그것이 가격으로 전송된다.
   - field_key: "close_tick_x100"
+    unit: "index_point"
+    scale: "hundredths"
+    multiplier: "100"
+    sign: "unsigned"
+    max_age_ms: 800
+  # SAFETY: 이 칸은 청산 매도가 나가는 가격이고, 여기서 빠지면 그 트리의 모든 청산이 거부된다 — 런타임은 주문 가격 칸의 등재를 부팅에서 보지 않는다. 사다리 밖 가격인 봉에서는 생산자가 칸 자체를 쓰지 않고, 그 봉의 청산은 전송되지 않는다(fail-closed).
+  - field_key: "exit_sell_price_x100"
     unit: "index_point"
     scale: "hundredths"
     multiplier: "100"

@@ -437,12 +437,14 @@ def _build_construction_stages(
         command_id=inputs.identities.command_id,
         generation=inputs.identities.generation,
         price_field_key=construction.price_field_key,
+        close_price_field_key=construction.close_price_field_key,
     )
     venue_stage = VenueServiceStage(
         venue_service,
         construction_stage,
         construction.action_class,
         construction.shape_price_field_key,
+        close_price_field_key=construction.close_price_field_key,
         construction_rules=loaded_ocp.construction_rules,
         attempt_reader=attempt_reader(construction_stage),
     )

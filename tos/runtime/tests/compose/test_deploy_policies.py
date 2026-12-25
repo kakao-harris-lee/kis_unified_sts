@@ -364,7 +364,7 @@ def test_the_adopted_max_age_ms_is_the_kernel_budget_label_stamped_bars_cannot_m
 
 
 def test_tenant_construction_price_field_keys_are_declared_critical_inputs() -> None:
-    """``construction.yaml``'s two price field keys must name fields the SAME tree's"""
+    """Every price field key ``construction.yaml`` carries must name a field the SAME tree's"""
     construction = yaml.safe_load(
         (_TENANT_DIR / "construction.yaml").read_text(encoding="utf-8")
     )
@@ -373,8 +373,14 @@ def test_tenant_construction_price_field_keys_are_declared_critical_inputs() -> 
     )
     declared = {entry["field_key"] for entry in critical_input["fields"]}
 
-    for key_name in ("price_field_key", "shape_price_field_key"):
-        key = construction[key_name]
+    for key_name in (
+        "price_field_key",
+        "shape_price_field_key",
+        "close_price_field_key",
+    ):
+        key = construction.get(key_name)
+        if key is None:
+            continue
         assert key in declared, (
             f"construction.yaml::{key_name} = {key!r} is not declared by this tree's "
             f"critical_input_policy.yaml (declared: {sorted(declared)})"
