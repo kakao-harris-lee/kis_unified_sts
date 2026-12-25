@@ -1,0 +1,21 @@
+# 연구 단계(Gate 3 전) 가정 값. 계획 docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md §4.3 · §8 · §9.
+# SAFETY: null 은 «아직 아무도 정하지 않았다» 다 — 임의의 기본값을 채우면 운영자가 정한 적 없는 슬리피지·미체결 가정으로 알파를 판정하게 되므로, null 이 하나라도 있으면 보수 시나리오를 돌리지 않고 성과 판정을 STRATEGY_ALPHA_UNPROVEN 으로 둔다
+
+conservative_fill:
+  # 출하 트리 다섯이 모두 발행하는 봉 고가·저가 필드. 트리가 무엇을 발행하는지의 사실이지 가정이 아니다.
+  bar_high_field: high_x100
+  bar_low_field: low_x100
+  # 지정가를 몇 틱 관통해야 체결로 보는가. 0 은 «닿기만 하면 체결» 이고, 이 값이 클수록 보수적이다.
+  limit_penetration_ticks: null
+  # 체결가에 불리한 쪽으로 더할 틱 수.
+  adverse_slippage_ticks: null
+  # 관통한 봉에서 체결되는 수량의 비율(0 초과 1 이하). 1 은 전량 체결이다.
+  partial_fill_ratio: null
+  # 미체결 지정가를 다음 봉 가격으로 다시 내는 횟수. 0 이면 한 봉 뒤 취소한다.
+  reprice_bars: null
+
+daily_metrics:
+  # 일 단위 순환 블록 부트스트랩의 블록 길이(거래일). 자기상관이 남는 구간 길이라 운영자가 정한다.
+  block_days: null
+  bootstrap_draws: 2000
+  bootstrap_seed: 0

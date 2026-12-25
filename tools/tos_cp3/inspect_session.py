@@ -201,6 +201,7 @@ def build_argv(
     window_to: str | None = None,
     as_json: bool = False,
     next_bar_fill_field: str | None = None,
+    conservative_fill: str | None = None,
     executable: str | None = None,
 ) -> list[str]:
     """The child process's argv for ``paths``."""
@@ -226,6 +227,8 @@ def build_argv(
         argv += ["--to", window_to]
     if next_bar_fill_field is not None:
         argv += ["--next-bar-fill-field", next_bar_fill_field]
+    if conservative_fill is not None:
+        argv += ["--conservative-fill", conservative_fill]
     if as_json:
         argv.append("--json")
     return argv
@@ -263,6 +266,7 @@ def run(
     as_json: bool = False,
     with_evidence: bool = True,
     next_bar_fill_field: str | None = None,
+    conservative_fill: str | None = None,
     runner: Runner = _subprocess_runner,
 ) -> InspectRun:
     """Resolve ``session`` and render its inspection."""
@@ -292,6 +296,7 @@ def run(
             window_to=window_to,
             as_json=as_json,
             next_bar_fill_field=next_bar_fill_field,
+            conservative_fill=conservative_fill,
         ),
         env,
     )

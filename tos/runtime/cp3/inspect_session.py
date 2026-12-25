@@ -23,6 +23,7 @@ from tos_runtime.marketfeed.journal import JournalError, JsonLinesObservationJou
 from tos_runtime.strategy.resolve import POSITION_DSL_FIELDS
 
 from ._base import Cp3RunnerRefusal
+from .conservative_fill import plan_from_json
 from .inspect_evidence import BarEvidence, read_bar_evidence
 from .inspect_report import (
     ENGINE_OUTCOME_SHAPES,
@@ -642,6 +643,7 @@ def inspect_session(
     window_to: str | None = None,
     session_name: str | None = None,
     next_bar_fill_field: str | None = None,
+    conservative_fill: str | None = None,
 ) -> InspectReport:
     """Inspect one recorded session's bars against its own authored policy."""
     declared = load_simulation_config(_config_dir(bindings_path))
@@ -666,19 +668,29 @@ def inspect_session(
         else {}
     )
     # SAFETY: a recorded session is never simulated — the stored payload is what the engine actually read, so re-deriving a position there would show per-compare verdicts for a holding the engine never saw and hide the very divergence this tool exists to find
+    if next_bar_fill_field is not None and conservative_fill is not None:
+        # SAFETY: 두 연구 모델은 같은 결정을 서로 다른 가격에 체결한다 — 하나만 돈다
+        raise Cp3RunnerRefusal(
+            f"{bindings_path.parent}: a next-bar fill field and the conservative "
+            "scenario are two fill models; name one"
+        )
+    try:
+        plan = None if conservative_fill is None else plan_from_json(conservative_fill)
+    except ValueError as exc:
+        raise Cp3RunnerRefusal(f"{bindings_path.parent}: {exc}") from exc
     simulation = (
         PositionSimulation(
             declared,
             side=_held_side(content.direction, strategy_path=strategy_path),
-            fill=fill_model_for(next_bar_fill_field),
+            fill=fill_model_for(next_bar_fill_field, plan),
         )
         if declared is not None and data_dir is None
         else None
     )
-    if next_bar_fill_field is not None and simulation is None:
-        # SAFETY: a research fill model with nothing to fill is refused, not ignored — a report that silently kept the recorded (or absent) position would be read as the next-bar model's table, and the next step picks stop/target bounds off exactly that table (plan §4.3: a research tree turns position_context on)
+    if (next_bar_fill_field is not None or plan is not None) and simulation is None:
+        # SAFETY: a research fill model with nothing to fill is refused, not ignored — a report that silently kept the recorded (or absent) position would be read as the research model's table, and the next step picks stop/target bounds off exactly that table (plan §4.3: a research tree turns position_context on)
         raise Cp3RunnerRefusal(
-            f"{bindings_path.parent}: a next-bar fill field was named, but this "
+            f"{bindings_path.parent}: a research fill model was named, but this "
             "inspection simulates no position — either the tree declares no "
             "position_context.enabled, or --data-dir asked for a recorded session, "
             "whose stored position is what the engine read and is never re-filled"
@@ -737,6 +749,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--to", dest="window_to", default=None, metavar="HH:MM")
     parser.add_argument("--session-name", default=None)
     parser.add_argument(
+        "--conservative-fill",
+        default=None,
+        metavar="JSON",
+        help=(
+            "conservative scenario (plan §4.3): the assumptions, as the JSON object "
+            "tools/tos_cp3/research_config.py reads from config/tos_research.yaml"
+        ),
+    )
+    parser.add_argument(
         "--next-bar-fill-field",
         default=None,
         metavar="FIELD_KEY",
@@ -762,6 +783,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             window_to=args.window_to,
             session_name=args.session_name,
             next_bar_fill_field=args.next_bar_fill_field,
+            conservative_fill=args.conservative_fill,
         )
     except Cp3RunnerRefusal as exc:
         print(f"inspect refused: {exc}", file=sys.stderr)

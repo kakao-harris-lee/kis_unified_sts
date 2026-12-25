@@ -15,6 +15,7 @@ import yaml
 
 from tools.tos_cp3 import hypothetical_pnl as hp
 from tools.tos_cp3 import replay as rp
+from tools.tos_cp3.research_metrics import ALPHA_UNPROVEN
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -22,6 +23,12 @@ SHIPPED_TREE = REPO_ROOT / "config" / "tos_runtime" / "cp3-setup-d-stock-000660"
 SYMBOL = "000660"
 
 OFF_TREE = "cp3-setup-d-stock-005930"
+
+FUTURES_TREE = "cp3-setup-d-long"
+FUTURES_SYMBOL = "A05610"
+FUTURES_BARS_CSV = (
+    REPO_ROOT / "tests" / "fixtures" / "tos" / "replay" / "bars" / "A05610.csv.gz"
+)
 OFF_SYMBOL = "005930"
 
 STOP_RULE_ID = "R5-EXIT-STOP-LOSS"
@@ -175,9 +182,60 @@ def test_only_the_research_run_names_its_fill_model_in_the_golden_header(
     assert "position_fill_model" not in dict(rp.golden_header(shipped))
 
 
-def test_the_golden_mode_refuses_the_research_fill_model() -> None:
+@pytest.mark.parametrize(
+    "model",
+    [
+        ["--next-bar-fill-field", FILL_FIELD],
+        ["--conservative-fill"],
+    ],
+)
+def test_the_golden_mode_refuses_a_research_fill_model(model: list[str]) -> None:
     """정답은 참고 모델의 표 하나뿐이다 — 다른 체결 가정으로 갱신되면 안 된다."""
-    assert rp.main(["--golden", "check", "--next-bar-fill-field", FILL_FIELD]) == 2
+    assert rp.main(["--golden", "check", *model]) == 2
+
+
+def test_the_conservative_scenario_halts_while_its_assumptions_are_unset() -> None:
+    """운영자가 슬리피지·미체결 가정을 정하기 전에는 돌지 않는다(계획 §8 · §9)."""
+    code = rp.main(
+        [
+            "--tree",
+            FUTURES_TREE,
+            "--symbol",
+            FUTURES_SYMBOL,
+            "--bars-csv",
+            str(FUTURES_BARS_CSV),
+            "--conservative-fill",
+        ]
+    )
+
+    assert code == 2
+
+
+def test_the_conservative_scenario_refuses_a_stock_tree() -> None:
+    """주식 호가단위는 가격대별 사다리라 계약 규격 한 칸의 틱으로 관통을 잴 수 없다."""
+    with pytest.raises(rp.ReplayError):
+        rp.replay(
+            SHIPPED_TREE.name,
+            symbol=SYMBOL,
+            bars=_frame(),
+            min_bars_per_day=0,
+            conservative_fill=True,
+        )
+
+
+def test_the_research_run_halts_its_judgment_while_slippage_is_unset(
+    research: rp.ReplayResult,
+) -> None:
+    """비용 가정이 비어 있으면 일별 지표를 내지 않는다 — 비용 전 수가 성과로 읽힌다."""
+    assert research.research is not None
+    assert research.research["verdict"] == ALPHA_UNPROVEN
+    assert research.research["halts"]
+    assert "sharpe_daily_annualized" not in research.research
+
+
+def test_the_reference_run_carries_no_daily_metrics(shipped: rp.ReplayResult) -> None:
+    """그 봉 전량 체결로 낸 Sharpe 는 알파 판정에 쓰지 않는 수다 — 같은 칸에 싣지 않는다."""
+    assert shipped.research is None
 
 
 def test_the_replay_simulates_a_position_and_says_so(

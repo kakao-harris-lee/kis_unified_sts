@@ -56,6 +56,16 @@ from tools.tos_cp3.produce_fields import (  # noqa: E402
     produce_bars_declarative,
     resolve_open_anchor,
 )
+from tools.tos_cp3.research_config import (  # noqa: E402
+    DailyMetricsConfig,
+    ResearchConfigError,
+    load_research_assumptions,
+)
+from tools.tos_cp3.research_metrics import (  # noqa: E402
+    ALPHA_UNPROVEN,
+    daily_after_cost_krw,
+    research_metrics,
+)
 
 __all__ = [
     "BARS_CSV_COLUMNS",
@@ -64,6 +74,7 @@ __all__ = [
     "ENTRY_UNIT_UNAVAILABLE",
     "FAKE_ACCOUNT",
     "FAKE_REVISION",
+    "FILL_MODEL_CONSERVATIVE",
     "FILL_MODEL_SAME_BAR",
     "FILL_PRICE_UNUSABLE",
     "GAP_EXIT_FIRST_VISIBLE_BAR",
@@ -148,6 +159,7 @@ ENTRY_SIZE_DENIED = "entry_size_denied"
 # 문자열이어야 한다 — `tools/` 는 방화벽 때문에 런타임을 import 하지 못하므로 사본이고,
 # 어긋나면 정답 머리가 연구 모델로 돈 표를 참고 모델의 표로 적는다
 FILL_MODEL_SAME_BAR = "same_bar_price"
+FILL_MODEL_CONSERVATIVE = "conservative_limit"
 FILL_PRICE_UNUSABLE = "fill_price_unusable"
 
 NOT_AN_ORDER = (
@@ -215,6 +227,7 @@ class ReplayResult:
     # SAFETY: 분봉이 어디서 왔는지는 정답 머리에 실린다 — 합성 가격으로 뽑은 가상 손익을
     # 시장 역사로 읽는 것을 막는 유일한 표시다
     bars_source: str = MISSING
+    research: dict[str, Any] | None = None
 
     @property
     def bars(self) -> list[dict[str, Any]]:
@@ -552,6 +565,7 @@ def replay(
     seed_sessions: int = 0,
     bars_source: str = MISSING,
     next_bar_fill_field: str | None = None,
+    conservative_fill: bool = False,
     workdir: Path | None = None,
 ) -> ReplayResult:
     """분봉 → 필드 → 결정 → 가상 손익. 임시 디렉터리 하나만 쓴다."""
@@ -567,6 +581,7 @@ def replay(
             seed_sessions=seed_sessions,
             bars_source=bars_source,
             next_bar_fill_field=next_bar_fill_field,
+            conservative_fill=conservative_fill,
         )
     with tempfile.TemporaryDirectory(prefix="tos-replay-") as temporary:
         return _replay_in(
@@ -579,6 +594,7 @@ def replay(
             seed_sessions=seed_sessions,
             bars_source=bars_source,
             next_bar_fill_field=next_bar_fill_field,
+            conservative_fill=conservative_fill,
         )
 
 
@@ -593,6 +609,7 @@ def _replay_in(
     seed_sessions: int,
     bars_source: str = MISSING,
     next_bar_fill_field: str | None = None,
+    conservative_fill: bool = False,
 ) -> ReplayResult:
     """:func:`replay` 의 본체 — 작업 디렉터리가 정해진 뒤."""
     try:
@@ -632,6 +649,7 @@ def _replay_in(
         symbol=symbol,
         records=produced.records,
         next_bar_fill_field=next_bar_fill_field,
+        conservative_fill=conservative_fill,
     )
     bars = inspected.get("bars")
     bars = bars if isinstance(bars, list) else []
@@ -640,6 +658,9 @@ def _replay_in(
         # 날짜를 붙이지 않으면 다른 날 09:31 두 개가 한 줄로 접히고 거래도 날짜 없이 적힌다
         bar["time_kst"] = bar_label(bar)
     fills = _relabel_fills(inspected, bars)
+    pnl = _hypothetical(
+        facts, symbol=symbol, render_dir=render_dir, bars=bars, fills=fills
+    )
 
     return ReplayResult(
         facts=facts,
@@ -652,10 +673,9 @@ def _replay_in(
         omitted=tuple(produced.omitted),
         document=inspected,
         runs=decision_runs(bars),
-        pnl=_hypothetical(
-            facts, symbol=symbol, render_dir=render_dir, bars=bars, fills=fills
-        ),
+        pnl=pnl,
         bars_source=bars_source,
+        research=_research_block(inspected, pnl),
     )
 
 
@@ -697,6 +717,7 @@ def _inspect_rendered(
     symbol: str,
     records: Sequence[FieldRecord],
     next_bar_fill_field: str | None = None,
+    conservative_fill: bool = False,
 ) -> tuple[dict[str, Any], Path]:
     """저널을 쓰고 트리를 렌더해, ``sts tos inspect`` 와 같은 하위 프로세스로 넘긴다."""
     session_dir = workdir / f"replay-{facts.tree_id}"
@@ -726,6 +747,9 @@ def _inspect_rendered(
         as_json=True,
         with_evidence=False,
         next_bar_fill_field=next_bar_fill_field,
+        conservative_fill=(
+            _conservative_plan(facts, symbol=symbol) if conservative_fill else None
+        ),
     )
     if outcome.exit_code != 0:
         raise ReplayError(
@@ -791,6 +815,103 @@ def _hypothetical(
     )
 
 
+def _published_scale(fields_doc: Mapping[str, Any], keys: Sequence[str]) -> int:
+    """``keys`` 가 모두 같은 배수로 발행될 때 그 배수. 다르거나 없으면 거부한다."""
+    found: dict[str, int] = {}
+    for entry in fields_doc.get("publish") or []:
+        if not isinstance(entry, dict) or entry.get("as") not in keys:
+            continue
+        scale = entry.get("scale")
+        mult = scale.get("mult") if isinstance(scale, dict) else 1
+        if isinstance(mult, bool) or not isinstance(mult, int) or mult <= 0:
+            raise ReplayError(f"{entry.get('as')}: 발행 배수가 양의 정수가 아니다")
+        found[str(entry.get("as"))] = mult
+    missing = [key for key in keys if key not in found]
+    if missing:
+        raise ReplayError(f"트리가 {', '.join(missing)} 를 발행하지 않는다")
+    scales = set(found.values())
+    if len(scales) != 1:
+        # SAFETY: 고가·저가가 서로 다른 배수로 실리면 틱 수를 한쪽 배수로 환산한 관통 조건이 다른 쪽에서 100배 틀린다 — 체결되지 않을 지정가가 전부 체결된 것으로 보인다
+        raise ReplayError(f"체결 가격 필드들의 발행 배수가 서로 다르다: {found}")
+    return scales.pop()
+
+
+def _conservative_plan(facts: TenantFacts, *, symbol: str) -> str:
+    """보수 시나리오 가정을 점검 하위 프로세스가 읽는 JSON 으로 — 전부 설정에서 읽는다."""
+    if facts.asset_class != "futures":
+        # SAFETY: 주식 호가단위는 가격대별 사다리이고 `stock_contract_spec.tick_size_points` 는 그 사다리의 공통 약수(1원)일 뿐이다 — 그 값으로 관통을 재면 실제 호가 한 틱의 100분의 1 을 관통으로 쳐서 미체결이 전부 체결로 뒤집힌다
+        raise ReplayError(
+            f"{facts.tree_id}: 보수 시나리오는 선물 트리에서만 돈다 — 주식 호가단위는 "
+            "가격대별 사다리라 계약 규격 한 칸으로 표현되지 않는다"
+        )
+    try:
+        assumptions = load_research_assumptions()
+    except ResearchConfigError as exc:
+        raise ReplayError(str(exc)) from exc
+    unset = assumptions.conservative_fill.unset()
+    if unset:
+        # SAFETY: 정해지지 않은 가정을 기본값으로 채우지 않고 멈춘다(계획 §8 · §9) — 임의의 슬리피지·미체결 가정으로 낸 수는 성과 판정으로 읽히고, 그 판정이 실전 전환의 입력이 된다
+        raise ReplayError(
+            f"성과 판정 중단({ALPHA_UNPROVEN}): 보수 시나리오 가정이 비어 있다 — "
+            f"config/tos_research.yaml 의 {', '.join(unset)} 를 운영자가 정해야 한다"
+        )
+    fill = assumptions.conservative_fill
+    fields_doc = yaml.safe_load(
+        fields_yaml_of(facts.tree_dir).read_text(encoding="utf-8")
+    )
+    scale = _published_scale(fields_doc, (fill.bar_high_field, fill.bar_low_field))
+    spec = contract_spec_for(
+        symbol,
+        asset_class=facts.asset_class,
+        execution_yaml=export_bars.CONTRACT_SPEC_CONFIG,
+    )
+    tick_units = round(spec.tick_size_points * scale)
+    if tick_units < 1:
+        raise ReplayError(
+            f"{spec.name}: 틱 {spec.tick_size_points} 가 발행 배수 {scale} 에서 "
+            "정수 한 칸이 되지 않는다"
+        )
+    return json.dumps(
+        {
+            "bar_high_field": fill.bar_high_field,
+            "bar_low_field": fill.bar_low_field,
+            "tick_units": tick_units,
+            "limit_penetration_ticks": fill.limit_penetration_ticks,
+            "adverse_slippage_ticks": fill.adverse_slippage_ticks,
+            "partial_fill_ratio": fill.partial_fill_ratio,
+            "reprice_bars": fill.reprice_bars,
+        }
+    )
+
+
+def _research_block(
+    inspected: Mapping[str, Any], pnl: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """연구 체결 모델로 돈 구간의 일별 비용 후 지표, 참고 모델이면 ``None``."""
+    position = inspected.get("position")
+    simulation = position.get("simulation") if isinstance(position, dict) else None
+    if not isinstance(simulation, dict):
+        return None
+    model = str(simulation.get("fill_model_id"))
+    if model == FILL_MODEL_SAME_BAR:
+        # SAFETY: 참고 모델의 표에는 일별 지표를 붙이지 않는다(계획 §4.3) — 그 봉 전량 체결 가정으로 낸 Sharpe 는 알파 판정에 쓰지 않는 수인데, 같은 칸에 실리면 다음 단계가 둘을 구분하지 않는다
+        return None
+    daily, halts = daily_after_cost_krw(pnl)
+    metrics: DailyMetricsConfig | None = None
+    try:
+        metrics = load_research_assumptions().daily_metrics
+    except ResearchConfigError as exc:
+        halts = (*halts, f"RESEARCH_CONFIG_UNREADABLE: {exc}")
+    return research_metrics(
+        daily,
+        halts=halts,
+        fill_model_id=model,
+        block_days=None if metrics is None else metrics.block_days,
+        draws=2000 if metrics is None else metrics.bootstrap_draws,
+        seed=0 if metrics is None else metrics.bootstrap_seed,
+    )
+
+
 def _position_header(result: ReplayResult) -> tuple[tuple[str, str], ...]:
     """포지션을 켠 트리만 갖는 머리 줄 — 꺼진 트리의 정답은 바이트 동일하게 남는다."""
     facts = result.simulation
@@ -812,14 +933,14 @@ def _position_header(result: ReplayResult) -> tuple[tuple[str, str], ...]:
     )
     if facts.get("fill_model_id") == FILL_MODEL_SAME_BAR:
         return rows
-    # SAFETY: 연구 체결 모델로 돈 표만 이 세 줄을 갖는다 — 참고 모델의 커밋된 정답은 바이트 그대로 남고, 연구 모델의 표는 자기가 그 모델의 것임을 머리에 적는다. 적지 않으면 다음 단계가 다른 체결 가정의 표에서 손절·목표 임계를 고른다
-    return rows + (
-        ("position_fill_model", str(facts.get("fill_model_id"))),
-        ("position_fill_price_field", str(facts.get("fill_price_field_key"))),
-        (
-            f"position_{FILL_PRICE_UNUSABLE}",
-            str(result.unfilled.get(FILL_PRICE_UNUSABLE, 0)),
-        ),
+    # SAFETY: 연구 체결 모델로 돈 표만 이 줄들을 갖는다 — 참고 모델의 커밋된 정답은 바이트 그대로 남고, 연구 모델의 표는 자기가 그 모델의 것임을 머리에 적는다. 적지 않으면 다음 단계가 다른 체결 가정의 표에서 손절·목표 임계를 고른다
+    rows += (("position_fill_model", str(facts.get("fill_model_id"))),)
+    field_key = facts.get("fill_price_field_key")
+    if field_key is not None:
+        rows += (("position_fill_price_field", str(field_key)),)
+    unfilled = result.unfilled
+    return rows + tuple(
+        (f"position_{reason}", str(unfilled[reason])) for reason in sorted(unfilled)
     )
 
 
@@ -1237,7 +1358,6 @@ def _round_trip_lines(result: ReplayResult) -> list[str]:
         lines.append(
             "체결되지 않은 결정: "
             + " · ".join(f"{key} {unfilled[key]}" for key in sorted(unfilled))
-            + " — 체결 봉에 그 필드 값이 쓸 수 없었다"
         )
     open_fill = result.position.get("open_fill")
     if isinstance(open_fill, dict):
@@ -1249,8 +1369,47 @@ def _round_trip_lines(result: ReplayResult) -> list[str]:
     if pending is not None:
         lines.append(
             f"미체결: {pending.get('decided_time_kst')} "
-            f"{pending.get('rule_id')} {pending.get('decision_kind')} — "
-            "체결할 다음 봉이 없다"
+            f"{pending.get('rule_id')} {pending.get('decision_kind')} @ "
+            f"{pending.get('limit_price')} — 체결할 다음 봉이 없다"
+        )
+    return lines + _research_lines(result)
+
+
+def _research_lines(result: ReplayResult) -> list[str]:
+    """연구 체결 모델로 돈 구간의 일별 비용 후 지표 — 참고 모델이면 아무 줄도 없다."""
+    research = result.research
+    if research is None:
+        return []
+    verdict = research.get("verdict")
+    if verdict is not None:
+        return [
+            f"{verdict}: {' · '.join(str(halt) for halt in research.get('halts') or ())}"
+            + " — 일별 비용 후 지표를 내지 않는다"
+        ]
+    lines = [
+        f"일별 비용 후 ({research.get('days')}일) · "
+        f"합계 {_krw(research.get('total_after_cost_krw'))} 원 · "
+        f"Sharpe(연율) {research.get('sharpe_daily_annualized')} · "
+        f"MDD {_krw(research.get('mdd_krw'))} 원 · "
+        f"최악 일손익 {_krw(research.get('worst_day_krw'))} 원 · "
+        f"연속 손실 {research.get('max_loss_streak_days')}일"
+    ]
+    bootstrap = research.get("block_bootstrap")
+    if isinstance(bootstrap, dict):
+        percentiles = bootstrap.get("total_after_cost_krw") or {}
+        lines.append(
+            f"블록 부트스트랩 (블록 {bootstrap.get('block_days')}일 · "
+            f"{bootstrap.get('draws')}회 · seed {bootstrap.get('seed')}) · "
+            f"합계 p5 {_krw(percentiles.get('p5'))} · p50 {_krw(percentiles.get('p50'))} · "
+            f"p95 {_krw(percentiles.get('p95'))} · 손실 비율 {bootstrap.get('loss_share')}"
+        )
+    open_position = result.pnl.get("open_position")
+    if isinstance(open_position, dict):
+        # SAFETY: 보유 중 평가손익은 일별 합계에 넣지 않고 따로 적는다(계획 §4.3) — 아직 닫히지 않은 포지션의 평가손익을 실현 손익과 더하면 그날의 Sharpe 가 아직 일어나지 않은 결과로 좋아진다
+        lines.append(
+            f"보유 중 평가손익 (합계에 넣지 않음): "
+            f"{_krw(open_position.get('unrealized_pnl_krw'))} 원 · "
+            f"기준 {open_position.get('basis')}"
         )
     return lines
 
@@ -1301,6 +1460,7 @@ def render_json(result: ReplayResult) -> str:
         "per_session": _per_session(result),
         "decision_runs": [dataclasses.asdict(run) for run in result.runs],
         "hypothetical_pnl": result.pnl,
+        "research": result.research,
         "inspection": result.document,
     }
     return json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
@@ -1365,6 +1525,14 @@ def _parser() -> argparse.ArgumentParser:
         "--market-open",
         default="auto",
         help="개장 앵커 HH:MM, 또는 'auto'(선물은 시대 규칙, 주식은 설정의 정규장 개장)",
+    )
+    parser.add_argument(
+        "--conservative-fill",
+        action="store_true",
+        help=(
+            "보수 체결 시나리오(계획 §4.3): 지정가 미체결 · 부분 체결 · 갭 · 재지정을 "
+            "config/tos_research.yaml 의 가정으로 돌린다. 가정이 비어 있으면 거부한다"
+        ),
     )
     parser.add_argument(
         "--next-bar-fill-field",
@@ -1447,10 +1615,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"wrote {_relative(target)} ({rows} synthetic bars)")
             return 0
         if args.golden is not None:
-            if args.next_bar_fill_field is not None:
+            if args.next_bar_fill_field is not None or args.conservative_fill:
                 # SAFETY: 정답은 참고 모델의 것 하나뿐이다 — 연구 모델로 `--golden update` 를 돌리면 커밋된 정답이 다른 체결 가정의 표로 조용히 바뀐다
                 raise ReplayError(
-                    "--golden 은 --next-bar-fill-field 와 함께 쓰지 않는다. 커밋된 "
+                    "--golden 은 연구 체결 모델과 함께 쓰지 않는다. 커밋된 "
                     "정답은 참고 체결 모델의 표다 — 연구 모델의 표는 --tree 로 따로 "
                     "돌려 그 머리의 position_fill_model 로 구분한다"
                 )
@@ -1480,6 +1648,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             seed_sessions=args.seed_sessions,
             bars_source=_bars_source_of(args),
             next_bar_fill_field=args.next_bar_fill_field,
+            conservative_fill=args.conservative_fill,
         )
     except ReplayError as exc:
         print(f"replay refused: {exc}", file=sys.stderr)

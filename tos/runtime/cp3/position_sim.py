@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -51,6 +51,13 @@ from tos_runtime.venue import (
 )
 
 from ._base import Cp3RunnerRefusal
+from .conservative_fill import (
+    FILL_MODEL_CONSERVATIVE,
+    LIMIT_UNFILLED,
+    UNFILLED_REASONS,
+    ConservativeFillPlan,
+    resolve_fill,
+)
 
 __all__ = [
     "CARRIES_ACROSS_SESSIONS",
@@ -170,11 +177,12 @@ class FillModel:
     name: str
     price_field_key: str | None
     note: str
+    plan: ConservativeFillPlan | None = None
 
     @property
     def fills_next_bar(self) -> bool:
         """Whether a decision waits for the next bar instead of filling on its own."""
-        return self.price_field_key is not None
+        return self.price_field_key is not None or self.plan is not None
 
     def as_json(self) -> dict[str, object]:
         """The model facts every report carries, so no table is read as the other model's."""
@@ -182,6 +190,9 @@ class FillModel:
             "fill_model_id": self.name,
             "fill_price_field_key": self.price_field_key,
             "fill_model": self.note,
+            "conservative_fill": (
+                None if self.plan is None else self.plan.model_dump(mode="json")
+            ),
         }
 
 
@@ -190,8 +201,18 @@ SAME_BAR_FILL = FillModel(
 )
 
 
-def fill_model_for(next_bar_fill_field: str | None) -> FillModel:
-    """The fill model this run uses — the reference one unless a next-bar field is named."""
+def fill_model_for(
+    next_bar_fill_field: str | None = None,
+    conservative: ConservativeFillPlan | None = None,
+) -> FillModel:
+    """The fill model this run uses — the reference one unless a research model is asked for."""
+    if conservative is not None:
+        return FillModel(
+            name=FILL_MODEL_CONSERVATIVE,
+            price_field_key=None,
+            note=conservative.note(),
+            plan=conservative,
+        )
     if next_bar_fill_field is None:
         return SAME_BAR_FILL
     return FillModel(
@@ -286,6 +307,8 @@ class _PendingFill:
     held_qty: int | None
     decided_raw_event_id: str
     decided_time_kst: str
+    limit_price: int
+    reprices_left: int = 0
 
     def as_json(self) -> dict[str, object]:
         """The decision no bar filled, as the report publishes it."""
@@ -295,6 +318,7 @@ class _PendingFill:
             "held_qty": self.held_qty,
             "decided_raw_event_id": self.decided_raw_event_id,
             "decided_time_kst": self.decided_time_kst,
+            "limit_price": self.limit_price,
         }
 
 
@@ -422,7 +446,12 @@ class PositionSimulation:
             ENTRY_UNIT_UNAVAILABLE: 0,
             ENTRY_SIZE_DENIED: 0,
         }
-        self._unfilled: dict[str, int] = {FILL_PRICE_UNUSABLE: 0}
+        self._unfilled: dict[str, int] = (
+            dict.fromkeys(UNFILLED_REASONS, 0)
+            if fill.plan is not None
+            else {FILL_PRICE_UNUSABLE: 0}
+        )
+        self._reprices = 0 if fill.plan is None else fill.plan.reprice_bars
 
     @property
     def fill(self) -> FillModel:
@@ -638,21 +667,17 @@ class PositionSimulation:
         pending, self._pending = self._pending, None
         if pending is None:
             return
-        field_key = self._fill.price_field_key
-        assert field_key is not None
-        price = _exact_positive_int(values.get(field_key))
+        price, held_qty = self._fill_price(pending, values)
         if price is None:
-            # SAFETY: a decision whose own fill bar has no usable price is counted and DROPPED, never carried to a later bar — filling it further on would report an entry at a price this model never named, and dropping it silently would make the day look as though it decided less than it did
-            self._unfilled[FILL_PRICE_UNUSABLE] += 1
             return
         # SAFETY: this bar is self._ordinal + 1 because apply() has not counted it yet — the two live-gap counts are bar DISTANCES from the fill, so a fill recorded one ordinal early would miss both
         ordinal = self._ordinal + 1
         if pending.decision_kind == ACTION_KIND:
-            assert pending.held_qty is not None
+            assert held_qty is not None
             self._enter(
                 rule_id=pending.rule_id,
                 price=price,
-                held_qty=pending.held_qty,
+                held_qty=held_qty,
                 as_of_ms=as_of_ms,
                 raw_event_id=raw_event_id,
                 time_kst=time_kst,
@@ -670,6 +695,48 @@ class PositionSimulation:
             time_kst=time_kst,
             ordinal=ordinal,
         )
+
+    def _fill_price(
+        self, pending: _PendingFill, values: Mapping[str, ScalarValue]
+    ) -> tuple[int | None, int | None]:
+        """``(이 봉의 체결가, 체결 수량)`` — 체결되지 않으면 ``(None, None)`` 이고 그 사유를 센다."""
+        plan = self._fill.plan
+        if plan is None:
+            field_key = self._fill.price_field_key
+            assert field_key is not None
+            price = _exact_positive_int(values.get(field_key))
+            if price is None:
+                # SAFETY: a decision whose own fill bar has no usable price is counted and DROPPED, never carried to a later bar — filling it further on would report an entry at a price this model never named, and dropping it silently would make the day look as though it decided less than it did
+                self._unfilled[FILL_PRICE_UNUSABLE] += 1
+                return None, None
+            return price, pending.held_qty
+        outcome = resolve_fill(
+            plan,
+            buying=self._buying(pending.decision_kind),
+            limit_price=pending.limit_price,
+            held_qty=pending.held_qty or _DEFAULT_UNIT,
+            values=values,
+            apply_partial=pending.decision_kind == ACTION_KIND,
+        )
+        if outcome.filled:
+            return outcome.price, outcome.held_qty
+        assert outcome.reason is not None
+        if outcome.reason == LIMIT_UNFILLED and pending.reprices_left > 0:
+            limit = self.price_of(values)
+            if limit is not None:
+                # SAFETY: 다시 내는 지정가는 **이 봉**의 선언된 가격이다 — 처음 가격 그대로 걸어 두면 가격이 떠난 지정가가 영원히 미체결로 남아 재지정이 아무 일도 하지 않는다
+                self._pending = replace(
+                    pending, limit_price=limit, reprices_left=pending.reprices_left - 1
+                )
+                return None, None
+        self._unfilled[outcome.reason] += 1
+        return None, None
+
+    def _buying(self, decision_kind: str) -> bool:
+        """이 결정이 매수인가 — LONG tenant 의 진입과 SHORT tenant 의 청산이 매수다."""
+        # SAFETY: 방향과 결정 종류를 함께 본다(비협상 규칙 «Futures must preserve long/short symmetry») — 한쪽만 보면 SHORT tenant 에서 관통 조건과 슬리피지 부호가 모두 뒤집혀, 체결되지 않을 지정가가 체결되고 그 값도 유리한 쪽으로 밀린다
+        entering = decision_kind == ACTION_KIND
+        return entering == (self._side == PositionSide.LONG)
 
     def _enter(
         self,
@@ -770,6 +837,8 @@ class PositionSimulation:
                     held_qty=unit,
                     decided_raw_event_id=raw_event_id,
                     decided_time_kst=time_kst,
+                    limit_price=price,
+                    reprices_left=self._reprices,
                 )
                 return
             self._enter(
@@ -789,9 +858,11 @@ class PositionSimulation:
             self._pending = _PendingFill(
                 decision_kind=FLAT_KIND,
                 rule_id=rule_id,
-                held_qty=None,
+                held_qty=held.held_qty,
                 decided_raw_event_id=raw_event_id,
                 decided_time_kst=time_kst,
+                limit_price=price,
+                reprices_left=self._reprices,
             )
             return
         self._close(

@@ -10,6 +10,11 @@ from typing import Any
 import pytest
 
 from .._base import Cp3RunnerRefusal
+from ..conservative_fill import (
+    FILL_MODEL_CONSERVATIVE,
+    LIMIT_UNFILLED,
+    UNFILLED_REASONS,
+)
 from ..inspect_report import InspectReport, render_json, render_text
 from ..inspect_session import inspect_session
 from ..position_sim import (
@@ -43,17 +48,25 @@ def _journal(
     step_ms: int = _MINUTE_MS,
     units: Sequence[Any] | None = None,
     opens: Sequence[int | None] | None = None,
+    highs: Sequence[int | None] | None = None,
+    lows: Sequence[int | None] | None = None,
 ) -> Path:
     """One journal line per ``(price, entry_window)`` pair, one bar apart."""
     lines: list[str] = []
     risk_units = [None] * len(prices) if units is None else list(units)
     fill_prices = [None] * len(prices) if opens is None else list(opens)
+    bar_highs = [None] * len(prices) if highs is None else list(highs)
+    bar_lows = [None] * len(prices) if lows is None else list(lows)
     for index, (price, window) in enumerate(zip(prices, windows, strict=True)):
         fields: dict[str, Any] = {"entry_window": window}
         if risk_units[index] is not None:
             fields[tree.RISK_UNIT_FIELD] = risk_units[index]
         if fill_prices[index] is not None:
             fields[tree.FILL_FIELD] = fill_prices[index]
+        if bar_highs[index] is not None:
+            fields[tree.HIGH_FIELD] = bar_highs[index]
+        if bar_lows[index] is not None:
+            fields[tree.LOW_FIELD] = bar_lows[index]
         if price is not None:
             fields[tree.PRICE_FIELD] = price
         lines.append(
@@ -81,19 +94,30 @@ def _inspect(
     step_ms: int = _MINUTE_MS,
     units: Sequence[Any] | None = None,
     opens: Sequence[int | None] | None = None,
+    highs: Sequence[int | None] | None = None,
+    lows: Sequence[int | None] | None = None,
     next_bar_fill_field: str | None = None,
+    conservative_fill: str | None = None,
     **tree_kwargs: Any,
 ) -> InspectReport:
     """Replay one hand-written bar path against a freshly written tenant tree."""
     config_dir = tree.write_tree(root, **tree_kwargs)
     return inspect_session(
         journal_path=_journal(
-            root, prices, windows, step_ms=step_ms, units=units, opens=opens
+            root,
+            prices,
+            windows,
+            step_ms=step_ms,
+            units=units,
+            opens=opens,
+            highs=highs,
+            lows=lows,
         ),
         strategy_path=config_dir / "strategies" / tree.STRATEGY_FILE_NAME,
         bindings_path=config_dir / "strategy_bindings.yaml",
         session_name="s3-fixture",
         next_bar_fill_field=next_bar_fill_field,
+        conservative_fill=conservative_fill,
     )
 
 
@@ -658,6 +682,7 @@ def test_the_last_bars_decision_is_left_unfilled(tmp_path: Path) -> None:
         "held_qty": 1,
         "decided_raw_event_id": report.bars[1].raw_event_id,
         "decided_time_kst": report.bars[1].time_kst,
+        "limit_price": _ENTRY_PRICE,
     }
     document = json.loads(render_json(report))
     assert document["position"]["pending_fill"]["rule_id"] == tree.ENTRY_RULE_ID
@@ -704,19 +729,117 @@ def test_the_filled_quantity_is_the_one_derived_on_the_decision_bar(
     }
 
 
-def test_a_next_bar_fill_field_with_no_simulated_position_is_refused(
+def _conservative(**overrides: Any) -> str:
+    """The conservative scenario's assumptions, as the tool layer hands them over."""
+    plan: dict[str, Any] = {
+        "bar_high_field": tree.HIGH_FIELD,
+        "bar_low_field": tree.LOW_FIELD,
+        "tick_units": 2,
+        "limit_penetration_ticks": 1,
+        "adverse_slippage_ticks": 1,
+        "partial_fill_ratio": 1.0,
+        "reprice_bars": 0,
+    }
+    return json.dumps({**plan, **overrides})
+
+
+def test_a_penetrated_limit_fills_at_the_adverse_price_and_is_visible_from_that_bar(
     tmp_path: Path,
 ) -> None:
-    """A report that quietly kept the other model's position would be read as this one's."""
-    with pytest.raises(Cp3RunnerRefusal, match="next-bar fill field"):
+    """보수 시나리오: 관통한 봉에서 지정가보다 불리한 가격에 체결되고 그 봉부터 보인다."""
+    report = _inspect(
+        tmp_path,
+        _RESEARCH_PRICES,
+        _RESEARCH_WINDOWS,
+        lows=(None, 99_998, None),
+        conservative_fill=_conservative(),
+    )
+
+    assert report.bars[1].position == {
+        "side": "LONG",
+        "held_qty": 1,
+        "entry_price": 100_002,
+        "entry_price_basis": "ORDER",
+        "unrealized": -2,
+        "unrealized_bp": 0,
+        "bars_held": 0,
+    }
+    assert report.position_unfilled == dict.fromkeys(UNFILLED_REASONS, 0)
+    assert report.position_simulation is not None
+    assert report.position_simulation["fill_model_id"] == FILL_MODEL_CONSERVATIVE
+
+
+def test_a_limit_the_next_bar_misses_is_repriced_rather_than_counted(
+    tmp_path: Path,
+) -> None:
+    """재지정이 남아 있으면 그 결정은 미체결로 세지 않고 이 봉의 가격으로 다시 낸다."""
+    report = _inspect(
+        tmp_path,
+        (_ENTRY_PRICE, 99_500),
+        (True, False),
+        lows=(None, _ENTRY_PRICE),
+        conservative_fill=_conservative(reprice_bars=1),
+    )
+
+    assert report.position_unfilled == dict.fromkeys(UNFILLED_REASONS, 0)
+    assert report.position_pending_fill is not None
+    assert report.position_pending_fill["decision_kind"] == "ACTION"
+    assert report.position_pending_fill["rule_id"] == tree.ENTRY_RULE_ID
+    assert report.position_pending_fill["limit_price"] == 99_500
+    assert report.round_trips == ()
+
+
+def test_a_limit_that_outlives_its_repricings_is_counted_unfilled(
+    tmp_path: Path,
+) -> None:
+    """다시 낼 횟수가 끝나면 그 결정은 체결되지 않은 채 세고 버린다 — 나중 봉에 체결하지 않는다."""
+    report = _inspect(
+        tmp_path,
+        (_ENTRY_PRICE, 99_500),
+        (True, False),
+        lows=(None, _ENTRY_PRICE),
+        conservative_fill=_conservative(),
+    )
+
+    assert report.position_unfilled == {
+        **dict.fromkeys(UNFILLED_REASONS, 0),
+        LIMIT_UNFILLED: 1,
+    }
+    assert report.position_pending_fill is None
+    assert report.bars[1].position == {"side": "FLAT", "held_qty": 0}
+
+
+def test_naming_both_research_fill_models_is_refused(tmp_path: Path) -> None:
+    """두 모델은 같은 결정을 서로 다른 가격에 체결한다 — 하나만 돈다."""
+    with pytest.raises(Cp3RunnerRefusal, match="two fill models"):
         _inspect(
             tmp_path,
             (_ENTRY_PRICE,),
             (True,),
             opens=(_ENTRY_PRICE,),
             next_bar_fill_field=tree.FILL_FIELD,
+            conservative_fill=_conservative(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("next_bar_fill_field", "conservative_fill"),
+    [("open_x100", None), (None, _conservative())],
+)
+def test_a_research_fill_model_with_no_simulated_position_is_refused(
+    tmp_path: Path, next_bar_fill_field: str | None, conservative_fill: str | None
+) -> None:
+    """A report that quietly kept the other model's position would be read as this one's."""
+    with pytest.raises(Cp3RunnerRefusal, match="research fill model"):
+        _inspect(
+            tmp_path,
+            (_ENTRY_PRICE,),
+            (True,),
+            opens=(_ENTRY_PRICE,),
             marketfeed=False,
             position_refs=False,
+            next_bar_fill_field=next_bar_fill_field,
+            conservative_fill=conservative_fill,
         )
 
 
