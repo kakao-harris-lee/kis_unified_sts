@@ -22,7 +22,7 @@ model: sonnet
 | 영역 | 파일 |
 |------|------|
 | 필드 카탈로그·평가기 | `shared/indicators/fields/{catalog,evaluator,schema,stateful,scaling,bar,errors}.py` |
-| 지표 엔진 | `shared/indicators/engine/` (backtest·daily·momentum·numpy·reference·streaming·talib 백엔드, `cache.py`, `registry.py`, `spec.py`, `params.py`, `shadow.py`) |
+| 지표 엔진 | `shared/indicators/engine/` (daily·momentum·numpy·reference·streaming·talib 백엔드, `cache.py`, `registry.py`, `spec.py`, `params.py`, `shadow.py`) |
 | 스트리밍 | `shared/indicators/streaming/{engine,calculations,candles,queries}.py` |
 | 지표 구현 | `shared/indicators/{daily,momentum,orderbook,reference,resolver,series,volume,constants,contracts}.py` |
 | 생산자 쪽 소비 | `tools/tos_cp3/produce_fields.py::produce_bars_declarative`, `tools/tos_cp3/live_producer/line.py` |
