@@ -142,7 +142,14 @@ jobs:
           # one line above (verified: `pytest tos/runtime/tests` imports and
           # runs cleanly with no separate test-extra install).
           pip install -e "./tos/runtime" --no-deps
-          pip install import-linter
+          # import-linter — layer ②. 고정 없이 설치하던 줄이 2026-12-25 에 red 를
+          # 냈다(#1431/#1473): 로컬 .venv 의 2.15 는 `forbidden_modules` 에 남은
+          # 삭제된 모듈을 받아들였고, 여기서 해석된 2.18 은
+          # `Module 'shared.llm' does not exist.` 로 종료 코드 1 을 냈다. 아래
+          # black/mypy 와 같은 규율로 핀하되 버전은 **이 잡이 실제로 돌던 2.18** 이다
+          # (로컬 .venv 는 아직 2.15 — 더 엄격한 쪽이 게이트다). 올릴 때는 로컬에서
+          # `uvx --from import-linter==<새 버전> lint-imports` 로 먼저 돌려 본다.
+          pip install "import-linter==2.18"
           pip install -e . --no-deps
           # Layer 4 의 RULE 축은 S-25 manifest(YAML)를 읽는다.  루트 프로젝트는
           # `pyyaml>=6.0` 를 의존으로 선언하지만 위 설치는 `--no-deps` 라 딸려오지
