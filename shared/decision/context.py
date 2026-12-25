@@ -6,13 +6,9 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 import yaml
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -140,8 +136,8 @@ def load_futures_open_from_config(
 ) -> tuple[int, int]:
     """Read ``market_schedule.futures.regular.open`` as ``(hour, minute)`` KST.
 
-    Cached per *config_path* so per-tick callers
-    (setup_adapters._build_market_context) pay the I/O cost once per process.
+    Cached per *config_path* so a per-bar caller (``tools/tos_cp3``'s field
+    producer is the one left) pays the I/O cost once per process.
     Never raises: an unreadable file, a missing key, or an unparseable value
     logs one WARNING and returns 08:45.
     """
@@ -193,87 +189,3 @@ def _reset_futures_open_cache() -> None:
     within a worker process.
     """
     _FUTURES_OPEN_CACHE.clear()
-
-
-def build_market_context(
-    *,
-    now: datetime,
-    symbol: str,
-    current_price: float,
-    prev_close: float,
-    today_open: float,
-    atr_14: float,
-    vwap: float,
-    last_15min_high: float,
-    last_15min_low: float,
-    atr_90th_percentile: float | None = None,
-    current_spread_ticks: float | None = None,
-    macro_overnight: object | None = None,
-    scheduled_events: list[ScheduledEvent] | None = None,
-    market_open_hour: int | None = None,
-    market_open_minute: int | None = None,
-    config_path: str = "config/market_schedule.yaml",
-) -> MarketContext:
-    """Assemble a MarketContext with the canonical default policy (F-4).
-
-    Setup A and Setup C read NONE of ``vwap`` / ``atr_90th_percentile`` /
-    ``current_spread_ticks`` (locked by the F-4 invariance test). The latter two
-    are assembled here with shared defaults so the decoupled (decision_engine)
-    and orchestrator (setup_adapters) builders stay consistent:
-    atr_90th→atr_14*1.5, spread→1.0. ``current_spread_ticks`` is uncomputable
-    from the OHLCV-only tick stream, so the decoupled path always defaults it.
-
-    ``vwap`` is REQUIRED — it has no default. Setup D (VWAP reversion) reads it
-    as ``z = (price - vwap)/atr``, so the former ``vwap := current_price``
-    fallback did not degrade Setup D, it silenced it (z ≡ 0, never an extreme).
-    Making the parameter required means an omission is a loud ``TypeError``
-    rather than a silent #533/#537-class inert.
-
-    The two live producers still differ in what they do when their own source
-    has no vwap, and neither is "fail-closed" here:
-      * ``services/decision_engine/context_provider.py`` passes the streaming
-        engine's ``get_indicators()['vwap']`` through as-is (``0.0`` when the
-        engine has none) and the daemon skips only the setups that declare
-        ``REQUIRES_VWAP``; Setup A/C keep running.
-      * ``shared/strategy/entry/setup_context_builder.py`` still defaults a
-        missing ``vwap`` key to ``current_price`` (its own ``_get_float``
-        default). That is the orchestrator's pre-existing behaviour and is out
-        of scope here — it is on the monolith retirement track.
-    Was contract-pinned in ``tests/unit/decision/test_market_context_parity.py``,
-    deleted on 2026-12-25 with the second producer it compared against.
-
-    ``market_open_hour`` / ``market_open_minute`` set the session open anchor
-    used by ``minutes_since_open()``. When omitted they are read from
-    ``config/market_schedule.yaml::market_schedule.futures.regular.open``
-    (defaults to 08:45 if the config is absent or the key is missing).
-    Pass them explicitly to avoid the file I/O when the caller already has the
-    values (e.g. the orchestrator builds from its loaded ``MarketSchedule``).
-    """
-    if market_open_hour is None or market_open_minute is None:
-        cfg_hour, cfg_minute = load_futures_open_from_config(config_path)
-        if market_open_hour is None:
-            market_open_hour = cfg_hour
-        if market_open_minute is None:
-            market_open_minute = cfg_minute
-
-    return MarketContext(
-        now=now,
-        symbol=symbol,
-        current_price=current_price,
-        prev_close=prev_close,
-        today_open=today_open,
-        vwap=vwap,
-        atr_14=atr_14,
-        atr_90th_percentile=(
-            atr_90th_percentile if atr_90th_percentile is not None else atr_14 * 1.5
-        ),
-        last_15min_high=last_15min_high,
-        last_15min_low=last_15min_low,
-        current_spread_ticks=(
-            current_spread_ticks if current_spread_ticks is not None else 1.0
-        ),
-        macro_overnight=macro_overnight,
-        scheduled_events=list(scheduled_events) if scheduled_events else [],
-        market_open_hour=market_open_hour,
-        market_open_minute=market_open_minute,
-    )

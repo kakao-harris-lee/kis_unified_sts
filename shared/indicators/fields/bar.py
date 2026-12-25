@@ -15,19 +15,19 @@ import, so it must stay pure; the witness was on the firewall's forbidden list
 (``.importlinter``, design §2.3) and could not be imported from here. What this
 module does instead, per value:
 
-* ``atr`` — the witness delegates to the indicator engine's ``atr_partial``
-  (``shared.indicators.engine.backtest_backend``), which IS in the pure set. But
-  that backend is a whole-window function (``atr[i] = tr[max(0, i-p+1):i+1].mean()``
-  over a precomputed frame) and this evaluator is a bar-by-bar stream, so calling
-  it per bar would be quadratic in Python. :class:`AtrWindow` is the same
-  recurrence held incrementally: a ``deque(maxlen=period)`` of true ranges holds
-  exactly ``tr[max(0, i-period+1) : i+1]`` after bar ``i``, and the mean is taken
-  with numpy over that same contiguous ordering. Bit-equality with the engine op
-  was pinned by ``tests/unit/indicators/fields/test_replay_parity.py`` until
-  2026-12-25; it was NOT restated there afterwards, because ``atr_partial`` has
-  no production caller of its own. What pins this recurrence now is the hand
-  computation in ``tests/unit/indicators/fields/test_catalog_ops.py``
-  (``TestAtr``) and the CP-3 golden decisions.
+* ``atr`` — the witness delegated to the indicator engine's ``atr_partial``
+  (``shared.indicators.engine.backtest_backend``), a whole-window function
+  (``atr[i] = tr[max(0, i-p+1):i+1].mean()`` over a precomputed frame), while
+  this evaluator is a bar-by-bar stream, so calling it per bar would have been
+  quadratic in Python. :class:`AtrWindow` is the same recurrence held
+  incrementally: a ``deque(maxlen=period)`` of true ranges holds exactly
+  ``tr[max(0, i-period+1) : i+1]`` after bar ``i``, and the mean is taken with
+  numpy over that same contiguous ordering. Bit-equality with the engine op was
+  pinned by ``tests/unit/indicators/fields/test_replay_parity.py`` until
+  2026-12-25, and the op itself was deleted the same day (no production caller),
+  so what pins this recurrence now is the hand computation in
+  ``tests/unit/indicators/fields/test_catalog_ops.py`` (``TestAtr``) and the
+  CP-3 golden decisions.
 * ``session.vwap_typical`` — the witness computed it inline inside
   ``iter_contexts``; there was no helper to call, and extracting one would have
   edited a byte-frozen file. :class:`SessionVwapTypical` repeats the same operation
@@ -201,8 +201,9 @@ class SessionVwapTypical:
 class AtrWindow:
     """Partial-window ATR over the whole bar stream (the replay convention).
 
-    Equivalent to the indicator engine's ``atr_partial``
-    (``shared.indicators.engine.backtest_backend``) held incrementally:
+    The recurrence the indicator engine's ``atr_partial``
+    (``shared.indicators.engine.backtest_backend``, deleted 2026-12-25) computed
+    whole-window, held here incrementally:
 
     * true range at the first bar is ``high - low`` (no previous close to use);
     * afterwards ``max(h-l, |h-prev_close|, |l-prev_close|)``;

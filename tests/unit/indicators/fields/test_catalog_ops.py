@@ -431,7 +431,7 @@ class TestSessionVwapTypical:
         exercises_the_fallback: bool,
         request: pytest.FixtureRequest,
     ) -> None:
-        """Every bit of a 300+ bar session, against the same expression restated."""
+        """Every bit of a 300+ bar frame, against the same expression restated."""
         frame = request.getfixturevalue(frame_name)
         highs = frame["high"].to_numpy(dtype=float)
         lows = frame["low"].to_numpy(dtype=float)
