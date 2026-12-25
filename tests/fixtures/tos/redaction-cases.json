@@ -40,7 +40,7 @@
     },
     {
       "why": "a bare ten-digit account number",
-      "input": "INVALID_CHECK_ACNO for 5020591501",
+      "input": "INVALID_CHECK_ACNO for 1122334401",
       "expected": "INVALID_CHECK_ACNO for <계좌>"
     },
     {
@@ -75,12 +75,12 @@
     },
     {
       "why": "eight digits that an account label introduces",
-      "input": "CANO=50205915 조회 실패",
+      "input": "CANO=11223344 조회 실패",
       "expected": "CANO=<계좌> 조회 실패"
     },
     {
       "why": "eight digits after the Korean account label",
-      "input": "계좌 50205915 연결 실패",
+      "input": "계좌 11223344 연결 실패",
       "expected": "계좌 <계좌> 연결 실패"
     },
     {
@@ -100,17 +100,17 @@
     },
     {
       "why": "the Korean label with its own noun tail",
-      "input": "계좌번호 50205915 조회 실패",
+      "input": "계좌번호 11223344 조회 실패",
       "expected": "계좌번호 <계좌> 조회 실패"
     },
     {
       "why": "«acct no», the way a probe log writes it",
-      "input": "acct no 50205915 refused",
+      "input": "acct no 11223344 refused",
       "expected": "acct no <계좌> refused"
     },
     {
       "why": "«Account No.», with the dot",
-      "input": "Account No. 50205915 refused",
+      "input": "Account No. 11223344 refused",
       "expected": "Account No. <계좌> refused"
     },
     {

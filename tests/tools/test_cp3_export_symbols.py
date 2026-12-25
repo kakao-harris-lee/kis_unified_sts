@@ -20,7 +20,7 @@ from tools.tos_cp3 import status_board as sb
 D1022, D1023 = dt.date(2026, 10, 22), dt.date(2026, 10, 23)
 
 SYMBOL = "005930"
-ACCOUNT = "5020591501"
+ACCOUNT = "1122334401"
 PRICE_SCALE = 100
 DAY = "20261117"
 

@@ -1851,7 +1851,7 @@ def test_an_account_shaped_revision_sha_is_still_masked(
     """면제는 키 이름이 아니라 **값이 sha 모양일 때**다."""
     payload = json.loads(json.dumps(_VALID_DOCUMENT))
     payload["revision"] = {
-        "sha": "5020591501",
+        "sha": "1122334401",
         "pinned": True,
         "unreadable_sessions": 0,
     }
