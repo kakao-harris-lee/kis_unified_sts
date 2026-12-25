@@ -38,7 +38,7 @@ export default function ThemeToggle() {
     <button
       type="button"
       onClick={() => setTheme(NEXT[current] ?? "system")}
-      className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-ring"
+      className="flex min-h-11 min-w-11 items-center justify-center p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-ring sm:min-h-0 sm:min-w-0"
       aria-label={`${label} (클릭하여 전환)`}
       title={label}
     >

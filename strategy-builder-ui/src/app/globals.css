@@ -13,9 +13,11 @@
   --color-primary-light: #4a7aff;
   --color-primary-bg: #eef2ff;
 
-  /* Korean Stock Convention */
-  --color-profit: #ef4444;    /* 상승 = 빨강 */
-  --color-loss: #3b82f6;      /* 하락 = 파랑 */
+  /* Korean Stock Convention — one shade per theme, each ≥4.5:1 as text on
+     that theme's surfaces (measured 2026-12-25). `.dark` carries the pair for
+     dark surfaces; `@theme inline` points text-profit/text-loss at both. */
+  --profit: #b91c1c;          /* 상승 = 빨강 */
+  --loss: #1d4ed8;            /* 하락 = 파랑 */
   --color-neutral: #6b7280;
 
   /* Semantic */
@@ -53,8 +55,6 @@
   --kis-blue: var(--color-primary);
   --kis-blue-dark: var(--color-primary-dark);
   --kis-blue-light: var(--color-primary-light);
-  --profit: var(--color-profit);
-  --loss: var(--color-loss);
   --neutral: var(--color-neutral);
   --background: var(--color-bg);
   --foreground: var(--color-text-primary);
@@ -69,6 +69,11 @@
   --color-text-secondary: #94a3b8;
   --color-text-muted: #64748b;
   --color-primary-bg: rgba(36, 91, 238, 0.15);
+
+  /* The light theme's 700s measure 2.0:1 on these surfaces; these measure
+     7.4 and 5.9, and keep 상승=빨강 / 하락=파랑. */
+  --profit: #f87171;
+  --loss: #60a5fa;
 
   --background: var(--color-bg);
   --foreground: var(--color-text-primary);
@@ -92,8 +97,8 @@
   --color-kis-blue-light: #4a7aff;
 
   /* Semantic */
-  --color-profit: #ef4444;
-  --color-loss: #3b82f6;
+  --color-profit: var(--profit);
+  --color-loss: var(--loss);
   --color-neutral: #6b7280;
 }
 

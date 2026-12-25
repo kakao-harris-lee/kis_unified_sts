@@ -134,7 +134,7 @@ export default function TosPage() {
     <div className="mx-auto w-full min-w-0 max-w-7xl space-y-6 px-3 py-6 text-slate-900 sm:px-4 dark:text-slate-100">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="text-sm text-slate-500">TOS · 읽기 전용</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400">TOS · 읽기 전용</p>
           <h1 className="mt-1 text-2xl font-bold">TOS 운영 상태</h1>
           <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
             런타임이 마지막으로 내보낸 기록입니다. 조회 결과는 거래 실행 권한을 부여하지 않습니다.

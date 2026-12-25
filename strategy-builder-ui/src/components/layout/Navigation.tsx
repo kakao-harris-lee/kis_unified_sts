@@ -23,7 +23,7 @@ export function Navigation() {
               not take the root redirect hop. */}
           <Link
             href="/tos"
-            className="flex shrink-0 items-center gap-3 focus-ring rounded-lg"
+            className="flex min-h-11 min-w-11 shrink-0 items-center gap-3 focus-ring rounded-lg sm:min-h-0 sm:min-w-0"
             aria-label="TOS 운영 상태 홈"
           >
             <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center">
@@ -53,9 +53,9 @@ export function Navigation() {
                   href={item.href}
                   aria-current={isActive ? "page" : undefined}
                   aria-label={item.label}
-                  className={`flex shrink-0 items-center gap-2 px-2 sm:px-4 py-2 rounded-lg text-sm font-medium transition-colors focus-ring ${
+                  className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 px-2 sm:min-h-0 sm:min-w-0 sm:px-4 py-2 rounded-lg text-sm font-medium transition-colors focus-ring ${
                     isActive
-                      ? "bg-primary/10 text-primary"
+                      ? "bg-primary/10 text-primary dark:text-blue-300"
                       : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                   }`}
                 >

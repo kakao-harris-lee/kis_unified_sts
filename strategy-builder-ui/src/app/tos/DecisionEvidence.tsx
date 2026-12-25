@@ -40,7 +40,7 @@ function Formula({ name, rows }: { name: string; rows: ConditionRow[] }) {
       <span className="font-medium">{name} =</span>
       {rows.map((row, position) => (
         <span key={row.index} className="inline-flex items-center gap-1">
-          {position > 0 && <span className="text-slate-400">그리고</span>}
+          {position > 0 && <span className="text-slate-500 dark:text-slate-400">그리고</span>}
           <span
             className={
               row.passed === true

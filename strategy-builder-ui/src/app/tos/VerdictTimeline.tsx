@@ -104,7 +104,7 @@ function Row({
           <span className="text-xs text-slate-500 dark:text-slate-400">{entry.run}봉 연속</span>
         )}
         {entry.verdict.ruleId && (
-          <span className="text-xs text-slate-400 dark:text-slate-500">
+          <span className="text-xs text-slate-500 dark:text-slate-400">
             <Term name={entry.verdict.ruleId}>{entry.verdict.ruleId}</Term>
           </span>
         )}
@@ -177,7 +177,7 @@ export default function VerdictTimeline({
       </p>
 
       {signals.length > 0 && (
-        <label className="flex items-center gap-2 text-sm">
+        <label className="flex min-h-11 items-center gap-2 text-sm sm:min-h-0">
           <input
             type="checkbox"
             checked={tradesOnly}

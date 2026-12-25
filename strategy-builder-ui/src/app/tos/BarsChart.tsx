@@ -196,7 +196,7 @@ export default function BarsChart({
           stroke="currentColor"
           strokeWidth={2}
           strokeDasharray="6 4"
-          className="text-slate-400 dark:text-slate-500"
+          className="text-slate-500 dark:text-slate-400"
         />
         <polyline
           points={points(closes)}
@@ -314,7 +314,7 @@ export default function BarsChart({
           aria-valuetext={`${selected?.time_kst ?? '시각 알 수 없음'} · ${
             selected ? barVerdict(selected, isProbe).headline : '알 수 없음'
           }`}
-          className="min-w-0 flex-1"
+          className="min-w-0 flex-1 h-11 sm:h-auto"
         />
         <span className="tabular-nums font-medium">{selected?.time_kst ?? '알 수 없음'}</span>
       </div>
@@ -325,9 +325,9 @@ export default function BarsChart({
         </span>
         <span>— 종가</span>
         <span className="text-slate-500 dark:text-slate-400">- - VWAP</span>
-        <span className="text-emerald-600 dark:text-emerald-400">● 진입</span>
+        <span className="text-emerald-700 dark:text-emerald-400">● 진입</span>
         <span className="text-slate-600 dark:text-slate-300">■ 청산</span>
-        <span className="text-amber-600 dark:text-amber-400">▌시험 진입 · 평가 보류</span>
+        <span className="text-amber-700 dark:text-amber-400">▌시험 진입 · 평가 보류</span>
         <span className="text-amber-700 dark:text-amber-400">▲ 게이트 차단</span>
         {hypoLegs.length > 0 && (
           <span className="text-slate-600 dark:text-slate-300">

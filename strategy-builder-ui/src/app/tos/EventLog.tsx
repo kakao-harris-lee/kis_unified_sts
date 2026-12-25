@@ -96,7 +96,7 @@ function EventRow({ run }: { run: EventRun }) {
           </span>
         )}
         <Badge tone="neutral">{run.count}봉</Badge>
-        <code className="text-xs text-slate-400 dark:text-slate-500">{run.code}</code>
+        <code className="text-xs text-slate-500 dark:text-slate-400">{run.code}</code>
       </div>
       {explanation && <p className="mt-2 text-sm">{explanation}</p>}
       {/* The kernel's own sentence, verbatim and never translated — it is the
