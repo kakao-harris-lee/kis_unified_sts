@@ -173,6 +173,11 @@ export default function TosPage() {
         projectionAgeSeconds={age}
         status={status}
         symbols={symbols}
+        days={days}
+        // The day the lower sections are about. The listing is what names it —
+        // a bars document carries no date of its own — so it is null until the
+        // listing lands, which the strip reads as «no day», not as a mismatch.
+        sessionDay={selectedEntry?.date ?? null}
         stateLabel={labels[state]}
       />
 

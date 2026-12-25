@@ -4,12 +4,15 @@ import type { ReactNode } from 'react';
 import config from '@/config/tos-control-plane.json';
 import type { ProjectionState, TosProjection } from '@/lib/dashboard/tos';
 import {
+  asOfDayMismatch,
   boardVerdict,
   orderedIssues,
   paperLiveness,
-  type BoardVerdict,
+  stripVerdict,
+  type BoardAsOfDays,
   type PaperLiveness,
   type StatusState,
+  type StripVerdict,
   type TosStatusIssue,
   type TosStatusStreak,
 } from '@/lib/dashboard/tosStatus';
@@ -18,7 +21,7 @@ import { issueExplanation, type IssueExplanation } from '@/lib/dashboard/tosGlos
 import { AlertTriangle } from 'lucide-react';
 import { AsOf, Badge, ageLabel, type Tone } from './marks';
 import Term from './Term';
-import type { StatusRead, SymbolsRead } from './queries';
+import type { DaysRead, StatusRead, SymbolsRead } from './queries';
 
 interface StatusStripProps {
   projectionState: ProjectionState;
@@ -26,6 +29,14 @@ interface StatusStripProps {
   projectionAgeSeconds: number | null;
   status: StatusRead;
   symbols: SymbolsRead;
+  /** Read for its window alone — the journal itself is rendered by DaysJournal. */
+  days: DaysRead;
+  /**
+   * The trading day of the session the lower sections describe, or `null` while
+   * the listing has not resolved one. Only the DAY is needed here; which
+   * session it is belongs to the picker.
+   */
+  sessionDay: string | null;
   /**
    * The page's own wording for a projection state that is not «recent».
    *
@@ -69,13 +80,27 @@ const BOARD_STATES: Record<StatusState, string> = {
  * it. Amber is kept for «막힘», for a board that is not today's, and for a
  * board that could not be read at all.
  */
-const VERDICT_TONES: Record<BoardVerdict, Tone> = {
+const VERDICT_TONES: Record<StripVerdict, Tone> = {
   blocked: 'warn',
   check: 'neutral',
   clear: 'good',
   stopped: 'warn',
   stale: 'warn',
   unknown: 'warn',
+  // Neutral for the same reason «확인» is: on an ordinary trading morning the
+  // symbols rows and the journal ARE yesterday's until the first session-end
+  // export, so amber here would be amber every day — and amber every day is
+  // amber nobody reads. Dropping the green and leading with the days is what
+  // keeps the combination off «현재 정상».
+  mixed: 'neutral',
+};
+
+/** What each document is called on screen, in the order the strip prints them. */
+const AS_OF_LABELS: Record<keyof BoardAsOfDays, string> = {
+  status: '상태판',
+  symbols: '종목 기록',
+  days: '거래 일지',
+  session: '선택한 세션',
 };
 
 interface IssueGroup {
@@ -211,13 +236,27 @@ export default function StatusStrip({
   projectionAgeSeconds,
   status,
   symbols,
+  days,
+  sessionDay,
   stateLabel,
 }: StatusStripProps) {
   const board = status.document;
   const boardAge = status.response?.age_seconds;
+  // The four documents the page composes into one picture. They are written on
+  // different cadences, so «the same moment» is a claim the page has to check
+  // rather than assume.
+  const mismatch = asOfDayMismatch({
+    status: board?.date,
+    symbols: symbols.document?.date,
+    days: days.document?.window?.to,
+    session: sessionDay,
+  });
   // The age is part of the verdict, not a footnote: a board whose export cron
   // died at 10:00 still reads «0 blocks» at 15:00, and only its age says so.
-  const verdict = boardVerdict(board, new Date(), status.state === 'ready' ? (boardAge ?? null) : undefined);
+  const verdict = stripVerdict(
+    boardVerdict(board, new Date(), status.state === 'ready' ? (boardAge ?? null) : undefined),
+    mismatch,
+  );
   const issues = orderedIssues(board);
   const groups = groupIssues(issues);
   const blockedLevel = board?.levels?.blocked ?? '막힘';
@@ -246,7 +285,12 @@ export default function StatusStrip({
               ? `갱신 멈춤 · ${lastWrittenPhrase(boardAge)}`
               : verdict === 'unknown'
                 ? '알 수 없음'
-                : counts,
+                : // The board counted nothing, and the sections below it are not
+                  // all about the same day. Saying «이상 없음» here would let
+                  // yesterday's journal and symbol rows read as this morning's.
+                  verdict === 'mixed'
+                  ? '문서 기준일 다름'
+                  : counts,
     detail:
       verdict === 'stale'
         ? `기준일 ${board?.date ?? '알 수 없음'}`
@@ -254,7 +298,9 @@ export default function StatusStrip({
           // describe the last write rather than now.
           verdict === 'stopped'
           ? `마지막 기록 기준 ${counts}`
-          : null,
+          : verdict === 'mixed'
+            ? mismatch.map((entry) => `${AS_OF_LABELS[entry.key]} ${entry.day}`).join(' · ')
+            : null,
     tone: status.state === 'loading' ? 'neutral' : status.state !== 'ready' ? 'warn' : VERDICT_TONES[verdict],
   });
 

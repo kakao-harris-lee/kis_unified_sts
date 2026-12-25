@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   SUPPORTED_STATUS_SCHEMA_VERSION,
+  asOfDayMismatch,
   boardVerdict,
   insideExportWindow,
   isAcceptedStatusDocument,
@@ -10,6 +11,9 @@ import {
   orderedIssues,
   paperLiveness,
   statusState,
+  stripVerdict,
+  type BoardAsOfDays,
+  type BoardVerdict,
   type TosStatusDocument,
   type TosStatusResponse,
 } from './tosStatus';
@@ -298,4 +302,55 @@ describe('내보내기가 멈춘 상태판', () => {
     const yesterday = document({ date: '2026-11-24', blocked: 0, checks: 0 });
     expect(boardVerdict(yesterday, inWindow, 18000)).toBe('stale');
   });
+});
+
+describe('문서 간 기준일 비교', () => {
+  const sameDay: BoardAsOfDays = {
+    status: '2026-11-25',
+    symbols: '2026-11-25',
+    days: '2026-11-25',
+    session: '2026-11-25',
+  };
+
+  it('names every document and its day when they do not share one', () => {
+    // The fact the gate asks for: WHICH section is describing WHICH day. The
+    // journal and the symbol rows are written at session end, so on a trading
+    // morning they are genuinely yesterday's while the board is today's.
+    expect(asOfDayMismatch({ ...sameDay, symbols: '2026-11-24', days: '2026-11-24' })).toEqual([
+      { key: 'status', day: '2026-11-25' },
+      { key: 'symbols', day: '2026-11-24' },
+      { key: 'days', day: '2026-11-24' },
+      { key: 'session', day: '2026-11-25' },
+    ]);
+  });
+
+  it.each([
+    ['every document on the same day', sameDay],
+    ['one document alone, with nothing to disagree with', { status: '2026-11-25' }],
+    ['no document naming a day at all', {}],
+    // A document that names no day is an absence the reader's own state
+    // reports; reading it as «a different day» would invent a disagreement.
+    ['the others absent or empty beside one day', {
+      status: '2026-11-25', symbols: null, days: undefined, session: '',
+    }],
+  ])('finds no mismatch with %s', (_case, days: BoardAsOfDays) => {
+    expect(asOfDayMismatch(days)).toEqual([]);
+  });
+
+  it('refuses to raise a mismatched combination to «이상 없음»', () => {
+    const mismatch = asOfDayMismatch({ ...sameDay, days: '2026-11-24' });
+    expect(mismatch).not.toEqual([]);
+    expect(stripVerdict('clear', mismatch)).toBe('mixed');
+    // …and leaves it alone when every document agrees.
+    expect(stripVerdict('clear', asOfDayMismatch(sameDay))).toBe('clear');
+  });
+
+  it.each<BoardVerdict>(['blocked', 'check', 'stopped', 'stale', 'unknown'])(
+    'keeps %s, which already says more than a day notice would',
+    (verdict) => {
+      expect(stripVerdict(verdict, asOfDayMismatch({ ...sameDay, days: '2026-11-24' }))).toBe(
+        verdict,
+      );
+    },
+  );
 });
