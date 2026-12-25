@@ -264,6 +264,43 @@ describe('상태 띠', () => {
     expect(chip('상태판')).not.toHaveTextContent('이상 없음');
   });
 
+  // The gate asks for the day fact itself, not only for the refusal to call a
+  // mixed set «정상». A board that counted something is the ORDINARY case on a
+  // trading day, so if the fact rode on `clear` alone it would be absent
+  // exactly when the operator is already reading the strip.
+  it.each([
+    ['확인', (document: TosStatusDocument) => document],
+    [
+      '막힘',
+      (document: TosStatusDocument) => {
+        document.blocked = 1;
+        document.issues = [{ level: '막힘', where: 'stock-r1-20261125', text: '세션이 멈췄습니다' }];
+        return document;
+      },
+    ],
+  ])('still names the documents’ days when the board itself reports «%s»', (_level, shape) => {
+    mount('recent', {}, {
+      status: status(shape(statusDocument())),
+      days: daysRead(daysDocument({ window: { from: '2026-11-17', to: '2026-11-24' } })),
+    });
+    expect(chip('상태판')).toHaveTextContent(`상태판 ${TODAY}`);
+    expect(chip('상태판')).toHaveTextContent('거래 일지 2026-11-24');
+  });
+
+  it('keeps the board’s own verdict word when the days disagree', () => {
+    // The day fact is added BESIDE the verdict, never in place of it: «막힘»
+    // must not read as a milder thing because the journal is a day behind.
+    const blocked = statusDocument();
+    blocked.blocked = 1;
+    blocked.issues = [{ level: '막힘', where: 'stock-r1-20261125', text: '세션이 멈췄습니다' }];
+    mount('recent', {}, {
+      status: status(blocked),
+      days: daysRead(daysDocument({ window: { from: '2026-11-17', to: '2026-11-24' } })),
+    });
+    expect(chip('상태판')).toHaveTextContent('막힘 1');
+    expect(chip('상태판')).not.toHaveTextContent('문서 기준일 다름');
+  });
+
   it('keeps the strip short on a normal day by dropping that chip', () => {
     const today = symbolsDocument();
     today.date = '2026-11-25';

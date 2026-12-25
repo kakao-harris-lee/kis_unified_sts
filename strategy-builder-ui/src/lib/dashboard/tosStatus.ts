@@ -501,12 +501,14 @@ const AS_OF_DOCUMENTS = ['status', 'symbols', 'days', 'session'] as const;
  * «within how many seconds?» would.
  *
  * Why the whole list rather than the odd one out: there is no document here
- * that is authoritative about «now» for the others. The board refreshes on the
- * intraday cron and the symbols rows and the journal are written at session end
- * (`cp3_tenant_daily.sh`, SYMBOLS EXPORT note), so which of them is «wrong»
- * depends on the hour. Printing each document beside its own day lets the
- * operator see which section is describing which day, which is the fact the
- * gate asks for.
+ * that is authoritative about «now» for the others. The board AND the symbols
+ * rows both refresh on the same intraday cron — every five minutes, 09-15 KST,
+ * Mon-Fri (`tos-export-status-intraday`, `tos-export-symbols-intraday`); the
+ * journal is the one written at session end, so from the open until the first
+ * session closes it legitimately names yesterday. Which document is «wrong» therefore
+ * depends on the hour. Printing each one beside its own day lets the operator
+ * see which section is describing which day, which is the fact the gate asks
+ * for.
  */
 export function asOfDayMismatch(days: BoardAsOfDays): AsOfDay[] {
   const named = AS_OF_DOCUMENTS.map((key) => ({ key, day: days[key] })).filter(
@@ -528,10 +530,13 @@ export type StripVerdict = BoardVerdict | 'mixed';
  * The board's verdict, downgraded to `mixed` when the documents on screen do
  * not share a trading day.
  *
- * Only `clear` is downgraded. Every other verdict is already a stronger
- * statement than «the documents are from different days» — a blocked board, a
- * board from another day, a dead export cron — and replacing one of those with
- * a day notice would hide the thing the operator came for.
+ * Only `clear` is downgraded, and only the VERDICT is: the strip writes the
+ * day fact beside every verdict (see `StatusStrip`'s board fact), because the
+ * gate asks both to record the fact and to withhold «정상», and a board that
+ * counted something is the ordinary case. Every other verdict is already a
+ * stronger statement than «the documents are from different days» — a blocked
+ * board, a board from another day, a dead export cron — so replacing one of
+ * those with a day notice would hide the thing the operator came for.
  */
 export function stripVerdict(
   verdict: BoardVerdict,
