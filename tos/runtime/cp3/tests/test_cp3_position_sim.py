@@ -18,6 +18,9 @@ from ..position_sim import (
     ENTRY_SIZE_DENIED,
     ENTRY_UNIT_UNAVAILABLE,
     FIELD_UNIT_SOURCE,
+    FILL_MODEL_NEXT_BAR,
+    FILL_MODEL_SAME_BAR,
+    FILL_PRICE_UNUSABLE,
     GAP_EXIT_FIRST_VISIBLE_BAR,
     GAP_REENTRY_NEXT_BAR,
     POSITION_MODE_SIMULATED,
@@ -39,14 +42,18 @@ def _journal(
     *,
     step_ms: int = _MINUTE_MS,
     units: Sequence[Any] | None = None,
+    opens: Sequence[int | None] | None = None,
 ) -> Path:
     """One journal line per ``(price, entry_window)`` pair, one bar apart."""
     lines: list[str] = []
     risk_units = [None] * len(prices) if units is None else list(units)
+    fill_prices = [None] * len(prices) if opens is None else list(opens)
     for index, (price, window) in enumerate(zip(prices, windows, strict=True)):
         fields: dict[str, Any] = {"entry_window": window}
         if risk_units[index] is not None:
             fields[tree.RISK_UNIT_FIELD] = risk_units[index]
+        if fill_prices[index] is not None:
+            fields[tree.FILL_FIELD] = fill_prices[index]
         if price is not None:
             fields[tree.PRICE_FIELD] = price
         lines.append(
@@ -73,15 +80,20 @@ def _inspect(
     *,
     step_ms: int = _MINUTE_MS,
     units: Sequence[Any] | None = None,
+    opens: Sequence[int | None] | None = None,
+    next_bar_fill_field: str | None = None,
     **tree_kwargs: Any,
 ) -> InspectReport:
     """Replay one hand-written bar path against a freshly written tenant tree."""
     config_dir = tree.write_tree(root, **tree_kwargs)
     return inspect_session(
-        journal_path=_journal(root, prices, windows, step_ms=step_ms, units=units),
+        journal_path=_journal(
+            root, prices, windows, step_ms=step_ms, units=units, opens=opens
+        ),
         strategy_path=config_dir / "strategies" / tree.STRATEGY_FILE_NAME,
         bindings_path=config_dir / "strategy_bindings.yaml",
         session_name="s3-fixture",
+        next_bar_fill_field=next_bar_fill_field,
     )
 
 
@@ -588,6 +600,136 @@ def test_a_quantity_above_the_authorized_ceiling_opens_no_entry_and_is_counted(
     assert report.round_trips == ()
     document = json.loads(render_json(report))
     assert document["position"]["entry_refusals"][ENTRY_SIZE_DENIED] == 1
+
+
+_RESEARCH_PRICES: tuple[int, ...] = (_ENTRY_PRICE, _ENTRY_PRICE, _ENTRY_PRICE)
+_RESEARCH_OPENS: tuple[int, ...] = (_ENTRY_PRICE, 99_960, 99_960)
+_RESEARCH_WINDOWS: tuple[bool, ...] = (True, False, False)
+
+
+def test_the_decision_of_one_bar_fills_at_the_next_bars_named_field(
+    tmp_path: Path,
+) -> None:
+    """Y3 §4.3: bar 0 decides, bar 1 fills — at bar 1's fill field, not bar 0's price."""
+    report = _inspect(
+        tmp_path,
+        _RESEARCH_PRICES,
+        _RESEARCH_WINDOWS,
+        opens=_RESEARCH_OPENS,
+        next_bar_fill_field=tree.FILL_FIELD,
+    )
+
+    assert report.bars[0].position == {"side": "FLAT", "held_qty": 0}
+    assert report.bars[0].decision_rule_id == tree.ENTRY_RULE_ID
+    assert report.bars[1].position == {
+        "side": "LONG",
+        "held_qty": 1,
+        "entry_price": 99_960,
+        "entry_price_basis": "ORDER",
+        "unrealized": 40,
+        "unrealized_bp": 4,
+        "bars_held": 0,
+    }
+    assert report.position_open_fill is not None
+    assert report.position_open_fill["entry_raw_event_id"] == (
+        report.bars[1].raw_event_id
+    )
+    assert report.position_simulation is not None
+    assert report.position_simulation["fill_model_id"] == FILL_MODEL_NEXT_BAR
+    assert report.position_simulation["fill_price_field_key"] == tree.FILL_FIELD
+
+
+def test_the_last_bars_decision_is_left_unfilled(tmp_path: Path) -> None:
+    """There is no bar t+1 to fill it at, so the replay reports it instead of filling it."""
+    report = _inspect(
+        tmp_path,
+        (_ENTRY_PRICE, _ENTRY_PRICE),
+        (False, True),
+        opens=(_ENTRY_PRICE, _ENTRY_PRICE),
+        next_bar_fill_field=tree.FILL_FIELD,
+    )
+
+    assert report.bars[1].decision_rule_id == tree.ENTRY_RULE_ID
+    assert report.round_trips == ()
+    assert report.position_open_fill is None
+    assert report.position_pending_fill == {
+        "decision_kind": "ACTION",
+        "rule_id": tree.ENTRY_RULE_ID,
+        "held_qty": 1,
+        "decided_raw_event_id": report.bars[1].raw_event_id,
+        "decided_time_kst": report.bars[1].time_kst,
+    }
+    document = json.loads(render_json(report))
+    assert document["position"]["pending_fill"]["rule_id"] == tree.ENTRY_RULE_ID
+
+
+def test_a_fill_bar_without_the_named_field_drops_that_decision_and_counts_it(
+    tmp_path: Path,
+) -> None:
+    """Fail-closed: the order was for THAT bar's price, so a later bar never fills it."""
+    report = _inspect(
+        tmp_path,
+        _RESEARCH_PRICES,
+        _RESEARCH_WINDOWS,
+        opens=(_ENTRY_PRICE, None, 99_960),
+        next_bar_fill_field=tree.FILL_FIELD,
+    )
+
+    assert report.position_unfilled == {FILL_PRICE_UNUSABLE: 1}
+    assert report.bars[1].position == {"side": "FLAT", "held_qty": 0}
+    assert report.bars[2].position == {"side": "FLAT", "held_qty": 0}
+    assert report.round_trips == ()
+    assert report.position_open_fill is None
+
+
+def test_the_filled_quantity_is_the_one_derived_on_the_decision_bar(
+    tmp_path: Path,
+) -> None:
+    """Live sizes the order when it builds it, so the fill bar's own risk unit never resizes it."""
+    report = _inspect(
+        tmp_path,
+        _RESEARCH_PRICES,
+        _RESEARCH_WINDOWS,
+        opens=_RESEARCH_OPENS,
+        units=(100, 250, 250),
+        sizing="field",
+        next_bar_fill_field=tree.FILL_FIELD,
+    )
+
+    assert report.bars[1].position is not None
+    assert report.bars[1].position["held_qty"] == 10
+    assert report.position_entry_refusals == {
+        ENTRY_UNIT_UNAVAILABLE: 0,
+        ENTRY_SIZE_DENIED: 0,
+    }
+
+
+def test_a_next_bar_fill_field_with_no_simulated_position_is_refused(
+    tmp_path: Path,
+) -> None:
+    """A report that quietly kept the other model's position would be read as this one's."""
+    with pytest.raises(Cp3RunnerRefusal, match="next-bar fill field"):
+        _inspect(
+            tmp_path,
+            (_ENTRY_PRICE,),
+            (True,),
+            opens=(_ENTRY_PRICE,),
+            next_bar_fill_field=tree.FILL_FIELD,
+            marketfeed=False,
+            position_refs=False,
+        )
+
+
+def test_the_reference_fill_model_is_the_default_and_has_no_research_block(
+    long_report: InspectReport,
+) -> None:
+    """Without a named fill field the replay still fills on the decision bar, as before."""
+    simulation = long_report.position_simulation
+    assert simulation is not None
+    assert simulation["fill_model_id"] == FILL_MODEL_SAME_BAR
+    assert simulation["fill_price_field_key"] is None
+    assert long_report.position_unfilled is None
+    assert long_report.position_pending_fill is None
 
 
 def test_a_fixed_n_tree_refuses_no_entry_for_a_missing_risk_unit_field(
