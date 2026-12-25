@@ -20,8 +20,18 @@ ACCOUNT = "5020591501"
 PRICE_SCALE = 100
 
 
-def _seal(attempt: str, side: str, price_krw: int, quantity: int = 1) -> dict[str, Any]:
+def _seal(
+    attempt: str,
+    side: str,
+    price_krw: int,
+    quantity: int = 1,
+    *,
+    account: str | None = ACCOUNT,
+) -> dict[str, Any]:
     """하나의 ``SEND_SEALED`` — 실 잎이 적는 모양 그대로(지정가는 ×price_scale)."""
+    key: dict[str, Any] = {"instrument": SYMBOL}
+    if account is not None:
+        key["account"] = account
     return {
         "kind": "SEND_SEALED",
         "send_seal": {
@@ -30,7 +40,7 @@ def _seal(attempt: str, side: str, price_krw: int, quantity: int = 1) -> dict[st
             "outbound_side": side,
             "outbound_quantity": str(quantity),
             "outbound_price": str(price_krw * PRICE_SCALE),
-            "instrument_key": {"account": ACCOUNT, "instrument": SYMBOL},
+            "instrument_key": key,
         },
     }
 
@@ -828,7 +838,7 @@ def test_a_fill_with_no_sealed_order_is_not_counted_silently(tmp_path: Path) -> 
 
 
 def test_fills_from_two_leaves_fold_into_one_symbol(tmp_path: Path) -> None:
-    """보관된 잎과 살아 있는 잎을 함께 주면 한 종목의 한 FIFO 로 접힌다."""
+    """같은 계좌의 보관된 잎과 살아 있는 잎을 함께 주면 한 종목의 한 FIFO 로 접힌다."""
     first = _write_leaf(
         tmp_path / "a" / SYMBOL,
         [
@@ -854,6 +864,65 @@ def test_fills_from_two_leaves_fold_into_one_symbol(tmp_path: Path) -> None:
     assert [day["date"] for day in symbol["days"]] == ["20261117", "20261118"]
     assert symbol["days"][1]["pnl_krw"] == "-1200"
     assert symbol["totals"]["open_quantity"] == "0"
+
+
+def _buy_leaf(tmp_path: Path, *, account: str | None = ACCOUNT) -> Path:
+    return _write_leaf(
+        tmp_path / "a" / SYMBOL,
+        [
+            _policy(),
+            ("SEND_SEALED", _seal("attempt-buy", "BUY", 193_400, account=account)),
+            ("FILL_OBSERVED", _fill("attempt-buy", "0000008082", "20261117")),
+        ],
+    )
+
+
+def _sell_leaf(tmp_path: Path, *, account: str | None = ACCOUNT) -> Path:
+    return _write_leaf(
+        tmp_path / "b" / SYMBOL,
+        [
+            _policy(),
+            ("SEND_SEALED", _seal("attempt-sell", "SELL", 192_200, account=account)),
+            ("FILL_OBSERVED", _fill("attempt-sell", "0000010650", "20261118")),
+        ],
+    )
+
+
+@pytest.mark.parametrize("sell_account", ["0000000002", None])
+def test_a_sell_does_not_close_a_buy_of_another_fifo_set(
+    tmp_path: Path, sell_account: str | None
+) -> None:
+    """다른 계좌의 매도는 그 매수를 닫지 않는다 — 계좌를 모르는 잎도 제 벌에 선다."""
+    first = _buy_leaf(tmp_path)
+    second = _sell_leaf(tmp_path, account=sell_account)
+
+    document = json.loads(
+        perf.run(leaf_paths=(str(first), str(second)), as_json=True)[0]
+    )
+
+    (symbol,) = document["symbols"]
+    assert symbol["totals"]["closed_round_trips"] == 0
+    assert symbol["totals"]["open_quantity"] == "1"
+    assert [lot["trading_date"] for lot in symbol["open_lots"]] == ["20261117"]
+    assert [stray["trading_date"] for stray in symbol["unmatched_sell_fills"]] == [
+        "20261118"
+    ]
+
+
+def test_a_buy_whose_account_is_unknown_is_not_closed_by_a_named_account(
+    tmp_path: Path,
+) -> None:
+    """계좌를 모르는 매수도 마찬가지다 — 모름을 아무 계좌에나 붙이지 않는다."""
+    first = _buy_leaf(tmp_path, account=None)
+    second = _sell_leaf(tmp_path)
+
+    document = json.loads(
+        perf.run(leaf_paths=(str(first), str(second)), as_json=True)[0]
+    )
+
+    (symbol,) = document["symbols"]
+    assert symbol["totals"]["closed_round_trips"] == 0
+    assert symbol["totals"]["open_quantity"] == "1"
 
 
 def test_a_leaf_with_no_order_makes_no_symbol_row(tmp_path: Path) -> None:

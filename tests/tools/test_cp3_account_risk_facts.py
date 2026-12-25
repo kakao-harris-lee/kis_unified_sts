@@ -692,6 +692,56 @@ def test_the_same_unresolved_send_in_an_archived_leaf_is_acknowledgeable(
     assert arf.LIVE_LEAF_UNRESOLVED not in ar.ACKNOWLEDGEABLE_REASONS
 
 
+def dateless_unresolved_world(world: World) -> World:
+    """브로커가 거래일을 적지 않은 미해결 전송 하나 — ACK 미추적 시기의 보관 잎."""
+    archived = [Bar(D8, "0900", send=("a-buy", "BUY", ENTRY_KRW), ack=None)]
+    live = [Bar(D8, "1500"), Bar(D9, "0900")]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, archived, tag="r1")
+    write_tenant_leaf(world, live)
+    write_marks(
+        world,
+        session=write_day(world, day=D8),
+        day=D8,
+        bars=archived + live,
+        prices={"0900": ENTRY_KRW, "1500": ENTRY_KRW},
+    )
+    write_marks(
+        world,
+        session=write_day(world, day=D9),
+        day=D9,
+        bars=live,
+        prices={"0900": ENTRY_KRW},
+    )
+    write_account_config(world)
+    return world
+
+
+def test_an_unresolved_send_with_no_broker_date_takes_its_decision_bars_day(
+    world: World,
+) -> None:
+    """거래일 없는 미해결은 그 주문을 낸 결정 봉의 KST 날짜로 선다 — 잎 이름이 아니다."""
+    found = facts(dateless_unresolved_world(world))
+
+    assert (ar.ARCHIVED_LEAF_UNRESOLVED, DAY8) in reasons(found)
+    assert (ar.ARCHIVED_LEAF_UNRESOLVED, None) not in reasons(found)
+
+
+def test_that_day_lets_a_past_day_ack_clear_it(world: World) -> None:
+    """날짜가 서야 ``(거래일 · 사유)`` 짝이 걸린다 — 날짜가 없으면 영원히 닫히지 않는다."""
+    ack = ar.PastDayAck(
+        account_alias=ALIAS,
+        trading_date=DAY8,
+        reason="운영자 확인",
+        written_at="2026-12-09T14:00:00+09:00",
+        flag_reason=ar.ARCHIVED_LEAF_UNRESOLVED,
+        realized_krw=Decimal(0),
+    )
+    found = facts(dateless_unresolved_world(world), records=(ack,))
+
+    assert ar.ARCHIVED_LEAF_UNRESOLVED not in codes(ar.verdict(found))
+
+
 def never_accepted_world(world: World, **retraction: Any) -> World:
     """불명이었다가 «브로커가 받지 않았다» 로 닫힌 전송 하나 — 체결은 없다."""
     fields: dict[str, Any] = {

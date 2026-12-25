@@ -556,7 +556,7 @@ def _realized(
     eval_key: tuple[date, time],
     flags: list[account_risk.Incompleteness],
 ) -> tuple[list[_Close], list[_Lot]]:
-    """브로커 체결에서 — 종목마다 **잎과 tenant 를 넘어** 맞춘 FIFO(``perf.match_symbols``)."""
+    """브로커 체결에서 — 종목마다 **계좌 안에서** 잎과 tenant 를 넘어 맞춘 FIFO(``perf.match_symbols``)."""
     ordered = sorted(
         ((tenant.tenant, leaf) for tenant in tenants for leaf in tenant.leaves),
         key=_leaf_order_key,
@@ -771,6 +771,18 @@ def _fill_bar_time(
 def _quiet_day(day_key: str) -> date | None:
     iso = day_report._iso(day_key)
     return None if iso is None else date.fromisoformat(iso)
+
+
+def _attempt_day(
+    attempt: dict[str, Any], records: Sequence[dict[str, Any]]
+) -> date | None:
+    """브로커가 거래일을 적지 않은 주문의 거래일 — 그 주문을 낸 결정 봉의 KST 날짜."""
+    # SAFETY: 잎 이름에서 날짜를 읽지 않는다 — 이름은 그 잎을 보관한 날이고 주문을 낸 날이 아니다(«…-20261116» 잎의 미해결 주문은 2026-11-13 의 것이다)
+    # SAFETY: 이 날짜가 없으면 그 사유는 PAST_DAY_ACK 의 (거래일 · 사유) 짝에 걸리지 않아 기록으로 영원히 닫히지 않는다(#1489)
+    start = export_symbols._kst_bar_start(
+        export_symbols._bar_at_or_before(list(records), attempt.get("order_seq"))
+    )
+    return None if start is None else start.date()
 
 
 def _hypothetical(
@@ -1068,7 +1080,10 @@ def _tenant_flags(
             flags.append(
                 account_risk.Incompleteness(
                     reason=reason,
-                    trading_date=_quiet_day(str(attempt.get("trading_date") or "")),
+                    trading_date=(
+                        _quiet_day(str(attempt.get("trading_date") or ""))
+                        or _attempt_day(attempt, leaf.records)
+                    ),
                     detail=f"{tenant.tenant}: 주문 {attempt['attempt_id']} 의 결과가 정해지지 않았다",
                 )
             )
