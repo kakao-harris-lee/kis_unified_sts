@@ -20,7 +20,7 @@ tos work so agents do not scan the legacy runtime.
   (so `shared.config`, `services`, `tools`, `cli` are all direct-denied);
   (2) the `.importlinter` contract additionally forbids *transitive* reach
   from `tos` into the §2.3 operational set only: `shared.execution`,
-  `shared.kis`, `shared.streaming`, `shared.llm`, `shared.storage`,
+  `shared.kis`, `shared.streaming`, `shared.storage`,
   `shared.backtest`, `shared.config.secrets`, `services`, `cli`. A commons
   package pulling in `tools` or non-secrets `shared.config` transitively is
   **not mechanically enforced by either layer**; it is covered only by the
