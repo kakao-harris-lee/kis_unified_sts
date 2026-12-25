@@ -174,6 +174,79 @@ def test_write_then_second_run_is_a_no_op(sessions: Path, tmp_path: Path) -> Non
     assert _listing(data_root) == after_write
 
 
+def _with_log(root: Path, session: str, revision: str) -> None:
+    """러너가 남기는 ``session.log`` 첫 줄 — 그 세션이 돈 커밋이 여기에 있다."""
+    (root / session).mkdir(parents=True, exist_ok=True)
+    (root / session / "session.log").write_text(
+        f"2026-11-26 08:45:00 checkout ok: repo=/w/{session} repo_commit={revision}\n",
+        encoding="utf-8",
+    )
+
+
+def _collected_parts(data_root: Path) -> dict[str, str]:
+    recorded = ing.read_collected(data_root)
+    return {} if recorded is None else dict(recorded.parts)
+
+
+def test_the_producing_revision_is_recorded_for_written_and_same_cells(
+    tmp_path: Path,
+) -> None:
+    """출처는 쓴 칸과 «이미 같은» 칸 모두에 남는다 — `same` 은 분도 값도 같다는 판정이다."""
+    sha = "a" * 40
+    root = tmp_path / "cp3-sessions"
+    _session_store(root, "stock-r1-20261126", asset_class="stock").append_minute_bars(
+        _rows(STOCK, D25, FULL_BARS)
+    )
+    _with_log(root, "stock-r1-20261126", sha)
+    data_root = _data_root(tmp_path)
+
+    _text, code = ing.run(sessions_root=root, data_root=data_root, write=True)
+    assert code == 0
+    written = _collected_parts(data_root)
+    assert list(written.values()) == [f"{ing.TOKEN_COMMIT}{sha}"]
+    assert f"day={D25.isoformat()}" in next(iter(written))
+
+    (data_root / ing.COLLECTED_NAME).unlink()
+    text, code = ing.run(
+        sessions_root=root, data_root=data_root, write=True, as_json=True
+    )
+    assert code == 0
+    assert _actions(text) == {(STOCK, D25.isoformat()): ing.ACTION_SAME}
+    assert _collected_parts(data_root) == written
+
+
+def test_a_failed_map_write_keeps_the_bars_reports_and_heals_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """지도를 못 써도 봉은 남는다 — rc 2 로 알리고, 다음 실행이 그 칸을 `same` 으로 채운다."""
+    sha = "b" * 40
+    root = tmp_path / "cp3-sessions"
+    _session_store(root, "stock-r1-20261126", asset_class="stock").append_minute_bars(
+        _rows(STOCK, D25, FULL_BARS)
+    )
+    _with_log(root, "stock-r1-20261126", sha)
+    data_root = _data_root(tmp_path)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("출처 지도를 쓸 수 없다")
+
+    monkeypatch.setattr(ing.os, "replace", refuse)
+    text, code = ing.run(sessions_root=root, data_root=data_root, write=True)
+    assert code == 2
+    assert ing.COLLECTED_NAME in text
+    stored = ParquetMarketDataStore(root=data_root, asset_class="stock")
+    assert len(stored.get_minute_bars(STOCK, start=D25, end=D25)) == FULL_BARS
+    assert not (data_root / ing.COLLECTED_NAME).exists()
+
+    monkeypatch.undo()
+    text, code = ing.run(
+        sessions_root=root, data_root=data_root, write=True, as_json=True
+    )
+    assert code == 0
+    assert _actions(text) == {(STOCK, D25.isoformat()): ing.ACTION_SAME}
+    assert list(_collected_parts(data_root).values()) == [f"{ing.TOKEN_COMMIT}{sha}"]
+
+
 def test_a_longer_existing_day_is_kept_byte_unchanged(tmp_path: Path) -> None:
     """저장소가 더 긴 하루를 쥐고 있으면 건드리지 않는다 — 덮으면 손실이다."""
     root = tmp_path / "cp3-sessions"

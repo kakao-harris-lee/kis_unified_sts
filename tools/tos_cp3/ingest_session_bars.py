@@ -6,12 +6,15 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import os
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import IO, Any, get_args
+from typing import IO, Annotated, Any, get_args
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -30,6 +33,8 @@ __all__ = [
     "ACTION_KEPT",
     "ACTION_SAME",
     "ACTION_WRITE",
+    "COLLECTED_NAME",
+    "COLLECTED_SCHEMA",
     "DUPLICATE_DISAGREE",
     "EXISTING_DISAGREE",
     "INGEST_LOCK_NAME",
@@ -39,8 +44,12 @@ __all__ = [
     "SESSION_LOCK_NAME",
     "SKIPPED_LIVE",
     "STORE_ERROR",
+    "TOKEN_BACKFILL",
+    "TOKEN_COMMIT",
+    "UNKNOWN_LEGACY",
     "BarKey",
     "Candidate",
+    "CollectedMap",
     "IngestRefusal",
     "Plan",
     "Row",
@@ -50,6 +59,7 @@ __all__ = [
     "default_sessions_root",
     "main",
     "plan",
+    "read_collected",
     "render_json",
     "render_text",
     "run",
@@ -95,6 +105,31 @@ SESSION_LOCK_NAME = ".session.lock"
 
 MISSING = "-"
 
+COLLECTED_NAME = "collected.json"
+
+COLLECTED_SCHEMA = "tos-collected-revisions/1"
+
+TOKEN_COMMIT = "commit:"
+
+TOKEN_BACKFILL = "backfill-job:"
+
+UNKNOWN_LEGACY = "unknown-legacy"
+
+_TOKEN_PATTERN = (
+    r"^(?:commit:[0-9a-f]{40}" r"|backfill-job:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})$"
+)
+
+CollectionToken = Annotated[str, StringConstraints(pattern=_TOKEN_PATTERN)]
+
+
+class CollectedMap(BaseModel):
+    """``collected.json`` — 상대 part 경로마다 그 봉을 받아온 출처 토큰 하나."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    schema_id: str = Field(alias="schema")
+    parts: dict[str, CollectionToken]
+
 
 class IngestRefusal(RuntimeError):
     """모을 수 없는 입력 — 조용히 덜 모으는 것보다 거부가 낫다."""
@@ -118,6 +153,7 @@ class SessionDir:
     mtime: float
     market_root: Path
     live: bool = False
+    revision: str | None = None
 
     @property
     def rank(self) -> tuple[str, float, str]:
@@ -134,6 +170,7 @@ class Candidate:
     bars: int
     frame: Any
     copy_disagree: int = 0
+    revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -149,6 +186,7 @@ class Row:
     existing_disagree: int = 0
     copy_disagree: int = 0
     detail: str = ""
+    revision: str | None = None
 
     @property
     def refused(self) -> bool:
@@ -182,6 +220,8 @@ class Plan:
     rows: tuple[Row, ...]
     write: bool
     skipped: tuple[str, ...] = ()
+    collected: int = 0
+    collected_error: str | None = None
 
     @property
     def totals(self) -> dict[str, int]:
@@ -204,7 +244,8 @@ class Plan:
     @property
     def exit_code(self) -> int:
         """거부가 하나라도 있으면 2 — 사본을 고르지 못한 날은 조용히 지나가지 않는다."""
-        return 2 if self.totals["refused"] else 0
+        # SAFETY: 지도를 쓰지 못한 실행도 2 다 — 0 으로 끝나면 크론 로그만 보는 운영자에게 출처 없는 날이 늘어난 것이 보이지 않고, 원장은 그 날들을 unknown-legacy 로 도출하면서 이유를 말하지 못한다
+        return 2 if self.totals["refused"] or self.collected_error else 0
 
 
 def default_sessions_root(
@@ -290,9 +331,19 @@ def _session_dirs(sessions_root: Path, *, today: date) -> list[SessionDir]:
                 mtime=path.stat().st_mtime,
                 market_root=market_root,
                 live=live,
+                revision=_session_revision(path),
             )
         )
     return found
+
+
+def _session_revision(session_dir: Path) -> str | None:
+    """그 세션이 돈 커밋 — 러너가 ``session.log`` 첫 줄에 적은 ``repo_commit``."""
+    try:
+        text = (session_dir / "session.log").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return status_board.parse_runner_log(text).repo_commit
 
 
 def _codes(market_root: Path, asset_class: AssetClass) -> list[str]:
@@ -406,6 +457,7 @@ def collect(
                         rank=session.rank,
                         bars=int(len(deduped)),
                         frame=deduped,
+                        revision=session.revision,
                     )
                     if _better(chosen.get(key), challenger):
                         chosen[key] = challenger
@@ -527,6 +579,7 @@ def plan(
                 existing_missing=missing,
                 existing_disagree=disagree,
                 copy_disagree=candidate.copy_disagree,
+                revision=candidate.revision,
             )
         )
     return Plan(
@@ -557,6 +610,79 @@ def apply(
             # SAFETY: 칸은 서로 독립이므로 한 칸의 저장소 거부로 멈추지 않는다 — 멈추면 남은 칸은 쓰이지도 보고되지도 않고 운영자는 그날 무엇이 안 올라갔는지 로그에서 알 수 없다
             failed[row.key] = _store_failure(exc, row)
     return written, failed
+
+
+def read_collected(data_root: Path) -> CollectedMap | None:
+    """``collected.json``, 또는 아직 없으면 ``None``. 토큰의 꼴은 선언이 지킨다."""
+    path = data_root / COLLECTED_NAME
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError) as exc:
+        raise IngestRefusal(f"{path}: 출처 지도를 읽지 못했다 ({exc})") from exc
+    try:
+        return CollectedMap.model_validate(raw)
+    except ValidationError as exc:
+        raise IngestRefusal(f"{path}: 출처 지도가 선언과 다르다 — {exc}") from exc
+
+
+def _day_dirs(data_root: Path, key: BarKey) -> list[Path]:
+    """그 칸의 날 디렉터리 — 연·월 중첩을 가정하지 않고 ``day=`` 로 찾는다."""
+    base = data_root / key.asset_class / TIMEFRAME / f"{CODE_PREFIX}{key.code}"
+    return sorted(base.rglob(f"day={key.day.isoformat()}"))
+
+
+def _collected_tokens(
+    data_root: Path, rows: Sequence[Row]
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """``(상대 part 경로 → 출처 토큰, 다시 지어진 날 디렉터리의 접두사들)``."""
+    tokens: dict[str, str] = {}
+    prefixes: list[str] = []
+    for row in rows:
+        # SAFETY: `same` 는 그 세션 사본과 분도 값도 전부 같다는 판정이므로(_action) 그 칸의 출처는 이 세션이다 — 쓴 칸만 적으면 지도 쓰기가 한 번 실패한 날이 영영 비고, 남은 세션에 평소 명령을 다시 돌려도 채워지지 않는다
+        if row.action not in (ACTION_WRITE, ACTION_SAME) or row.revision is None:
+            continue
+        for directory in _day_dirs(data_root, row.key):
+            prefixes.append(f"{directory.relative_to(data_root).as_posix()}/")
+            for path in sorted(directory.glob("*.parquet")):
+                tokens[path.relative_to(data_root).as_posix()] = (
+                    f"{TOKEN_COMMIT}{row.revision}"
+                )
+    return tokens, tuple(prefixes)
+
+
+def _write_collected(
+    data_root: Path, tokens: Mapping[str, str], prefixes: Sequence[str]
+) -> None:
+    """지도를 임시 파일 + rename 으로 갈아 끼운다. ``prefixes`` 아래 옛 키는 버린다."""
+    recorded = read_collected(data_root)
+    # SAFETY: replace_minute_day 는 날 디렉터리를 지우고 새 이름의 part 를 쓰므로 그 날의 옛 키는 더는 없는 파일을 가리킨다 — 남겨 두면 지도가 지워진 파일의 출처를 계속 주장하고 다시 쓸 때마다 자란다
+    parts = {
+        key: value
+        for key, value in (recorded.parts if recorded else {}).items()
+        if not key.startswith(tuple(prefixes))
+    }
+    parts.update(tokens)
+    document = {"schema": COLLECTED_SCHEMA, "parts": dict(sorted(parts.items()))}
+    tmp = data_root / f".{COLLECTED_NAME}.tmp"
+    tmp.write_text(
+        json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp, data_root / COLLECTED_NAME)
+
+
+def _with_collected(plan_result: Plan, *, data_root: Path) -> Plan:
+    """출처 지도를 갱신한다. 실패해도 봉은 이미 쓰였으므로 사유만 계획에 적는다."""
+    tokens, prefixes = _collected_tokens(data_root, plan_result.rows)
+    if not tokens and not prefixes:
+        return plan_result
+    try:
+        _write_collected(data_root, tokens, prefixes)
+    except (IngestRefusal, OSError) as exc:
+        return replace(plan_result, collected_error=str(exc))
+    return replace(plan_result, collected=len(tokens))
 
 
 def _store_failure(exc: BaseException, row: Row) -> str:
@@ -652,6 +778,12 @@ def render_text(plan_result: Plan) -> str:
         f"refused {totals['refused']}"
     )
     lines.append(f"사본끼리 어긋난 분이 있는 칸: {totals['copy_disagree']}")
+    if plan_result.collected_error is not None:
+        lines.append(f"출처 지도 {COLLECTED_NAME}: {plan_result.collected_error}")
+    elif plan_result.write:
+        lines.append(
+            f"출처 지도 {COLLECTED_NAME}: part {plan_result.collected} 건 기록"
+        )
     for row in plan_result.rows:
         if row.detail:
             lines.append(
@@ -681,6 +813,8 @@ def render_json(plan_result: Plan) -> str:
         "data_root": str(plan_result.data_root),
         "sessions": plan_result.sessions,
         "min_bars_per_day": DEFAULT_MIN_BARS_PER_DAY,
+        "collected": plan_result.collected,
+        "collected_error": plan_result.collected_error,
         "skipped_sessions": [
             {"session": name, "action": SKIPPED_LIVE} for name in plan_result.skipped
         ],
@@ -690,6 +824,7 @@ def render_json(plan_result: Plan) -> str:
                 "code": row.key.code,
                 "day": row.key.day.isoformat(),
                 "session": row.session,
+                "revision": row.revision,
                 "candidate_bars": row.candidate_bars if row.has_candidate else None,
                 "existing_bars": row.existing_bars,
                 "existing_missing": row.existing_missing if row.has_candidate else None,
@@ -751,6 +886,8 @@ def run(
         _written, failed = apply(plan_result, chosen, data_root=resolved_data)
         if failed:
             plan_result = _with_failures(plan_result, failed)
+        # SAFETY: 봉을 먼저 쓰고 지도를 나중에 쓴다 — 거꾸로면 쓰이지 않은 봉에 출처가 붙고, 이 순서면 지도만 빠진 칸이 다음 실행에 `same` 로 돌아와 채워진다
+        plan_result = _with_collected(plan_result, data_root=resolved_data)
     finally:
         handle.close()
     return _render(plan_result, as_json=as_json)
