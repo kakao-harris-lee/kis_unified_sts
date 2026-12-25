@@ -816,30 +816,36 @@ def new_risk_halt(
     halted_seqs: Sequence[int],
     latch_rows: Iterable[tuple[int, str, Mapping[str, Any]]],
     *,
-    cleared_seqs: Sequence[int] = (),
+    cleared_in_segment: Sequence[int] = (),
+    cleared_in_leaf: Sequence[int] = (),
 ) -> dict[str, Any] | None:
     """이 구간에서 신규 위험 정지 래치에 거부된 결정 틱 수와, 래치를 건 증거 행."""
     # SAFETY: 래치는 재부팅을 넘어 살아남는다 — 래치를 건 행을 날짜로 자르면 앞날에 걸린 잎이 오늘 위반 행 하나 없이 하루 종일 거부되는데 그 행을 찾지 못한다
     # SAFETY: 같은 부팅의 재무장 영수증보다 앞선 거부 틱은 세지 않는다 — 운영자가 이미 푼 래치를 다음 부팅까지 «막힘» 으로 보이면 판이 시끄러운 쪽으로 틀린다(#1420 ①)
-    floor = max(cleared_seqs, default=None)
-    still_halted = (
+    counted_floor = max(cleared_in_segment, default=None)
+    halted = (
         list(halted_seqs)
-        if floor is None
-        else [seq for seq in halted_seqs if seq > floor]
+        if counted_floor is None
+        else [seq for seq in halted_seqs if seq > counted_floor]
     )
-    if not still_halted:
+    if not halted:
         return None
-    halted_seqs = still_halted
-    # SAFETY: 래치 행은 **마지막** 거부 틱을 기준으로 고른다 — 첫 틱 기준이면 한 부팅 안에서 풀렸다 다시 걸렸을 때 이미 풀린 래치의 seq 를 보인다(#1420 ②)
-    last = max(halted_seqs)
-    latch = max(
-        (row for row in latch_rows if row[0] <= last),
+    last = max(halted)
+    # SAFETY: 래치 행은 마지막 해제 **뒤에 처음 나온** 것이다 — tos_runtime/engine/inbox.py::record_new_risk_halt 가 INSERT OR IGNORE 라 래치가 걸린 채 난 두 번째 위반 행은 래치를 바꾸지 못한다. 가장 가까운 행을 보이면 운영자가 판의 seq 로 재무장할 때 clear_new_risk_halt 가 SEQ_MISMATCH 로 거절한다(#1420 ②)
+    # SAFETY: 그 해제 행은 잎 전체에서 찾는다 — 앞 부팅에서 풀리고 이번 부팅에서 다시 걸린 래치는 구간으로 자르면 바닥을 잃어 이미 풀린 첫 래치를 보인다
+    latch_floor = max((seq for seq in cleared_in_leaf if seq < last), default=None)
+    latch = min(
+        (
+            row
+            for row in latch_rows
+            if row[0] <= last and (latch_floor is None or row[0] > latch_floor)
+        ),
         key=lambda row: row[0],
         default=None,
     )
     violations = None if latch is None else latch[2].get("violations")
     return {
-        "halted_ticks": len(halted_seqs),
+        "halted_ticks": len(halted),
         "latched_kind": None if latch is None else latch[1],
         "latched_seq": None if latch is None else latch[0],
         "violations": (
@@ -1074,12 +1080,17 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
                 if lo <= s and (hi is None or s < hi)
             ],
             (row for row in leaf.extra_rows if row[1] in NEW_RISK_LATCH_KINDS),
-            cleared_seqs=[
+            cleared_in_segment=[
                 row[0]
                 for row in leaf.extra_rows
                 if row[1] == NEW_RISK_HALT_CLEARED_KIND
                 and lo <= row[0]
                 and (hi is None or row[0] < hi)
+            ],
+            cleared_in_leaf=[
+                row[0]
+                for row in leaf.extra_rows
+                if row[1] == NEW_RISK_HALT_CLEARED_KIND
             ],
         )
         pass_overrun = pass_overrun_summary(

@@ -1165,6 +1165,29 @@ def test_a_rearm_in_the_same_boot_stops_counting_the_ticks_it_cleared(
     assert _halt_issues_on(board, "long-20261023") == []
 
 
+def test_a_second_violation_under_a_live_latch_still_names_the_first_row(
+    state: Path, cfg: sb.BoardConfig
+):
+    """래치가 걸린 채 난 위반 행은 래치를 바꾸지 못한다 — `record_new_risk_halt` 가 INSERT OR IGNORE 다."""
+    _insert(
+        state / LEAVES["long-A05611"] / "evidence.sqlite3",
+        [
+            _coupling_violation(131430, "CPL-5"),
+            (131440, sb.EVENT_CONSUMED_KIND, _halted_consumed("e1")),
+            _coupling_violation(131460, "CPL-9"),
+            (131470, sb.EVENT_CONSUMED_KIND, _halted_consumed("e2")),
+        ],
+    )
+    board = _board(cfg, D1023)
+    assert _session(board, "long-20261023")["store"]["new_risk_halt"] == {
+        "halted_ticks": 2,
+        "latched_kind": sb.NEW_RISK_LATCH_KINDS[0],
+        "latched_seq": 131430,
+        "violations": ["CPL-5"],
+    }
+    assert [lv for lv, _ in _halt_issues_on(board, "long-20261023")] == [sb.BLOCK]
+
+
 def test_a_relatched_halt_names_the_latch_nearest_the_last_refused_tick(
     state: Path, cfg: sb.BoardConfig
 ):
