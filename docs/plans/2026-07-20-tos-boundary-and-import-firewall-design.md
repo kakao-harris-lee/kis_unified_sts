@@ -143,12 +143,12 @@
 
 ### 2.3 경계 밖 — 운영 시스템 전용 (tos가 직접·전이 모두 import하지 않음)
 
-- `shared/execution`, `shared/kis`, `shared/streaming`, `shared/llm`,
+- `shared/execution`, `shared/kis`, `shared/streaming`,
   `shared/storage`, `shared/backtest`(§3.4 추출 전까지), `services/*`, `cli/*` —
   사유는 재사용 분석 §2(F1·F2 판정, S1~S5). KIS 지식은 2단계에서 Capability
   Profile로 **재저작**되어 들어오지, import로 들어오지 않는다. LLM 값은 Capsule
-  데이터로 pre-capture되어 들어오지(ADR-DEV-003), `shared/llm` import로 들어오지
-  않는다.
+  데이터로 pre-capture되어 들어온다(ADR-DEV-003) — 그 값을 담던 `shared/llm`은
+  2026-12-25 삭제돼 이 목록에서 빠졌다(§6.1).
 
 ### 2.4 `tos/` 레이아웃 (초기)
 
@@ -259,7 +259,7 @@ convention은 금지다(재사용 분석 S4: convention 순수성은 이미 실�
 2. **② import-linter (2차, 내부 금지 패키지의 전이 방어)** — repo 루트
    `.importlinter`에 forbidden contract: source `tos`, `tos_runtime` →
    forbidden `shared.execution`, `shared.kis`, `shared.streaming`,
-   `shared.llm`, `shared.storage`, `shared.backtest`, `services`, `cli`
+   `shared.storage`, `shared.backtest`, `services`, `cli`
    (설계 #40 D1.3 item 4, 2026-09-08 운영자 비준 — `tos_runtime` 을 `root_packages`와
    이 계약의 `source_modules`에 추가해 런타임에도 같은 전이 방어를 적용).
    **간접(전이) 검출 활성 상태로 운영한다**
@@ -528,6 +528,23 @@ ADR-002-007/025 게이트를 통해서만, 별도 비준으로 추가된다. 그
     허용 커먼즈는 다섯에서 넷(`shared.models`·`shared.indicators`·
     `shared.exceptions`·`shared.determinism`)으로 줄었다. `.importlinter`는 같은
     이유로 변경 없음.
+  - 2026-12-25: `shared.llm`을 §2.3 운영 전용 목록과 §3.3-② `.importlinter`
+    forbidden contract에서 **제거** — 패키지(`market_context.py`·
+    `data_classes.py`, 759줄)를 import하는 곳이 하나도 없어 삭제했다(운영자 결정
+    2026-12-16, `docs/plans/2026-12-16-process-improvement-plan.md` §3 A2 —
+    "호출자가 없는 범용 코드는 대체하지 않고 지운다"). 계약 줄이 가리킬 대상이
+    없어졌고, 열거식 금지 목록에 없는 모듈을 두면 **해석 불가**다: import-linter
+    2.18 은 `Module 'shared.llm' does not exist.` 로 종료 코드 1 을 낸다(2.15 는
+    받아들였다 — 2026-12-25 `tos-firewall-gates` 가 그 차이로 red 였다). 2026-12-17
+    두 항목이 기록한 "삭제된 모듈을 금지 목록에 넣으면 해석 불가"와 같은 사유이고,
+    이번에는 이미 목록에 있던 이름이 삭제된 경우다. 커널은 2026-09-04 이래 커먼즈를
+    하나도 import하지 않으므로 거동 변화 없음. **남는 방어 둘**: ① AST 게이트
+    (§3.3-①)의 default-deny — `shared.llm`을 되살려 `tos/`에서 직접 import하면
+    허용목록에 없으므로 그대로 거부된다. ② 폐포 시험
+    (`tests/unit/determinism/test_import_closure.py` · `tos/tests/_closure_policy.py`)
+    의 `shared.llm` 항목 — 문자열 비교라 없는 모듈에도 해석 가능하므로 **남겨
+    두었다**. `shared/llm`을 다시 만드는 PR 은 이 줄을 §2.3 · §3.3-② ·
+    `.importlinter` 에 되살린다.
 
 ### 6.2 repo 분리(전략 C) 재검토 트리거 — 아래 중 하나라도 발생 시
 

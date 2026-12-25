@@ -56,7 +56,6 @@ forbidden_modules =
     shared.execution
     shared.kis
     shared.streaming
-    shared.llm
     shared.storage
     shared.backtest
     shared.config.secrets
