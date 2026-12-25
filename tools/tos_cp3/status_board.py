@@ -125,6 +125,7 @@ NEW_RISK_LATCH_KINDS: tuple[str, ...] = (
     "COUPLING_VIOLATION",
     "ORTHOSTATE_OWNERSHIP_VIOLATION",
 )
+NEW_RISK_HALT_CLEARED_KIND = "NEW_RISK_HALT_CLEARED_BY_OPERATOR"
 NEW_RISK_HALT_ISSUE = "신규 위험 정지 래치가 결정 틱을 거부"
 NEW_RISK_LATCH_NOT_IN_LEAF = "래치를 건 행이 이 잎에 없다"
 POSITION_CONTEXT_ABSENT_KIND = "POSITION_CONTEXT_ABSENT"
@@ -814,14 +815,25 @@ def authority_summary(
 def new_risk_halt(
     halted_seqs: Sequence[int],
     latch_rows: Iterable[tuple[int, str, Mapping[str, Any]]],
+    *,
+    cleared_seqs: Sequence[int] = (),
 ) -> dict[str, Any] | None:
     """이 구간에서 신규 위험 정지 래치에 거부된 결정 틱 수와, 래치를 건 증거 행."""
     # SAFETY: 래치는 재부팅을 넘어 살아남는다 — 래치를 건 행을 날짜로 자르면 앞날에 걸린 잎이 오늘 위반 행 하나 없이 하루 종일 거부되는데 그 행을 찾지 못한다
-    if not halted_seqs:
+    # SAFETY: 같은 부팅의 재무장 영수증보다 앞선 거부 틱은 세지 않는다 — 운영자가 이미 푼 래치를 다음 부팅까지 «막힘» 으로 보이면 판이 시끄러운 쪽으로 틀린다(#1420 ①)
+    floor = max(cleared_seqs, default=None)
+    still_halted = (
+        list(halted_seqs)
+        if floor is None
+        else [seq for seq in halted_seqs if seq > floor]
+    )
+    if not still_halted:
         return None
-    first = min(halted_seqs)
+    halted_seqs = still_halted
+    # SAFETY: 래치 행은 **마지막** 거부 틱을 기준으로 고른다 — 첫 틱 기준이면 한 부팅 안에서 풀렸다 다시 걸렸을 때 이미 풀린 래치의 seq 를 보인다(#1420 ②)
+    last = max(halted_seqs)
     latch = max(
-        (row for row in latch_rows if row[0] <= first),
+        (row for row in latch_rows if row[0] <= last),
         key=lambda row: row[0],
         default=None,
     )
@@ -899,6 +911,7 @@ def read_leaf(data_dir: Path) -> LeafFacts:
                     SEND_SEALED_KIND,
                     *AUTHORITY_KINDS,
                     *NEW_RISK_LATCH_KINDS,
+                    NEW_RISK_HALT_CLEARED_KIND,
                     *flat_release.KINDS,
                 ),
             )
@@ -1061,6 +1074,13 @@ def store_facts(leaf: LeafFacts, day: str, pre_boot: frozenset[str]) -> dict[str
                 if lo <= s and (hi is None or s < hi)
             ],
             (row for row in leaf.extra_rows if row[1] in NEW_RISK_LATCH_KINDS),
+            cleared_seqs=[
+                row[0]
+                for row in leaf.extra_rows
+                if row[1] == NEW_RISK_HALT_CLEARED_KIND
+                and lo <= row[0]
+                and (hi is None or row[0] < hi)
+            ],
         )
         pass_overrun = pass_overrun_summary(
             (seq, p)

@@ -96,6 +96,18 @@ def _issues(board: dict, level: str | None = None) -> list[str]:
     ]
 
 
+def _halt_issues_on(board: dict, where: str) -> list[tuple[str, str]]:
+    """그 세션에 붙은 래치 정지 이슈 — where + 모듈이 낸 (등급, 문구) 로 고른다(부분 문자열 금지)."""
+    produced = set(
+        sb._new_risk_halt_issues(_session(board, where)["store"]["new_risk_halt"])
+    )
+    return [
+        (i["level"], i["text"])
+        for i in board["issues"]
+        if i["where"] == where and (i["level"], i["text"]) in produced
+    ]
+
+
 def test_committed_config_loads_with_the_operator_threshold():
     cfg = sb.load_config()
     assert cfg.stale_refusal_ratio_max == 0.005
@@ -1077,11 +1089,25 @@ def _halted_consumed(event_id: str) -> dict:
     }
 
 
-def _coupling_violation(seq: int) -> tuple[int, str, dict]:
+def _coupling_violation(seq: int, violation: str = "CPL-5") -> tuple[int, str, dict]:
     return (
         seq,
         sb.NEW_RISK_LATCH_KINDS[0],
-        {"attempt_id": "attempt-x", "violations": ["CPL-5"], "composite": {}},
+        {"attempt_id": "attempt-x", "violations": [violation], "composite": {}},
+    )
+
+
+def _halt_cleared(seq: int, latched_seq: int) -> tuple[int, str, dict]:
+    """운영자 재무장의 영수증 — 런타임 ``_cli_ops.rearm_and_clear`` 가 쓰는 모양."""
+    return (
+        seq,
+        sb.NEW_RISK_HALT_CLEARED_KIND,
+        {
+            "latched_evidence_seq": latched_seq,
+            "latched_reason": sb.NEW_RISK_HALT_REASON,
+            "latched_event_id": "e-latch",
+            "operator_attestation_sha256": "0" * 64,
+        },
     )
 
 
@@ -1105,12 +1131,7 @@ def test_a_latched_new_risk_halt_blocks_and_names_the_latching_row(
         "latched_seq": latch_seq,
         "violations": ["CPL-5"],
     }
-    blocked = [
-        i["where"]
-        for i in board["issues"]
-        if i["level"] == sb.BLOCK and f"seq {latch_seq}" in i["text"]
-    ]
-    assert blocked == ["long-20261023"]
+    assert [lv for lv, _ in _halt_issues_on(board, "long-20261023")] == [sb.BLOCK]
 
 
 def test_a_violation_row_without_a_halted_tick_is_not_a_block(
@@ -1123,7 +1144,49 @@ def test_a_violation_row_without_a_halted_tick_is_not_a_block(
     )
     board = _board(cfg, D1023)
     assert _session(board, "long-20261023")["store"]["new_risk_halt"] is None
-    assert not [i for i in _issues(board) if sb.NEW_RISK_HALT_REASON in i]
+    assert _halt_issues_on(board, "long-20261023") == []
+
+
+def test_a_rearm_in_the_same_boot_stops_counting_the_ticks_it_cleared(
+    state: Path, cfg: sb.BoardConfig
+):
+    """재무장 영수증 뒤에 거부된 틱이 없으면 그 부팅은 더 이상 막힘이 아니다."""
+    _insert(
+        state / LEAVES["long-A05611"] / "evidence.sqlite3",
+        [
+            _coupling_violation(131430),
+            (131440, sb.EVENT_CONSUMED_KIND, _halted_consumed("e1")),
+            (131441, sb.EVENT_CONSUMED_KIND, _halted_consumed("e2")),
+            _halt_cleared(131450, 131430),
+        ],
+    )
+    board = _board(cfg, D1023)
+    assert _session(board, "long-20261023")["store"]["new_risk_halt"] is None
+    assert _halt_issues_on(board, "long-20261023") == []
+
+
+def test_a_relatched_halt_names_the_latch_nearest_the_last_refused_tick(
+    state: Path, cfg: sb.BoardConfig
+):
+    """풀렸다가 다시 걸리면 센 틱도 고른 래치 행도 해제 뒤의 것이다."""
+    _insert(
+        state / LEAVES["long-A05611"] / "evidence.sqlite3",
+        [
+            _coupling_violation(131430, "CPL-5"),
+            (131440, sb.EVENT_CONSUMED_KIND, _halted_consumed("e1")),
+            _halt_cleared(131450, 131430),
+            _coupling_violation(131460, "CPL-9"),
+            (131470, sb.EVENT_CONSUMED_KIND, _halted_consumed("e2")),
+        ],
+    )
+    board = _board(cfg, D1023)
+    assert _session(board, "long-20261023")["store"]["new_risk_halt"] == {
+        "halted_ticks": 1,
+        "latched_kind": sb.NEW_RISK_LATCH_KINDS[0],
+        "latched_seq": 131460,
+        "violations": ["CPL-9"],
+    }
+    assert [lv for lv, _ in _halt_issues_on(board, "long-20261023")] == [sb.BLOCK]
 
 
 def test_history_label_column_fits_a_two_digit_stock_run():
