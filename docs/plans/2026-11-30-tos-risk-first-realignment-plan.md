@@ -169,8 +169,8 @@ UX Gate 둘 다다.**
 UX Gate — CLI→export→DTO→화면에서 tenant·세대·날짜·기준 시각·값·사유가 같아야 한다. 문서 간 시각
 불일치, 조회 실패 뒤의 과거 값, null 은 «현재 정상» 으로 그리지 않는다. 장중 정상 보유는 정보, 종료 뒤
 잔량·조회 실패는 `ACTION`, §4 의 사유는 `STOP` 이고, 같은 사건의 재알림만 억제한다. 360px·1280px·조작
-영역·초점·근거 링크·대비는 브라우저에서 실측하며, 공식 STOP 과 상반된 LLM 요약 fixture 에서도 공식 상태가
-바뀌지 않아야 한다. fixture 목록과 실측 항목은 게이트 문서 §5. R2.3 값이 없으면 «계좌 위험 미설정» 으로 표시한다.
+영역·초점·근거 링크·대비는 브라우저에서 실측한다. fixture 목록과 실측 항목은 게이트 문서 §5. 공식 STOP 과 상반된
+LLM 요약 fixture 는 Gate 4 로 옮겼다(운영자 결정 2026-12-25). R2.3 값이 없으면 «계좌 위험 미설정» 으로 표시한다.
 
 조사 근거: [NN/g Progressive Disclosure](https://www.nngroup.com/articles/progressive-disclosure/),
 [NN/g Recognition Rather than Recall](https://www.nngroup.com/articles/recognition-and-recall/),
@@ -204,8 +204,8 @@ Gate 3 — 실행 **전에** 기준선·표본 기간·최소 유효 표본·hol
 6. 동일 작업의 일반 스크립트와 정확도·지연·비용을 비교한다. 추가 가치가 없으면 도입하지 않는다.
 
 Gate 4 — 같은 고정 입력과 정답에서 스크립트 대비 정확도·지연·비용의 채택선을 먼저 정하고, 비허용 도구
-호출과 외부 텍스트의 주문 지시가 거부된다는 증거를 요구한다(게이트 문서 §6). 정적 LLM fixture 의 표시 검증은
-파일럿 채택이 아니다. R4 출력은 R3와 같은 독립 표본 검증 없이는 생산 신호가 될 수 없으며, 어떤 경우에도
+호출과 외부 텍스트의 주문 지시가 거부된다는 증거, 분석 구역의 정적 LLM fixture 둘(요약 · 공식 STOP 과 상반된
+요약)의 표시 검증을 요구한다(게이트 문서 §6). 표시 검증은 파일럿 채택이 아니다. R4 출력은 R3와 같은 독립 표본 검증 없이는 생산 신호가 될 수 없으며, 어떤 경우에도
 자율주문으로 이어지지 않는다.
 
 ### R5 — MOCK 운영 증명과 별도 실전 판정
@@ -286,4 +286,4 @@ UI 변경이 있으면 `strategy-builder-ui/`에서 `npm test` · `npm run build
 | HIGH 5 — R2.4 값 일치·경보 등급·R2 포함 여부 | 게이트 문서 §5 · 이 문서 UX Gate |
 | HIGH 6 — Gate 3·4 사전 고정 | 게이트 문서 §6 · 이 문서 Gate 3 · Gate 4 |
 | MEDIUM 1 — 실제 UX 측정 | 게이트 문서 §5 «실측» |
-| MEDIUM 2 — LLM 반대 요약 fixture | 게이트 문서 §5 «fixture» |
+| MEDIUM 2 — LLM 반대 요약 fixture | 게이트 문서 §6 «Gate 4»(2026-12-25 에 §5 에서 옮김) |
