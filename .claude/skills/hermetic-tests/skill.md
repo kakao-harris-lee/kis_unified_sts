@@ -1,6 +1,6 @@
 ---
 name: hermetic-tests
-description: "테스트 신뢰성/인프라 절차. hermetic(.env 비주입), 병렬/serial 2-pass, fakeredis·redis-test 격리, de-flaking(RNG 시드/순서/시간), conftest 위생. 트리거: flaky, 테스트 깨짐, hermetic, 2-pass, serial, 시드, 결정론, conftest."
+description: "테스트 신뢰성/인프라 절차. hermetic(.env 비주입), 병렬/serial 2-pass, de-flaking(RNG 시드/순서/시간), conftest 위생. 트리거: flaky, 테스트 깨짐, hermetic, 2-pass, serial, 시드, 결정론, conftest."
 ---
 
 # Hermetic Tests — 테스트 신뢰성/인프라 절차
@@ -9,13 +9,14 @@ description: "테스트 신뢰성/인프라 절차. hermetic(.env 비주입), �
 통과"하게 만드는 절차. 기능 테스트 *작성*이 아니라 *환경·실행방식·flakiness*를 다룬다.
 
 ## 황금 규칙
-1. **테스트는 `.env` 없이 돈다.** `.env.example`(`DASHBOARD_REQUIRE_AUTH=true`,
-   `REDIS_HOST=redis`)이 conftest/`cli.main`의 `load_dotenv`로 주입되면 dashboard
-   401·Redis 호스트 오류. 온보딩 자동화가 `.env`를 만들지 않게 한다.
-2. **serial은 전용 패스에서만.** 공유 Redis DB 1/순서·시간 민감 테스트는
+1. **테스트는 `.env` 없이 돈다.** `.env.example`(`DASHBOARD_REQUIRE_AUTH=true`)이
+   conftest/`cli.main`의 `load_dotenv`로 주입되면 dashboard 401. 온보딩
+   자동화가 `.env`를 만들지 않게 한다.
+2. **serial은 전용 패스에서만.** 순서·시간 민감 테스트는
    `@pytest.mark.serial`. `-n auto`나 단일 패스에 섞으면 깨진다.
-3. **단위는 fakeredis, 통합은 격리 redis-test.** 실서비스 Redis(비밀번호·paper
-   DB 1)는 절대 안 건드린다. live_infra는 `KIS_RUN_LIVE_INFRA_TESTS=1` 없이는 스킵.
+3. **외부 서비스는 쓰지 않는다.** 스위트는 서비스 컨테이너 없이 돈다.
+   live_infra는 `KIS_RUN_LIVE_INFRA_TESTS=1` 없이는 스킵이고, 그 집합
+   (`tests/conftest.py::_LIVE_INFRA_TEST_PATHS`)은 오늘 비어 있다.
 4. **비root 가정.** "쓰기 불가" 단정 테스트는 uid 1000에서만 성립.
 
 ## 2-pass 실행

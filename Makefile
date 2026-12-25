@@ -23,11 +23,11 @@ setup: ## Install Python deps (editable + dev extras) into the active env
 env: ## Create .env from .env.example (ONLY for live/data creds; breaks the test suite)
 	@test -f .env || { cp .env.example .env && echo "created .env from .env.example — fill in KIS secrets"; }
 
-test: ## Full suite on the host (needs Python 3.11 + a Redis at localhost:6379)
+test: ## Full suite on the host (needs Python 3.11)
 	pytest tests/ $(PYTEST_FLAGS) -n auto -m "not serial"
 	pytest tests/ $(PYTEST_FLAGS) -m serial
 
-test-unit: ## Fast subset: unit tests, non-serial (needs Redis at localhost:6379)
+test-unit: ## Fast subset: unit tests, non-serial
 	pytest tests/unit $(PYTEST_FLAGS) -n auto -m "not serial"
 
 test-docker: ## Full suite in Docker — zero host setup beyond Docker (CI parity)

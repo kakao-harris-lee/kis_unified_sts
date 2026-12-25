@@ -23,16 +23,7 @@ CANARY_APP_KEY = "CANARY-APP-KEY-MUST-NEVER-BE-LOADED"
 CANARY_PORT = "4111"
 CHECKOUT_PORT = "5999"
 
-_COPIED = (
-    "shared/config/dotenv_guard.py",
-    # SAFETY: the probe must read the loaded values back through a real config
-    # reader, not through os.environ alone — an os.environ-only probe still
-    # passes if the loader stops feeding the readers. shared/config/tls.py is
-    # that reader: it is self-contained stdlib, so the minimal checkout below
-    # can hold it. Its production caller (shared/streaming/client.py) was
-    # deleted on 2026-12-25, so this probe is now its only reader.
-    "shared/config/tls.py",
-)
+_COPIED = ("shared/config/dotenv_guard.py",)
 _PACKAGE_MARKERS = (
     "shared/__init__.py",
     "shared/config/__init__.py",
@@ -43,10 +34,8 @@ import json
 import os
 
 from shared.config import dotenv_guard
-from shared.config.tls import build_redis_tls_params
 
 loaded = dotenv_guard.load_project_dotenv()
-tls_params = build_redis_tls_params()
 print(json.dumps({
     "loaded": None if loaded is None else str(loaded),
     "candidates": [str(c) for c in dotenv_guard.project_dotenv_candidates()],
@@ -54,24 +43,17 @@ print(json.dumps({
     "KIS_APP_KEY": os.environ.get("KIS_APP_KEY"),
     "KIS_STOCK_APP_KEY": os.environ.get("KIS_STOCK_APP_KEY"),
     "DASHBOARD_HOST_PORT": os.environ.get("DASHBOARD_HOST_PORT"),
-    "tls_enabled": bool(tls_params.get("ssl", False)),
-    "tls_ca_certs": tls_params.get("ssl_ca_certs"),
 }))
 """
 
 
-def _ca_certs_for(port: str) -> str:
-    """A per-``.env`` CA path, so the reader names which file supplied it."""
-    return f"/nonexistent/redis-ca-{port}.pem"
-
-
 def _env_body(port: str) -> str:
-    """The non-credential half of a ``.env``: what a config reader must see."""
-    return (
-        f"DASHBOARD_HOST_PORT={port}\n"
-        f"REDIS_TLS_ENABLED=true\n"
-        f"REDIS_TLS_CA_CERTS={_ca_certs_for(port)}\n"
-    )
+    """The non-credential half of a ``.env``.
+
+    ``DASHBOARD_HOST_PORT`` differs per ``.env`` on purpose, so an assertion on
+    the value names which file supplied it and not merely that something loaded.
+    """
+    return f"DASHBOARD_HOST_PORT={port}\n"
 
 
 def _write_canary_env(path: Path, port: str) -> None:
@@ -153,8 +135,6 @@ def test_nested_checkout_never_reads_the_outer_env(tmp_path):
     assert seen["KIS_STOCK_APP_KEY"] is None
     assert seen["DASHBOARD_HOST_PORT"] is None
     assert str(outer / ".env") not in seen["candidates"]
-    assert seen["tls_enabled"] is False
-    assert seen["tls_ca_certs"] is None
 
 
 def test_candidates_are_only_the_checkout_and_the_working_directory(tmp_path):
@@ -186,7 +166,6 @@ def test_checkout_dotenv_still_loads_outside_tests(tmp_path):
 
     assert seen["loaded"] == str(checkout / ".env")
     assert seen["DASHBOARD_HOST_PORT"] == CHECKOUT_PORT
-    assert seen["tls_ca_certs"] == _ca_certs_for(CHECKOUT_PORT)
     assert seen["KIS_APP_KEY"] is None
 
 
@@ -201,7 +180,7 @@ def test_checkout_dotenv_wins_over_the_working_directory(tmp_path):
     seen = _run_probe(checkout, cwd=foreign)
 
     assert seen["loaded"] == str(checkout / ".env")
-    assert seen["tls_ca_certs"] == _ca_certs_for(CHECKOUT_PORT)
+    assert seen["DASHBOARD_HOST_PORT"] == CHECKOUT_PORT
     assert seen["KIS_APP_KEY"] is None
 
 
@@ -215,7 +194,7 @@ def test_working_directory_dotenv_loads_when_the_checkout_has_none(tmp_path):
     seen = _run_probe(checkout, cwd=workdir)
 
     assert seen["loaded"] == str(workdir / ".env")
-    assert seen["tls_ca_certs"] == _ca_certs_for(CHECKOUT_PORT)
+    assert seen["DASHBOARD_HOST_PORT"] == CHECKOUT_PORT
 
 
 def test_hermetic_flag_disables_every_load(tmp_path):
@@ -230,8 +209,7 @@ def test_hermetic_flag_disables_every_load(tmp_path):
 
     assert seen["loaded"] is None
     assert seen["KIS_APP_KEY"] is None
-    assert seen["tls_enabled"] is False
-    assert seen["tls_ca_certs"] is None
+    assert seen["DASHBOARD_HOST_PORT"] is None
 
 
 def test_session_carries_no_broker_credentials():
@@ -437,7 +415,7 @@ def test_guard_installs_without_python_dotenv(monkeypatch):
 def test_hermeticity_does_not_depend_on_the_live_infra_gate(
     hermetic_session_state,
 ):
-    """Hermeticity is unconditional; the opt-in lifts the Redis gate only."""
+    """Hermeticity is unconditional; the opt-in lifts the live-infra gate only."""
     assert hermetic_session_state.hermetic is True
     assert os.environ[hermetic_env.HERMETIC_ENV] == "1"
     assert hermetic_session_state.live_infra_enabled is live_infra_enabled()
@@ -511,14 +489,13 @@ def test_pinned_token_cache_is_under_one_session_wide_root(hermetic_session_stat
         assert pinned.name == worker
 
 
-def test_scrub_keeps_redis_connection_variables():
-    """``REDIS_*`` survives the scrub, which touches only KIS_*/TELEGRAM_*."""
+def test_scrub_keeps_non_broker_variables():
+    """Infrastructure settings survive the scrub, which takes KIS_*/TELEGRAM_*."""
     environ = {
-        "REDIS_HOST": "redis.example",
-        "REDIS_PORT": "6399",
-        "REDIS_DB": "1",
-        "REDIS_PASSWORD": "secret",
-        "REDIS_URL": "redis://redis.example:6399/1",
+        "ENVIRONMENT": "test",
+        "DASHBOARD_HOST_PORT": "5081",
+        "RUNTIME_STORAGE_BACKEND": "sqlite",
+        "TOS_OPERATOR_PROJECTION_PATH": "/app/data/operator_projection.json",
         "KIS_STOCK_APP_KEY": "must-go",
         "TELEGRAM_BOT_TOKEN": "must-go",
         hermetic_env.LIVE_INFRA_ENV: "1",
@@ -528,10 +505,9 @@ def test_scrub_keeps_redis_connection_variables():
 
     assert removed == ["KIS_STOCK_APP_KEY", "TELEGRAM_BOT_TOKEN"]
     assert environ == {
-        "REDIS_HOST": "redis.example",
-        "REDIS_PORT": "6399",
-        "REDIS_DB": "1",
-        "REDIS_PASSWORD": "secret",
-        "REDIS_URL": "redis://redis.example:6399/1",
+        "ENVIRONMENT": "test",
+        "DASHBOARD_HOST_PORT": "5081",
+        "RUNTIME_STORAGE_BACKEND": "sqlite",
+        "TOS_OPERATOR_PROJECTION_PATH": "/app/data/operator_projection.json",
         hermetic_env.LIVE_INFRA_ENV: "1",
     }

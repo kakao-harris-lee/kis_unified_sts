@@ -294,9 +294,6 @@ class HealthComponentsConfig(BaseModel):
     """헬스 체크 컴포넌트들"""
 
     system: HealthComponentConfig = Field(default_factory=HealthComponentConfig)
-    redis: HealthComponentConfig = Field(
-        default_factory=lambda: HealthComponentConfig(timeout_seconds=3)
-    )
     database: HealthComponentConfig = Field(
         default_factory=lambda: HealthComponentConfig(timeout_seconds=5)
     )

@@ -14,15 +14,14 @@ description: "컨테이너/개발환경 작업 절차. Dockerfile·docker-compos
 - 무엇을 바꾸나: `Dockerfile.dashboard` / `Dockerfile.test` / `Dockerfile.strategy_builder_ui` /
   compose 프로파일 / Dev Container / `.dockerignore`
   (레거시 런타임 이미지 `Dockerfile`·`Dockerfile.prod` 는 2026-11 에 삭제됐다)
-- 기본 스택 4개: `dashboard` · `strategy-builder-ui` · `caddy` · `redis`. `prometheus` 는 `metrics` 프로파일 뒤에 있다.
-  `test` 프로파일에 `tests` · `redis-test`.
-- 영향 받는 파일과 의존 서비스(Redis, Caddy, dashboard) 확인
+- 기본 스택 3개: `dashboard` · `strategy-builder-ui` · `caddy`. `prometheus` 는 `metrics` 프로파일 뒤에 있다.
+  `test` 프로파일에 `tests`.
+- 영향 받는 파일과 의존 서비스(Caddy, dashboard) 확인
 
 ### 2. 변경
 - **레이어 캐시 우선**: `COPY pyproject.toml README.md` → `pip install` 먼저, `COPY . .` 나중.
 - **비root**: `RUN useradd -m -u 1000 <user> && chown -R <user> /app` 후 `USER <user>`.
-- **테스트 프로파일**: 무인증·ephemeral `redis-test` + `tests` 서비스
-  (`network_mode: "service:redis-test"`로 localhost:6379 공유, sibling `networks:` 금지).
+- **테스트 프로파일**: `tests` 서비스 하나뿐 — 스위트는 외부 서비스 컨테이너를 쓰지 않는다.
 - **Dev Container**: `.devcontainer/{devcontainer.json,docker-compose.yml,post-create.sh}`.
   `post-create.sh`는 `.[dev]` editable 설치만 — **운영지향 `.env`를 만들지 않는다.**
 
@@ -56,7 +55,7 @@ git status --porcelain                          # 호스트 작업트리 오염 
 |------|------|
 | `Dockerfile.test` 수정 | `docker compose --profile test run --build --rm tests pytest tests/unit -q` |
 | compose 프로파일 추가 | `docker compose --profile <p> config --services` |
-| Dev Container | `docker compose -f .devcontainer/docker-compose.yml config` + localhost:6379 도달 확인 |
+| Dev Container | `docker compose -f .devcontainer/docker-compose.yml config` |
 | `.dockerignore` | 재빌드 후 `ls` 로 포함/제외 파일 확인 |
 
 ## 출력 규칙

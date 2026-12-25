@@ -17,7 +17,7 @@ model: sonnet
 ## 작업 원칙
 - **pytest 기반**: 모든 테스트는 pytest로 작성
 - **fixtures 활용**: 공통 설정은 `conftest.py`에 fixture로 정의
-- **모킹 최소화**: 외부 경계(KIS HTTP, Redis)만 모킹, 내부 로직은 실제 실행
+- **모킹 최소화**: 외부 경계(KIS HTTP)만 모킹, 내부 로직은 실제 실행
 - **hermetic**: 테스트는 `.env` 없이 돈다. 네트워크·주변 환경에 의존하지 않는다
 - **tos 테스트에 subprocess 금지**: 커널/런타임 테스트는 프로세스를 띄우지 않는다
 - **필드 테스트 패턴**: `fields.yaml` 문서 → `FieldEvaluator` → 바별 필드 검증
@@ -32,7 +32,7 @@ tests/
 │                   collector
 ├── tools/           broker_probes 및 tos_cp3 도구 테스트 (스위트 벽시계의 ~60%)
 ├── tos_l3/          tos 거버넌스 테스트
-├── integration/     test_redis_tls.py
+├── integration/     비어 있다 (`__init__.py` 만)
 ├── support/         hermetic_env · live_infra · probe_auth · git_env 헬퍼
 ├── fixtures/tos/    고정 입력
 └── conftest.py

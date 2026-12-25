@@ -19,7 +19,7 @@ from tests.support import git_env, hermetic_env  # noqa: E402
 from tests.support.live_infra import live_infra_enabled, skip_reason  # noqa: E402
 
 # SAFETY: 비어 있어도 이 집합과 아래 표시 루프는 남긴다 — 실제 인프라를 쓰는 시험을
-#         여기 적지 않으면 기본 세션이 paper 런타임과 공유하는 Redis DB 1 에 붙는다 (#698).
+#         여기 적지 않으면 기본 세션이 paper 런타임이 쓰는 인프라에 그대로 붙는다 (#698).
 _LIVE_INFRA_TEST_PATHS: set[str] = set()
 
 

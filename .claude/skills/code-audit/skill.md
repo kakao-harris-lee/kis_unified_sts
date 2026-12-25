@@ -152,7 +152,7 @@ description: "종합 코드 감사 오케스트레이터 (fan-out/fan-in). 아�
   - EOD 일괄청산 도입 (스톡 스윙 청산은 시그널 구동)
   - ClickHouse 신규 사용 (활성 런타임·compose 의존이 아니다)
   - RL/TFT 경로 부활 (`sts rl *`, `sts tft *`, `shared/ml/rl`, `shared/ml/tft` 등)
-  - 하드코딩 도입·Redis DB 1 이탈·TTL 없는 새 Redis 키·`shared/` 우회 중복
+  - 하드코딩 도입·Redis 재도입(2026-12-26 제거)·`shared/` 우회 중복
   - 전략 레지스트리/팩토리 부활, `tos` 수입 방화벽 위반
   - `assert_no_live_futures_config` 인터록 우회 또는 실계좌 입금 전제
 

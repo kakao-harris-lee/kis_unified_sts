@@ -51,8 +51,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      # Builds Dockerfile.test, brings up the isolated redis-test, and runs a
-      # unit smoke inside the `tests` service (full parity is test.yml's job).
+      # Builds Dockerfile.test and runs a unit smoke inside the `tests`
+      # service (full parity is test.yml's job).
       - name: Build image + unit smoke via the test profile
         run: |
           docker compose --profile test run --build --rm tests \

@@ -4,15 +4,15 @@
 #
 # Why a paper-specific script (vs docker-start.sh): the paper stack MUST run with
 #   --env-file .env.paper   (sets COMPOSE_PROJECT_NAME=kis_paper, STOCK_PIPELINE_MODE=live,
-#                            REDIS host, real KIS market key). Omitting it silently drops the
-#                            pipeline to shadow streams + localhost redis.
+#                            real KIS market key). Omitting it silently drops the
+#                            pipeline to shadow streams.
 # and MUST be recreated with `up -d --no-deps` (NEVER `docker compose down`) so paper trading
 # state/streams are not torn down. See CLAUDE.md (the paper/live separation runbook
 # was retired 2026-11-13; it is in git history).
 #
 # NOTE (legacy cleanup L1, 2026-11-07): the 24 legacy compose services and their profiles
 # are gone from docker-compose.yml — the surviving default stack (dashboard,
-# strategy-builder-ui, caddy, redis) carries no profile. `prometheus` moved behind the
+# strategy-builder-ui, caddy) carries no profile. `prometheus` moved behind the
 # `metrics` profile (nothing exports metrics any more), but that does NOT take it out of a
 # redeploy: `compose ps --services --status running` lists a service whose container is
 # running even when its profile is off (measured: it lists cloudflared too), and naming a
@@ -248,15 +248,6 @@ verify_phase() {
     ok "Dashboard reachable on :${DASHBOARD_HOST_PORT}"
   else
     warn "Dashboard not answering on :${DASHBOARD_HOST_PORT} yet (may still be warming up)."
-  fi
-
-  # Redis DB1 ping (host redis; tolerant if redis-cli absent).
-  if command -v redis-cli >/dev/null 2>&1; then
-    if redis-cli -h localhost -p 6379 -n 1 ping >/dev/null 2>&1; then
-      ok "Redis DB1 reachable (localhost:6379)"
-    else
-      warn "Redis DB1 not answering on localhost:6379."
-    fi
   fi
 
   echo

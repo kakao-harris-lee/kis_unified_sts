@@ -217,42 +217,6 @@ services:
         max-file: "3"
 
   # =============================================================================
-  # Redis (상태 캐시, 세션)
-  # =============================================================================
-  # NOTE: REDIS_PASSWORD uses ${VAR-default} (no colon) on purpose — an explicitly
-  # empty REDIS_PASSWORD must pass through as "no auth" (e.g. the paper stack points
-  # at a password-less host redis via host.docker.internal). With ${VAR:-default} an
-  # empty value would become "changeme" and AUTH would fail against that server.
-  # Unset still defaults to changeme. Do NOT re-add the colon.
-  redis:
-    image: redis:7-alpine
-    container_name: ${COMPOSE_PROJECT_NAME:-kis}-redis
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
-    environment:
-      REDIS_PASSWORD: "${REDIS_PASSWORD-changeme}"
-    volumes:
-      - redis-data:/data
-    command:
-      - redis-server
-      - --appendonly
-      - "yes"
-      - --maxmemory
-      - 256mb
-      - --maxmemory-policy
-      - allkeys-lru
-      - --requirepass
-      - "${REDIS_PASSWORD-changeme}"
-    healthcheck:
-      test: ["CMD", "sh", "-c", "REDISCLI_AUTH=$${REDIS_PASSWORD-changeme} redis-cli ping || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - trading-network
-
-  # =============================================================================
   # Prometheus (profile: metrics — 기본 스택에 없다)
   #
   # 살아남은 컴포넌트 중 어떤 것도 HTTP 로 메트릭을 내보내지 않는다. 대시보드의
@@ -289,9 +253,8 @@ services:
 # Test runner (profile: test)
 #
 # Runs the full pytest suite in Docker, mirroring .github/workflows/test.yml
-# (parallel non-serial pass + serial pass). Uses an isolated, password-less,
-# ephemeral `redis-test` — it never touches the real `redis` service or its
-# paper-trading DB 1.
+# (parallel non-serial pass + serial pass). The suite needs no service
+# container: no test in the tree opens an external connection.
 #
 #   # Run the whole suite (exit code = pytest result):
 #   docker compose --profile test run --rm tests
@@ -299,28 +262,10 @@ services:
 #   # Ad-hoc subset:
 #   docker compose --profile test run --rm tests pytest tests/unit/indicators -q
 #
-#   # Tear down the lingering redis-test afterwards:
-#   docker compose --profile test down
-#
-# `run` starts only `tests` + its dependency `redis-test` (not the default
-# stack). KIS_RUN_LIVE_INFRA_TESTS=1 opts into the live-infra tests — safe here
-# because that target is the isolated redis-test, not DB 1 on the real server.
+# `run` starts only `tests` (not the default stack).
+# KIS_RUN_LIVE_INFRA_TESTS=1 opts into the live-infra tests; the set those are
+# drawn from (tests/conftest.py::_LIVE_INFRA_TEST_PATHS) is empty today.
 # =============================================================================
-  redis-test:
-    image: redis:7-alpine
-    profiles: ["test"]
-    container_name: ${COMPOSE_PROJECT_NAME:-kis}-redis-test
-    # No auth + ephemeral (no volume): matches CI's bare redis:7-alpine and
-    # keeps the suite isolated from the real `redis` service's paper DB 1.
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-    networks:
-      - trading-network
-
   tests:
     profiles: ["test"]
     build:
@@ -330,17 +275,9 @@ services:
     container_name: ${COMPOSE_PROJECT_NAME:-kis}-tests
     environment:
       ENVIRONMENT: test
-      REDIS_URL: "redis://localhost:6379/1"
-      # Default off (CI parity). The live-infra tests write real Redis keys, but
-      # here that target is the isolated redis-test, so 1 is safe if desired.
       KIS_RUN_LIVE_INFRA_TESTS: "${KIS_RUN_LIVE_INFRA_TESTS:-0}"
-    # Share redis-test's network namespace so Redis is reachable at
-    # localhost:6379 exactly like CI's runner. NOTE: network_mode forbids a
-    # sibling `networks:` key — connectivity is inherited from redis-test.
-    network_mode: "service:redis-test"
-    depends_on:
-      redis-test:
-        condition: service_healthy
+    networks:
+      - trading-network
 
 # =============================================================================
 # 네트워크
@@ -350,7 +287,7 @@ networks:
     driver: bridge
 
   # Two members only: caddy and (under profile `tunnel`) cloudflared. It exists
-  # so the tunnel connector cannot reach dashboard:8001 or redis directly —
+  # so the tunnel connector cannot reach dashboard:8001 directly —
   # see the SAFETY note on the cloudflared service. Created on the first
   # `--profile tunnel up -d`; harmless and empty when the tunnel is not running.
   tunnel-network:
@@ -360,7 +297,6 @@ networks:
 # 볼륨
 # =============================================================================
 volumes:
-  redis-data:
   prometheus-data:
   caddy-data:
   caddy-config:
