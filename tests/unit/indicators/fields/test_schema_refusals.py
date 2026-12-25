@@ -835,8 +835,9 @@ class TestPublish:
             (0, "offset_ticks=0 moves nothing"),
             (1.5, "offset_ticks=1.5 must be an integer"),
             (True, "offset_ticks=True must be an integer"),
+            (None, "offset_ticks=None must be an integer"),
         ],
-        ids=["zero", "float", "bool"],
+        ids=["zero", "float", "bool", "empty"],
     )
     def test_an_offset_that_is_not_a_nonzero_integer(
         self, offset_ticks: Any, match: str
