@@ -3419,7 +3419,7 @@ verification:
         이 블록은 측정 캠페인의 진행 상태이지 broker capability 선언이 아니다.
         어떤 `status`·`assurance_level`·bound 도 여기서 파생되지 않는다.
       mock_futures_order_family_blocked:
-        account: "60042851-03 (모의 선물)"
+        account: "<계좌> (모의 선물)"
         symptom: "full A01609 · mini A05608 양쪽 모두 `모의투자 주문가능금액이 부족합니다`"
         consequence: "P-5 · P-2 · P-NMPR · P-8 · P-FQP 미실행 · P-5b 는 실행됐으나 이력 부재로 판정 미확정"
         wiring_state: "앱키·계좌·상품코드·TR·호가단위·페이싱은 검증 완료 — 자금만 부재"
@@ -4600,7 +4600,7 @@ capabilities:
         real_futures_app_key_now_exists: true
         injected_at_kst: "2026-07-29 ~22:1x (운영자)"
         injected_into: "`.env.paper` 의 `KIS_FUTURES_*` (신규 실전 계좌, 지문 00bcc5b3a87b)"
-        mock_futures_key_location: "`.env` 에만 잔존 (모의 계좌 60042851-03 과 해시 완전 일치)"
+        mock_futures_key_location: "`.env` 에만 잔존 (모의 계좌 <계좌> 과 해시 완전 일치)"
         prior_state: >-
           이 주입 전까지 호스트에는 **실전 선물 앱키가 발급·주입된 적이 없었다.**
           후보 4종 전수 소진으로 확인됐다(EGW02004 ×3 · placeholder 1).
