@@ -1,6 +1,6 @@
 # Render manifest for THIS tree — read ONLY by scripts/tos/render_paper_config.py.
 
-tree_id: "cp3-setup-d-long"
+tree_id: "cp3-research-d-long"
 market: "futures"
 
 direction:
