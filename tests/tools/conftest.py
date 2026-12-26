@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
+import json
 import shutil
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -137,3 +140,101 @@ def digest_world() -> Callable[..., None]:
 @pytest.fixture
 def redigest() -> Callable[[Path], None]:
     return rederive_digest_pins
+
+
+#: 합성 수집본이 적는 커밋 토큰 — 실제 리비전이 아니다.
+SYNTHETIC_COMMIT = "a" * 40
+
+_SYNTHETIC_PRICE = 420.00
+
+_SYNTHETIC_TICK = 0.02
+
+_SYNTHETIC_OPEN_HOUR = 9
+
+
+def _synthetic_minute_rows(bsop: str, *, minutes: int) -> list[dict[str, str]]:
+    """합성 원문 행 — 실제 시세는 호스트에만 있고 공개 저장소에 두지 않는다."""
+    rows = []
+    for index in range(minutes):
+        price = f"{_SYNTHETIC_PRICE + index * _SYNTHETIC_TICK:.2f}"
+        hour = _SYNTHETIC_OPEN_HOUR + index // 60
+        rows.append(
+            {
+                "stck_bsop_date": bsop,
+                "stck_cntg_hour": f"{hour:02d}{index % 60:02d}00",
+                "futs_oprc": price,
+                "futs_hgpr": price,
+                "futs_lwpr": price,
+                "futs_prpr": price,
+                "cntg_vol": "1",
+                "acml_tr_pbmn": "1",
+            }
+        )
+    return rows
+
+
+def _synthetic_page(
+    capture: Path, name: str, body: dict[str, object]
+) -> tuple[str, int]:
+    """쪽 하나를 쓰고 ``(그 바이트의 digest, 행 수)``."""
+    path = capture / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    path.write_bytes(payload)
+    rows = body.get("output2")
+    return hashlib.sha256(payload).hexdigest(), len(
+        rows if isinstance(rows, list) else []
+    )
+
+
+def _synthetic_capture(
+    root: Path, pages: Sequence[tuple[str, date, list[dict[str, str]]]]
+) -> Path:
+    """``HEADER.json`` · ``manifest.jsonl`` · ``raw/`` 를 갖춘 합성 수집 디렉터리."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "HEADER.json").write_text(
+        json.dumps({"purpose": "synthetic", "repo_commit": SYNTHETIC_COMMIT}),
+        encoding="utf-8",
+    )
+    lines = []
+    for index, (code, requested, rows) in enumerate(pages, start=1):
+        name = f"raw/{code}/{requested.strftime('%Y%m%d')}/page-{index}.json"
+        digest, count = _synthetic_page(
+            root, name, {"output1": {}, "output2": rows, "rt_cd": "0"}
+        )
+        lines.append(
+            json.dumps(
+                {
+                    "code": code,
+                    "day": requested.isoformat(),
+                    "page": index,
+                    "file": name,
+                    "row_count": count,
+                    "raw_payload_digest": digest,
+                    "rt_cd": "0",
+                    "msg_cd": "MCA00000",
+                }
+            )
+        )
+    (root / "manifest.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def synthetic_commit() -> str:
+    return SYNTHETIC_COMMIT
+
+
+@pytest.fixture
+def kis_minute_rows() -> Callable[..., list[dict[str, str]]]:
+    return _synthetic_minute_rows
+
+
+@pytest.fixture
+def kis_page() -> Callable[..., tuple[str, int]]:
+    return _synthetic_page
+
+
+@pytest.fixture
+def kis_capture() -> Callable[..., Path]:
+    return _synthetic_capture
