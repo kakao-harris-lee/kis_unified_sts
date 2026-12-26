@@ -31,8 +31,8 @@ calendar_session_phase: CONTINUOUS
 # 선물 조회 키 두 개 · Parquet `futures/` · 월물 롤을 고른다(live_producer/config.py
 # MARKETS). 주식 설정은 cp3-live-producer-stock-005930.yaml.
 market: futures
-# 개장 앵커. `auto` = produce_fields.resolve_open_anchor 의 선물 시대 규칙
-# (2026-06-28 이후 08:45, config/market_schedule.yaml::futures.regular.open).
+# 개장 앵커. `auto` = produce_fields.resolve_open_anchor 가 읽는 설정값
+# (config/market_schedule.yaml::futures.regular.open = 08:45).
 open_anchor: auto
 # execution_yaml 에서 계약 스펙을 읽을 최상위 블록.
 contract_spec_block: futures_contract_spec

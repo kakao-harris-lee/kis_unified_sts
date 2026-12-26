@@ -39,7 +39,7 @@ calendar_session_phase: CONTINUOUS
 market: stock
 # 주식은 롤이 없다 — null 이어야 한다(값이 있으면 기동 거부).
 front_month_product: null
-# 주식 개장. 선물의 `auto`(2026-06-28 시대 규칙)는 주식에 맞지 않는다. 기동 시
+# 주식 개장. 선물의 `auto`(선물 설정값 08:45)는 주식에 맞지 않는다. 기동 시
 # 달력 세션 시작(09:00)과 같은지 단언한다. 출처: config/market_schedule.yaml::stock.regular.open.
 open_anchor: "09:00"
 # config/execution.yaml::stock_contract_spec.krx_stock_000660

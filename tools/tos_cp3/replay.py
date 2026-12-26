@@ -425,7 +425,7 @@ def configured_open(market: str) -> tuple[int, int]:
 def open_anchor(
     facts: TenantFacts, *, cli_value: str, first_session: date, last_session: date
 ) -> OpenAnchor:
-    """이 구간의 개장 앵커 — 선물은 시대 규칙, 주식은 설정의 정규장 개장."""
+    """이 구간의 개장 앵커 — 선물도 주식도 설정의 정규장 개장."""
     if cli_value != "auto" or facts.asset_class == "futures":
         try:
             return resolve_open_anchor(
@@ -1593,7 +1593,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--market-open",
         default="auto",
-        help="개장 앵커 HH:MM, 또는 'auto'(선물은 시대 규칙, 주식은 설정의 정규장 개장)",
+        help="개장 앵커 HH:MM, 또는 'auto'(설정의 정규장 개장)",
     )
     parser.add_argument(
         "--conservative-fill",

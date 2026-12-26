@@ -18,10 +18,16 @@
 
 | 항목 | 정책 | 설정 |
 |---|---|---|
-| 선물 정규장 | 일중 전용. 개장 08:45 KST (2026-06-28 전환) | `market_schedule.futures.regular.open: "08:45"` · `close: "15:45"` |
+| 선물 정규장 | 일중 전용. 개장 08:45 KST (거래소는 2023-07-31 부터) | `market_schedule.futures.regular.open: "08:45"` · `close: "15:45"` |
 | 선물 야간세션 | **fail-closed 로 비활성** | `market_schedule.futures.night.enabled: false` |
 | 주식 venue | KRX 전용. ATS/SOR 은 운영자 승인 전까지 쓰지 않는다 | 자동 라우팅 경로는 존재하지 않는다(레거시 제거) |
 | 주식 시간외 | 자동 거래 없음 | `market_schedule.stock.extended` 는 자동화에 대해 비권위적이다 |
+
+**2026-06-28 은 거래소 전환일이 아니다** (운영자 결정 2026-12-26). 그날은 이 저장소가
+`futures.regular.open` 을 08:45 로 옮긴 날이고, 거래소는 2023-07-31 부터 그 시각에 연다.
+`tools/tos_cp3/produce_fields.py::resolve_open_anchor` 가 그 날짜를 시대 경계로 읽어
+이전 구간에 09:00 을 주던 가지는 그 결정으로 사라졌다 — `--market-open` 없이 `auto` 면
+구간의 날짜와 무관하게 이 파일의 값을 쓴다.
 
 `night.enabled` 를 읽던 `shared/strategy/market_time.py` 는 호출자가 없어
 2026-12-17 에 사라졌다. **지금 이 값을 읽는 코드는 없다** — 야간 세션을 여는 경로
