@@ -339,8 +339,11 @@ def _session_dirs(sessions_root: Path, *, today: date) -> list[SessionDir]:
 
 def _session_revision(session_dir: Path) -> str | None:
     """그 세션이 돈 커밋 — 러너가 ``session.log`` 첫 줄에 적은 ``repo_commit``."""
+    # SAFETY: 읽기가 실패해도 그 사본은 «리비전 없음» 으로 계속 가야 한다 — UTF-8 이 아닌 바이트 하나가 예외로 번지면 수집 전체가 collect() 에서 끝나 그날 봉이 한 개도 올라가지 않는다
     try:
-        text = (session_dir / "session.log").read_text(encoding="utf-8")
+        text = (session_dir / "session.log").read_text(
+            encoding="utf-8", errors="replace"
+        )
     except OSError:
         return None
     return status_board.parse_runner_log(text).repo_commit
@@ -634,23 +637,19 @@ def _day_dirs(data_root: Path, key: BarKey) -> list[Path]:
 
 
 def _collected_tokens(
-    data_root: Path, rows: Sequence[Row], held: Mapping[str, str]
+    data_root: Path, rows: Sequence[Row]
 ) -> tuple[dict[str, str], tuple[str, ...]]:
     """``(상대 part 경로 → 출처 토큰, 다시 지어진 날 디렉터리의 접두사들)``."""
     tokens: dict[str, str] = {}
     prefixes: list[str] = []
     for row in rows:
-        # SAFETY: `same` 칸도 적는다 — `same` 은 분도 값도 전부 같다는 판정이므로(_action) 그 세션이 출처일 수 있고, 쓴 칸만 적으면 지도 쓰기가 한 번 실패한 날이 영영 비어 남은 세션에 평소 명령을 다시 돌려도 채워지지 않는다
-        if row.action not in (ACTION_WRITE, ACTION_SAME) or row.revision is None:
+        # SAFETY: 이 실행이 **올린** 칸만 적는다 — `same` 은 그 세션 사본이 저장소의 하루와 분도 값도 같다는 동의일 뿐 그 파일을 쓴 쪽이라는 뜻이 아니다(호스트 실측: 첫 실행의 `same` 153칸 중 81칸은 part 가 그 세션 날짜보다 먼저 쓰였다). 동의를 출처로 적으면 기록 없는 구간이 `unknown-legacy` 대신 엉뚱한 커밋을 달고 `check` 도 통과한다
+        if row.action != ACTION_WRITE or row.revision is None:
             continue
         for directory in _day_dirs(data_root, row.key):
-            if row.action == ACTION_WRITE:
-                prefixes.append(f"{directory.relative_to(data_root).as_posix()}/")
+            prefixes.append(f"{directory.relative_to(data_root).as_posix()}/")
             for path in sorted(directory.glob("*.parquet")):
                 key = path.relative_to(data_root).as_posix()
-                # SAFETY: `same` 은 이 세션이 그 파일에 동의한다는 뜻이지 그 파일을 쓴 쪽이라는 뜻이 아니다 — 이미 적힌 출처를 덮으면 백필이 받아 둔 날이 나중에 동의한 세션의 커밋으로 둔갑한다
-                if row.action == ACTION_SAME and key in held:
-                    continue
                 tokens[key] = f"{TOKEN_COMMIT}{row.revision}"
     return tokens, tuple(prefixes)
 
@@ -679,12 +678,14 @@ def _write_collected(
 def _with_collected(plan_result: Plan, *, data_root: Path) -> Plan:
     """출처 지도를 갱신한다. 실패해도 봉은 이미 쓰였으므로 사유만 계획에 적는다."""
     try:
+        # SAFETY: 올린 칸이 없어도 지도를 먼저 읽는다 — 평소 실행은 전부 `same` 이므로 읽기를 건너뛰면 깨진 지도가 아무 실행에서도 드러나지 않는다
         recorded = read_collected(data_root)
-        held = {} if recorded is None else recorded.parts
-        tokens, prefixes = _collected_tokens(data_root, plan_result.rows, held)
+        tokens, prefixes = _collected_tokens(data_root, plan_result.rows)
         if not tokens and not prefixes:
             return plan_result
-        _write_collected(data_root, held, tokens, prefixes)
+        _write_collected(
+            data_root, {} if recorded is None else recorded.parts, tokens, prefixes
+        )
     except (IngestRefusal, OSError) as exc:
         return replace(plan_result, collected_error=str(exc))
     return replace(plan_result, collected=len(tokens))
