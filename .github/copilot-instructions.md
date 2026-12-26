@@ -34,8 +34,9 @@ Config files live in `config/` with this structure:
   `tos_named_tbd_guard.yaml`. (The completion gate and the CP-3 B3 gate retired
   on 2026-11-12 / 2026-11-13.)
 - `tos_probes/`, `broker_probes/` — probe configs.
-- `kis/` — API authentication; `storage.yaml` / `streaming.yaml` /
-  `execution.yaml` — what the surviving `shared/` reads.
+- `kis/` — API authentication; `storage.yaml` / `execution.yaml` — what the
+  surviving `shared/` reads. (`streaming.yaml` went with the last reader on
+  2026-12-26.)
 - `strategies/built/` — the only thing left under `strategies/`; `shared/config/
   loader.py` searches it for builder_v1 strategies. The legacy Setup D strategy
   YAML retired in Y2 of `docs/plans/2026-12-12-tos-yaml-native-futures-strategy-plan.md`;

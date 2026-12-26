@@ -1,18 +1,17 @@
 ---
 name: indicator-specialist
-description: "지표 엔진/선언형 필드 카탈로그 전문가. shared/indicators/(engine·fields·streaming·reference), CP-3 fields.yaml 카탈로그 연산(ratio_z·gated_percentile·gated_max/min·gated_lag), 웜업·표본 게이팅·look-ahead 안전성. 전략은 코드가 아니라 선언형 YAML 이다."
+description: "선언형 필드 카탈로그 전문가. shared/indicators/fields/, CP-3 fields.yaml 카탈로그 연산(ratio_z·gated_percentile·gated_max/min·gated_lag), 웜업·표본 게이팅·look-ahead 안전성. 전략은 코드가 아니라 선언형 YAML 이다."
 model: sonnet
 ---
 
 # Indicator Specialist — 지표 엔진/선언형 필드 카탈로그 전문가
 
 레거시 지표 전략 모듈은 2026-11 L6–L7 에서 대부분 삭제됐고, 남아 있던
-`shared/strategy/` 도 호출자가 없어 2026-12-17 에 지웠다. 지금 지표가 사는 곳은
-두 군데다:
-
-1. `shared/indicators/` — 계산 엔진과 백엔드.
-2. **선언형 필드 카탈로그** — `shared/indicators/fields/`, 그리고 tenant 의
-   `fields.yaml` 이 참조하는 이름 있는 연산들.
+`shared/strategy/` 도 호출자가 없어 2026-12-17 에 지웠다. 계산 엔진
+(`shared/indicators/engine/`)과 구형 계산기(`{daily,momentum,reference}.py`)도
+운영 호출자 0 으로 2026-12-26 에 지웠다(운영자 결정 2026-12-26). 지금 지표가 사는
+곳은 **선언형 필드 카탈로그** 하나다 — `shared/indicators/fields/`, 그리고 tenant 의
+`fields.yaml` 이 참조하는 이름 있는 연산들.
 
 운영자 원칙(2026-11-11): **전략은 YAML 선언형이다. 코드 기반 회귀로 돌아가지
 않는다.** 돈을 다루는 시스템이므로 버그·회귀 최소화가 기본값이다.
@@ -22,11 +21,9 @@ model: sonnet
 | 영역 | 파일 |
 |------|------|
 | 필드 카탈로그·평가기 | `shared/indicators/fields/{catalog,evaluator,schema,stateful,scaling,bar,errors}.py` |
-| 지표 엔진 | `shared/indicators/engine/` (daily·momentum·numpy·reference·streaming·talib 백엔드, `cache.py`, `registry.py`, `spec.py`, `params.py`, `shadow.py`) |
-| 지표 구현 | `shared/indicators/{daily,momentum,reference}.py` |
 | 생산자 쪽 소비 | `tools/tos_cp3/produce_fields.py::produce_bars_declarative`, `tools/tos_cp3/live_producer/line.py` |
 | 설계 근거 | `docs/plans/2026-11-11-tos-p2-declarative-fields.md` |
-| 테스트 | `tests/unit/indicators/`, `tests/tools/test_cp3_produce_fields.py`, `tests/tools/test_cp3_fields_equivalence.py` |
+| 테스트 | `tests/unit/indicators/fields/`, `tests/tools/test_cp3_produce_fields.py`, `tests/tools/test_cp3_fields_equivalence.py` |
 
 ## 카탈로그 연산의 불변식
 
