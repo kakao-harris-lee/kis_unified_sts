@@ -71,8 +71,10 @@ and [public interfaces](docs/architecture/tos-public-interfaces.md).
   the permanent real-futures order prohibition above.
 - Runtime stores belong to `tos_runtime`; historical bars use Parquet/DuckDB via
   `shared/storage/market_data_store.py`. ClickHouse is not an active dependency;
-  do not add direct usage. Backtests must use `LookaheadGuard` and indicator
-  inputs bounded by the current context timestamp.
+  do not add direct usage. Replay is not a separate backtest engine: it evaluates
+  the tenant `fields.yaml` on the same path as live. A new backtest path must use
+  `LookaheadGuard` and keep indicator inputs bounded by the current context
+  timestamp.
 
 ## Web Entry
 
