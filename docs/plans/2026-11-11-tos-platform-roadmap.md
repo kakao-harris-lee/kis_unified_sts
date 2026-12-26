@@ -32,7 +32,7 @@
 | 커널 | 결정 → 승인 → RCL 예약 → 17-item verify → 전송 → 결과 → finality · 복구 barrier · 증거 체인 | — (`TOS_PAPER_READY` 문장 3·4 참) |
 | 전략 DSL | `Rule.all_of` = 비교식 AND · `EQ/NE/LT/LE/GT/GE` · 피연산자 = capsule 필드·바인딩 상수·리터럴 (`tos/src/tos/dsl/vocabulary.py`) · 규칙 여러 개 = OR · 바인딩 검증(`tos_runtime/strategy/resolve.py`) | 포지션 상태 필드(진입가·보유 수량·미실현) — 청산 규칙이 «얼마 벌었나»를 못 본다 |
 | 지표 필드 | CP-3 생산자가 분봉마다 `vwap_x100 · atr14_x100 · z_x1000 · hi_vol · stall_ok · reversal_ok · entry_window · vwap_reverted · eod` 를 낸다 | **필드가 코드에 고정**: `tools/tos_cp3/produce_fields.py::produce_bars` 가 레거시 `SetupDVWAPReversion` 클래스를 바 단위로 돌려 그 상태를 투영한다. 새 지표 = 코드 변경. **원칙 1 위반 상태** |
-| 지표 카탈로그 | `shared/indicators/engine/`(registry · spec · params · numpy/talib/reference/streaming backend) — tos 방화벽 허용 패키지 | 생산자와 연결 안 됨 |
+| 지표 카탈로그 | `fields/` 선언 연산으로 대체됨(운영자 결정 2026-12-26) | — |
 | 리플레이 | 커널 `tos/src/tos/backtest/`(설계 #33 driver · fills · results) | **어디서도 안 쓴다**. tenant 규칙을 과거 데이터로 시험할 길이 없다 |
 | 관측 | `sts tos status`(건수·사유) · `/tos`(projection) · 세션 `journal.jsonl`(필드값 원문) · evidence DB | 바별 지표값·규칙별 통과/실패 화면. M2 진입 0건의 이유를 아무도 못 봤다 |
 | 실행 | 주식 MOCK 1주 고정 · standing 승인 · 청산 = DSL 규칙(R2 VWAP 복귀 · R3 EOD) | 수량 결정 · 손절/목표 · 여러 종목 · 성과 집계 |
@@ -59,7 +59,8 @@
 
 ### P2 — 선언형 지표 필드: 새 전략 = YAML 만 · 11-23 ~ 12-18
 
-- **카탈로그:** `shared/indicators/engine` 의 registry/spec 위에, 생산자가 쓸 지표 id 목록을 버전과 함께 고정한다
+- **카탈로그:** `fields/` 선언 연산으로 대체됨(운영자 결정 2026-12-26). 생산자가 쓸 지표 id 목록은
+  `shared/indicators/fields/catalog.py` 와 tenant 의 `fields.yaml` 이 함께 고정한다
   (예: `vwap.session`, `atr`, `zscore.vwap_atr`, `rsi`, `williams_r`, `macd`, `rolling.percentile`, 시간창).
   Setup D 의 상태형 게이트(`hi_vol`·`stall_ok`·`reversal_ok`)도 **카탈로그 지표로 이식**한다 — 전략 코드가 아니라
   파라미터를 받는 일반 지표로(예: «ATR 백분위 ≥ p», «N 바 정체 해소», «M 바 반전 확인»).
