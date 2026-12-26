@@ -5,9 +5,7 @@ from datetime import date, datetime
 import pytest
 
 from shared.instruments.futures import (
-    CONTRACT_STATE_SCHEMA_VERSION,
     compute_contract_state,
-    contract_state_to_fields,
     get_expiry_date,
     get_front_month_code,
     get_next_month_code,
@@ -91,25 +89,3 @@ def test_full_product_uses_quarterly_codes():
     state = _state(date(2026, 7, 1), product="kospi200", night_required=False)
     assert state.front_symbol == "A01609"
     assert state.next_symbol == "A01612"
-
-
-def test_contract_state_to_fields_contract():
-    state = _state(date(2026, 7, 1))
-    fields = contract_state_to_fields(state)
-    assert fields["schema_version"] == str(CONTRACT_STATE_SCHEMA_VERSION)
-    assert fields["product"] == "mini"
-    assert fields["front_symbol"] == "A05607"
-    assert fields["next_symbol"] == "A05608"
-    assert fields["night_front_symbol"] == "1A01609"
-    assert fields["roll_state"] == "normal"
-    assert fields["new_entry_front_allowed"] == "true"
-    assert fields["hedge_front_allowed"] == "true"
-    assert fields["expiry_date"] == "2026-07-09"
-    assert all(isinstance(v, str) for v in fields.values())
-
-
-def test_contract_state_to_fields_null_marker_for_missing_night():
-    state = _state(date(2026, 7, 1), night=None, night_required=False)
-    fields = contract_state_to_fields(state)
-    assert fields["night_front_symbol"] == ""
-    assert fields["night_next_symbol"] == ""

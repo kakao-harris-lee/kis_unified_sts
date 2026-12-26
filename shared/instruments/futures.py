@@ -20,8 +20,6 @@ PRODUCT_ARG_TO_SPEC_KEY: dict[str, str] = {
     "kospi200": "kospi200_full",
 }
 
-KOSPI200F_FRONT_CODE = "101S6000"
-
 YEAR_CODES = {
     2020: "Q",
     2021: "R",
@@ -400,31 +398,6 @@ def compute_contract_state(
         source=source,
         asof_ts=asof_ts,
     )
-
-
-def contract_state_to_fields(state: FuturesContractState) -> dict[str, str]:
-    """Flatten a contract state into the ``futures:contract:latest`` hash.
-
-    Absent optional values (night symbols) publish as ``""`` (the repo's null
-    marker).
-    """
-    return {
-        "schema_version": str(state.schema_version),
-        "product": state.product,
-        "front_symbol": state.front_symbol,
-        "next_symbol": state.next_symbol,
-        "night_front_symbol": state.night_front_symbol or "",
-        "night_next_symbol": state.night_next_symbol or "",
-        "expiry_date": state.expiry_date.isoformat(),
-        "next_expiry_date": state.next_expiry_date.isoformat(),
-        "days_to_expiry": str(state.days_to_expiry),
-        "roll_state": state.roll_state,
-        "roll_reason": state.roll_reason,
-        "new_entry_front_allowed": "true" if state.new_entry_front_allowed else "false",
-        "hedge_front_allowed": "true" if state.hedge_front_allowed else "false",
-        "source": state.source,
-        "asof_ts": state.asof_ts.isoformat(),
-    }
 
 
 def get_all_codes_in_range(start: date, end: date) -> list[str]:
