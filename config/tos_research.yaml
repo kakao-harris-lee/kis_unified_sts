@@ -6,16 +6,26 @@ conservative_fill:
   bar_high_field: high_x100
   bar_low_field: low_x100
   # 지정가를 몇 틱 관통해야 체결로 보는가. 0 은 «닿기만 하면 체결» 이고, 이 값이 클수록 보수적이다.
-  limit_penetration_ticks: null
-  # 체결가에 불리한 쪽으로 더할 틱 수.
-  adverse_slippage_ticks: null
-  # 관통한 봉에서 체결되는 수량의 비율(0 초과 1 이하). 1 은 전량 체결이다.
-  partial_fill_ratio: null
-  # 미체결 지정가를 다음 봉 가격으로 다시 내는 횟수. 0 이면 한 봉 뒤 취소한다.
-  reprice_bars: null
+  # 운영자 결정 2026-12-26.
+  limit_penetration_ticks: 1
+  # 체결가에 불리한 쪽으로 더할 틱 수. 운영자 결정 2026-12-26.
+  adverse_slippage_ticks: 1
+  # 관통한 봉에서 체결되는 수량의 비율(0 초과 1 이하). 1 은 전량 체결이다. 운영자 결정 2026-12-26.
+  partial_fill_ratio: 1.0
+  # 미체결 지정가를 다음 봉 가격으로 다시 내는 횟수. 0 이면 한 봉 뒤 취소한다. 운영자 결정 2026-12-26.
+  reprice_bars: 0
 
 daily_metrics:
   # 일 단위 순환 블록 부트스트랩의 블록 길이(거래일). 자기상관이 남는 구간 길이라 운영자가 정한다.
-  block_days: null
+  # 운영자 결정 2026-12-26.
+  block_days: 5
   bootstrap_draws: 2000
   bootstrap_seed: 0
+
+# 연구 리플레이 전용 비용 가정. 공용 `config/execution.yaml::cost_assumptions` 는 주식 계약과
+# 대시보드 «가정 손익» · 계좌 위험 사실까지 같은 비율로 읽으므로, Gate 3 연구의 값은 그 키가 아니라 여기 둔다.
+cost_assumptions:
+  # 편도 거래대금 대비 비율. 선물 연구 리플레이 전용 — 주식 트리에는 적용하지 않는다.
+  # 비율이라 틱으로는 가격 수준을 따라 움직인다: 표본 구간에서 편도 약 1.4 ~ 3.7틱(중앙 약 2틱).
+  # 운영자 결정 2026-12-26.
+  futures_slippage_ratio: 0.00005

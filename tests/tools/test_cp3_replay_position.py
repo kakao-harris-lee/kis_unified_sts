@@ -16,7 +16,10 @@ import yaml
 
 from tools.tos_cp3 import hypothetical_pnl as hp
 from tools.tos_cp3 import replay as rp
+from tools.tos_cp3 import research_config as rc
 from tools.tos_cp3.research_metrics import ALPHA_UNPROVEN
+
+SHARED_SLIPPAGE_SOURCE = "config/execution.yaml::cost_assumptions.hypothetical_slippage"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -187,6 +190,23 @@ def research() -> rp.ReplayResult:
     )
 
 
+def _assumptions_without(root: Path, block: str, *names: str) -> Path:
+    """출하 연구 가정의 사본에서 ``names`` 만 비운 파일 — 출하 값 자체는 단언하지 않는다."""
+    document = yaml.safe_load(rc.RESEARCH_CONFIG.read_text(encoding="utf-8"))
+    for name in names:
+        document[block][name] = None
+    path = root / "tos_research.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return path
+
+
+def _read_assumptions_from(patch: pytest.MonkeyPatch, path: Path) -> None:
+    """리플레이의 연구 가정 읽기를 ``path`` 로 돌린다 — 출하 파일을 건드리지 않는다."""
+    patch.setattr(
+        rp, "load_research_assumptions", lambda: rc.load_research_assumptions(path)
+    )
+
+
 def test_the_pnl_assumptions_name_the_fill_model_that_produced_the_fills(
     shipped: rp.ReplayResult, research: rp.ReplayResult
 ) -> None:
@@ -233,8 +253,15 @@ def test_the_golden_mode_refuses_a_research_fill_model(model: list[str]) -> None
     assert rp.main(["--golden", "check", *model]) == 2
 
 
-def test_the_conservative_scenario_halts_while_its_assumptions_are_unset() -> None:
-    """운영자가 슬리피지·미체결 가정을 정하기 전에는 돌지 않는다(계획 §8 · §9)."""
+def test_the_conservative_scenario_halts_while_an_assumption_is_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """가정이 하나라도 비어 있으면 돌지 않는다(계획 §8 · §9) — 기본값으로 채우지 않는다."""
+    _read_assumptions_from(
+        monkeypatch,
+        _assumptions_without(tmp_path, "conservative_fill", "adverse_slippage_ticks"),
+    )
+
     code = rp.main(
         [
             "--tree",
@@ -262,14 +289,31 @@ def test_the_conservative_scenario_refuses_a_stock_tree() -> None:
         )
 
 
-def test_the_research_run_halts_its_judgment_while_slippage_is_unset(
-    research: rp.ReplayResult,
+def test_a_stock_research_run_never_takes_the_futures_only_slippage(
+    research: rp.ReplayResult, shipped: rp.ReplayResult
 ) -> None:
-    """비용 가정이 비어 있으면 일별 지표를 내지 않는다 — 비용 전 수가 성과로 읽힌다."""
+    """선물 틱으로 정한 비율은 주식 트리에 실리지 않는다 — 주식 슬리피지는 아무도 정하지 않았다."""
     assert research.research is not None
     assert research.research["verdict"] == ALPHA_UNPROVEN
-    assert research.research["halts"]
+    assert hp.EXCLUDE_SLIPPAGE_UNSET in research.research["halts"]
     assert "sharpe_daily_annualized" not in research.research
+    for result in (research, shipped):
+        assumptions = result.pnl["cost_assumptions"]
+        assert assumptions["sources"]["slippage"] == SHARED_SLIPPAGE_SOURCE
+        assert assumptions["slippage"] is None
+        assert result.pnl["after_costs_excludes"] == [hp.EXCLUDE_SLIPPAGE_UNSET]
+
+
+def test_only_a_futures_research_model_takes_the_research_slippage() -> None:
+    """선물 연구 모델만 연구 전용 비율을 싣는다 — 참고 모델은 공용 키 그대로 간다."""
+    facts = rp.tenant_facts(FUTURES_TREE)
+
+    taken = rp._research_slippage(facts, NEXT_BAR_FILL_MODEL_ID)
+
+    assert taken is not None
+    assert taken[1] == rc.FUTURES_SLIPPAGE_RATIO_SOURCE
+    assert taken[0] > 0
+    assert rp._research_slippage(facts, rp.FILL_MODEL_SAME_BAR) is None
 
 
 def test_the_daily_sample_covers_every_replayed_session(
