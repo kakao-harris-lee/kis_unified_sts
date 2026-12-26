@@ -18,9 +18,10 @@
   거부로 끝난 시도는 «확인» 한 줄이 된다(:func:`_flat_release_issues`) — 막힘이 아니다.
 * 세션마다 **종료 점검** — 래퍼가 그 저녁 브로커에 물어 쓴 ``session_end_check.json``
   (:func:`end_check_issues`). 마감 뒤 보유·미체결이 남았거나 평탄한지 확인하지 못했으면
-  «확인», 그 남은 것이 앞 거래일에서 이 세션으로 넘어왔으면 «막힘» 이다(#1446). 기록은
-  일지와 같은 리더로 읽고, 기록이 없는 세션(선물 tenant 는 물어볼 브로커가 없다)은
-  아무 줄도 내지 않는다.
+  «확인», 앞 거래일의 **마지막 실행**이 보유·미체결을 남긴 채 끝났으면 받은 세션에
+  «막힘» 이다(#1446). 앞 실행은 세션 이름이 아니라 ``tree_id`` 로 묶는다 — 주식 이름에는
+  실행 번호가 들어 있다(:func:`_earlier_last_runs`). 기록은 일지와 같은 리더로 읽고,
+  기록이 없는 세션(선물 tenant 는 물어볼 브로커가 없다)은 아무 줄도 내지 않는다.
 * **계좌마다의 계좌 위험 판정** — 판의 맨 위 블록(설계
   ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.6-2). 판정 · 기준 · 사유 ·
   수치는 ``sts tos account-risk verdict`` 와 **같은 문서**에서 고르고
@@ -161,7 +162,7 @@ CLOCK_OFFSET_NOT_MEASURED = "오프셋 모름"
 FLAT_RELEASE_REFUSED_ISSUE = "잔고 평탄 해제를 시도했으나 원장이 거부"
 
 END_CHECK_LEFT_ISSUE = "세션 종료 점검 — 마감 뒤 평탄이 증명되지 않았다"
-END_CHECK_CARRIED_ISSUE = "세션 종료 점검 — 앞 세션의 남은 것이 이 거래일로 넘어왔다"
+END_CHECK_CARRIED_ISSUE = "세션 종료 점검 — 앞 거래일의 남은 것이 이 거래일로 넘어왔다"
 
 STREAK_ROW_MISSING = "일지에 그 날의 행이 없다"
 STREAK_NOT_CLEAN = "일지가 깨끗한 날로 세지 않았다"
@@ -2064,19 +2065,33 @@ def _session_dirs(cfg: BoardConfig) -> list[Path]:
         return []
 
 
-def _earlier_sessions(
+def run_order(session: TenantSession) -> tuple[str, str]:
+    """같은 날 한 트리가 여러 번 돌았을 때 «마지막 실행» 을 고르는 순서."""
+    return (session.runner.first_ts or "", session.name)
+
+
+def _earlier_last_runs(
     sessions: Mapping[tuple[str, str], TenantSession], session: TenantSession
 ) -> list[TenantSession]:
-    """같은 tenant 의 **앞** 세션들 — 최신 먼저."""
-    return sorted(
-        (
-            other
-            for (day, label), other in sessions.items()
-            if label == session.label and day < session.day
-        ),
-        key=lambda other: other.day,
-        reverse=True,
-    )
+    """같은 **트리**의 앞선 거래일마다 그 날의 **마지막 실행** — 가까운 날 먼저.
+
+    묶는 열쇠는 세션 디렉터리 이름이 아니라 ``tree_id`` 다 — 주식 세션 이름에는 실행
+    번호(``stock-r1`` · ``stock-r2``)가 들어 있어 이름으로 묶으면 한 트리가 여러 트리로
+    갈라진다. 날마다 하나만 남기는 것은 같은 날의 앞 실행이 «다음 날로 넘김» 이 아니기
+    때문이다.
+    """
+    tree_id = session.runner.tree_id
+    # SAFETY: 트리를 모르는 세션은 앞 세션을 찾지 않는다 — 이름으로 대신 묶으면 실행 번호가 한 트리를 여럿으로 갈라 넘어온 보유를 놓친다
+    if tree_id is None:
+        return []
+    by_day: dict[str, TenantSession] = {}
+    for other in sessions.values():
+        if other.runner.tree_id != tree_id or other.day >= session.day:
+            continue
+        found = by_day.get(other.day)
+        if found is None or run_order(found) < run_order(other):
+            by_day[other.day] = other
+    return [by_day[day] for day in sorted(by_day, reverse=True)]
 
 
 def end_check_issues(
@@ -2089,9 +2104,9 @@ def end_check_issues(
     (:func:`tools.tos_cp3.day_report.read_end_check`)로 읽는다 — 한 저녁을 판과 일지가
     다르게 읽지 않게.
 
-    ``earlier`` 는 같은 tenant 의 앞 세션들(최신 먼저)이다. 기록을 가진 첫 세션이 그
-    tenant 가 마지막으로 점검받은 저녁이고, 기록이 없는 세션(선물 · 점검 전 · 휴장일)은
-    건너뛴다.
+    ``earlier`` 는 같은 트리의 앞선 거래일마다 그 날의 마지막 실행(가까운 날 먼저)이다.
+    기록을 가진 첫 날이 그 트리가 마지막으로 점검받은 저녁이고, 기록이 없는 날(선물 ·
+    점검 전 · 휴장일)은 건너뛴다.
     """
     from tools.tos_cp3 import day_report
 
@@ -2104,15 +2119,15 @@ def end_check_issues(
     for other in earlier:
         previous, _previous_error = day_report.read_end_check(other)
         if previous is None:
-            # SAFETY: 기록이 없는 저녁은 건너뛴다 — 여기서 멈추면 점검받지 않은 하루 하나가 그 뒤의 이월을 조용히 가린다
+            # SAFETY: 기록이 없는 날은 건너뛴다 — 여기서 멈추면 점검받지 않은 하루 하나가 그 뒤의 이월을 조용히 가린다
             continue
         if previous["outcome"] == day_report.END_CHECK_NOT_FLAT:
             # SAFETY: 이월된 거래일을 «막힘» 으로 올린다 — #1446(2026-12-23 청산 지정가가 미체결로 걸려 1주가 다음 거래일로 넘어갔고 상태판에는 한 줄도 서지 않았다)
             issues.append(
                 (
                     BLOCK,
-                    f"{END_CHECK_CARRIED_ISSUE} · 앞 세션 {other.day}:"
-                    f" {day_report._end_check_phrase(previous)}",
+                    f"{END_CHECK_CARRIED_ISSUE} · {other.day} 의 마지막 실행"
+                    f" {other.name}: {day_report._end_check_phrase(previous)}",
                 )
             )
         break
@@ -2285,7 +2300,7 @@ def build_board(
             p, leaves=leaves, cfg=cfg, proc_root=None, with_store=False
         )
     for s in history + on_day:
-        s.issues.extend(end_check_issues(s, earlier=_earlier_sessions(by_key, s)))
+        s.issues.extend(end_check_issues(s, earlier=_earlier_last_runs(by_key, s)))
     streak = [
         tree_streak(tree, sessions=by_key, day=day, today=today, cfg=cfg, leaves=leaves)
         for tree in scfg.trees
