@@ -207,25 +207,6 @@ def _read_assumptions_from(patch: pytest.MonkeyPatch, path: Path) -> None:
     )
 
 
-@pytest.fixture(scope="module")
-def research_without_slippage(
-    tmp_path_factory: pytest.TempPathFactory,
-) -> rp.ReplayResult:
-    """`research` 와 같은 구간을, 연구 전용 비용 비율만 비운 가정으로."""
-    path = _assumptions_without(
-        tmp_path_factory.mktemp("research-costs"), "cost_assumptions", "slippage_ratio"
-    )
-    with pytest.MonkeyPatch.context() as patch:
-        _read_assumptions_from(patch, path)
-        return rp.replay(
-            SHIPPED_TREE.name,
-            symbol=SYMBOL,
-            bars=_frame(up=REACHING_UP, down=REACHING_DOWN),
-            min_bars_per_day=0,
-            next_bar_fill_field=FILL_FIELD,
-        )
-
-
 def test_the_pnl_assumptions_name_the_fill_model_that_produced_the_fills(
     shipped: rp.ReplayResult, research: rp.ReplayResult
 ) -> None:
@@ -308,32 +289,31 @@ def test_the_conservative_scenario_refuses_a_stock_tree() -> None:
         )
 
 
-def test_the_research_run_halts_its_judgment_while_slippage_is_unset(
-    research_without_slippage: rp.ReplayResult,
-) -> None:
-    """비용 가정이 비어 있으면 일별 지표를 내지 않는다 — 비용 전 수가 성과로 읽힌다."""
-    block = research_without_slippage.research
-    assert block is not None
-    assert block["verdict"] == ALPHA_UNPROVEN
-    assert hp.EXCLUDE_SLIPPAGE_UNSET in block["halts"]
-    assert "sharpe_daily_annualized" not in block
-
-
-def test_only_the_research_model_charges_the_research_only_slippage(
+def test_a_stock_research_run_never_takes_the_futures_only_slippage(
     research: rp.ReplayResult, shipped: rp.ReplayResult
 ) -> None:
-    """연구 전용 비율은 연구 모델에만 실린다 — 참고 모델의 비용 출처는 공용 키 그대로다."""
+    """선물 틱으로 정한 비율은 주식 트리에 실리지 않는다 — 주식 슬리피지는 아무도 정하지 않았다."""
     assert research.research is not None
-    assert research.research["halts"] == []
-    assert research.research["verdict"] is None
-    assert research.pnl["after_costs_excludes"] == []
-    assert research.pnl["cost_assumptions"]["sources"]["slippage"] == (
-        rc.SLIPPAGE_RATIO_SOURCE
-    )
-    assert shipped.pnl["cost_assumptions"]["sources"]["slippage"] == (
-        SHARED_SLIPPAGE_SOURCE
-    )
-    assert shipped.pnl["after_costs_excludes"] == [hp.EXCLUDE_SLIPPAGE_UNSET]
+    assert research.research["verdict"] == ALPHA_UNPROVEN
+    assert hp.EXCLUDE_SLIPPAGE_UNSET in research.research["halts"]
+    assert "sharpe_daily_annualized" not in research.research
+    for result in (research, shipped):
+        assumptions = result.pnl["cost_assumptions"]
+        assert assumptions["sources"]["slippage"] == SHARED_SLIPPAGE_SOURCE
+        assert assumptions["slippage"] is None
+        assert result.pnl["after_costs_excludes"] == [hp.EXCLUDE_SLIPPAGE_UNSET]
+
+
+def test_only_a_futures_research_model_takes_the_research_slippage() -> None:
+    """선물 연구 모델만 연구 전용 비율을 싣는다 — 참고 모델은 공용 키 그대로 간다."""
+    facts = rp.tenant_facts(FUTURES_TREE)
+
+    taken = rp._research_slippage(facts, NEXT_BAR_FILL_MODEL_ID)
+
+    assert taken is not None
+    assert taken[1] == rc.FUTURES_SLIPPAGE_RATIO_SOURCE
+    assert taken[0] > 0
+    assert rp._research_slippage(facts, rp.FILL_MODEL_SAME_BAR) is None
 
 
 def test_the_daily_sample_covers_every_replayed_session(

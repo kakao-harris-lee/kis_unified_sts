@@ -11,7 +11,7 @@ import pytest
 from tools.tos_cp3 import hypothetical_pnl as hp
 
 #: 연구 전용 비용 키의 출처 문자열 — ``build_hypothetical_pnl`` 은 이 값을 그대로 싣기만 한다.
-RESEARCH_SOURCE = "config/tos_research.yaml::cost_assumptions.slippage_ratio"
+RESEARCH_SOURCE = "config/tos_research.yaml::cost_assumptions.futures_slippage_ratio"
 
 MINI = hp.Contract(
     name="kospi200_mini",

@@ -58,7 +58,7 @@ from tools.tos_cp3.produce_fields import (  # noqa: E402
     resolve_open_anchor,
 )
 from tools.tos_cp3.research_config import (  # noqa: E402
-    SLIPPAGE_RATIO_SOURCE,
+    FUTURES_SLIPPAGE_RATIO_SOURCE,
     DailyMetricsConfig,
     ResearchConfigError,
     load_research_assumptions,
@@ -675,7 +675,7 @@ def _replay_in(
         fills=fills,
         fill_assumptions=_fill_assumptions(inspected),
         fill_price_includes_slippage=fill_model == FILL_MODEL_CONSERVATIVE,
-        slippage_override=_research_slippage(fill_model),
+        slippage_override=_research_slippage(facts, fill_model),
     )
 
     return ReplayResult(
@@ -803,16 +803,23 @@ def _fill_assumptions(inspected: Mapping[str, Any]) -> tuple[str, ...] | None:
     return tuple(str(value) for value in raw)
 
 
-def _research_slippage(fill_model: str | None) -> tuple[Decimal, str] | None:
-    """연구 체결 모델이 쓰는 비용 슬리피지 ``(비율, 출처)``, 참고 모델이면 ``None``."""
+def _research_slippage(
+    facts: TenantFacts, fill_model: str | None
+) -> tuple[Decimal, str] | None:
+    """선물 연구 체결 모델이 쓰는 비용 슬리피지 ``(비율, 출처)``, 그 밖이면 ``None``."""
+    # SAFETY: 선물 틱으로 정한 비율을 주식 트리에 싣지 않는다 — 주식 한 틱은 가격의 약 0.05~0.25% 라 이 비율은 비용을 10배 넘게 적게 세고, 아무도 정하지 않은 주식 슬리피지로 알파 판정이 돈다(보수 모델이 같은 이유로 주식 트리를 거부한다)
+    if facts.asset_class != "futures":
+        return None
     if fill_model is None or fill_model == FILL_MODEL_SAME_BAR:
         return None
     try:
-        ratio = load_research_assumptions().cost_assumptions.slippage_ratio
+        ratio = load_research_assumptions().cost_assumptions.futures_slippage_ratio
     except ResearchConfigError:
         return None
     # SAFETY: 값이 없으면 공용 키를 그대로 둬 SLIPPAGE_UNSET 으로 멈춘다 — 임의의 0 을 채우면 아무도 정하지 않은 비용 가정으로 알파 판정이 돈다(계획 §8 · §9)
-    return None if ratio is None else (Decimal(str(ratio)), SLIPPAGE_RATIO_SOURCE)
+    return (
+        None if ratio is None else (Decimal(str(ratio)), FUTURES_SLIPPAGE_RATIO_SOURCE)
+    )
 
 
 def _hypothetical(

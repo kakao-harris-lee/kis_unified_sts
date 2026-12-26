@@ -8,8 +8,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 __all__ = [
+    "FUTURES_SLIPPAGE_RATIO_SOURCE",
     "RESEARCH_CONFIG",
-    "SLIPPAGE_RATIO_SOURCE",
     "ConservativeFill",
     "DailyMetricsConfig",
     "ResearchAssumptions",
@@ -20,7 +20,9 @@ __all__ = [
 
 RESEARCH_CONFIG = Path(__file__).resolve().parents[2] / "config" / "tos_research.yaml"
 
-SLIPPAGE_RATIO_SOURCE = "config/tos_research.yaml::cost_assumptions.slippage_ratio"
+FUTURES_SLIPPAGE_RATIO_SOURCE = (
+    "config/tos_research.yaml::cost_assumptions.futures_slippage_ratio"
+)
 
 
 class ResearchConfigError(RuntimeError):
@@ -67,7 +69,10 @@ class DailyMetricsConfig(_ResearchModel):
 class ResearchCostAssumptions(_ResearchModel):
     """연구 리플레이만 읽는 비용 가정 — 공용 `config/execution.yaml::cost_assumptions` 와 별개다."""
 
-    slippage_ratio: float | None = Field(default=None, ge=0.0)
+    # SAFETY: `allow_inf_nan=False` 는 `.inf` 를 거부한다 — 무한 비율은 ge=0 을 통과하면서 비용 후 손익을 전부 -Infinity 로 만들고, 그 수가 «손실뿐인 전략» 으로 읽힌다
+    futures_slippage_ratio: float | None = Field(
+        default=None, ge=0.0, allow_inf_nan=False
+    )
 
 
 class ResearchAssumptions(_ResearchModel):

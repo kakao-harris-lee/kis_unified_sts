@@ -45,7 +45,7 @@ def test_an_unchosen_assumption_is_named_rather_than_defaulted(tmp_path: Path) -
     for name in OPERATOR_PENDING:
         document["conservative_fill"][name] = None
     document["daily_metrics"]["block_days"] = None
-    document["cost_assumptions"]["slippage_ratio"] = None
+    document["cost_assumptions"]["futures_slippage_ratio"] = None
     path = tmp_path / "tos_research.yaml"
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
@@ -53,13 +53,23 @@ def test_an_unchosen_assumption_is_named_rather_than_defaulted(tmp_path: Path) -
 
     assert assumptions.conservative_fill.unset() == OPERATOR_PENDING
     assert assumptions.daily_metrics.block_days is None
-    assert assumptions.cost_assumptions.slippage_ratio is None
+    assert assumptions.cost_assumptions.futures_slippage_ratio is None
 
 
-def test_an_assumption_no_rule_reads_is_refused(tmp_path: Path) -> None:
-    """오타 난 잎은 조용히 버려지지 않는다 — 버려지면 아무도 정하지 않은 값으로 판정이 돈다."""
+@pytest.mark.parametrize(
+    ("block", "key", "value"),
+    [
+        ("conservative_fill", "limit_penetraton_ticks", 1),
+        ("cost_assumptions", "futures_slippage_ratio", float("inf")),
+    ],
+    ids=["an-assumption-no-rule-reads", "a-ratio-that-is-not-finite"],
+)
+def test_an_assumption_the_rules_cannot_read_is_refused(
+    tmp_path: Path, block: str, key: str, value: object
+) -> None:
+    """오타 난 잎도 수가 아닌 비율도 조용히 지나가지 않는다 — 아무도 정하지 않은 값으로 판정이 돈다."""
     document = yaml.safe_load(RESEARCH_CONFIG.read_text(encoding="utf-8"))
-    document["conservative_fill"]["limit_penetraton_ticks"] = 1
+    document[block][key] = value
     path = tmp_path / "tos_research.yaml"
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
