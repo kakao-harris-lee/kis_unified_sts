@@ -9,14 +9,18 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 __all__ = [
     "RESEARCH_CONFIG",
+    "SLIPPAGE_RATIO_SOURCE",
     "ConservativeFill",
     "DailyMetricsConfig",
     "ResearchAssumptions",
     "ResearchConfigError",
+    "ResearchCostAssumptions",
     "load_research_assumptions",
 ]
 
 RESEARCH_CONFIG = Path(__file__).resolve().parents[2] / "config" / "tos_research.yaml"
+
+SLIPPAGE_RATIO_SOURCE = "config/tos_research.yaml::cost_assumptions.slippage_ratio"
 
 
 class ResearchConfigError(RuntimeError):
@@ -60,8 +64,15 @@ class DailyMetricsConfig(_ResearchModel):
     bootstrap_seed: int = Field(ge=0)
 
 
+class ResearchCostAssumptions(_ResearchModel):
+    """연구 리플레이만 읽는 비용 가정 — 공용 `config/execution.yaml::cost_assumptions` 와 별개다."""
+
+    slippage_ratio: float | None = Field(default=None, ge=0.0)
+
+
 class ResearchAssumptions(_ResearchModel):
     conservative_fill: ConservativeFill
+    cost_assumptions: ResearchCostAssumptions
     daily_metrics: DailyMetricsConfig
 
 

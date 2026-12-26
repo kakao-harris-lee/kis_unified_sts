@@ -39,12 +39,21 @@ def _trade(day: str, net: str | None) -> dict[str, object]:
     }
 
 
-def test_the_committed_assumptions_leave_every_operator_value_unset() -> None:
-    """저장소에 임의의 슬리피지·미체결 기본값이 들어 있지 않다 — 그 값은 운영자의 것이다."""
-    assumptions = load_research_assumptions()
+def test_an_unchosen_assumption_is_named_rather_than_defaulted(tmp_path: Path) -> None:
+    """비어 있는 가정은 이름으로 불린다 — 기본값으로 채우면 아무도 정하지 않은 값으로 판정이 돈다."""
+    document = yaml.safe_load(RESEARCH_CONFIG.read_text(encoding="utf-8"))
+    for name in OPERATOR_PENDING:
+        document["conservative_fill"][name] = None
+    document["daily_metrics"]["block_days"] = None
+    document["cost_assumptions"]["slippage_ratio"] = None
+    path = tmp_path / "tos_research.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    assumptions = load_research_assumptions(path)
 
     assert assumptions.conservative_fill.unset() == OPERATOR_PENDING
     assert assumptions.daily_metrics.block_days is None
+    assert assumptions.cost_assumptions.slippage_ratio is None
 
 
 def test_an_assumption_no_rule_reads_is_refused(tmp_path: Path) -> None:

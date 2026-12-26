@@ -14,6 +14,7 @@ import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -57,6 +58,7 @@ from tools.tos_cp3.produce_fields import (  # noqa: E402
     resolve_open_anchor,
 )
 from tools.tos_cp3.research_config import (  # noqa: E402
+    SLIPPAGE_RATIO_SOURCE,
     DailyMetricsConfig,
     ResearchConfigError,
     load_research_assumptions,
@@ -664,6 +666,7 @@ def _replay_in(
         # 날짜를 붙이지 않으면 다른 날 09:31 두 개가 한 줄로 접히고 거래도 날짜 없이 적힌다
         bar["time_kst"] = bar_label(bar)
     fills = _relabel_fills(inspected, bars)
+    fill_model = _fill_model_of(inspected)
     pnl = _hypothetical(
         facts,
         symbol=symbol,
@@ -671,8 +674,8 @@ def _replay_in(
         bars=bars,
         fills=fills,
         fill_assumptions=_fill_assumptions(inspected),
-        fill_price_includes_slippage=_fill_model_of(inspected)
-        == FILL_MODEL_CONSERVATIVE,
+        fill_price_includes_slippage=fill_model == FILL_MODEL_CONSERVATIVE,
+        slippage_override=_research_slippage(fill_model),
     )
 
     return ReplayResult(
@@ -800,6 +803,18 @@ def _fill_assumptions(inspected: Mapping[str, Any]) -> tuple[str, ...] | None:
     return tuple(str(value) for value in raw)
 
 
+def _research_slippage(fill_model: str | None) -> tuple[Decimal, str] | None:
+    """연구 체결 모델이 쓰는 비용 슬리피지 ``(비율, 출처)``, 참고 모델이면 ``None``."""
+    if fill_model is None or fill_model == FILL_MODEL_SAME_BAR:
+        return None
+    try:
+        ratio = load_research_assumptions().cost_assumptions.slippage_ratio
+    except ResearchConfigError:
+        return None
+    # SAFETY: 값이 없으면 공용 키를 그대로 둬 SLIPPAGE_UNSET 으로 멈춘다 — 임의의 0 을 채우면 아무도 정하지 않은 비용 가정으로 알파 판정이 돈다(계획 §8 · §9)
+    return None if ratio is None else (Decimal(str(ratio)), SLIPPAGE_RATIO_SOURCE)
+
+
 def _hypothetical(
     facts: TenantFacts,
     *,
@@ -809,6 +824,7 @@ def _hypothetical(
     fills: Mapping[str, Any] | None = None,
     fill_assumptions: tuple[str, ...] | None = None,
     fill_price_includes_slippage: bool = False,
+    slippage_override: tuple[Decimal, str] | None = None,
 ) -> dict[str, Any]:
     """«체결됐다면» 손익 — 가격 필드 · 배수 · 프로브 표 전부 설정에서."""
     fields_doc = yaml.safe_load(
@@ -845,6 +861,7 @@ def _hypothetical(
         fills=fills,
         fill_assumptions=fill_assumptions,
         fill_price_includes_slippage=fill_price_includes_slippage,
+        slippage_override=slippage_override,
     )
 
 

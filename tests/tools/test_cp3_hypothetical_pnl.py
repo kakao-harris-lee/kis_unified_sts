@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tools.tos_cp3 import hypothetical_pnl as hp
+
+#: 연구 전용 비용 키의 출처 문자열 — ``build_hypothetical_pnl`` 은 이 값을 그대로 싣기만 한다.
+RESEARCH_SOURCE = "config/tos_research.yaml::cost_assumptions.slippage_ratio"
 
 MINI = hp.Contract(
     name="kospi200_mini",
@@ -443,7 +447,6 @@ def test_simulated_costs_use_both_fill_notionals_and_held_quantity(
     tmp_path, direction, net
 ) -> None:
     import json
-    from decimal import Decimal
 
     path = tmp_path / "execution.yaml"
     path.write_text(
@@ -516,12 +519,48 @@ def test_a_fill_price_that_already_carries_slippage_is_not_charged_twice(
     in_price = hp.build_hypothetical_pnl(
         [], fills=fills, fill_price_includes_slippage=True, **args
     )
+    overridden = hp.build_hypothetical_pnl(
+        [],
+        fills=fills,
+        fill_price_includes_slippage=True,
+        slippage_override=(Decimal("0.0000476"), RESEARCH_SOURCE),
+        **args,
+    )
 
     assert charged["hypothetical_pnl_after_costs_krw"] == "45998.42"
     assert in_price["hypothetical_pnl_after_costs_krw"] == "48000"
     assert in_price["cost_assumptions"]["sources"]["slippage"] == (
         hp.SLIPPAGE_IN_FILL_PRICE
     )
+    assert overridden["hypothetical_pnl_after_costs_krw"] == "48000"
+
+
+def test_a_research_slippage_is_charged_instead_of_the_shared_cost_key(
+    tmp_path,
+) -> None:
+    """연구 전용 비율이 공용 키를 덮는다 — 공용 키는 대시보드·계좌 위험도 같은 비율로 읽는다."""
+    path = _costs_config(
+        tmp_path / "execution.yaml",
+        "futures_contract_spec:\n  sample:\n    commission_rate: 0\n"
+        "cost_assumptions:\n  hypothetical_slippage: 0.5\n",
+    )
+    fills = {"round_trips": [{"entry_price": 100, "exit_price": 110, "held_qty": 1}]}
+
+    doc = hp.build_hypothetical_pnl(
+        [],
+        direction=hp.LONG,
+        contract=_one_unit("sample"),
+        config_path=path,
+        fills=fills,
+        slippage_override=(Decimal("0.01"), RESEARCH_SOURCE),
+    )
+
+    (trade,) = doc["trades"]
+    # 10 − (100 + 110) × 0.01 = 7.9. 공용 키 0.5 가 쓰였다면 −95 다.
+    assert trade["hypothetical_pnl_after_costs_krw"] == "7.9"
+    assert doc["cost_assumptions"]["slippage"] == "0.01"
+    assert doc["cost_assumptions"]["sources"]["slippage"] == RESEARCH_SOURCE
+    assert doc["after_costs_excludes"] == []
 
 
 def _one_unit(name: str) -> hp.Contract:

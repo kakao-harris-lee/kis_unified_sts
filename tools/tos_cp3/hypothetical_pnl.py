@@ -203,9 +203,13 @@ def build_hypothetical_pnl(
     fills: Mapping[str, Any] | None = None,
     fill_assumptions: Sequence[str] | None = None,
     fill_price_includes_slippage: bool = False,
+    slippage_override: tuple[Decimal, str] | None = None,
     config_path: Path = _EXECUTION_CONFIG,
 ) -> dict[str, Any]:
-    """진입 판단 봉과 다음 청산 판단 봉을 짝지어 «체결됐다면» 손익을 센다."""
+    """진입 판단 봉과 다음 청산 판단 봉을 짝지어 «체결됐다면» 손익을 센다.
+
+    ``slippage_override`` 는 ``(비율, 출처)`` — 연구 리플레이가 공용 키 대신 쓰는 값이다.
+    """
     trades: list[dict[str, Any]] = []
     unpriced: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -219,6 +223,13 @@ def build_hypothetical_pnl(
         except (ValueError, OSError, ArithmeticError):
             # SAFETY: 등록 전 계약·읽을 수 없는 파일·숫자가 아닌 비용률 모두 기존 비용 전 손익을 유지하고 비용 후 값만 미설정으로 낸다 — 여기서 예외가 올라가면 바 문서 내보내기 전체가 멈춘다
             pass
+
+    if slippage_override is not None:
+        # SAFETY: 연구 전용 비율은 여기서만 공용 키를 덮는다 — 그 비율을 `config/execution.yaml::cost_assumptions.hypothetical_slippage` 에 넣으면 같은 수가 대시보드 «가정 손익» 과 계좌 위험 사실의 주식 계약까지 바꾼다
+        ratio, source = slippage_override
+        costs = replace(
+            costs, slippage=ratio, sources={**costs.sources, "slippage": source}
+        )
 
     if fill_price_includes_slippage and costs.slippage is not None:
         # SAFETY: 보수 시나리오의 체결가에는 이미 `adverse_slippage_ticks` 가 들어 있다 — 비용 쪽 슬리피지를 또 빼면 같은 비용을 두 번 세고(46,738.5원이 44,736.92원이 된다), 어느 쪽이 모델의 가정인지 읽는 사람이 알 수 없게 된다
