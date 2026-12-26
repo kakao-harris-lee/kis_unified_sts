@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import talib
 
 from shared.indicators.fields import (
     FieldBar,
@@ -54,7 +55,6 @@ def _assert_matches(ours: list[float | None], reference: np.ndarray) -> None:
 class TestRsiAgainstTalib:
     @pytest.mark.parametrize("period", [2, 3, 5, 14, 20])
     def test_every_bar_equals_talib_rsi(self, period: int) -> None:
-        talib = pytest.importorskip("talib")
         _, _, close = _bars()
         op = WilderRsi(period=period, field="rsi")
         ours = [op.update(float(value)) for value in close]
@@ -63,7 +63,6 @@ class TestRsiAgainstTalib:
     @pytest.mark.parametrize("period", [2, 5, 14, 20])
     def test_four_thousand_bars_equal_talib_rsi(self, period: int) -> None:
         """Long enough that the Wilder recurrence's drift would show."""
-        talib = pytest.importorskip("talib")
         _, _, close = _random_bars()
         op = WilderRsi(period=period, field="rsi")
         ours = [op.update(float(value)) for value in close]
@@ -71,7 +70,6 @@ class TestRsiAgainstTalib:
 
     def test_warmup_is_talibs_lookback(self) -> None:
         """``period`` changes need ``period + 1`` closes: lookback = period."""
-        talib = pytest.importorskip("talib")
         _, _, close = _bars()
         reference = talib.RSI(close, timeperiod=14)
         assert int(np.argmax(~np.isnan(reference))) == 14
@@ -84,7 +82,6 @@ class TestRsiAgainstTalib:
 class TestWilliamsRAgainstTalib:
     @pytest.mark.parametrize("period", [2, 3, 5, 14, 20])
     def test_every_bar_equals_talib_willr(self, period: int) -> None:
-        talib = pytest.importorskip("talib")
         high, low, close = _bars()
         op = WilliamsR(period=period, field="wr")
         ours = [
@@ -96,7 +93,6 @@ class TestWilliamsRAgainstTalib:
     @pytest.mark.parametrize("period", [2, 5, 14, 30, 120])
     def test_four_thousand_bars_equal_talib_willr(self, period: int) -> None:
         """The test that pins the arithmetic ORDER."""
-        talib = pytest.importorskip("talib")
         high, low, close = _random_bars()
         op = WilliamsR(period=period, field="wr")
         ours = [
@@ -107,7 +103,6 @@ class TestWilliamsRAgainstTalib:
 
     def test_naive_arithmetic_order_would_not_match(self) -> None:
         """The measurement behind decision 1 of ``stateful.py``'s docstring."""
-        talib = pytest.importorskip("talib")
         high, low, close = _random_bars()
         reference = talib.WILLR(high, low, close, timeperiod=14)
         naive_mismatches = 0
@@ -124,7 +119,6 @@ class TestWilliamsRAgainstTalib:
 
     def test_warmup_is_talibs_lookback(self) -> None:
         """The current bar is in the window: lookback = period - 1."""
-        talib = pytest.importorskip("talib")
         high, low, close = _bars()
         reference = talib.WILLR(high, low, close, timeperiod=14)
         assert int(np.argmax(~np.isnan(reference))) == 13
@@ -141,7 +135,6 @@ class TestDeclaredDivergenceOnADegenerateWindow:
     """Where a window carries no information, measured on both sides."""
 
     def test_talib_rsi_on_a_flat_series_is_zero(self) -> None:
-        talib = pytest.importorskip("talib")
         flat = np.full(40, 100.0)
         assert float(talib.RSI(flat, timeperiod=14)[-1]) == 0.0
 
@@ -151,7 +144,6 @@ class TestDeclaredDivergenceOnADegenerateWindow:
         assert [op.update(100.0) for _ in range(40)] == [None] * 40
 
     def test_talib_willr_on_a_flat_window_is_zero(self) -> None:
-        talib = pytest.importorskip("talib")
         flat = np.full(40, 100.0)
         assert float(talib.WILLR(flat, flat, flat, timeperiod=14)[-1]) == 0.0
 
@@ -172,7 +164,6 @@ class TestDeclaredDivergenceOnADegenerateWindow:
 
     def test_talib_flips_that_same_lock_to_zero(self) -> None:
         """TA-Lib's ``TA_IS_ZERO`` epsilon (1e-8) crosses at bar 81 here."""
-        talib = pytest.importorskip("talib")
         closes = np.asarray(
             [100.0 + (index % 3) for index in range(30)] + [130.0] * 400, dtype=float
         )

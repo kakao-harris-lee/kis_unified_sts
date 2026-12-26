@@ -84,15 +84,17 @@ stitched series computes, which is the point: the reference and this stream have
 to agree bar for bar. A tenant that wants a session-local reading cannot get it
 by declaring these ops — that would be a new op.
 
-These are not imported from ``shared.indicators.engine`` for the reason
-:mod:`shared.indicators.fields.bar` gives for ``atr``: those backends are
+These were not imported from ``shared.indicators.engine`` for the reason
+:mod:`shared.indicators.fields.bar` gives for ``atr``: those backends were
 whole-window pandas/numpy functions and this evaluator is a bar-by-bar stream,
-so calling one per bar is quadratic. They also compute a different thing —
-``momentum_backend._rsi`` seeds Wilder's average with an ``ewm`` rather than the
-mean of the first ``period`` changes, and ``momentum_backend._williams_r`` uses
-``min_periods=1`` (a partial window instead of a warmup) and returns ``-50.0``
-on a flat one. Those conventions are the legacy strategy path's and are frozen
-there; the catalog's are the reference ones.
+so calling one per bar is quadratic. They also computed a different thing —
+``momentum_backend._rsi`` seeded Wilder's average with an ``ewm`` rather than
+the mean of the first ``period`` changes, and ``momentum_backend._williams_r``
+used ``min_periods=1`` (a partial window instead of a warmup) and returned
+``-50.0`` on a flat one. Those conventions were the legacy strategy path's; the
+catalog's are the reference ones. The engine and those calculators were deleted
+on 2026-12-26 (no production importer), so the implementations below are now
+the only definition of these two values.
 """
 
 from __future__ import annotations
