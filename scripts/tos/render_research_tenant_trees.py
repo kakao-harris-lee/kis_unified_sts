@@ -35,10 +35,12 @@ RENDER_MANIFEST_NAME = "RENDER.yaml"
 __all__ = [
     "DEFAULT_LIST",
     "RENDER_MANIFEST_NAME",
+    "Edit",
     "Overlay",
     "RenderError",
     "ResearchTree",
     "ResearchTrees",
+    "apply_edits",
     "base_tree",
     "check",
     # Re-exported from `render_paper_config`, where the predicate lives so both renderers run
@@ -63,13 +65,24 @@ class Overlay(BaseModel):
     append: str = Field(min_length=1)
 
 
+class Edit(BaseModel):
+    """One exact block a copy replaces — lines, so no block-scalar indentation to guess."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    file: str = Field(min_length=1)
+    find: tuple[str, ...] = Field(min_length=1)
+    into: tuple[str, ...] = ()
+
+
 class ResearchTree(BaseModel):
-    """One research copy — its name and the shipped tree it is copied from."""
+    """One research copy — its name, the shipped tree it is copied from, its edits."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(pattern=r"^cp3-research-[a-z0-9-]+$")
     base: str = Field(min_length=1)
+    edits: tuple[Edit, ...] = ()
 
 
 class ResearchTrees(BaseModel):
@@ -105,6 +118,12 @@ def load_trees(path: Path, *, repo_root: Path = _REPO_ROOT) -> ResearchTrees:
                 f"{tree.name}: {base / spec.overlay.file} is not a file — the overlay has "
                 "nothing to append to"
             )
+        for edit in tree.edits:
+            if edit.file in spec.omit or not (base / edit.file).is_file():
+                raise RenderError(
+                    f"{tree.name}: {base / edit.file} is not a copied file — an edit has "
+                    "nothing to change"
+                )
     return spec
 
 
@@ -197,7 +216,30 @@ def render_tree(
         raise RenderError(
             f"{tree.name}: {spec.overlay.file} lost {missing} in the render"
         )
+    apply_edits(out, tree)
     return out
+
+
+def apply_edits(out: Path, tree: ResearchTree) -> None:
+    """Replace each declared block exactly once, so the copy keeps tracking its base.
+
+    # SAFETY: the block must appear EXACTLY once. A copy that silently renders without its
+    # edit is a baseline tree still carrying the filters it exists to drop, and the round
+    # trips it counts would be the declared tree's. When the shipped rule moves, the anchor
+    # stops matching and the render refuses instead of publishing a stale difference.
+    """
+    for edit in tree.edits:
+        target = out / edit.file
+        text = target.read_text(encoding="utf-8")
+        find = "\n".join(edit.find) + "\n"
+        found = text.count(find)
+        if found != 1:
+            raise RenderError(
+                f"{tree.name}: {edit.file} holds the declared block {found} times, "
+                "expected exactly 1 — re-derive the edit from the shipped file"
+            )
+        into = "\n".join(edit.into) + "\n" if edit.into else ""
+        target.write_text(text.replace(find, into, 1), encoding="utf-8")
 
 
 def render_all(

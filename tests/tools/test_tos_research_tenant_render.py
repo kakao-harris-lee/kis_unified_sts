@@ -37,7 +37,9 @@ def test_a_research_tree_differs_from_its_shipped_tree_only_by_the_overlay(
         base = rrt.base_tree(spec, tree)
         committed = _COMMITTED_ROOT / tree.name
         shipped = set(rrt.relative_files(base)) - set(spec.omit)
-        edited = {spec.overlay.file, rrt.RENDER_MANIFEST_NAME}
+        edited = {spec.overlay.file, rrt.RENDER_MANIFEST_NAME} | {
+            edit.file for edit in tree.edits
+        }
 
         assert set(rrt.relative_files(committed)) == shipped
         for rel in sorted(shipped - edited):
@@ -53,6 +55,91 @@ def test_a_research_tree_differs_from_its_shipped_tree_only_by_the_overlay(
             + spec.overlay.append.strip("\n")
             + "\n"
         )
+
+
+_ENTRY_FILTERS = ("hi_vol", "stall_ok", "reversal_ok")
+
+
+def _entry_conditions(tree: Path, strategy: str) -> list[str]:
+    document = yaml.safe_load((tree / strategy).read_text(encoding="utf-8"))
+    return [
+        condition["left"]["ref"][-1]
+        for condition in document["policy"]["rules"][0]["all_of"]
+    ]
+
+
+def _policy(tree: Path, strategy: str) -> dict[str, object]:
+    return dict(yaml.safe_load((tree / strategy).read_text(encoding="utf-8"))["policy"])
+
+
+@pytest.mark.parametrize("direction", ["long", "short"])
+def test_a_baseline_tree_differs_from_its_research_tree_only_in_the_entry_filters(
+    direction: str,
+) -> None:
+    """사전 등록 §5 의 기준선 — 진입에서 셋을 빼고 그 밖은 전부 같다(청산 · 수량 · 필드 · 씨).
+
+    출하 트리가 바뀌면 연구 트리가 다시 렌더되고, 그때 기준선을 같이 렌더하지 않으면 여기서
+    걸린다 — 두 사본이 바이트로 묶여 있어야 왕복 수의 차이를 «필터 탓» 이라고 말할 수 있다.
+    """
+    declared = _COMMITTED_ROOT / f"cp3-research-d-{direction}"
+    baseline = _COMMITTED_ROOT / f"cp3-research-d-baseline-{direction}"
+    strategy = f"strategies/setup_d_{direction}.strategy.yaml"
+
+    assert rrt.relative_files(declared) == rrt.relative_files(baseline)
+    for rel in rrt.relative_files(declared):
+        if rel in {strategy, rrt.RENDER_MANIFEST_NAME}:
+            continue
+        assert (baseline / rel).read_bytes() == (declared / rel).read_bytes()
+
+    assert _entry_conditions(declared, strategy) == [
+        "entry_window",
+        *_ENTRY_FILTERS,
+        "z_x1000",
+    ]
+    assert _entry_conditions(baseline, strategy) == ["entry_window", "z_x1000"]
+    left, right = _policy(declared, strategy), _policy(baseline, strategy)
+    assert left["rules"][1:] == right["rules"][1:]  # type: ignore[index]
+    assert left["default"] == right["default"]
+    entry_left = left["rules"][0]["decision"]  # type: ignore[index]
+    entry_right = right["rules"][0]["decision"]  # type: ignore[index]
+    assert {
+        key: value for key, value in entry_left["target"].items() if key != "rationale"
+    } == {
+        key: value for key, value in entry_right["target"].items() if key != "rationale"
+    }
+    assert entry_left["kind"] == entry_right["kind"]
+
+
+@pytest.mark.parametrize(
+    ("body", "renders"),
+    [
+        pytest.param("keep: me\ndrop: me\n", True, id="once"),
+        pytest.param("keep: me\n", False, id="never"),
+        pytest.param("drop: me\nkeep: me\ndrop: me\n", False, id="twice"),
+    ],
+)
+def test_an_edit_renders_only_when_its_block_is_there_exactly_once(
+    spec: rrt.ResearchTrees, tmp_path: Path, body: str, renders: bool
+) -> None:
+    """한 번이 아니면 거부한다 — 차이 없이 렌더된 기준선은 선언 트리의 수를 낸다."""
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / spec.overlay.file).write_text("engine: {}\n", encoding="utf-8")
+    (base / rrt.RENDER_MANIFEST_NAME).write_text('tree_id: "base"\n', encoding="utf-8")
+    (base / "rule.yaml").write_text(body, encoding="utf-8")
+    bare = spec.model_copy(update={"omit": ()})
+    tree = rrt.ResearchTree(
+        name="cp3-research-d-edit",
+        base="base",
+        edits=(rrt.Edit(file="rule.yaml", find=("drop: me",)),),
+    )
+
+    if not renders:
+        with pytest.raises(rrt.RenderError):
+            rrt.render_tree(bare, tree, tmp_path / "out", repo_root=tmp_path)
+        return
+    out = rrt.render_tree(bare, tree, tmp_path / "out", repo_root=tmp_path)
+    assert (out / "rule.yaml").read_text(encoding="utf-8") == "keep: me\n"
 
 
 def test_the_overlay_turns_the_position_context_on(spec: rrt.ResearchTrees) -> None:

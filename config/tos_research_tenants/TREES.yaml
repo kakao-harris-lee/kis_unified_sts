@@ -42,8 +42,92 @@ overlay:
       enabled: true
       bar_interval_ms: 60000
 
+# `edits` 는 그 사본만의 차이다 — 블록이 **정확히 한 번** 나와야 하고, 아니면 렌더가 거부한다.
+# 출하 규칙이 움직이면 앵커가 안 맞아 빨개지므로 사본이 조용히 낡지 않는다. 줄 목록으로 적는
+# 것은 블록 스칼라의 들여쓰기 지시자를 짐작하지 않기 위해서다.
+#
+# 기준선 둘(`cp3-research-d-baseline-*`)은 사전 등록 §5 의 기준선이다: 선언 트리와 **진입
+# 조건만** 다르다 — 진입 창 ∧ z 임계만 남기고 고변동 · 멈춤 · 되돌림 확인을 뺀다. 청산(`|z| ≤
+# 0.2` · 15:15) · 수량 · 주문 꼴 · `position_context` · 씨 · `fields.yaml` 은 전부 같다(세 필드는
+# 그대로 계산 · 발행되어 저널의 칸이 선언 트리와 같다 — 비교가 같은 칸 위에서 선다).
+# `fields.yaml` 의 사슬이 `reversal_ok = all(stall_ok, …)` · `stall_ok = all(through_extreme, …)`
+# · `through_extreme = all(hi_vol, extreme)` 라, 세 조건을 빼면 남는 것이 정확히 «진입 창 ∧ z» 다.
 trees:
   - name: cp3-research-d-long
     base: config/tos_runtime/cp3-setup-d-long
   - name: cp3-research-d-short
     base: config/tos_runtime/cp3-setup-d-short
+  - name: cp3-research-d-baseline-long
+    base: config/tos_runtime/cp3-setup-d-long
+    edits:
+      - file: strategies/setup_d_long.strategy.yaml
+        find:
+          - '        - left:'
+          - '            ref: [capsule, resolved_values, hi_vol]'
+          - '          op: EQ'
+          - '          right:'
+          - '            const: true'
+          - '        - left:'
+          - '            ref: [capsule, resolved_values, stall_ok]'
+          - '          op: EQ'
+          - '          right:'
+          - '            const: true'
+          - '        - left:'
+          - '            ref: [capsule, resolved_values, reversal_ok]'
+          - '          op: EQ'
+          - '          right:'
+          - '            const: true'
+      - file: strategies/setup_d_long.strategy.yaml
+        find:
+          - '          R1-ENTRY-LONG: entry window open, high-volatility regime, stall guard'
+          - '          clear, reversal confirmed, and the VWAP extension has reached the LONG'
+          - '          extreme threshold — propose a new long.'
+        into:
+          - '          R1-ENTRY-LONG-BASELINE: entry window open and the VWAP extension has'
+          - '          reached the LONG extreme threshold — propose a new long. The'
+          - '          high-volatility, stall and reversal gates are absent by design: this'
+          - '          tree is the pre-registration §5 baseline.'
+      - file: strategies/setup_d_long.strategy.yaml
+        find:
+          - '            R1-ENTRY-LONG: open a new long at the LONG-side VWAP extreme with'
+          - '            every Setup D gate satisfied.'
+        into:
+          - '            R1-ENTRY-LONG-BASELINE: open a new long at the LONG-side VWAP'
+          - '            extreme — the z threshold is the only entry filter.'
+  - name: cp3-research-d-baseline-short
+    base: config/tos_runtime/cp3-setup-d-short
+    edits:
+      - file: strategies/setup_d_short.strategy.yaml
+        find:
+          - '        - left:'
+          - '            ref: [capsule, resolved_values, hi_vol]'
+          - '          op: EQ'
+          - '          right:'
+          - '            const: true'
+          - '        - left:'
+          - '            ref: [capsule, resolved_values, stall_ok]'
+          - '          op: EQ'
+          - '          right:'
+          - '            const: true'
+          - '        - left:'
+          - '            ref: [capsule, resolved_values, reversal_ok]'
+          - '          op: EQ'
+          - '          right:'
+          - '            const: true'
+      - file: strategies/setup_d_short.strategy.yaml
+        find:
+          - '          R1-ENTRY-SHORT: entry window open, high-volatility regime, stall guard'
+          - '          clear, reversal confirmed, and the VWAP extension has reached the SHORT'
+          - '          extreme threshold — propose a new short.'
+        into:
+          - '          R1-ENTRY-SHORT-BASELINE: entry window open and the VWAP extension has'
+          - '          reached the SHORT extreme threshold — propose a new short. The'
+          - '          high-volatility, stall and reversal gates are absent by design: this'
+          - '          tree is the pre-registration §5 baseline.'
+      - file: strategies/setup_d_short.strategy.yaml
+        find:
+          - '            R1-ENTRY-SHORT: open a new short at the SHORT-side VWAP extreme with'
+          - '            every Setup D gate satisfied.'
+        into:
+          - '            R1-ENTRY-SHORT-BASELINE: open a new short at the SHORT-side VWAP'
+          - '            extreme — the z threshold is the only entry filter.'

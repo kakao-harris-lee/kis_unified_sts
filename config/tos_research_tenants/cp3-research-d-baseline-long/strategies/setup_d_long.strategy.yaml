@@ -1,0 +1,78 @@
+# CP-3 첫 tenant 전략 콘텐츠 — Setup D VWAP 되돌림, LONG 배포.
+
+dsl_version: cp3-b1b-dsl-1
+config_binding_version: cp3-b1b-bind-1
+
+policy:
+  rules:
+    - all_of:
+        - left:
+            ref: [capsule, resolved_values, entry_window]
+          op: EQ
+          right:
+            const: true
+        - left:
+            ref: [capsule, resolved_values, z_x1000]
+          op: LE
+          right:
+            ref: [config, z_entry_max_x1000]
+      decision:
+        kind: ACTION
+        rationale: >-
+          R1-ENTRY-LONG-BASELINE: entry window open and the VWAP extension has
+          reached the LONG extreme threshold — propose a new long. The
+          high-volatility, stall and reversal gates are absent by design: this
+          tree is the pre-registration §5 baseline.
+        target:
+          kind: ACTION
+          account: &account "TBD"
+          instrument: &instrument "TBD"
+          direction: LONG
+          position_effect: OPEN
+          quantity_basis: RISK
+          rationale: >-
+            R1-ENTRY-LONG-BASELINE: open a new long at the LONG-side VWAP
+            extreme — the z threshold is the only entry filter.
+    - all_of:
+        - left:
+            ref: [capsule, resolved_values, vwap_reverted]
+          op: EQ
+          right:
+            const: true
+      decision:
+        kind: FLAT
+        rationale: >-
+          R2-EXIT-VWAP-REVERTED: price has returned to the VWAP band — the
+          mean-reversion thesis is realized, go flat.
+        target:
+          kind: FLAT
+          account: *account
+          instrument: *instrument
+          direction: SHORT
+          position_effect: CLOSE
+          rationale: >-
+            R2-EXIT-VWAP-REVERTED: close the long — price is back inside the
+            VWAP band.
+    - all_of:
+        - left:
+            ref: [capsule, resolved_values, eod]
+          op: EQ
+          right:
+            const: true
+      decision:
+        kind: FLAT
+        rationale: >-
+          R3-EXIT-EOD: the session's EOD close time has arrived — go flat.
+        target:
+          kind: FLAT
+          account: *account
+          instrument: *instrument
+          direction: SHORT
+          position_effect: CLOSE
+          rationale: >-
+            R3-EXIT-EOD: close the long — the session's EOD close time has
+            arrived.
+  default:
+    kind: NO_ACTION
+    rationale: >-
+      R0-DEFAULT-NO-ACTION: no rule fired — hold exposure unchanged.
