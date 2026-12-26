@@ -116,7 +116,7 @@
 | [2026-12-16-tos-stock-limit-price-tick-alignment-design.md](2026-12-16-tos-stock-limit-price-tick-alignment-design.md) | **구현 완료 — PR1 #1416(2026-12-17) · PR2 #1440(2026-12-18) 머지, #1390 닫힘** — 주식 지정가의 호가 맞춤 설계(등급 B · #1390). 후보 지정가가 봉 종가를 그대로 써서 종가가 호가 단위 밖인 봉(봉당 4~10%)은 진입 · 청산이 모두 전송되지 않는다. 운영자는 §9 의 넷을 모두 추천대로 정했다: 취소 설계 §9 의 결정 5 를 호가 맞춤에 한해 연다 · 자리는 «가»(생산자 발행, 진입 · 청산 함께) · 방향은 내림 · PR1 과 PR2 는 하루 간격으로 고정에 싣는다. |
 | [2026-12-16-tos-yaml-native-y0-baseline.md](2026-12-16-tos-yaml-native-y0-baseline.md) | 위 계획의 Y0 기록 — 다섯 트리의 결정(정답 575 · 561 · 380 · 474 · 707 구간) · 시드 요구 780 과 첫 세션 제외 · 고정 프레임의 생산 저널 해시 다섯 · `sample_when` 후보 비교(`usable` 과 오늘의 `seed_capacity` 가 고정본·실데이터 양쪽에서 같은 4303 / 7944 / 662). Y1 이 `decision_digest` · `expected_code_digest` · 상주 paper 세션에 닿지 않는다는 조사(§6). |
 | [2026-12-25-tos-exit-limit-adverse-ticks-design.md](2026-12-25-tos-exit-limit-adverse-ticks-design.md) | **결정됨(운영자 2026-12-25) · 구현 전** — 주식 청산 주문만 종가에서 불리한 쪽 5틱의 지정가로 내는 설계(등급 A · #1446). 새 전송 경로 없이 발행 선언 한 줄과 구성 설정 한 칸으로 한다. 잎은 이어 쓴다. |
-| [2026-12-26-tos-gate3-setup-d-preregistration.md](2026-12-26-tos-gate3-setup-d-preregistration.md) | **초안 — 운영자 승인 전.** Gate 3 사전 등록: Setup D(VWAP 되돌림) 선언 그대로를 KIS 원문 연구용 저장본에서 한 번 판정한다. 판정 구간(가설이 마지막으로 바뀐 2026-07-01 뒤의 109 결정 세션) · 기준선(필터 없는 z 진입) · 기대값과 최악 손실의 합격선 · 두 번 보는 규칙 · 실행 절차. 승인 전에는 손익 지표를 읽지 않는다. |
+| [2026-12-26-tos-gate3-setup-d-preregistration.md](2026-12-26-tos-gate3-setup-d-preregistration.md) | **초안 — 운영자 승인 전.** Gate 3 사전 등록: Setup D(VWAP 되돌림) 선언 그대로를 KIS 원문 연구용 저장본에서 한 번 판정한다. 판정 구간(추천: 진입 조건이 마지막으로 바뀐 2026-07-01 뒤의 109 결정 세션 — 손절과 청산은 2026-10 에 한 번 더 바뀌었고 그 뒤는 49) · 기준선(필터 없는 z 진입) · 기대값과 최악 손실의 합격선 · 두 번 보는 규칙 · 실행 절차. 승인 전에는 손익 지표를 읽지 않는다. |
 <!-- plans-index:end -->
 
 
