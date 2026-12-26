@@ -12,7 +12,7 @@ model: sonnet
 
 ## 감사 항목
 1. **Hot path 레이턴시**: CP-3 라이브 생산자의 **바당** 비용 — 필드 평가(`FieldEvaluator`), 프레임 조립, sink 쓰기. 1분봉 예산을 넘기면 패스가 밀린다
-2. **지표 캐싱**: `shared/indicators/engine/cache.py` 효율, 재계산 중복, look-ahead guard(`shared/determinism/lookahead_guard.py`) 오버헤드
+2. **필드 평가 상태 창**: `shared/indicators/fields/stateful.py` 의 창 재사용과 재계산 중복 (계산 엔진과 그 캐시는 2026-12-26 에 삭제됐다)
 3. **페이싱 예산**: KIS 요청 슬롯을 패스 안에서 몇 개 쓰는가. 사전 GET 대기가 패스를 넘기면 날짜 시계가 stale 해진다 (2026-11-13 ACK 미추적 사고의 원인)
 4. **동기/비동기**: blocking I/O가 async 루프를 막는지, asyncio task 누수, await 누락
 5. **메모리**: 무한 증가 버퍼/딕셔너리, 상태 연산 창의 누수, 대용량 DataFrame 복제
@@ -30,7 +30,6 @@ model: sonnet
 ## 참조 구조
 - 라이브 생산자: `tools/tos_cp3/live_producer/` (`producer.py`, `line.py`, `frame.py`)
 - 필드 평가: `shared/indicators/fields/evaluator.py`, `stateful.py`
-- 지표 엔진: `shared/indicators/engine/`
 - look-ahead: `shared/determinism/lookahead_guard.py`
 - 데이터 경로: `shared/storage/market_data_store.py`
 - 측정 도구: `tools/tos_cp3/perf.py` (`sts tos perf`)
