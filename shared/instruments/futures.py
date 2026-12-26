@@ -20,14 +20,6 @@ PRODUCT_ARG_TO_SPEC_KEY: dict[str, str] = {
     "kospi200": "kospi200_full",
 }
 
-# KIS short codes are relative position codes that auto-roll at the broker.
-KIS_SHORT_CODES = {
-    "mini_front": "A05601",
-    "mini_back": "A05602",
-    "kospi_front": "101S6000",
-    "kospi_back": "101S6001",
-}
-
 KOSPI200F_FRONT_CODE = "101S6000"
 
 YEAR_CODES = {
