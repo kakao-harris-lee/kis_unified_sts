@@ -617,7 +617,8 @@ def judge(
         )
         for key, tree in plan.trees.pairs()
         for window in chain.windows
-        for conservative in ((False,) if counts_only else (False, True))
+        # SAFETY: 수만 셀 때도 두 체결 모델을 다 돈다 — 보수 모델은 관통 1틱 · 재호가 0 이라 왕복이 많이 빠질 수 있고, 그 수를 모르면 «보수 모델에서도 평균 양수» 합격선이 몇 왕복 위에 서는지 승인 전에 알 수 없다
+        for conservative in (False, True)
     )
     judgement = Judgement(
         plan=plan,
@@ -644,12 +645,17 @@ def judge(
 
 
 def _counts_lines(judgement: Judgement) -> list[str]:
-    """창 표와 구간 표 — 손익 칸은 없다."""
+    """창 표와 구간 표 — 손익 칸은 없다. 왕복은 체결 모델마다 한 줄이다."""
     plan = judgement.plan
     runs = judgement.runs
     spans = plan.spans()
     models = sorted({run.fill_model_id for run in runs})
-    declared = [run for run in runs if run.tree_key == DIRECTIONS[0]]
+    # SAFETY: 프레임 · 결정 세션은 체결 모델과 무관하므로 한 모델에서만 센다 — 모델마다 더하면 창의 세션 수가 모델 수만큼 부풀고, 그 수가 사전 등록의 표본 크기로 적힌다
+    declared = [
+        run
+        for run in runs
+        if run.tree_key == DIRECTIONS[0] and run.fill_model_id == models[0]
+    ]
     frame = {run.code: len(run.frame_sessions) for run in declared}
     decided = {run.code: len(run.decided_sessions) for run in declared}
     lines = [
@@ -670,8 +676,8 @@ def _counts_lines(judgement: Judgement) -> list[str]:
     heads = [f"왕복 {key}" for key, _tree in plan.trees.pairs()]
     lines += [
         "",
-        "| 구간 | 결정 세션 | " + " | ".join(heads) + " |",
-        "| --- | ---: | " + " | ".join("---:" for _ in heads) + " |",
+        "| 구간 | 결정 세션 | 모델 | " + " | ".join(heads) + " |",
+        "| --- | ---: | --- | " + " | ".join("---:" for _ in heads) + " |",
     ]
     for scope, members in plan.scopes():
         sessions = len(
@@ -682,15 +688,16 @@ def _counts_lines(judgement: Judgement) -> list[str]:
                 if _inside(day, members, spans)
             }
         )
-        trips = [
-            sum(_trades_inside(runs, model, key, members, spans) for model in models)
-            for key, _tree in plan.trees.pairs()
-        ]
-        lines.append(
-            f"| {scope} | {sessions} | "
-            + " | ".join(str(value) for value in trips)
-            + " |"
-        )
+        for model in models:
+            trips = [
+                _trades_inside(runs, model, key, members, spans)
+                for key, _tree in plan.trees.pairs()
+            ]
+            lines.append(
+                f"| {scope} | {sessions} | {model} | "
+                + " | ".join(str(value) for value in trips)
+                + " |"
+            )
     return lines
 
 
@@ -820,7 +827,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--counts-only",
         action="store_true",
-        help="세션 · 왕복 수만 센다 — 손익 지표를 부르지 않는 유일한 방식",
+        help="세션 · 왕복 수만 센다(체결 모델 둘 다) — 손익 지표를 부르지 않는 유일한 방식",
     )
     parser.add_argument(
         "--out", type=Path, default=None, help="전문 JSON 을 쓸 디렉터리 (저장소 밖)"

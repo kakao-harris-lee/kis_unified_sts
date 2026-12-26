@@ -33,6 +33,8 @@ TREES = {
     "short": "config/tos_research_tenants/cp3-research-d-short",
 }
 
+NEXT_BAR_MODEL = "next_bar_price"
+
 METRIC_KEYS = (
     "total_after_cost_krw",
     "mean_daily_krw",
@@ -130,8 +132,11 @@ def test_the_windows_follow_the_expiry_rule(
             "sessions": 3,
         },
     ]
-    runs = {(run["tree"], run["code"]): run for run in document["runs"]}
-    assert len(runs) == 4
+    runs = {
+        (run["tree"], run["code"], run["fill_model_id"]): run
+        for run in document["runs"]
+    }
+    assert len(runs) == 8
     assert all(run["frame_sessions"] == 3 for run in runs.values())
     assert all(run["decision_sessions"] == 2 for run in runs.values())
 
@@ -155,18 +160,28 @@ def test_counts_only_records_no_metric(
 def test_the_periods_cut_the_days_the_plan_declares(
     plan: Path, store: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """구간은 계획의 날짜로만 잘린다 — 묶음은 그 합이다."""
+    """구간은 계획의 날짜로만 잘린다 — 묶음은 그 합이고, 왕복은 체결 모델마다 한 줄이다."""
     assert _run(plan, store, "--counts-only") == 0
-    rows = {
-        line.split("|")[1].strip(): line.split("|")[2].strip()
+    cells = [
+        [cell.strip() for cell in line.split("|")]
         for line in capsys.readouterr().out.splitlines()
-        if line.startswith("| ")
+        if line.count("|") == 6
+    ]
+    rows = {
+        (row[1], row[3]): row[2]
+        for row in cells
+        if row[3] in (rp.FILL_MODEL_CONSERVATIVE, NEXT_BAR_MODEL)
     }
 
-    assert rows["early"] == "2"
-    assert rows["late"] == "2"
-    assert rows["both"] == "4"
-    assert rows[rsa.ALL_PERIODS] == "4"
+    assert {model for _scope, model in rows} == {
+        rp.FILL_MODEL_CONSERVATIVE,
+        NEXT_BAR_MODEL,
+    }
+    for model in (rp.FILL_MODEL_CONSERVATIVE, NEXT_BAR_MODEL):
+        assert rows[("early", model)] == "2"
+        assert rows[("late", model)] == "2"
+        assert rows[("both", model)] == "4"
+        assert rows[(rsa.ALL_PERIODS, model)] == "4"
 
 
 def _run_of(
