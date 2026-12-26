@@ -29,8 +29,9 @@
 #
 # Safety:
 #   * Services to (re)build/recreate are AUTO-DETECTED from the currently-running project
-#     topology, so a service that is not up is never accidentally started. Override
-#     with DEPLOY_SERVICES="svc1 svc2".
+#     topology INTERSECTED with the services the compose file defines, so a service that is
+#     not up is never accidentally started and a stale orphan container cannot enter the
+#     list. Override with DEPLOY_SERVICES="svc1 svc2".
 #   * Cleanup only prunes DANGLING (untagged) images — it never removes other projects'
 #     images (e.g. bid_vector_*) and never runs `docker system prune`.
 #
@@ -166,12 +167,21 @@ resolve_services() {
     log "Services (override): ${SERVICES[*]}"
     return
   fi
+  # SAFETY: intersect with what the compose file defines — `docker compose ps` lists ORPHAN
+  #         containers by default, and one orphan in this list makes `dc build <orphan>`
+  #         exit 1 ("no such service") before dashboard/UI are ever rebuilt. `--profile '*'`
+  #         keeps profiled-but-running services (cloudflared, prometheus) in the list.
+  local defined
+  defined="$(dc --profile '*' config --services 2>/dev/null | sort -u)"
+  [ -n "$defined" ] || die "Could not read the service list from the compose file."
   # Include `restarting` — a crash-looping service is exactly what a redeploy must reach.
-  mapfile -t SERVICES < <(dc ps --services --status running --status restarting 2>/dev/null | sort -u)
-  [ "${#SERVICES[@]}" -gt 0 ] || die "No running/restarting services for project '$PROJECT_NAME'. Start the stack first, or pass --services."
+  mapfile -t SERVICES < <(dc ps --services --status running --status restarting 2>/dev/null | sort -u \
+    | comm -12 - <(printf '%s\n' "$defined"))
+  [ "${#SERVICES[@]}" -gt 0 ] || die "No running/restarting service of project '$PROJECT_NAME' is defined in the compose file. Start the stack first, or pass --services."
   # Surface (but never auto-start) services that have a container yet aren't running (e.g. exited).
+  # Orphans are dropped here too: naming one with --services cannot work either.
   local not_running
-  not_running="$(dc ps -a --services 2>/dev/null | sort -u | comm -23 - <(printf '%s\n' "${SERVICES[@]}") | tr '\n' ' ')"
+  not_running="$(dc ps -a --services 2>/dev/null | sort -u | comm -12 - <(printf '%s\n' "$defined") | comm -23 - <(printf '%s\n' "${SERVICES[@]}") | tr '\n' ' ')"
   [ -n "${not_running// /}" ] && warn "Have a container but not running (excluded — pass --services to include): $not_running"
   log "Services (auto-detected, ${#SERVICES[@]}): ${SERVICES[*]}"
 }
