@@ -1188,6 +1188,48 @@ sts tos ingest-bars --since 2026-11-01 --json
   디렉터리가 남아 있는 동안 같은 명령을 다시 돌리면 복구된다. (`--write` 는 저장소 잠금을
   쥐므로 겹친 두 실행이 서로의 중간 상태를 지우는 일은 없다.)
 
+### 7.11a 연구용 저장본 짓기 — KIS 원문 수집본에서 (운영자 결정 2026-12-26)
+
+**무엇을 하나.** Gate 3 표본은 KIS 과거 분봉 **원문**으로 따로 지은 연구용 저장본에서만
+센다. `tools/tos_cp3/research_store.py` 가 수집 디렉터리(`HEADER.json` · `manifest.jsonl` ·
+`raw/`)를 읽어 `--out-root` 에 분봉 Parquet 트리를 짓고, 하루마다 출처 토큰을
+`collected.json` 에 적는다. **운영 저장본(`data/market`)은 지우지도 덮지도 않는다** — 그
+뿌리를 `--out-root` 로 주면 거부한다(2026-12-26 대조에서 그 저장본의 2026-10 이전 구간이
+원문과 다른 것이 드러났고, 그 구간은 다시 만들 수 없다 · §7.11 과 같은 말).
+
+- **호스트 자리는 `<repo>/data/research_kis/`** 다. `data/` 는 gitignore 안이라 공개
+  저장소에 올라가지 않는다. 운영 저장본과 **섞지 않는다** — 리플레이에는 `--data-root` 로
+  어느 쪽을 읽는지 명시한다.
+- 봉의 날짜는 **행의 영업일(`stck_bsop_date`)** 로 찍는다. 요청한 날짜가 아니다: KIS 는
+  휴장일을 물으면 앞 거래일 봉을 주고, 쪽을 뒤로 넘기면 한 쪽에 앞 거래일의 꼬리가 섞여
+  온다(실측: 행의 32% 가 요청 날짜와 다른 영업일이었다). 도장은 라이브 생산자가 쓰는
+  `tools/tos_cp3/live_producer/frame.py::raw_minute`(= `quote_client.raw_stamp`) 그대로다.
+- 같은 분이 쪽 경계에서 두 번 오면 **먼저 온 것**을 남기고, 겹친 분 수와 그중 값이 다른
+  분 수를 출력에 적는다.
+- 아무것도 쓰지 않고 끝나는 거부 셋: `--out-root` 가 운영 저장본 뿌리 · 쪽의 `rt_cd` 가
+  `0` 이 아님 · 쪽 바이트의 digest 가 `manifest.jsonl` 과 다름.
+- 출력의 `digest` 는 담은 행 전체의 해시다 — 같은 수집본으로 다시 지으면 같아야 한다.
+
+```bash
+cd $MAIN   # 또는 분리 워크트리
+CAP=~/.local/state/kis/recollect-20261226
+python -m tools.tos_cp3.research_store --capture $CAP --capture ${CAP}-lineage \
+  --out-root data/research_kis                      # 계획만 (dry-run)
+python -m tools.tos_cp3.research_store --capture $CAP --capture ${CAP}-lineage \
+  --out-root data/research_kis --write --json       # 실제로 담는다
+```
+
+**지은 뒤 원장.** 원장은 그 뿌리에서 따로 짓는다. `previous_code` 는 파일이 말할 수 없는
+선언 칸이라 `build` 뒤에 손으로 채운다(가장 이른 월물은 `FIRST`, 나머지는 앞 월물 코드) —
+채우지 않으면 `check` 가 `ROLL_LINEAGE_UNCLEAR` 로 멈춘다.
+
+```bash
+python -m tools.tos_cp3.data_manifest build --data-root data/research_kis --write
+# manifest.yaml 의 datasets.<월물>.previous_code 를 채운다
+python -m tools.tos_cp3.data_manifest check --data-root data/research_kis
+# rc 0 · collected_revision 이 `commit <sha12> (N일)` 이고 unknown-legacy 가 없어야 한다
+```
+
 ### 7.12 계좌 위험 기록 — 판정 보기 · 네 종류 쓰기 · 깨진 줄 고치기
 
 **어디.** 계좌 하나마다 추가 전용 JSON Lines 한 파일이다 —
