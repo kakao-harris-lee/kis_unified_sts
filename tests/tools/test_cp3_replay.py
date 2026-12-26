@@ -465,15 +465,16 @@ def test_the_stock_anchor_comes_from_the_market_schedule_config() -> None:
     assert "market_schedule" in anchor.source
 
 
-def test_the_futures_anchor_comes_from_the_era_rule() -> None:
+def test_the_futures_anchor_comes_from_the_market_schedule_config() -> None:
+    """A window ending before 2026-06-28 resolves the same 08:45, unrefused."""
     facts = rp.tenant_facts(FUTURES_TREE)
     anchor = rp.open_anchor(
         facts,
         cli_value="auto",
-        first_session=SESSIONS[0],
-        last_session=SESSIONS[-1],
+        first_session=date(2026, 3, 2),
+        last_session=date(2026, 3, 5),
     )
-    assert (anchor.hour, anchor.minute) == (8, 45)
+    assert (anchor.hour, anchor.minute, anchor.source) == (8, 45, "config")
 
 
 def test_an_unknown_market_schedule_key_is_refused() -> None:
