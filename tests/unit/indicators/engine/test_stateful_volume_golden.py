@@ -1,4 +1,9 @@
-"""Golden pin: stateful VWAP / VolumeAcceleration relocation is value-preserving."""
+"""Golden pin: stateful VWAP / VolumeAcceleration relocation is value-preserving.
+
+The ``shared/indicators/volume.py`` shim that re-exported these classes was
+deleted on 2026-12-26 with zero callers; the golden values below still pin the
+engine implementation they were relocated into.
+"""
 
 from __future__ import annotations
 
@@ -10,21 +15,10 @@ from shared.indicators.engine import (
     VolumeConfig,
     VWAPCalculator,
 )
-from shared.indicators.volume import (
-    VolumeAccelerationCalculator as VolAccelReexport,
-)
-from shared.indicators.volume import (
-    VWAPCalculator as VWAPReexport,
-)
 
 _GOLDEN = json.loads(
     (Path(__file__).parent / "stateful_volume_golden.json").read_text()
 )
-
-
-def test_reexport_is_the_engine_class() -> None:
-    assert VWAPReexport is VWAPCalculator
-    assert VolAccelReexport is VolumeAccelerationCalculator
 
 
 def test_vwap_session_sequence_matches_golden() -> None:

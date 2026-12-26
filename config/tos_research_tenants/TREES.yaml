@@ -17,11 +17,20 @@
 
 schema: tos-research-tenants/1
 
+# 렌더가 이름을 바꾸는 자리는 `RENDER.yaml::tree_id` 하나다 — 리플레이가 출력에 찍고 점검이
+# 잎 저장소 경로를 잇는 값이라, 사본은 자기 이름을 적어야 한다(#1512). 정책 파일의
+# `policy_id`(`vcp-paper-cp3-setup-d-…` · `tos-paper-cp3-setup-d-…`)는 **그대로 둔다**: 내용이
+# 출하본과 같은 정책이고, 그 id 는 트리 이름이 아니라 정책의 신원이다.
+#
 # SAFETY: `release.yaml` 을 사본에서 뺀다 — 들고 있으면 커널·런타임 지문을 재도출하는 PR 마다
 # 사본의 핀 줄이 낡아 렌더 일치 검사가 빨개진다. 리플레이는 이 파일 없이 바이트 같은 결과를
 # 낸다(측정: `--runs` 출력 동일 · `--json` 의 position.mode=simulated · 왕복 수 같음).
+# SAFETY: `README.md` 도 뺀다 — 출하 트리의 README 는 자기를 «CP-3 첫 tenant 배포» 로 소개하고
+# 지금은 없는 파일들의 내력을 적는다. 사본에 그대로 두면 연구용 트리가 출하 tenant 를 자칭한다.
+# 이 디렉터리의 README.md 가 대신 설명한다.
 omit:
   - release.yaml
+  - README.md
 
 overlay:
   file: marketfeed.yaml
