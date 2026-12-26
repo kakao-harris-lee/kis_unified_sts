@@ -247,12 +247,20 @@ def test_a_same_cell_records_no_source(tmp_path: Path, seeded: str | None) -> No
     assert _collected_parts(data_root) == ({} if seeded is None else {key: seeded})
 
 
-def test_an_unreadable_session_log_still_uploads_that_copy(tmp_path: Path) -> None:
-    """리비전을 못 읽어도 그 사본은 «출처 없음» 으로 올라간다 — 봉이 0개가 되면 안 된다."""
+@pytest.mark.parametrize(
+    "session_log",
+    [
+        b"\xff\xfe checkout ok: repo_commit=\xc0\x80\n",
+        b"2026-11-26 08:45:00 checkout ok: repo=/w/s repo_commit=abc123\n",
+    ],
+    ids=["UTF-8이_아닌_로그", "선언이_거부하는_커밋"],
+)
+def test_a_copy_whose_revision_is_unusable_still_uploads(
+    tmp_path: Path, session_log: bytes
+) -> None:
+    """쓸 수 있는 출처가 없으면 토큰만 없다 — 봉이 0개가 되거나 틀린 토큰이 적히면 안 된다."""
     root = _logged_session(tmp_path, "d" * 40)
-    (root / "stock-r1-20261126" / "session.log").write_bytes(
-        b"\xff\xfe checkout ok: repo_commit=\xc0\x80\n"
-    )
+    (root / "stock-r1-20261126" / "session.log").write_bytes(session_log)
     data_root = _data_root(tmp_path)
 
     text, code = ing.run(
@@ -265,22 +273,29 @@ def test_an_unreadable_session_log_still_uploads_that_copy(tmp_path: Path) -> No
     assert _collected_parts(data_root) == {}
 
 
-@pytest.mark.parametrize("failure", ["쓰기실패", "읽기실패"])
+BROKEN_MAPS: dict[str, bytes | None] = {
+    "쓰기실패": None,
+    "깨진_JSON": "{출처 지도가 아니다".encode(),
+    "UTF-8이_아닌_지도": b'{"schema": "tos-collected-revisions/1", "parts": {"\xff": ""}}',
+}
+
+
+@pytest.mark.parametrize("failure", list(BROKEN_MAPS), ids=list(BROKEN_MAPS))
 def test_a_map_failure_keeps_the_bars_and_reports_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """지도를 읽지도 쓰지도 못해도 봉은 남는다 — rc 2 로 알리고 그 파일은 그대로 둔다."""
     root = _logged_session(tmp_path, "b" * 40)
     data_root = _data_root(tmp_path)
-    broken = "{출처 지도가 아니다"
-    if failure == "쓰기실패":
+    broken = BROKEN_MAPS[failure]
+    if broken is None:
 
         def refuse(*_args: Any, **_kwargs: Any) -> None:
             raise OSError("출처 지도를 쓸 수 없다")
 
         monkeypatch.setattr(ing.os, "replace", refuse)
     else:
-        (data_root / ing.COLLECTED_NAME).write_text(broken, encoding="utf-8")
+        (data_root / ing.COLLECTED_NAME).write_bytes(broken)
 
     text, code = ing.run(sessions_root=root, data_root=data_root, write=True)
 
@@ -288,9 +303,7 @@ def test_a_map_failure_keeps_the_bars_and_reports_it(
     assert ing.COLLECTED_NAME in text
     assert _stored_bars(data_root, D25) == FULL_BARS
     path = data_root / ing.COLLECTED_NAME
-    assert (path.read_text(encoding="utf-8") if path.exists() else None) == (
-        None if failure == "쓰기실패" else broken
-    )
+    assert (path.read_bytes() if path.exists() else None) == broken
 
 
 def test_a_longer_existing_day_is_kept_byte_unchanged(tmp_path: Path) -> None:

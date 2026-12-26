@@ -14,7 +14,14 @@ from datetime import date
 from pathlib import Path
 from typing import IO, Annotated, Any, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -120,6 +127,7 @@ _TOKEN_PATTERN = (
 )
 
 CollectionToken = Annotated[str, StringConstraints(pattern=_TOKEN_PATTERN)]
+_COLLECTION_TOKEN = TypeAdapter(CollectionToken)
 
 
 class CollectedMap(BaseModel):
@@ -622,7 +630,8 @@ def read_collected(data_root: Path) -> CollectedMap | None:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    except (OSError, json.JSONDecodeError) as exc:
+    # SAFETY: 잘린 JSON 과 UTF-8 이 아닌 바이트(둘 다 ValueError)를 같은 가지로 받는다 — 하나라도 새어 나가면 봉을 이미 쓴 뒤 수집이 traceback 으로 끝나 그날 보고가 사라진다
+    except (OSError, ValueError) as exc:
         raise IngestRefusal(f"{path}: 출처 지도를 읽지 못했다 ({exc})") from exc
     try:
         return CollectedMap.model_validate(raw)
@@ -644,14 +653,30 @@ def _collected_tokens(
     prefixes: list[str] = []
     for row in rows:
         # SAFETY: 이 실행이 **올린** 칸만 적는다 — `same` 은 그 세션 사본이 저장소의 하루와 분도 값도 같다는 동의일 뿐 그 파일을 쓴 쪽이라는 뜻이 아니다(호스트 실측: 첫 실행의 `same` 153칸 중 81칸은 part 가 그 세션 날짜보다 먼저 쓰였다). 동의를 출처로 적으면 기록 없는 구간이 `unknown-legacy` 대신 엉뚱한 커밋을 달고 `check` 도 통과한다
-        if row.action != ACTION_WRITE or row.revision is None:
+        if row.action != ACTION_WRITE:
             continue
+        token = (
+            None
+            if row.revision is None
+            else _declared_token(f"{TOKEN_COMMIT}{row.revision}")
+        )
         for directory in _day_dirs(data_root, row.key):
             prefixes.append(f"{directory.relative_to(data_root).as_posix()}/")
+            # SAFETY: 접두사는 토큰이 없어도 모은다 — 그 날은 이미 다시 지어졌으므로 옛 키를 버리지 않으면 지도가 없는 파일의 출처를 계속 주장한다
+            if token is None:
+                continue
             for path in sorted(directory.glob("*.parquet")):
-                key = path.relative_to(data_root).as_posix()
-                tokens[key] = f"{TOKEN_COMMIT}{row.revision}"
+                tokens[path.relative_to(data_root).as_posix()] = token
     return tokens, tuple(prefixes)
+
+
+def _declared_token(token: str) -> str | None:
+    """선언(`CollectionToken`)을 통과하는 토큰, 꼴이 틀리면 ``None``."""
+    # SAFETY: 적기 전에 읽을 때와 같은 선언으로 거른다 — 러너 로그의 `repo_commit` 은 `(\w+)` 라 짧은 sha 도 들어올 수 있고, 한 번 적힌 틀린 토큰은 다음 실행부터 지도 **전체**를 거부시켜 그날치 출처까지 못 적게 만든다
+    try:
+        return _COLLECTION_TOKEN.validate_python(token)
+    except ValidationError:
+        return None
 
 
 def _write_collected(
@@ -892,7 +917,7 @@ def run(
         _written, failed = apply(plan_result, chosen, data_root=resolved_data)
         if failed:
             plan_result = _with_failures(plan_result, failed)
-        # SAFETY: 봉을 먼저 쓰고 지도를 나중에 쓴다 — 거꾸로면 쓰이지 않은 봉에 출처가 붙고, 이 순서면 지도만 빠진 칸이 다음 실행에 `same` 로 돌아와 채워진다
+        # SAFETY: 봉을 먼저 쓰고 지도를 나중에 쓴다 — 거꾸로면 쓰이지 않은 봉에 출처가 붙는다. 지도만 빠진 칸은 다음 실행이 채우지 못하므로(그 칸은 `same` 이고 «동의» 는 출처가 아니다) `unknown-legacy` 로 남는다 — 거짓 출처보다 빈 출처가 낫다
         plan_result = _with_collected(plan_result, data_root=resolved_data)
     finally:
         handle.close()
