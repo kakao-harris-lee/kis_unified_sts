@@ -20,19 +20,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from shared.storage.config import StorageConfig  # noqa: E402
 from shared.storage.market_data_store import (  # noqa: E402
     AssetClass,
     MarketDataStoreError,
     ParquetMarketDataStore,
 )
 from tools.tos_cp3.ingest_session_bars import (  # noqa: E402
+    TIMEFRAME,
     TOKEN_COMMIT,
     BarKey,
     IngestRefusal,
     _day_dirs,
     _declared_token,
     _write_collected,
+    default_data_root,
     read_collected,
 )
 from tools.tos_cp3.live_producer.frame import raw_minute  # noqa: E402
@@ -41,6 +42,7 @@ __all__ = [
     "ASSET_CLASS",
     "HEADER_NAME",
     "PAGE_MANIFEST_NAME",
+    "PRODUCTION_TAIL",
     "Build",
     "CaptureHeader",
     "Day",
@@ -61,6 +63,9 @@ PAGE_MANIFEST_NAME = "manifest.jsonl"
 HEADER_NAME = "HEADER.json"
 
 OK_RT_CD = "0"
+
+# SAFETY: 설정이 무엇을 가리키든 이 꼴로 끝나는 자리는 운영 저장본으로 본다 — `config/storage.yaml::market_data.parquet.root` 의 기본값이고, 체크아웃마다 그 자리에 있다
+PRODUCTION_TAIL = ("data", "market")
 
 
 class _Capture(BaseModel):
@@ -274,25 +279,35 @@ def plan_build(captures: Sequence[Path], out_root: Path) -> Build:
     )
 
 
+def _is_production(candidate: Path, roots: Sequence[Path]) -> bool:
+    """그 자리가 운영 저장본인가 — 실제 뿌리 안이거나, 어느 체크아웃의 ``data/market`` 이거나."""
+    if any(candidate == root or candidate.is_relative_to(root) for root in roots):
+        return True
+    # SAFETY: 설정이나 `MARKET_DATA_PARQUET_ROOT` 가 다른 절대 경로를 가리켜도 `…/data/market` 꼴은 늘 막는다 — env 손잡이 하나로 메인 체크아웃의 운영 저장본이 «설정에 없는 자리» 가 되어 거부를 지나간다(리뷰 입력 C)
+    return any(
+        path.parts[-len(PRODUCTION_TAIL) :] == PRODUCTION_TAIL
+        for path in (candidate, *candidate.parents)
+    )
+
+
 def _refuse_production_root(out_root: Path) -> None:
-    """운영 저장본 뿌리에는 쓰지 않는다 — 어느 체크아웃의 것이든."""
-    configured = Path(StorageConfig.load_or_default().market_data.parquet.root)
-    target = out_root.expanduser().resolve()
-    if configured.is_absolute():
-        root = configured.resolve()
-        hit = target == root or target.is_relative_to(root)
-    else:
-        parts = configured.parts
-        hit = any(
-            candidate.parts[-len(parts) :] == parts
-            for candidate in (target, *target.parents)
-        )
-    if hit:
-        # SAFETY: replace_minute_day 는 쓰기 전에 그 날 디렉터리를 지운다 — 오타 난 --out-root 하나로 운영 저장본의 하루가 사라진다. 2026-12-26 대조에서 그 저장본의 2026-10 이전 구간이 KIS 원문과 다른 것이 드러났고, 운영자는 «지우거나 덮어쓰지 않는다» 로 정했다(런북 §7.11 도 같은 말) — 그 구간은 다시 만들 수 없다
-        raise IngestRefusal(
-            f"{out_root}: 운영 저장본({configured})에는 쓰지 않는다 — "
-            "연구용 저장본은 따로 짓는다 (운영자 결정 2026-12-26)"
-        )
+    """운영 저장본에는 쓰지 않는다 — 뿌리도, 쓰게 될 하위 디렉터리도, 링크를 푼 자리도."""
+    configured = default_data_root().expanduser()
+    roots = (configured.absolute(), configured.resolve())
+    for target in (
+        out_root,
+        out_root / ASSET_CLASS,
+        out_root / ASSET_CLASS / TIMEFRAME,
+    ):
+        expanded = target.expanduser()
+        # SAFETY: 링크를 푼 자리와 풀기 전 자리를 **둘 다** 본다 — 푼 것만 보면 `data/market` 자체가 링크일 때 이름이 달라져 지나가고(리뷰 입력 A), 풀기 전만 보면 `--out-root` 안의 `futures` 가 운영 쪽 링크일 때 지나간다(입력 B)
+        for candidate in (expanded.absolute(), expanded.resolve()):
+            if _is_production(candidate, roots):
+                # SAFETY: replace_minute_day 는 쓰기 전에 그 날 디렉터리를 지운다 — 오타 난 --out-root 하나로 운영 저장본의 하루가 사라진다. 2026-12-26 대조에서 그 저장본의 2026-10 이전 구간이 KIS 원문과 다른 것이 드러났고, 운영자는 «지우거나 덮어쓰지 않는다» 로 정했다(런북 §7.11 도 같은 말) — 그 구간은 다시 만들 수 없다
+                raise IngestRefusal(
+                    f"{out_root}: 운영 저장본({candidate})에는 쓰지 않는다 — "
+                    "연구용 저장본은 따로 짓는다 (운영자 결정 2026-12-26)"
+                )
 
 
 def write_build(build: Build) -> Build:

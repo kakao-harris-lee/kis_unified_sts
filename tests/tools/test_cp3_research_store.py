@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -239,6 +239,85 @@ def test_the_production_store_root_is_refused(
 
     assert "운영 저장본" in capsys.readouterr().err
     assert not out_root.exists()
+
+
+def _linked_production_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path]:
+    """입력 A — `data/market` 자체가 다른 자리로 가는 링크다(푼 이름은 `data/market` 이 아니다)."""
+    production = tmp_path / "elsewhere" / "store"
+    (production / "futures" / "minute").mkdir(parents=True)
+    checkout = tmp_path / "checkout" / "data"
+    checkout.mkdir(parents=True)
+    (checkout / "market").symlink_to(production, target_is_directory=True)
+    return checkout / "market", production
+
+
+def _linked_asset_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path]:
+    """입력 B — `--out-root` 는 새 자리인데 그 안의 `futures` 가 운영 쪽 링크다."""
+    production = tmp_path / "checkout" / "data" / "market"
+    (production / "futures").mkdir(parents=True)
+    out_root = tmp_path / "research_kis"
+    out_root.mkdir()
+    (out_root / "futures").symlink_to(production / "futures", target_is_directory=True)
+    return out_root, production
+
+
+def _env_points_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path]:
+    """입력 C — env 가 다른 절대 경로를 가리켜 설정이 운영 저장본을 말하지 않는다."""
+    monkeypatch.setenv("MARKET_DATA_PARQUET_ROOT", str(tmp_path / "elsewhere"))
+    production = tmp_path / "checkout" / "data" / "market"
+    production.mkdir(parents=True)
+    return production, production
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [
+        pytest.param(_linked_production_root, id="linked-root"),
+        pytest.param(_linked_asset_dir, id="linked-asset-dir"),
+        pytest.param(_env_points_elsewhere, id="env-elsewhere"),
+    ],
+)
+def test_links_and_env_do_not_slip_past_the_production_refusal(
+    capture: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    prepare: Callable[[Path, pytest.MonkeyPatch], tuple[Path, Path]],
+) -> None:
+    out_root, production = prepare(tmp_path, monkeypatch)
+
+    assert (
+        rs.main(["--capture", str(capture), "--out-root", str(out_root), "--write"])
+        == 2
+    )
+
+    assert "운영 저장본" in capsys.readouterr().err
+    assert list(production.rglob("*.parquet")) == []
+
+
+def test_a_minute_that_comes_twice_with_different_values_keeps_the_first(
+    tmp_path: Path,
+) -> None:
+    first = _rows("20261002", minutes=2)
+    later = [{**first[1], "futs_prpr": f"{PRICE + 9 * TICK:.2f}"}]
+    capture = _capture(
+        tmp_path / "capture",
+        [(MINI, BUSINESS_DAY, first), (MINI, BUSINESS_DAY, later)],
+    )
+
+    build = rs.plan_build([capture], tmp_path / "research_kis")
+
+    assert build.counts["duplicate_minutes"] == 1
+    assert build.counts["conflicting_minutes"] == 1
+    assert len(build.days) == 1
+    kept = build.days[0].minutes[datetime(2026, 10, 2, 9, 1)]
+    assert kept[3] == float(first[1]["futs_prpr"]) != float(later[0]["futs_prpr"])
 
 
 def test_a_capture_without_a_commit_is_refused(
