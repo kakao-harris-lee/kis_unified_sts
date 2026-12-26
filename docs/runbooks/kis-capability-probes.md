@@ -69,7 +69,6 @@ P0-2는 "broker-specific bounds는 **MEASURED, not guessed**"를 요구한다. �
   `SafetyViolation`으로 **거부**된다 (`common.py::assert_no_live_futures_config`)
 - 페이퍼 워커 정지 — P-13(쿼터 소모)·P-14(WS 세션 축출)·P-15/N-15(토큰 재발급)는
   가동 중인 시스템을 **교란**한다
-- Redis 플래그 `futures:live:suspended` 상태 확인
 
 ### 2.2 환경 변수 (이름만 — 값은 절대 커밋·명령행 노출 금지)
 
@@ -251,7 +250,7 @@ P-5 의 `--asset stock` 은 **선물 갈래와 다른 조회면**을 잰다 — 
 | P-8 | `RVSE_CNCL_DVSN_CD="01"` 정정의 신/구 ODNO 관계와 **중첩 구간**(비원자성 = 보호 중첩 위험). 정리 단계에서 **원주문 취소가 `정정/취소할 수량이 없습니다`로 거부되는 것은 실패가 아니라 관측이다** — 정정이 원주문 잔량을 가져갔다는 뜻이며, 폴 해상도(`poll_granularity_ms`)보다 강한 replace 증거로 `original_quantity_consumed_by_amend`에 기록된다. 단, 이 격하의 인가 조건은 **문언이 아니라 구조**이며 3중이다: (i) 조회면이 **`rt_cd=0`으로 긍정 응답** — 이 브로커는 빈 결과를 `rt_cd='7'`+`KIOK0560`으로 표기하므로(`P-BAL-20260731T114344Z`) `output1`만 보면 거부를 "없음"으로 오독한다, (ii) **연속조회 키를 끝까지 걸어 책 전체를 확인** — 같은 면이 `P-5b-20260731T014917Z`에서 15행/page·continuation=true로 실측됐으므로 1페이지 읽기는 16번째 주문을 구조적으로 못 본다(`liveness_evidence.outcome`·`pages_walked` 기록), (iii) **스로틀 거부는 liveness를 조회하지 않고 재시도** — 엔진에 도달하지 않았으므로 주문은 정의상 살아 있다. 셋 중 하나라도 불충족이면 종전대로 `errors`에 남아 `NOT_MEASURED`가 된다. 또한 `original_not_cancellable_after_amend`는 **구조적 사실만** 진술하며 원인을 지목하지 않는다 — 체결도 동일 관측을 만들고 P-8은 체결면을 조회하지 않는다(`amend_consumption_note`) |
 | P-11 | 체결 → 잔고 반영 지연. **주식 전용**(모의는 선물 잔고 미제공 — `client.py:1026` NOTE + 가드 `:1031-1033`). **기본 시장가**(`--stock-order-type market`, `ORD_DVSN=01`) — 지정가는 모의에서 체결되지 않았다(§5.2 주석). 잔고 baseline은 **제출 전**에 읽는다(시장가는 ms 내 체결 → 제출 후 baseline은 자기 체결을 이미 포함, §5.5). 체결 여부는 잔고와 **독립**으로 읽기전용 주식일별주문체결조회(`VTTC0081R`)가 확정하며 `fill_case`는 4상태다. 폴 간격이 `--pace-s`로 하한되므로 산출은 "반영 ≤ 실효 폴 1간격"의 **상한**이지 점추정이 아니다(§8.3) |
 | P-13 | 최초 스로틀 지점과 회복 시간. repo의 5/20 rps는 **자가 상한**이지 broker 한도가 아니다 |
-| P-14 | 동시 세션 수·구독 상한. `streaming.yaml:50`의 "KIS 제한: 41" 주석을 사실화하거나 반증 |
+| P-14 | 동시 세션 수·구독 상한. 커뮤니티 출처만 있는 "KIS 제한: 41"(옛 `config/streaming.yaml` 주석, 파일은 2026-12-26 삭제)을 사실화하거나 반증 |
 | P-15 | 1분 내 토큰 재발급 2회 → 거부 코드/메시지 **축자** 확정 |
 | P-16 | broker 시각 대 로컬 KST 편차. 시각 미노출이면 그 자체가 결론(BROKER_TIME=UNKNOWN) |
 | P-EXT | HTS/MTS 수동 주문의 탐지 지연. push 구독 0건이므로 **폴링 간격이 하한** |
@@ -580,10 +579,11 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
 없다. 올바른 walk는 **같은 파일에 이미 있다**(`:303-356` `fetch_invest_opinion`,
 `tr_cont != "M"`까지 루프 — `:354`).
 
-이것이 왜 위험한가: `services/trading/broker_verification.py`가 그 잔고를 소비하고
-(`:78` 주식 / `:80` 선물), `remove_redis_only`가 켜진 경우(`:105`, 게이트
-`:121-127`) 잔고에 없던 포지션을 `remove_position(reason="broker_absent")`로
-**트래킹에서 제거**한다(`:187-190`). 읽기가 절단됐다면 페이지 경계 밖의 실보유
+이것이 왜 위험했는가: 삭제되기 전 `services/trading/broker_verification.py`가 그
+잔고를 소비하고(`:78` 주식 / `:80` 선물), `remove_redis_only`가 켜진 경우(`:105`,
+게이트 `:121-127`) 잔고에 없던 포지션을 `remove_position(reason="broker_absent")`로
+**트래킹에서 제거**했다(`:187-190`). 그 모듈은 L2 로, 그 설정 키는 2026-12-26 에
+없어졌다 — 오늘 이 분기는 존재하지 않는다. 읽기가 절단됐다면 페이지 경계 밖의 실보유
 포지션은 "부재"와 구분되지 않는다. **이 인과는 현재 추론뿐이며 페이지 크기는 한 번도
 측정된 적이 없다.** P-BAL이 그 하나를 측정한다.
 
@@ -683,7 +683,8 @@ P-13이 측정한 구간(clean 하한 **1.0 rps** / 스로틀 상한 **2.0 rps**
   크기보다 적다"는 "보유량이 적다"의 증거가 **아니다** — 그 방향의 결론이 곧
   fail-open이며 프로브는 그 조합을 `UNESTABLISHED`로 강제한다.
 - **파괴적 분기를 바꿀 근거가 되지 않는다.** `remove_redis_only`
-  (`broker_verification.py:105`·`:187-190`)는 이 아티팩트만으로 손대지 않는다.
+  (`broker_verification.py:105`·`:187-190`)는 이 아티팩트만으로 손대지 않았다 —
+  그 모듈은 L2 로, 그 설정 키는 2026-12-26 에 없어졌으므로 오늘 손댈 분기도 없다.
   `verdict: DEMONSTRATED`가 나왔다면 그것은 **수정 근거의 시작**이고, 수정 자체는
   `client.py`의 continuation walk 부재를 고치는 별도 변경이다.
 - **MOCK 관측의 REAL 외삽 금지.** 모의 주식 페이지 크기는 실전 페이지 크기에 대해
@@ -1267,7 +1268,7 @@ pykis·mojito 등 2차 커뮤니티 원천은 **값 확정 근거로 쓰지 않�
 | 7 | **중복/미지/누락 필드 동작** | 미지 필드 무시인가 거부인가 (permissive 파서면 오타가 조용히 통과) | 미확인 | — |
 | 8 | **토큰 `expires_in` 공식 값** | 우리 fallback 86400은 **우리 기본값**이지 broker 보증이 아님 | 미확인 | `auth.py:472`, `:583` |
 | 9 | **`approval_key` 유효기간** | repo 주석 "~24h"는 공식 미확인 | 미확인 | `approval_cache.py:3,22` |
-| 10 | **WebSocket 동시 구독 상한** | `streaming.yaml:50` 주석 "KIS 제한: 41" — 커뮤니티 출처만 존재 | 미확인 | P-14가 실측 시도 |
+| 10 | **WebSocket 동시 구독 상한** | "KIS 제한: 41" — 커뮤니티 출처만 존재(옛 `config/streaming.yaml` 주석, 파일은 2026-12-26 삭제) | 미확인 | P-14가 실측 시도 |
 | 11 | **REST 유량 수치 (실전/모의)** | "실전 20건/s·모의 2건/s" 통설의 **공식 원전 부재 확인**. 확인된 공식 진술은 정성적 방향뿐("모의투자 계좌는 REST API 호출 제한이 낮습니다") | folklore 철회 확정 | P-13이 실측 |
 | 12 | **자격증명 폐기 API / 전파 시한** | `capabilities.credentials_and_revocation.revocation_bound_ms` | 미확인 | — |
 | 13 | **야간 세션 TR 계열** | 모의에 야간 TR **부재**(order/cancel/inquire 3계열 모두 `*_night_real`만) — MOCK→REAL 외삽 금지의 구체 근거 | Q-MIC-1 확정 | `tr_ids.py:40-50` |
@@ -1459,7 +1460,6 @@ python -m tools.broker_probes.run P-BAL --asset stock --env real
 | `approval_cache.py` | `shared/kis/approval_cache.py` |
 | `tr_ids.py` | `shared/execution/tr_ids.py` |
 | `tr_ids.yaml` | `config/kis/tr_ids.yaml` |
-| `streaming.yaml` | `config/streaming.yaml` |
 | `common.py` · `registry.py` · `probes_*.py` · `run.py` | `tools/broker_probes/` |
 | `broker_verification.py` | ⛔ `services/trading/broker_verification.py` — **2026-11 삭제(L2)** |
 | `futures-legal-review.md` | `docs/runbooks/futures-legal-review.md` |

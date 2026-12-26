@@ -172,8 +172,9 @@ resolve_services() {
   #         exit 1 ("no such service") before dashboard/UI are ever rebuilt. `--profile '*'`
   #         keeps profiled-but-running services (cloudflared, prometheus) in the list.
   local defined
-  defined="$(dc --profile '*' config --services 2>/dev/null | sort -u)"
-  [ -n "$defined" ] || die "Could not read the service list from the compose file."
+  defined="$(dc --profile '*' config --services 2>/dev/null | sort -u)" \
+    || die "Could not read the service list from the compose file."
+  [ -n "$defined" ] || die "The compose file defines no service."
   # Include `restarting` — a crash-looping service is exactly what a redeploy must reach.
   mapfile -t SERVICES < <(dc ps --services --status running --status restarting 2>/dev/null | sort -u \
     | comm -12 - <(printf '%s\n' "$defined"))
