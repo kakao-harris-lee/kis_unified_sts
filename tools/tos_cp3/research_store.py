@@ -50,6 +50,7 @@ __all__ = [
     "main",
     "plan_build",
     "read_capture",
+    "refuse_production_root",
     "render_json",
     "render_text",
     "run",
@@ -259,7 +260,7 @@ def plan_build(captures: Sequence[Path], out_root: Path) -> Build:
     """수집본을 전부 읽어 담을 내용을 정한다 — 쓰지는 않는다."""
     if not captures:
         raise IngestRefusal("--capture 로 수집 디렉터리를 하나 이상 준다")
-    _refuse_production_root(out_root)
+    refuse_production_root(out_root)
     days: dict[BarKey, Day] = {}
     counts: Counter[str] = Counter()
     for directory in captures:
@@ -290,7 +291,7 @@ def _is_production(candidate: Path, roots: Sequence[Path]) -> bool:
     )
 
 
-def _refuse_production_root(out_root: Path) -> None:
+def refuse_production_root(out_root: Path) -> None:
     """운영 저장본에는 쓰지 않는다 — 뿌리도, 쓰게 될 하위 디렉터리도, 링크를 푼 자리도."""
     configured = default_data_root().expanduser()
     roots = (configured.absolute(), configured.resolve())

@@ -7,7 +7,6 @@ import json
 from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
@@ -19,73 +18,9 @@ from tools.tos_cp3 import research_store as rs
 
 MINI = "A05610"
 
-COMMIT = "a" * 40
-
-OPEN_HOUR = 9
-
 PRICE = 420.00
 
 TICK = 0.02
-
-
-def _rows(bsop: str, *, minutes: int) -> list[dict[str, str]]:
-    """합성 원문 행 — 실제 시세는 호스트에만 있고 공개 저장소에 두지 않는다."""
-    rows = []
-    for index in range(minutes):
-        price = f"{PRICE + index * TICK:.2f}"
-        hour = OPEN_HOUR + index // 60
-        rows.append(
-            {
-                "stck_bsop_date": bsop,
-                "stck_cntg_hour": f"{hour:02d}{index % 60:02d}00",
-                "futs_oprc": price,
-                "futs_hgpr": price,
-                "futs_lwpr": price,
-                "futs_prpr": price,
-                "cntg_vol": "1",
-                "acml_tr_pbmn": "1",
-            }
-        )
-    return rows
-
-
-def _write_page(capture: Path, name: str, body: dict[str, Any]) -> tuple[str, int]:
-    """쪽 하나를 쓰고 ``(그 바이트의 digest, 행 수)``."""
-    path = capture / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    path.write_bytes(payload)
-    return hashlib.sha256(payload).hexdigest(), len(body.get("output2") or [])
-
-
-def _capture(root: Path, pages: list[tuple[str, date, list[dict[str, str]]]]) -> Path:
-    """``HEADER.json`` · ``manifest.jsonl`` · ``raw/`` 를 갖춘 수집 디렉터리."""
-    root.mkdir(parents=True, exist_ok=True)
-    (root / rs.HEADER_NAME).write_text(
-        json.dumps({"purpose": "synthetic", "repo_commit": COMMIT}), encoding="utf-8"
-    )
-    lines = []
-    for index, (code, requested, rows) in enumerate(pages, start=1):
-        name = f"raw/{code}/{requested.strftime('%Y%m%d')}/page-{index}.json"
-        digest, count = _write_page(
-            root, name, {"output1": {}, "output2": rows, "rt_cd": "0"}
-        )
-        lines.append(
-            json.dumps(
-                {
-                    "code": code,
-                    "day": requested.isoformat(),
-                    "page": index,
-                    "file": name,
-                    "row_count": count,
-                    "raw_payload_digest": digest,
-                    "rt_cd": "0",
-                    "msg_cd": "MCA00000",
-                }
-            )
-        )
-    (root / rs.PAGE_MANIFEST_NAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return root
 
 
 REQUESTED_HOLIDAY = date(2026, 10, 5)
@@ -96,14 +31,18 @@ SECOND_DAY = date(2026, 10, 6)
 
 
 @pytest.fixture
-def capture(tmp_path: Path) -> Path:
+def capture(
+    tmp_path: Path,
+    kis_capture: Callable[..., Path],
+    kis_minute_rows: Callable[..., list[dict[str, str]]],
+) -> Path:
     """쪽 셋 — 한 쪽은 휴장일을 물어 앞 거래일 봉이 돌아온 경우다."""
-    return _capture(
+    return kis_capture(
         tmp_path / "capture",
         [
-            (MINI, REQUESTED_HOLIDAY, _rows("20261002", minutes=20)),
-            (MINI, BUSINESS_DAY, _rows("20261002", minutes=30)),
-            (MINI, SECOND_DAY, _rows("20261006", minutes=25)),
+            (MINI, REQUESTED_HOLIDAY, kis_minute_rows("20261002", minutes=20)),
+            (MINI, BUSINESS_DAY, kis_minute_rows("20261002", minutes=30)),
+            (MINI, SECOND_DAY, kis_minute_rows("20261006", minutes=25)),
         ],
     )
 
@@ -121,7 +60,10 @@ def _day_dir(out_root: Path, day: date) -> Path:
 
 
 def test_bars_are_dated_by_business_date_and_the_ledger_reads_their_origin(
-    capture: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    capture: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    synthetic_commit: str,
 ) -> None:
     out_root = tmp_path / "research_kis"
 
@@ -164,7 +106,7 @@ def test_bars_are_dated_by_business_date_and_the_ledger_reads_their_origin(
 
     assert dm.main(["check", "--data-root", str(out_root)]) == 0
     facts = dm.dataset_facts(out_root, MINI)
-    assert facts.collected_revision == f"commit {COMMIT[:12]} (2일)"
+    assert facts.collected_revision == f"commit {synthetic_commit[:12]} (2일)"
     assert ing.UNKNOWN_LEGACY not in facts.collected_revision
 
 
@@ -185,9 +127,11 @@ def test_rebuilding_the_same_capture_gives_the_same_digest(
 
 def _break_rt_cd(capture: Path) -> None:
     record = json.loads((capture / rs.PAGE_MANIFEST_NAME).read_text().splitlines()[1])
-    digest, _rows = _write_page(
-        capture, record["file"], {"output1": {}, "output2": [], "rt_cd": "1"}
-    )
+    payload = json.dumps(
+        {"output1": {}, "output2": [], "rt_cd": "1"}, ensure_ascii=False
+    ).encode("utf-8")
+    (capture / record["file"]).write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
     lines = (capture / rs.PAGE_MANIFEST_NAME).read_text().splitlines()
     lines[1] = json.dumps({**record, "raw_payload_digest": digest, "rt_cd": "1"})
     (capture / rs.PAGE_MANIFEST_NAME).write_text("\n".join(lines) + "\n")
@@ -303,10 +247,12 @@ def test_links_and_env_do_not_slip_past_the_production_refusal(
 
 def test_a_minute_that_comes_twice_with_different_values_keeps_the_first(
     tmp_path: Path,
+    kis_capture: Callable[..., Path],
+    kis_minute_rows: Callable[..., list[dict[str, str]]],
 ) -> None:
-    first = _rows("20261002", minutes=2)
+    first = kis_minute_rows("20261002", minutes=2)
     later = [{**first[1], "futs_prpr": f"{PRICE + 9 * TICK:.2f}"}]
-    capture = _capture(
+    capture = kis_capture(
         tmp_path / "capture",
         [(MINI, BUSINESS_DAY, first), (MINI, BUSINESS_DAY, later)],
     )
@@ -321,14 +267,18 @@ def test_a_minute_that_comes_twice_with_different_values_keeps_the_first(
 
 
 def test_a_capture_without_a_commit_is_refused(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    kis_capture: Callable[..., Path],
+    kis_minute_rows: Callable[..., list[dict[str, str]]],
+    synthetic_commit: str,
 ) -> None:
-    capture = _capture(
+    capture = kis_capture(
         tmp_path / "capture",
-        [(MINI, BUSINESS_DAY, _rows("20261002", minutes=5))],
+        [(MINI, BUSINESS_DAY, kis_minute_rows("20261002", minutes=5))],
     )
     (capture / rs.HEADER_NAME).write_text(
-        json.dumps({"repo_commit": COMMIT[:7]}), encoding="utf-8"
+        json.dumps({"repo_commit": synthetic_commit[:7]}), encoding="utf-8"
     )
     out_root = tmp_path / "research_kis"
 
