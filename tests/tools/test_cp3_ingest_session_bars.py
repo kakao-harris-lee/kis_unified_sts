@@ -174,6 +174,125 @@ def test_write_then_second_run_is_a_no_op(sessions: Path, tmp_path: Path) -> Non
     assert _listing(data_root) == after_write
 
 
+def _with_log(root: Path, session: str, revision: str) -> None:
+    """러너가 남기는 ``session.log`` 첫 줄 — 그 세션이 돈 커밋이 여기에 있다."""
+    (root / session).mkdir(parents=True, exist_ok=True)
+    (root / session / "session.log").write_text(
+        f"2026-11-26 08:45:00 checkout ok: repo=/w/{session} repo_commit={revision}\n",
+        encoding="utf-8",
+    )
+
+
+def _collected_parts(data_root: Path) -> dict[str, str]:
+    recorded = ing.read_collected(data_root)
+    return {} if recorded is None else dict(recorded.parts)
+
+
+def _logged_session(tmp_path: Path, revision: str) -> Path:
+    """D25 하루를 쥔 세션 하나 — 러너 로그에 그 세션이 돈 커밋이 적혀 있다."""
+    root = tmp_path / "cp3-sessions"
+    _session_store(root, "stock-r1-20261126", asset_class="stock").append_minute_bars(
+        _rows(STOCK, D25, FULL_BARS)
+    )
+    _with_log(root, "stock-r1-20261126", revision)
+    return root
+
+
+def _stored_bars(data_root: Path, day: dt.date) -> int:
+    stored = ParquetMarketDataStore(root=data_root, asset_class="stock")
+    return len(stored.get_minute_bars(STOCK, start=day, end=day))
+
+
+def test_the_producing_revision_is_recorded_for_the_cell_it_wrote(
+    tmp_path: Path,
+) -> None:
+    """출처는 이 실행이 올린 칸에 남는다 — 그 part 를 쓴 세션의 커밋이다."""
+    sha = "a" * 40
+    root = _logged_session(tmp_path, sha)
+    data_root = _data_root(tmp_path)
+
+    _text, code = ing.run(sessions_root=root, data_root=data_root, write=True)
+
+    assert code == 0
+    written = _collected_parts(data_root)
+    assert list(written.values()) == [f"{ing.TOKEN_COMMIT}{sha}"]
+    assert f"day={D25.isoformat()}" in next(iter(written))
+
+
+@pytest.mark.parametrize(
+    "seeded",
+    [None, f"{ing.TOKEN_BACKFILL}2026-06-10T16:05:08"],
+    ids=["지도에_없던_날", "다른_출처가_적힌_날"],
+)
+def test_a_same_cell_records_no_source(tmp_path: Path, seeded: str | None) -> None:
+    """«동의» 는 출처가 아니다 — 분도 값도 같다는 판정일 뿐 그 파일을 쓴 쪽이라는 뜻이 아니다."""
+    root = _logged_session(tmp_path, "c" * 40)
+    data_root = _data_root(tmp_path)
+    ing.run(sessions_root=root, data_root=data_root, write=True)
+    key = next(iter(_collected_parts(data_root)))
+    if seeded is None:
+        (data_root / ing.COLLECTED_NAME).unlink()
+    else:
+        (data_root / ing.COLLECTED_NAME).write_text(
+            json.dumps({"schema": ing.COLLECTED_SCHEMA, "parts": {key: seeded}}),
+            encoding="utf-8",
+        )
+
+    text, code = ing.run(
+        sessions_root=root, data_root=data_root, write=True, as_json=True
+    )
+
+    assert code == 0
+    assert _actions(text) == {(STOCK, D25.isoformat()): ing.ACTION_SAME}
+    assert _collected_parts(data_root) == ({} if seeded is None else {key: seeded})
+
+
+def test_an_unreadable_session_log_still_uploads_that_copy(tmp_path: Path) -> None:
+    """리비전을 못 읽어도 그 사본은 «출처 없음» 으로 올라간다 — 봉이 0개가 되면 안 된다."""
+    root = _logged_session(tmp_path, "d" * 40)
+    (root / "stock-r1-20261126" / "session.log").write_bytes(
+        b"\xff\xfe checkout ok: repo_commit=\xc0\x80\n"
+    )
+    data_root = _data_root(tmp_path)
+
+    text, code = ing.run(
+        sessions_root=root, data_root=data_root, write=True, as_json=True
+    )
+
+    assert code == 0
+    assert _actions(text) == {(STOCK, D25.isoformat()): ing.ACTION_WRITE}
+    assert _stored_bars(data_root, D25) == FULL_BARS
+    assert _collected_parts(data_root) == {}
+
+
+@pytest.mark.parametrize("failure", ["쓰기실패", "읽기실패"])
+def test_a_map_failure_keeps_the_bars_and_reports_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """지도를 읽지도 쓰지도 못해도 봉은 남는다 — rc 2 로 알리고 그 파일은 그대로 둔다."""
+    root = _logged_session(tmp_path, "b" * 40)
+    data_root = _data_root(tmp_path)
+    broken = "{출처 지도가 아니다"
+    if failure == "쓰기실패":
+
+        def refuse(*_args: Any, **_kwargs: Any) -> None:
+            raise OSError("출처 지도를 쓸 수 없다")
+
+        monkeypatch.setattr(ing.os, "replace", refuse)
+    else:
+        (data_root / ing.COLLECTED_NAME).write_text(broken, encoding="utf-8")
+
+    text, code = ing.run(sessions_root=root, data_root=data_root, write=True)
+
+    assert code == 2
+    assert ing.COLLECTED_NAME in text
+    assert _stored_bars(data_root, D25) == FULL_BARS
+    path = data_root / ing.COLLECTED_NAME
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == (
+        None if failure == "쓰기실패" else broken
+    )
+
+
 def test_a_longer_existing_day_is_kept_byte_unchanged(tmp_path: Path) -> None:
     """저장소가 더 긴 하루를 쥐고 있으면 건드리지 않는다 — 덮으면 손실이다."""
     root = tmp_path / "cp3-sessions"

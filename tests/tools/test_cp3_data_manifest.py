@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,6 +13,7 @@ import yaml
 
 from shared.storage.market_data_store import ParquetMarketDataStore
 from tools.tos_cp3 import data_manifest as dm
+from tools.tos_cp3 import ingest_session_bars as ing
 
 MINI = "A05610"
 
@@ -67,15 +69,23 @@ def _write(root: Path, manifest: dict[str, Any]) -> None:
 def _declared(root: Path, **overrides: Any) -> dict[str, Any]:
     """도출한 원장에 선언 칸을 채워 파일로 쓴다."""
     manifest = dm.build_manifest(root, [PREVIOUS, MINI])
-    manifest["datasets"][PREVIOUS].update(
-        {"collected_revision": "deadbeef", "previous_code": dm.FIRST}
-    )
-    manifest["datasets"][MINI].update(
-        {"collected_revision": "deadbeef", "previous_code": PREVIOUS}
-    )
+    manifest["datasets"][PREVIOUS].update({"previous_code": dm.FIRST})
+    manifest["datasets"][MINI].update({"previous_code": PREVIOUS})
     manifest["datasets"][MINI].update(overrides)
     _write(root, manifest)
     return manifest
+
+
+def _collected(root: Path, parts: dict[str, str]) -> None:
+    (root / ing.COLLECTED_NAME).write_text(
+        json.dumps({"schema": ing.COLLECTED_SCHEMA, "parts": parts}),
+        encoding="utf-8",
+    )
+
+
+def _part_keys(root: Path, code: str) -> list[str]:
+    base = root / "futures" / "minute" / f"code={code}"
+    return sorted(path.relative_to(root).as_posix() for path in base.rglob("*.parquet"))
 
 
 def test_the_facts_come_from_the_files_not_from_the_manifest(market: Path) -> None:
@@ -150,13 +160,47 @@ def test_an_unclear_roll_lineage_halts(market: Path, previous_code: str | None) 
     assert any(halt.startswith(dm.HALT_ROLL_LINEAGE_UNCLEAR) for halt in halts)
 
 
-def test_a_dataset_without_its_collection_revision_halts(market: Path) -> None:
-    """어느 리비전으로 모았는지 모르면 다시 모아 대조할 수 없다."""
-    _declared(market, collected_revision=None)
+def test_a_collection_map_that_no_longer_matches_the_files_halts(market: Path) -> None:
+    """출처는 선언이 아니라 도출 칸이다 — 지도가 바뀌면 원장은 다른 데이터의 기록이 된다."""
+    _declared(market)
+    assert dm.check_manifest(market, [PREVIOUS, MINI]) == []
 
-    halts = dm.check_manifest(market, [MINI])
+    _collected(market, {_part_keys(market, MINI)[0]: f"{ing.TOKEN_COMMIT}{'a' * 40}"})
 
-    assert halts == [f"{dm.HALT_COLLECTION_REVISION_UNSET}:{MINI}"]
+    assert dm.check_manifest(market, [MINI]) == [
+        f"{dm.HALT_MANIFEST_STALE}:{MINI}:collected_revision"
+    ]
+
+
+def test_a_month_collected_under_two_sources_names_both(tmp_path: Path) -> None:
+    """한 월물의 날들이 서로 다른 출처에서 왔으면 원장은 둘 다 적는다 — 운영자 결정 15."""
+    root = tmp_path / "market"
+    _store(root, MINI, _bars(MINI, day=_OPEN, minutes=2))
+    _store(root, MINI, _bars(MINI, day=_OPEN + timedelta(days=1), minutes=2))
+    _store(root, MINI, _bars(MINI, day=_OPEN + timedelta(days=2), minutes=2))
+    keys = _part_keys(root, MINI)
+    _collected(
+        root,
+        {
+            keys[0]: f"{ing.TOKEN_COMMIT}{'b' * 40}",
+            keys[1]: f"{ing.TOKEN_BACKFILL}2026-06-10T16:05:08",
+        },
+    )
+
+    assert dm.dataset_facts(root, MINI).collected_revision == (
+        f"commit {'b' * 12} (1일) · backfill-job 2026-06-10T16:05:08 (1일) · "
+        f"{ing.UNKNOWN_LEGACY} (1일)"
+    )
+
+
+def test_a_collection_map_token_the_schema_does_not_declare_is_refused(
+    market: Path,
+) -> None:
+    """출처 토큰이 꼴을 벗어나면 거부한다 — 지어낸 출처가 원장의 도출 칸으로 들어간다."""
+    _collected(market, {_part_keys(market, MINI)[0]: "deadbeef"})
+
+    with pytest.raises(dm.DataManifestError, match=ing.COLLECTED_NAME):
+        dm.dataset_facts(market, MINI)
 
 
 def test_mixing_two_products_in_one_manifest_halts(market: Path) -> None:
@@ -164,9 +208,7 @@ def test_mixing_two_products_in_one_manifest_halts(market: Path) -> None:
     _store(market, FULL, _bars(FULL, day=_OPEN, minutes=2))
     manifest = _declared(market)
     manifest["datasets"][FULL] = dm.dataset_facts(market, FULL).as_json()
-    manifest["datasets"][FULL].update(
-        {"collected_revision": "deadbeef", "previous_code": dm.FIRST}
-    )
+    manifest["datasets"][FULL].update({"previous_code": dm.FIRST})
     _write(market, manifest)
 
     halts = dm.check_manifest(market, [MINI, FULL])
@@ -187,7 +229,6 @@ def test_rebuilding_carries_the_declared_values_forward(market: Path) -> None:
 
     rebuilt = dm.build_manifest(market, [PREVIOUS, MINI])
 
-    assert rebuilt["datasets"][MINI]["collected_revision"] == "deadbeef"
     assert rebuilt["datasets"][MINI]["previous_code"] == PREVIOUS
 
 
@@ -230,7 +271,6 @@ def test_rebuilding_one_month_keeps_the_others(market: Path) -> None:
     rebuilt = dm.build_manifest(market, [MINI])
 
     assert set(rebuilt["datasets"]) == {PREVIOUS, MINI}
-    assert rebuilt["datasets"][PREVIOUS]["collected_revision"] == "deadbeef"
     assert rebuilt["datasets"][PREVIOUS]["previous_code"] == dm.FIRST
 
 

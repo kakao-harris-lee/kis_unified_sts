@@ -20,14 +20,18 @@ if str(REPO_ROOT) not in sys.path:
 from tools.tos_cp3 import export_bars, quote_client  # noqa: E402
 from tools.tos_cp3.ingest_session_bars import (  # noqa: E402
     TIMEFRAME,
+    TOKEN_BACKFILL,
+    TOKEN_COMMIT,
+    UNKNOWN_LEGACY,
+    IngestRefusal,
     _codes,
     default_data_root,
+    read_collected,
 )
 from tools.tos_cp3.produce_fields import AssetClass, contract_spec_for  # noqa: E402
 
 __all__ = [
     "FIRST",
-    "HALT_COLLECTION_REVISION_UNSET",
     "HALT_DATASET_FILES_MISSING",
     "HALT_MANIFEST_MISSING",
     "HALT_MANIFEST_STALE",
@@ -42,6 +46,7 @@ __all__ = [
     "Manifest",
     "build_manifest",
     "check_manifest",
+    "collected_revision",
     "dataset_facts",
     "main",
     "read_manifest",
@@ -60,7 +65,6 @@ FIRST = "FIRST"
 HALT_MANIFEST_MISSING = "MANIFEST_MISSING"
 HALT_MANIFEST_STALE = "MANIFEST_STALE"
 HALT_ROLL_LINEAGE_UNCLEAR = "ROLL_LINEAGE_UNCLEAR"
-HALT_COLLECTION_REVISION_UNSET = "COLLECTION_REVISION_UNSET"
 HALT_MIXED_PRODUCTS = "MIXED_PRODUCTS"
 HALT_UNKNOWN_PRODUCT = "UNKNOWN_PRODUCT"
 
@@ -82,7 +86,9 @@ RAW_DIGEST_NOTE = (
 
 _PRICE_COLUMNS = ("open", "high", "low", "close")
 
-_DECLARED_KEYS = ("collected_revision", "previous_code")
+_DECLARED_KEYS = ("previous_code",)
+
+_SHORT_SHA = 12
 
 # SAFETY: 값이 없거나 NaN 인 가격은 ×100 정수로 만들지 않는다 — NaN 을 BIGINT 로 변환하면 월물 하나가 통째로 거부되고, NULL 을 그대로 나머지 연산에 넣으면 결과가 NULL 이라 «격자 밖» 으로도 세지 않아 조용히 사라진다
 _SCALED = (
@@ -102,7 +108,7 @@ class _Declared(BaseModel):
 
 
 class DatasetEntry(_Declared):
-    """한 월물에 대해 원장이 적는 것 — 도출한 사실 + 파일이 말할 수 없는 선언 둘."""
+    """한 월물에 대해 원장이 적는 것 — 도출한 사실 + 파일이 말할 수 없는 선언 하나."""
 
     product: str
     contract_month: str
@@ -119,7 +125,7 @@ class DatasetEntry(_Declared):
     unpriced_bars: int
     normalized_digest: str
     raw_response_digest: str | None
-    collected_revision: str | None
+    collected_revision: str
     previous_code: str | None
 
 
@@ -156,9 +162,10 @@ class DatasetFacts:
     off_grid_prices: int
     unpriced_bars: int
     normalized_digest: str
+    collected_revision: str
 
     def as_json(self) -> dict[str, Any]:
-        """원장에 적히는 모양. 선언 칸(`collected_revision` · `previous_code`)은 빼고."""
+        """원장에 적히는 모양. 선언 칸(`previous_code`)은 빼고."""
         return {
             "product": self.product,
             "contract_month": self.contract_month,
@@ -175,6 +182,7 @@ class DatasetFacts:
             "unpriced_bars": self.unpriced_bars,
             "normalized_digest": self.normalized_digest,
             "raw_response_digest": None,
+            "collected_revision": self.collected_revision,
         }
 
 
@@ -193,6 +201,55 @@ def _contract_month(code: str) -> str:
 def _files(root: Path, code: str) -> list[str]:
     directory = root / ASSET_CLASS / TIMEFRAME / f"code={code}"
     return sorted(str(path) for path in directory.rglob("*.parquet"))
+
+
+def _collected_parts(root: Path) -> Mapping[str, str]:
+    """``collected.json`` 이 말하는 part → 출처 토큰. 지도가 없으면 빈 지도다."""
+    try:
+        recorded = read_collected(root)
+    except IngestRefusal as exc:
+        raise DataManifestError(str(exc)) from exc
+    return {} if recorded is None else recorded.parts
+
+
+def _day_of(key: str) -> str:
+    """그 part 가 담은 거래일 — 경로의 ``day=`` 조각."""
+    for segment in key.split("/"):
+        if segment.startswith("day="):
+            return segment.removeprefix("day=")
+    return key
+
+
+def collected_revision(
+    root: Path, files: Sequence[str], parts: Mapping[str, str]
+) -> str:
+    """그 월물의 파일들이 말하는 출처 — 토큰 종류마다 요약한 결정적 문자열."""
+    commits: set[str] = set()
+    jobs: set[str] = set()
+    days: dict[str, set[str]] = {TOKEN_COMMIT: set(), TOKEN_BACKFILL: set(), "": set()}
+    for name in files:
+        key = Path(name).relative_to(root).as_posix()
+        token = parts.get(key)
+        if token is None:
+            days[""].add(_day_of(key))
+        elif token.startswith(TOKEN_COMMIT):
+            commits.add(token.removeprefix(TOKEN_COMMIT)[:_SHORT_SHA])
+            days[TOKEN_COMMIT].add(_day_of(key))
+        else:
+            jobs.add(token.removeprefix(TOKEN_BACKFILL))
+            days[TOKEN_BACKFILL].add(_day_of(key))
+    pieces: list[str] = []
+    if commits:
+        pieces.append(
+            f"commit {','.join(sorted(commits))} ({len(days[TOKEN_COMMIT])}일)"
+        )
+    if jobs:
+        span = min(jobs) if len(jobs) == 1 else f"{min(jobs)}..{max(jobs)}"
+        pieces.append(f"backfill-job {span} ({len(days[TOKEN_BACKFILL])}일)")
+    if days[""]:
+        # SAFETY: 지도에 없는 part 는 «출처를 모른다» 이지 «출처가 없다» 가 아니다 — 빼고 적으면 그 월물이 기록된 구간만으로 모인 것처럼 보이고, 수집 기록이 없는 날이 Gate 3 표본에 섞여도 원장이 말해 주지 않는다(운영자 결정 15)
+        pieces.append(f"{UNKNOWN_LEGACY} ({len(days[''])}일)")
+    return " · ".join(pieces)
 
 
 def dataset_facts(
@@ -271,6 +328,7 @@ def dataset_facts(
         off_grid_prices=int(row[8]),
         unpriced_bars=int(row[9]),
         normalized_digest=str(row[10]),
+        collected_revision=collected_revision(root, files, _collected_parts(root)),
     )
 
 
@@ -292,7 +350,11 @@ def select_codes(root: Path, product: str) -> list[str]:
 
 
 def build_manifest(root: Path, codes: Sequence[str]) -> dict[str, Any]:
-    """파일에서 도출한 원장. 선언 칸은 기존 원장에서 이어받고, 없으면 ``null`` 로 남긴다."""
+    """파일에서 도출한 원장. 선언 칸은 기존 원장에서 이어받고, 없으면 ``null`` 로 남긴다.
+
+    ``collected_revision`` 은 이어받지 않는다 — ``collected.json`` 에서 도출하므로
+    기존 원장의 값이 파일과 다르면 ``check`` 가 ``MANIFEST_STALE`` 로 잡는다.
+    """
     previous = read_manifest(root)
     recorded = {} if previous is None else dict(previous.datasets)
     named = set(codes)
@@ -369,8 +431,6 @@ def check_manifest(root: Path, codes: Sequence[str]) -> list[str]:
         if drifted:
             # SAFETY: 원장이 파일과 다르면 그 원장은 다른 데이터의 기록이다 — 그대로 두면 판정이 «봉 5,330개를 봤다» 고 적으면서 실제로는 다시 수집된 다른 구간을 본다
             halts.append(f"{HALT_MANIFEST_STALE}:{code}:{','.join(sorted(drifted))}")
-        if not entry.collected_revision:
-            halts.append(f"{HALT_COLLECTION_REVISION_UNSET}:{code}")
         halts.extend(_roll_halts(code, entry, recorded))
     return halts
 
