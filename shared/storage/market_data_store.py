@@ -1,7 +1,6 @@
 """Market-data storage interfaces and Parquet/DuckDB implementation.
 
-Runtime services can keep using Redis/KIS fallbacks, while backtest and ML
-paths use a serverless Parquet dataset queried through DuckDB.
+Historical bars live in a serverless Parquet dataset queried through DuckDB.
 """
 
 from __future__ import annotations

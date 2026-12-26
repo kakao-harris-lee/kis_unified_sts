@@ -4,17 +4,14 @@
 ## and the `services/order_router` daemon that called it before every order
 ## submission — was deleted by the legacy removal (L2/L6,
 ## docs/plans/2026-11-07-legacy-removal-plan.md). The file stays because
-## `tools/broker_probes/common.py::assert_live_mode_not_enabled` still READS
+## `tools/broker_probes/common.py::assert_no_live_futures_config` still READS
 ## `enabled` here and refuses to run an order probe while it is true: that
 ## interlock is live, and deleting this file would remove it.
 ##
-## Two independent suspend triggers, by design:
-##   1. `enabled: false` — config-level pause (default; "off" until Phase 5
-##      Gate 2 checklist is complete and the operator flips it manually).
-##   2. Redis flag at `suspend_key` (default `futures:live:suspended`) — a
-##      runtime kill from operator without a process restart. Set with
-##      `redis-cli -n 1 set futures:live:suspended 1`; clear with
-##      `redis-cli -n 1 del futures:live:suspended`.
+## `enabled: false` is the only pause mechanism (default; "off" until the
+## Phase 5 Gate 2 checklist is complete and the operator flips it manually).
+## There is no runtime kill switch: the interlock reads `enabled` and nothing
+## reads any other key here.
 ##
 ## Hard caps below are stricter than `config/risk.yaml` defaults — they are
 ## additional Gate-3 ladder caps (1→2→5 contracts, doc:
@@ -29,4 +26,3 @@ futures_live:
   max_daily_trades: 2                     # stricter than risk.yaml
   symbol_lock_enabled: true               # only front-month mini accepted
   account_suffix: "_live"                 # env-var suffix convention
-  suspend_key: "futures:live:suspended"   # Redis flag for manual pause

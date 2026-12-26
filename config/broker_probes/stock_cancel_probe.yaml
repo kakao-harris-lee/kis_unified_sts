@@ -2,7 +2,7 @@
 #
 # 왜 YAML 인가: 이 값들은 전부 «주문을 몇 개까지, 몇 주까지, 얼마나 띄워서, 어느
 # 시간대에 보낼 수 있는가» 즉 한도다. CLAUDE.md 비협상 규칙("thresholds, symbols,
-# risk values, ports, Redis DBs, schedules, and feature gates belong in YAML/env/
+# risk values, ports, schedules, and feature gates belong in YAML/env/
 # config files, not hardcoded branches") 대상이고, 운영자가 코드를 읽지 않고
 # 승인·수정할 수 있어야 한다. 프로브가 `config/execution.yaml` 에서 선물 틱을
 # 읽는 것과 같은 경로다(tools/broker_probes/probes_order.py::_EXECUTION_CONFIG).
@@ -57,7 +57,7 @@ limits:
   pace_s: 2.0
   # pace_s 가 이 값보다 작으면 거부한다. 두 값을 같은 파일에 두는 이유:
   # 하한을 코드에 적으면 설정값과 하한이 두 곳에 흩어진 「두 번째 하드코딩
-  # 경계」가 된다(CLAUDE.md Redis TTL 규칙과 같은 취지).
+  # 경계」가 된다(CLAUDE.md 의 «신선도 검사는 설정값 자체를 읽는다» 규칙과 같은 취지).
   pace_s_floor: 2.0
   # 주문성 POST(신규·취소·되팔기) 총 호출 상한. 초과 시도는 SafetyViolation.
   # A 2 + B 2 + S 4(매수·매도·취소 2) + 정리 취소 3 + 되팔기 예비 2.

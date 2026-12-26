@@ -268,8 +268,7 @@ class FuturesContractState:
 
     Deterministic and dependency-injected: callers pass ``target_date`` and the
     roll-window thresholds; the night symbol is optional (resolved elsewhere
-    from the KRX night master and passed in). Redis/stream/ledger glue lives in
-    :mod:`services.futures_contract.main`.
+    from the KRX night master and passed in).
 
     Unlike the other three Phase A–D read-models (margin/context/hedge), this
     state carries NO separate ``degraded``/``missing_components`` field — a
@@ -407,7 +406,7 @@ def contract_state_to_fields(state: FuturesContractState) -> dict[str, str]:
     """Flatten a contract state into the ``futures:contract:latest`` hash.
 
     Absent optional values (night symbols) publish as ``""`` (the repo's null
-    marker), mirroring the market-risk/hedge Redis contracts.
+    marker).
     """
     return {
         "schema_version": str(state.schema_version),
