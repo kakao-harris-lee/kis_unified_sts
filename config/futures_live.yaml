@@ -8,21 +8,24 @@
 ## `enabled` here and refuses to run an order probe while it is true: that
 ## interlock is live, and deleting this file would remove it.
 ##
-## `enabled: false` is the only pause mechanism (default; "off" until the
-## Phase 5 Gate 2 checklist is complete and the operator flips it manually).
-## There is no runtime kill switch: the interlock reads `enabled` and nothing
-## reads any other key here.
+## `enabled` stays false and no checklist ends in an operator flipping it:
+## real futures order paths are PERMANENTLY prohibited (root CLAUDE.md —
+## never fund the real futures account or emit real futures orders). This file
+## survives only as the place that interlock reads. There is no runtime kill
+## switch either: nothing reads any other key here.
 ##
-## Hard caps below are stricter than `config/risk.yaml` defaults — they are
-## additional Gate-3 ladder caps (1→2→5 contracts, doc:
+## The hard caps below are stricter than `config/risk.yaml` defaults — they
+## were additional Gate-3 ladder caps (1→2→5 contracts, doc:
 ## docs/plans/2026-04-20-futures-paradigm-phase5-rollout.md §2.3).
-## `max_position_size_contracts` is the ladder step; `max_daily_trades` is
-## the per-day order ceiling; `symbol_lock_enabled` rejects orders for any
-## symbol other than the front-month KOSPI200 mini.
+## `max_position_size_contracts` was the ladder step; `max_daily_trades` the
+## per-day order ceiling; `symbol_lock_enabled` rejected orders for any symbol
+## other than the front-month KOSPI200 mini. No code reads them — they are the
+## recorded values, not an active limit.
 
 futures_live:
-  enabled: false                          # Gate 2 must complete before flipping
-  max_position_size_contracts: 1          # Gate 3 starts here
+  # SAFETY: real futures orders are permanently prohibited — this never flips to true.
+  enabled: false
+  max_position_size_contracts: 1          # recorded ladder step (no reader)
   max_daily_trades: 2                     # stricter than risk.yaml
   symbol_lock_enabled: true               # only front-month mini accepted
   account_suffix: "_live"                 # env-var suffix convention
