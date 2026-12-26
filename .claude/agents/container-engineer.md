@@ -29,7 +29,7 @@ compose 프로파일, Dev Container, 그리고 `git clone`만으로 개발/테�
 | 프론트 이미지 | `Dockerfile.strategy_builder_ui` (multi-stage, `--legacy-peer-deps`) |
 | 오케스트레이션 | `docker-compose.yml`, `docker-compose.dev.yml` |
 | 개발 컨테이너 | `.devcontainer/devcontainer.json`, `.devcontainer/docker-compose.yml`, `.devcontainer/post-create.sh` |
-| 기본 스택 | `dashboard` · `strategy-builder-ui` · `caddy` · `redis` (+ 프로파일: `test` 의 `tests`·`redis-test`, `tunnel` 의 `cloudflared`, `metrics` 의 `prometheus`) |
+| 기본 스택 | `dashboard` · `strategy-builder-ui` · `caddy` (+ 프로파일: `test` 의 `tests`, `tunnel` 의 `cloudflared`, `metrics` 의 `prometheus`) |
 | 빌드 컨텍스트 | `.dockerignore` |
 | 온보딩 | `Makefile`, `README.md` Quick Start, `caddy/` |
 
@@ -42,12 +42,6 @@ compose 프로파일, Dev Container, 그리고 `git clone`만으로 개발/테�
   (`.env.paper.example` 등)은 `!` 부정으로 다시 포함한다.
 - **비root 실행**: 테스트/런타임 이미지는 `useradd -u 1000` 비root 사용자로 돈다
   (일부 테스트는 "쓰기 불가" 경로를 단정하므로 root에서 깨진다).
-- **localhost Redis 트릭**: 일부 테스트는 `REDIS_URL`을 안 읽고 `localhost:6379`로
-  접속한다. 컨테이너가 CI처럼 localhost로 Redis에 닿게 하려면
-  `network_mode: "service:<redis>"`로 네트워크 네임스페이스를 공유한다
-  (이때 sibling `networks:`/`ports:` 금지).
-- **격리된 테스트 Redis**: `test` 프로파일은 무인증·ephemeral `redis-test`를 쓰고
-  실서비스 `redis`(비밀번호·paper DB 1)와 절대 섞지 않는다.
 - **레이어 캐시**: 의존성 레이어(`COPY pyproject.toml README.md` → `pip install`)를
   소스 `COPY . .` 보다 먼저 둬서 캐시를 살린다.
 - **포트 정책 준수**: Caddy만 호스트 공개(`DASHBOARD_HOST_PORT:-5081`),

@@ -71,9 +71,6 @@ dependencies = [
     # CLI
     "click>=8.1",
 
-    # Redis (Futures)
-    "redis>=5.0",
-
     # Web API (dashboard). Both of these must be in *base* deps, not the `api`
     # extra: `Dockerfile.dashboard` installs plain `.` and runs `python -m
     # uvicorn`, and the `.[dev]` CI install runs dashboard tests that
@@ -98,9 +95,8 @@ dev = [
     "pytest-cov>=4.1",
     "pytest-mock>=3.12",
     "pytest-xdist>=3.5",  # Parallel test runs (`pytest -n auto`). Enabled in CI as a parallel pass + serial pass for `serial`-marked tests (#399) — see docs/CI_PARALLEL_NOTES.md.
-    "pytest-timeout>=2.2",  # Per-test wall-clock timeout. CI uses `--timeout --timeout-method=thread` so a hung test (e.g. a blocking Redis read on an empty stream) fails fast and NAMES the test, instead of stalling the whole job for hours.
+    "pytest-timeout>=2.2",  # Per-test wall-clock timeout. CI uses `--timeout --timeout-method=thread` so a hung test fails fast and NAMES the test, instead of stalling the whole job for hours.
     "hypothesis>=6.100",  # Property-based testing
-    "fakeredis>=2.23.0",  # Mock Redis
 
     # Linting & Formatting
     "black>=23.0",
@@ -115,7 +111,6 @@ dev = [
     # Type Stubs
     "types-PyYAML",
     "types-requests",
-    "types-redis",
     "pandas-stubs",
 ]
 
@@ -244,15 +239,11 @@ strict_optional = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 
-# With `warn_unused_configs` on, an overrides section that no module matches is
-# itself reported, so a section is removed with its last importer rather than
-# left as dead config: that is how the `mlflow.*` / `optuna.*` sections went
-# (legacy removal L7), and `shared/backtest/` itself followed on 2026-12-25.
-[[tool.mypy.overrides]]
-module = [
-    "redis.*",
-]
-ignore_missing_imports = true
+# No `[[tool.mypy.overrides]]` section is left: with `warn_unused_configs` on,
+# an overrides section that no module matches is itself reported, so a section
+# is removed with its last importer rather than left as dead config. That is how
+# the `mlflow.*` / `optuna.*` sections went (legacy removal L7), `shared/backtest/`
+# followed on 2026-12-25, and `redis.*` on 2026-12-26.
 
 [tool.pytest.ini_options]
 minversion = "7.0"
@@ -267,7 +258,7 @@ faulthandler_timeout = 300
 markers = [
     "unit: Unit tests",
     "integration: Integration tests",
-    "live_infra: Tests that touch live Redis services; skipped unless KIS_RUN_LIVE_INFRA_TESTS=1",
+    "live_infra: Tests that touch live external infrastructure; skipped unless KIS_RUN_LIVE_INFRA_TESTS=1",
     "slow: Slow tests",
     "serial: Must run serially — timing- or shared-external-state-sensitive; excluded from the `-n auto` parallel pass and run in a separate serial pass",
 ]

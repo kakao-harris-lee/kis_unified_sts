@@ -53,7 +53,6 @@ run: |
     pytest tests/unit -m serial --timeout=180 --timeout-method=thread -q"
 ```
 - 단일 패스 금지(serial 테스트가 깨진다).
-- 호스트 잡(`test.yml`)은 Redis 사이드카 서비스 + `REDIS_URL=redis://localhost:6379/1`.
 
 ### 4. 캐싱·백스톱
 - pip: `actions/setup-python` `cache: 'pip'`. Docker: `cache-from/to: type=gha`.

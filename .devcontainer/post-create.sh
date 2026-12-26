@@ -12,11 +12,11 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]" prometheus-client
 
 # Deliberately NOT creating a .env. The dev app and the test suite both run
-# fine without one (Redis + ENVIRONMENT come from compose; dashboard auth is off
-# by default). A .env copied from .env.example ships production-leaning values
-# (DASHBOARD_REQUIRE_AUTH=true, REDIS_HOST=redis) that the suite — which loads
-# .env via conftest / cli.main — would pick up and fail on (dashboard 401s,
-# wrong Redis host). Create one yourself only for credentialed live/data runs:
+# fine without one (ENVIRONMENT comes from compose; dashboard auth is off by
+# default). A .env copied from .env.example ships production-leaning values
+# (DASHBOARD_REQUIRE_AUTH=true) that the suite — which loads .env via conftest /
+# cli.main — would pick up and fail on (dashboard 401s). Create one yourself
+# only for credentialed live/data runs:
 #   cp .env.example .env   # then fill in KIS secrets
 echo "==> Skipping .env (optional — only needed for live/data; see README)"
 
@@ -29,6 +29,6 @@ else
 fi
 
 echo ""
-echo "==> Ready. Redis is at localhost:6379 (DB 1). Next:"
+echo "==> Ready. Next:"
 echo "      pytest tests/unit -q        # quick check"
 echo "      make help                   # all dev commands"

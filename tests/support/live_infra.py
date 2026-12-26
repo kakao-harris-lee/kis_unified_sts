@@ -1,4 +1,4 @@
-"""Gating for tests that talk to real infrastructure (Redis DB 1)."""
+"""Gating for tests that talk to real external infrastructure."""
 
 from __future__ import annotations
 
@@ -16,6 +16,6 @@ def skip_reason() -> str:
     """Why a live-infra module is skipped when the opt-in is absent."""
     return (
         f"live-infra test skipped by default; set {LIVE_INFRA_ENV}=1 only on an "
-        "isolated test host or after stopping paper trading (the suite and the "
-        "paper runtime share Redis DB 1)"
+        "isolated test host or after stopping paper trading (the suite would "
+        "otherwise reach infrastructure the paper runtime is using)"
     )

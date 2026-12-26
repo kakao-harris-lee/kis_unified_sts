@@ -29,21 +29,20 @@ For the full documentation map, read [docs/INDEX.md](docs/INDEX.md).
   groups, the no-code builder bridge, the Telegram/briefing crons and the futures
   ML/RL/TFT code — are gone (`docs/plans/2026-11-07-legacy-removal-plan.md`,
   L1–L7). They last existed at tag `legacy-final` (`6fc17c0f8d25`).
-- **Storage**: Redis DB 1 for runtime streams/state (new keys need a TTL),
-  Parquet/DuckDB for historical market data, and `tos_runtime`'s own per-session
-  SQLite stores. The legacy SQLite runtime ledger went in L7. ClickHouse is not an
-  active runtime, collection, backtest or compose dependency.
+- **Storage**: Parquet/DuckDB for historical market data and `tos_runtime`'s own
+  per-session SQLite stores. The legacy SQLite runtime ledger went in L7; Redis
+  went on 2026-12-26 (operator decision) once nothing imported it. ClickHouse is
+  not an active runtime, collection, backtest or compose dependency.
 
 ## Quick Start
 
 From a fresh `git clone`, pick whichever path fits the machine — all three give a
-working dev/test environment with no manual Redis or dependency wrangling.
+working dev/test environment with no manual dependency wrangling.
 
 ### Option A — Dev Container / Codespaces (zero local setup)
 
 Nothing required but Docker (local) or a browser (Codespaces). The container
-ships Python 3.11, Node, a throwaway Redis at `localhost:6379`, and all `.[dev]`
-dependencies pre-installed.
+ships Python 3.11, Node and all `.[dev]` dependencies pre-installed.
 
 - **VS Code:** open the folder → "Reopen in Container".
 - **GitHub Codespaces:** "Code ▸ Codespaces ▸ Create codespace".
@@ -64,15 +63,15 @@ make test-docker
 
 ```bash
 make setup          # python -m pip install -e ".[dev]"  (no .env — see note below)
-make test-unit      # fast unit subset, non-serial (needs Redis at localhost:6379)
-make test           # full suite (needs a Redis at localhost:6379)
+make test-unit      # fast unit subset, non-serial
+make test           # full suite
 ```
 
-For a zero-setup run with no host Python or Redis, use Option B (`make test-docker`).
+For a zero-setup run with no host Python, use Option B (`make test-docker`).
 
 > **Run tests without a `.env`.** The suite is meant to run hermetically (like
 > CI). A `.env` copied from `.env.example` sets production-leaning values
-> (`DASHBOARD_REQUIRE_AUTH=true`, `REDIS_HOST=redis`) that `conftest`/`cli.main`
+> (`DASHBOARD_REQUIRE_AUTH=true`) that `conftest`/`cli.main`
 > load and that break unit tests. Create a `.env` (via `make env`) only when you
 > need real KIS credentials for live/data runs.
 
@@ -81,7 +80,7 @@ Run `make help` for the full target list (lint, fmt, typecheck, up/down, ui).
 ### Requirements
 
 - Docker and Docker Compose — sufficient on their own for Options A and B
-- Python 3.11+ and a local Redis — only for Option C (host) workflows
+- Python 3.11+ — only for Option C (host) workflows
 - Node.js/npm — only for host frontend development (bundled in the Dev Container)
 
 ### Manual backend setup (equivalent to `make setup`)
@@ -106,8 +105,8 @@ The test and Dev Container paths do **not** need (and should not have) a `.env`.
 docker compose up -d
 ```
 
-The default stack is four services: `dashboard`, `strategy-builder-ui`,
-`caddy`, `redis`. The stock/futures pipeline profiles went with the legacy
+The default stack is three services: `dashboard`, `strategy-builder-ui` and
+`caddy`. The stock/futures pipeline profiles went with the legacy
 runtime (`docs/plans/2026-11-07-legacy-removal-plan.md`); the remaining
 profiles are `test`, `tunnel` and `metrics`:
 

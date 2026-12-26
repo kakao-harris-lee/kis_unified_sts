@@ -128,7 +128,6 @@ def test_default_stack_is_exactly_the_unprofiled_services():
         "dashboard",
         "strategy-builder-ui",
         "caddy",
-        "redis",
     }
 
 

@@ -40,7 +40,7 @@ Telegram 알림, ClickHouse 피드는 2026-11 L1–L7 에서 삭제됐다
 |---------|----------|-------------|
 | `container-engineer` | Docker 이미지·compose 프로파일·Dev Container·`.dockerignore`·Makefile | Docker, 이미지, compose, devcontainer, 온보딩 |
 | `ci-pipeline-engineer` | GitHub Actions 7개 워크플로우·필수 체크·게이팅·캐싱 | CI, GitHub Actions, 워크플로우, 잡, 캐시, 체크 |
-| `test-reliability-engineer` | hermetic·2-pass·fakeredis 격리·de-flaking | flaky, 테스트 깨짐, hermetic, 2-pass, serial, 시드, 결정론 |
+| `test-reliability-engineer` | hermetic·2-pass·de-flaking | flaky, 테스트 깨짐, hermetic, 2-pass, serial, 시드, 결정론 |
 
 ### 종합 코드 감사 팀 (→ `code-audit`)
 | 에이전트 | 전문 영역 | 트리거 키워드 |
@@ -120,10 +120,10 @@ Docker·compose·devcontainer·CI·flaky·온보딩       → devx-harness
 
 CLAUDE.md «Non-Negotiable Rules» 가 정본이다. 요약:
 
-- **설정 기반**: 임계값·심볼·리스크 값·포트·Redis DB·스케줄·게이트는 YAML/env/config 에.
+- **설정 기반**: 임계값·심볼·리스크 값·포트·스케줄·게이트는 YAML/env/config 에.
 - **DRY**: 공유 동작은 `shared/`.
-- **Redis DB 1** 전용, 새 키에는 TTL (기본 24h, 누적 스냅샷 48h). 예외는 YAML 값 옆에
-  이유를 적고, 그 키의 신선도 검사가 **같은 설정값**을 읽어야 한다.
+- **Redis 는 쓰지 않는다** (2026-12-26 제거). 다시 들인다면 DB 1 과 TTL 규칙
+  (기본 24h, 누적 스냅샷 48h, 예외는 YAML 값 옆에 이유, 신선도 검사는 같은 설정값).
 - **KST 네이티브**: 세션 로직·cron. 한국 장 시간과 비교하기 **전에** 변환.
 - **시크릿 비커밋**: `${VAR}` 참조. `.kis_token_*`·채워진 `.env` 금지.
 - **주식 스윙 청산은 시그널 구동** — 일괄 EOD 청산을 넣지 않는다.

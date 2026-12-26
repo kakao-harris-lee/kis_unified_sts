@@ -5,13 +5,13 @@ constraints; use the linked docs for status, procedures, and design rationale.
 
 ## Non-Negotiable Rules
 
-- Configuration-driven: thresholds, symbols, risk values, ports, Redis DBs,
-  schedules, and feature gates belong in YAML/env/config, not hardcoded branches.
+- Configuration-driven: thresholds, symbols, risk values, ports, schedules, and
+  feature gates belong in YAML/env/config, not hardcoded branches.
 - Reuse shared behavior in `shared/`, subject to the TOS import boundary below.
-- Use Redis DB 1 (`redis://localhost:6379/1`, unless intentionally overridden).
-  New keys need TTLs: operational default 24h, accumulation snapshots 48h.
-  Justify exceptions beside the YAML value; freshness checks must use that same
-  config value rather than a separate hardcoded bound.
+- Redis is not in use (removed 2026-12-26, operator decision). If it is
+  reintroduced, use DB 1 and the TTL rule: operational default 24h, accumulation
+  snapshots 48h, exceptions justified beside the YAML value, and freshness checks
+  reading that same config value rather than a separate hardcoded bound.
 - Trading/session logic and cron are KST-native. Convert timestamps to KST
   before market-hours comparisons.
 - Never commit credentials, `.kis_token_*`, or filled `.env` files. Use env vars
