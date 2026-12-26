@@ -436,9 +436,8 @@ def _sessions_by_tree(
         if tree_id is None:
             continue
         prior = sessions.get(tree_id)
-        if prior is None or (session.runner.first_ts or "", session.name) > (
-            prior.runner.first_ts or "",
-            prior.name,
+        if prior is None or status_board.run_order(prior) < status_board.run_order(
+            session
         ):
             sessions[tree_id] = session
     return sessions
