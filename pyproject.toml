@@ -52,10 +52,11 @@ dependencies = [
     # TA-Lib ships prebuilt manylinux wheels (0.5.x+); resolves cleanly on the
     # python:3.11-slim (Debian/glibc) base images with no C source build.
     # Cap <0.8 (2026-09-15): ta-lib 0.8.0 bundles TA-Lib C 0.8.1, which shifts
-    # BBANDS upper/lower (~1.7e-12) and RSI (~1.4e-14) in the last float
-    # digits, failing the bit-exact pins in
-    # tests/unit/strategy_builder/test_indicator_context_golden.py on fresh CI
-    # installs. Lift the cap only after evaluating 0.8.x and re-pinning goldens.
+    # BBANDS upper/lower (~1.7e-12) and RSI (~1.4e-14) in the last float digits.
+    # The strategy_builder golden that first caught it is gone; what holds the
+    # cap now is tests/unit/indicators/fields/test_talib_reference.py, which
+    # compares the catalog's rsi/williams_r against TA-Lib bit for bit on fresh
+    # CI installs. Lift the cap only after evaluating 0.8.x and re-pinning it.
     "TA-Lib>=0.5.1,<0.8",
     # NOTE: Polars (planned for the cache-engine batch/fan-out, WS-A2/WS-A4) is
     # intentionally NOT added here yet — no code in this change imports it.
@@ -112,13 +113,6 @@ dev = [
     "types-PyYAML",
     "types-requests",
     "pandas-stubs",
-]
-
-# Numba JIT for custom/composite indicators (WS-A5). Isolated as an optional
-# extra: numba's supported-numpy ceiling lags core numpy, so pin/verify numpy
-# alignment when enabling (WS-A5 gate) rather than forcing it on the runtime.
-performance = [
-    "numba>=0.60",
 ]
 
 visualization = [
