@@ -248,7 +248,7 @@ def _declared_rule_ids(tree: str) -> set[str]:
 
 
 PRODUCER_DIR = REPO_ROOT / "config" / "tos_probes"
-# SAFETY: 선물 생산자(cp3-live-producer.yaml)는 `open_anchor: auto` 로 시대 규칙을 가리키므로 앵커 핀의 글롭에서 일부러 빠진다 — 이 글롭을 PRODUCER_GLOB 으로 넓히면 "auto" 를 HH:MM 으로 파싱하려다 깨진다(그 값의 핀은 test_cp3_replay.py 의 시대 규칙 테스트다)
+# SAFETY: 선물 생산자(cp3-live-producer.yaml)는 `open_anchor: auto` 로 설정값을 가리키므로 앵커 핀의 글롭에서 일부러 빠진다 — 이 글롭을 PRODUCER_GLOB 으로 넓히면 "auto" 를 HH:MM 으로 파싱하려다 깨진다(그 값의 핀은 test_cp3_replay.py 의 test_the_futures_anchor_comes_from_the_market_schedule_config 다)
 STOCK_PRODUCER_GLOB = "cp3-live-producer-stock-*.yaml"
 PRODUCER_GLOB = "cp3-live-producer*.yaml"
 

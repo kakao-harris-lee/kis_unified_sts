@@ -370,7 +370,7 @@ class TestAnchorGuard:
         with pytest.raises(fe.EquivalenceError, match="pins the open anchor"):
             fe._assert_anchor_agrees(
                 load_fields_file(_fields_yaml("cp3-setup-d-long")),
-                anchor=OpenAnchor(9, 0, "era-rule"),
+                anchor=OpenAnchor(9, 0, "cli"),
                 fields_yaml=_fields_yaml("cp3-setup-d-long"),
             )
 

@@ -76,7 +76,7 @@ def bars() -> pd.DataFrame:
 
 @pytest.fixture(scope="module")
 def anchor() -> produce_fields.OpenAnchor:
-    """The open anchor the producer resolves for this window — the era rule."""
+    """The open anchor the producer resolves for this window — the configured open."""
     return produce_fields.resolve_open_anchor(
         cli_value="auto", first_session=SESSIONS[0], last_session=SESSIONS[-1]
     )
@@ -291,33 +291,35 @@ def test_non_finite_input_aborts_rather_than_being_omitted() -> None:
     assert produce_fields._inputs_unusable(400.0, 400.0, 0.5) is None
 
 
-def test_open_anchor_era_rule() -> None:
-    """Pre-cutover data gets 09:00; a straddling window is refused."""
-    pre = produce_fields.resolve_open_anchor(
-        cli_value="auto",
-        first_session=date(2025, 12, 1),
-        last_session=date(2026, 4, 30),
+@pytest.mark.parametrize(
+    ("first_session", "last_session"),
+    [
+        (date(2025, 12, 1), date(2026, 4, 30)),
+        (date(2026, 7, 1), date(2026, 8, 1)),
+        (date(2026, 6, 1), date(2026, 7, 1)),
+    ],
+    ids=["before-2026-06-28", "after-it", "straddling-it"],
+)
+def test_auto_takes_the_configured_open_for_every_window(
+    first_session: date, last_session: date
+) -> None:
+    """The window's dates no longer pick the anchor — 08:45 from the config."""
+    anchor = produce_fields.resolve_open_anchor(
+        cli_value="auto", first_session=first_session, last_session=last_session
     )
-    assert (pre.hour, pre.minute, pre.source) == (9, 0, "era-rule")
+    assert (anchor.hour, anchor.minute, anchor.source) == (8, 45, "config")
 
-    post = produce_fields.resolve_open_anchor(
-        cli_value="auto", first_session=date(2026, 7, 1), last_session=date(2026, 8, 1)
-    )
-    assert post.source == "config"
 
+def test_market_open_overrides_the_configured_open() -> None:
     override = produce_fields.resolve_open_anchor(
-        cli_value="08:45",
+        cli_value="09:00",
         first_session=date(2025, 12, 1),
         last_session=date(2026, 4, 30),
     )
-    assert (override.hour, override.minute, override.source) == (8, 45, "cli")
+    assert (override.hour, override.minute, override.source) == (9, 0, "cli")
 
-    with pytest.raises(produce_fields.ProduceFieldsError, match="straddles"):
-        produce_fields.resolve_open_anchor(
-            cli_value="auto",
-            first_session=date(2026, 6, 1),
-            last_session=date(2026, 7, 1),
-        )
+
+def test_a_market_open_that_is_not_hh_mm_is_refused() -> None:
     with pytest.raises(produce_fields.ProduceFieldsError, match="HH:MM"):
         produce_fields.resolve_open_anchor(
             cli_value="nine",

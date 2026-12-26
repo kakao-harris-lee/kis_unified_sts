@@ -20,9 +20,9 @@ market_schedule:
   # 선물 거래 시간
   futures:
     regular:
-      # KRX KOSPI200 선물 정규장 개장 시간 (08:45 KST). 2026-06-28 전환 —
-      # docs/runbooks/market-structure-policy.md 「현재 정책」 표의
-      # 「선물 정규장」 행.
+      # KRX KOSPI200 선물 정규장 개장 시간 (08:45 KST). 거래소는 2023-07-31
+      # 부터 이 시각에 연다 — docs/runbooks/market-structure-policy.md
+      # 「현재 정책」 표의 「선물 정규장」 행.
       open: "08:45"
       close: "15:45"
     # 야간 거래 (KOSPI200 선물 야간세션 18:00-05:00)

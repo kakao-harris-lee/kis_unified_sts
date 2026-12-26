@@ -64,8 +64,6 @@ JOURNAL_REQUIRED_KEYS = (
 )
 
 PRICE_SCALE = 100
-OPEN_ANCHOR_CUTOVER = date(2026, 6, 28)
-PRE_CUTOVER_OPEN = (9, 0)
 
 DEFAULT_MIN_BARS_PER_DAY = 330
 
@@ -123,7 +121,11 @@ class OpenAnchor:
 def resolve_open_anchor(
     *, cli_value: str, first_session: date, last_session: date
 ) -> OpenAnchor:
-    """Resolve the open anchor from ``--market-open`` or the era rule."""
+    """Resolve the open anchor from ``--market-open``, else from the config.
+
+    ``auto`` reads the one configured open for every window, whatever its dates;
+    a window the config cannot name needs an explicit ``--market-open``.
+    """
     if cli_value != "auto":
         try:
             parsed = datetime.strptime(cli_value, "%H:%M").time()
@@ -133,19 +135,13 @@ def resolve_open_anchor(
             ) from exc
         return OpenAnchor(parsed.hour, parsed.minute, "cli")
 
-    if last_session < OPEN_ANCHOR_CUTOVER:
-        return OpenAnchor(PRE_CUTOVER_OPEN[0], PRE_CUTOVER_OPEN[1], "era-rule")
-    if first_session >= OPEN_ANCHOR_CUTOVER:
-        hour, minute = load_futures_open_from_config(
-            str(REPO_ROOT / "config" / "market_schedule.yaml")
-        )
-        return OpenAnchor(hour, minute, "config")
-    raise ProduceFieldsError(
-        f"the window {first_session}..{last_session} straddles the "
-        f"{OPEN_ANCHOR_CUTOVER} open-anchor cutover, and one anchor cannot be "
-        "right for both eras (every minutes_since_open on one side would be "
-        "shifted 15 minutes). Split the run, or pass --market-open explicitly."
+    # SAFETY: the exchange has opened futures at 08:45 since 2023-07-31, so this one
+    # configured value fits every window the store holds; a bar from an earlier era
+    # counted against it would shift every minutes_since_open by 15 minutes.
+    hour, minute = load_futures_open_from_config(
+        str(REPO_ROOT / "config" / "market_schedule.yaml")
     )
+    return OpenAnchor(hour, minute, "config")
 
 
 def _apply_density_gate(df: Any, *, min_bars_per_day: int, loaded: int) -> Any:
