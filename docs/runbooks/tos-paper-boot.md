@@ -845,9 +845,11 @@ cp3_tenant_daily.sh STOCK[:<종목>] --session-end-check <run> <날짜>
 outcome `flat|not_flat|unknown` · rc · holding_qty · open_order_count)이고 조회 출력 그대로는
 `$SESSION/flat-check.out` 이다. **잎에는 쓰지 않는다** — 증거 저장소는 런타임의 것이고 래퍼가
 거기에 행을 쓰면 그 tenant 증거 사슬의 저자가 둘이 된다. 계획(A4)의 «증거 행 하나» 는 이
-세션 디렉터리 기록이다. **읽는 것은 `sts tos day` 하나다** — 날짜 행의 `end_check`
+세션 디렉터리 기록이다. **읽는 것은 둘이다.** `sts tos day` — 날짜 행의 `end_check`
 (계약 K1 ⑰)로 실리고, `not_flat` 과 「모름」은 그 날을 깨끗한 날에서 뺀다. 상태판
-(`sts tos status`)은 이 파일을 읽지 않는다(그 표는 세션 상태와 틱·결정 수를 센다).
+(`sts tos status`) — 같은 기록을 항목으로 낸다: 평탄이 증명되지 않은 저녁은 «확인»,
+앞 거래일의 마지막 실행이 `not_flat` 으로 끝났으면 받은 세션에 «막힘». 깨끗한 날 집계는
+일지의 것 하나다.
 
 **토큰은 tenant 가 아니라 앱 키의 것이다 (#1125 와 같은 읽기).** 주식 tenant 셋은 같은
 분(15:40)에 멎고 모의 app key 하나를 공유하는데 KIS 는 앱 키당 분당 토큰 한 장만 발급한다.
