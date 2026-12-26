@@ -27,8 +27,8 @@ Usage:
     # External API errors (KIS API, rate limits, authentication)
     raise APIError("KIS API rate limit exceeded")
 
-    # Infrastructure errors (Redis, storage, database)
-    raise InfrastructureError("Redis connection failed")
+    # Infrastructure errors (storage, database)
+    raise InfrastructureError("Parquet store unreachable")
 
     # Configuration errors (missing/invalid config)
     raise ConfigurationError("Missing required config: api_key")
@@ -130,7 +130,6 @@ class InfrastructureError(TradingSystemError):
     """Base exception for infrastructure-related errors.
 
     Raised when infrastructure services fail, including:
-    - Redis connection/operation errors
     - Storage query errors
     - Database connection failures
     - Message queue errors
@@ -141,9 +140,9 @@ class InfrastructureError(TradingSystemError):
 
     Example:
         try:
-            await redis_client.get(key)
-        except redis.ConnectionError as e:
-            raise InfrastructureError(f"Redis unavailable: {e}") from e
+            store.read_bars(symbol, day)
+        except OSError as e:
+            raise InfrastructureError(f"bar store unreachable: {e}") from e
     """
 
     pass
@@ -373,33 +372,6 @@ class KISAuthenticationError(APIError):
         super().__init__(msg)
 
 
-# Infrastructure Errors
-# ----------------------
-
-
-class RedisUnavailableError(InfrastructureError):
-    """Raised when Redis is unavailable or operations fail.
-
-    Attributes:
-        operation: The Redis operation that failed
-        key: The Redis key involved (if applicable)
-        details: Additional error details
-    """
-
-    def __init__(self, operation: str = "", key: str = "", details: str = ""):
-        self.operation = operation
-        self.key = key
-        self.details = details
-        msg = "Redis unavailable"
-        if operation:
-            msg += f" during {operation}"
-        if key:
-            msg += f" for key '{key}'"
-        if details:
-            msg += f": {details}"
-        super().__init__(msg)
-
-
 # Configuration Errors
 # --------------------
 
@@ -552,8 +524,6 @@ __all__ = [
     # API errors
     "KISRateLimitError",
     "KISAuthenticationError",
-    # Infrastructure errors
-    "RedisUnavailableError",
     # Configuration errors
     "InvalidConfigError",
     "MissingConfigError",

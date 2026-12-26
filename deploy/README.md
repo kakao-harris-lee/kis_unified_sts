@@ -1,7 +1,7 @@
 # Deployment Notes
 
-Docker Compose is the canonical runtime surface. The default stack is four
-services — `dashboard`, `strategy-builder-ui`, `caddy`, `redis` — and the
+Docker Compose is the canonical runtime surface. The default stack is three
+services — `dashboard`, `strategy-builder-ui` and `caddy` — and the
 remaining profiles are `test`, `tunnel` and `metrics`:
 
 ```bash

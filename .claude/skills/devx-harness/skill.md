@@ -15,7 +15,7 @@ CI 인프라를 조율한다. **빌드/테스트/CI 표면을 소유** — 런�
 |---------|----------|-------------|
 | `container-engineer` | Docker 이미지·compose 프로파일·Dev Container·.dockerignore·Makefile | Docker, 이미지, compose, devcontainer, dockerignore, 온보딩 |
 | `ci-pipeline-engineer` | GitHub Actions·게이팅·캐싱·flaky 잡 운영 | CI, Actions, 워크플로우, 잡, 캐시, 체크 |
-| `test-reliability-engineer` | hermetic·2-pass·fakeredis 격리·de-flaking | flaky, 깨짐, hermetic, serial, 시드, conftest |
+| `test-reliability-engineer` | hermetic·2-pass·de-flaking | flaky, 깨짐, hermetic, serial, 시드, conftest |
 
 스킬: `containerize`(컨테이너) · `ci-workflow`(CI) · `hermetic-tests`(테스트 신뢰성).
 
@@ -105,4 +105,4 @@ devx-harness: 차단/비차단 분류 + 우선순위 리포트
 ## 완료 기준
 - 인프라 변경: 빌드+실행 검증 통과 + 호스트 작업트리 오염 0
 - 푸시 후 관련 CI 체크 그린 (`gh pr checks`) — flaky는 재실행으로 그린 확인
-- `CLAUDE.md` 비협상 규칙 준수(설정기반·DRY·Redis DB 1·KST·시크릿·포트정책)
+- `CLAUDE.md` 비협상 규칙 준수(설정기반·DRY·KST·시크릿·포트정책)

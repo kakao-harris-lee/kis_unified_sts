@@ -1,7 +1,6 @@
 """Secrets management - load from environment variables.
 
 환경변수 구조:
-- 공통: REDIS_*
 - 주식: KIS_STOCK_*, TELEGRAM_STOCK_*
 - 선물: KIS_FUTURES_*, TELEGRAM_FUTURES_*
 - LLM: OPENAI_*, KRX_*, TELEGRAM_BRIEFING_*
@@ -184,43 +183,6 @@ class SecretsManager:
             "KIS_MARKET",
             "mock",
         )
-
-    # =========================================================================
-    # Database
-    # =========================================================================
-
-    @classmethod
-    def redis_url(cls, domain: Domain | None = None) -> str:
-        """Get Redis URL.
-
-        Args:
-            domain: "stock", "futures", or None for system/default
-
-        Returns:
-            Redis URL with rediss:// scheme if TLS enabled, redis:// otherwise
-        """
-        host = cls.get("REDIS_HOST", "localhost")
-        port = cls.get("REDIS_PORT", "6379")
-        password = cls.get("REDIS_PASSWORD", "")
-        tls_enabled = cls.get("REDIS_TLS_ENABLED", "false").lower() in (
-            "true",
-            "1",
-            "yes",
-        )
-
-        if domain == "stock":
-            db = cls.get("REDIS_STOCK_DB", "1")
-        elif domain == "futures":
-            db = cls.get("REDIS_FUTURES_DB", "2")
-        else:
-            db = cls.get("REDIS_SYSTEM_DB", "1")
-
-        # Use rediss:// scheme for TLS, redis:// for non-TLS
-        scheme = "rediss" if tls_enabled else "redis"
-
-        if password:
-            return f"{scheme}://:{password}@{host}:{port}/{db}"
-        return f"{scheme}://{host}:{port}/{db}"
 
     # =========================================================================
     # LLM

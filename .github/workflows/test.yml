@@ -5,7 +5,7 @@ name: Tests
 # batteries (tests/tools/test_tos_*.py, tests/tools/test_u17_verify.py,
 # tests/tos_l3/) moved to .github/workflows/tos-firewall.yml, which already
 # runs on every PR/push with no path gating. This job carries the heavy
-# runtime stack (Redis service, full `.[dev]` install, ~25min) and gates
+# runtime stack (full `.[dev]` install, ~25min) and gates
 # nothing tos-specific, so a PR that only touches tos/docs/config
 # no longer needs to pay for it.
 #
@@ -125,8 +125,8 @@ jobs:
   test-shard:
     name: test (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # Hard backstop: a hung test (e.g. a blocking Redis read on an empty stream
-    # under xdist) must not stall the job for the 6h default. With the per-test
+    # Hard backstop: a hung test must not stall the job for the 6h default,
+    # whatever it is blocked on. With the per-test
     # --timeout below this should rarely be hit, but it guarantees fail-fast.
     # 25 -> 20: each shard now carries about half the old job's work.
     timeout-minutes: 20
@@ -214,17 +214,6 @@ jobs:
       # ---------------------------------------------------------------------
       SHARD_A_PATHS: >-
         tests/tools/test_cp3_bootproof.py
-
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
 
     steps:
       - &checkout
@@ -344,7 +333,6 @@ jobs:
             --durations=0 --durations-min=1.0 \
             -q --cov=shared --cov=services --cov-report=xml
         env:
-          REDIS_URL: redis://localhost:6379/1
           ENVIRONMENT: test
 
       - name: Upload coverage to Codecov
@@ -366,30 +354,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
     steps:
       - *checkout
       - *setup-python
       - *install
 
       - name: Run tests (serial pass)
-        # `serial`-marked tests are timing- or shared-external-state-sensitive
-        # (real Redis DB 1 keys, uncontended wall-clock assertions — see the
-        # `serial` marker in pyproject.toml). Running them with no concurrent
-        # workers removes the cross-worker races; running them in their OWN JOB
-        # additionally gives them a Redis service container that no parallel
-        # pass has been writing to, which is strictly more isolation than the
-        # old same-job second pass had.
+        # `serial`-marked tests are timing- or shared-state-sensitive
+        # (uncontended wall-clock assertions — see the `serial` marker in
+        # pyproject.toml). Running them with no concurrent workers removes the
+        # cross-worker races; running them in their OWN JOB keeps them off a
+        # runner a parallel pass has been loading, which is strictly more
+        # isolation than the old same-job second pass had.
         #
         # The whole tree is the target (no shard paths): the marker is the
         # partition here, and restricting the paths as well would make a
@@ -419,7 +395,6 @@ jobs:
             --durations=0 --durations-min=1.0 \
             -q --cov=shared --cov=services --cov-report=xml
         env:
-          REDIS_URL: redis://localhost:6379/1
           ENVIRONMENT: test
 
       - name: Upload coverage to Codecov
@@ -500,7 +475,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -e ".[dev]"
-          pip install mypy types-redis types-requests
+          pip install mypy types-requests
 
       - name: Run mypy
         run: mypy shared/ --ignore-missing-imports --no-error-summary || true

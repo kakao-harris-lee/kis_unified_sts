@@ -38,8 +38,9 @@ genuinely-unsafe tests are marked `@pytest.mark.serial` (registered in
 concurrent worker to race them. xdist workers are separate **processes**, so
 in-process singletons are already isolated; the only cross-worker hazards are
 *external* shared state, which the serial pass removes. The two Redis entries
-this list carried (`test_graceful_shutdown.py`, `test_redis_tls.py`) are gone —
-since 2026-12-25 no test in the tree opens a Redis connection:
+this list carried (`test_graceful_shutdown.py`, `test_redis_tls.py`) went on
+2026-12-25, and Redis itself on 2026-12-26 — no test in the tree opens an
+external connection:
 
 - `tests/unit/kis/test_rate_limiter.py::...test_acquire_respects_penalty` — wall-clock timing
 - `tests/unit/dashboard/routes/test_health.py::...test_caches_response_1s` — 1s cache window
@@ -81,7 +82,7 @@ Three things changed, and only the first is new behaviour for any test:
    document describes for `test.yml`.
 
 2. **The other tos suites are hermetic and went straight to `-n auto`.**
-   `tos/tests` has no `.env`, network or Redis; `tos/runtime/tests` is loopback
+   `tos/tests` has no `.env` or network; `tos/runtime/tests` is loopback
    + `tmp_path` only with autouse network/write guards. Neither has any
    `serial`-marked test (the marker is not even registered in their
    `[tool.pytest.ini_options]`, so `--strict-markers` would reject one). xdist
@@ -257,10 +258,11 @@ restores the loader at teardown. `test_loader_env_vars`, `test_loader_security`,
 
 ### There is no opt-out
 
-Hermeticity is unconditional. `KIS_RUN_LIVE_INFRA_TESTS=1` lifts the **Redis
-gate** and nothing else: it un-skips the `live_infra` tests and lets
-`pytest_runtest_setup` ping Redis. It does not load a `.env`, does not restore
-`KIS_*`/`TELEGRAM_*`, and does not unpin the config or token-cache directories.
+Hermeticity is unconditional. `KIS_RUN_LIVE_INFRA_TESTS=1` lifts the
+**live-infra gate** and nothing else: it un-skips the `live_infra` tests, of
+which there are none today (`tests/conftest.py::_LIVE_INFRA_TEST_PATHS` is
+empty). It does not load a `.env`, does not restore `KIS_*`/`TELEGRAM_*`, and
+does not unpin the config or token-cache directories.
 
 The two used to share one switch, and that made the one CI job which always
 opts in — `performance`, which injects `KIS_RUN_LIVE_INFRA_TESTS=1` — the only
@@ -269,15 +271,13 @@ different questions:
 
 | question | answered by |
 | --- | --- |
-| may a test talk to real Redis? | `live_infra_enabled()` |
+| may a test talk to real external infrastructure? | `live_infra_enabled()` |
 | may this process hold real broker credentials? | always no |
 
 Nothing in `tests/` needs real broker credentials; the probe harness that does
 live KIS calls is under `tools/`, outside the pytest tree, so there is no
-third mode to support. Redis settings are unaffected by the scrub, which
-touches only `KIS_*` and `TELEGRAM_*`: CI injects `REDIS_HOST`/`PORT`/`DB`
-explicitly, and their defaults (`localhost:6379` db 1, no password) already
-match this host.
+third mode to support. Infrastructure settings are unaffected by the scrub,
+which touches only `KIS_*` and `TELEGRAM_*`.
 
 `tests/unit/config/test_dotenv_hermeticity.py` asserts all of the above, and
 proves the loader half in subprocesses with the switch *off*, so it still

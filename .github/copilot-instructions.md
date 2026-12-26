@@ -146,7 +146,6 @@ lint-imports
 | `KIS_FUTURES_APP_KEY`, `KIS_FUTURES_APP_SECRET`, `KIS_FUTURES_ACCOUNT_NO` | Futures KIS API credentials         |
 | `KIS_STOCK_MARKET`, `KIS_FUTURES_MARKET`                                  | Trading mode (`real`/`mock`)        |
 | `KIS_CONFIG_DIR`                                                          | Override config directory path      |
-| `REDIS_*`                                                                 | Infrastructure settings (DB 1)      |
 | `DASHBOARD_API_KEY`, `DASHBOARD_REQUIRE_AUTH`, `DASHBOARD_HOST_PORT`      | Dashboard auth + the one host web port |
 | `TOS_OPERATOR_PROJECTION_DIR` / `_PATH`                                   | Host dir ↔ container path pair for the operator projection (set both or neither) |
 | `KIS_APP_KEY`, `KIS_APP_SECRET`                                           | Legacy single-account compatibility |

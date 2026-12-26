@@ -21,7 +21,7 @@ model: sonnet
 
 | 워크플로우 | 트리거 | 역할 |
 |-----------|--------|------|
-| `test.yml` | push/PR (tos·docs 경로 제외), weekly cron | 정식 전체 스위트: 샤딩된 병렬(not serial) + serial 2-pass, Redis 사이드카, `lint`·`type-check` |
+| `test.yml` | push/PR (tos·docs 경로 제외), weekly cron | 정식 전체 스위트: 샤딩된 병렬(not serial) + serial 2-pass, `lint`·`type-check` |
 | `ruff.yml` | push/PR, 경로 게이팅 없음 | **필수 체크** `ruff` — `test.yml` 이 tos·docs 경로에서 비껴가므로 별도 워크플로우다 |
 | `tos-gate.yml` | push/PR, 경로 게이팅 없음 | **필수 체크** `tos-gate` — 내용은 `tools/tos_redigest.py --check`. 잡 이름을 바꾸거나 삭제하면 모든 PR 이 오지 않는 체크를 기다린다 |
 | `tos-firewall.yml` | push/PR, 경로 게이팅 없음 | **필수 체크** `tos-firewall` — `tos-firewall-gates`(AST 게이트 + `lint-imports`) · `tos-firewall-tests` · `tos-firewall-static`(mypy) |
@@ -38,7 +38,7 @@ model: sonnet
   워크플로우 자신)로 게이트해 일반 코드 PR을 느리게 하지 않는다. push/PR 양쪽에
   같은 목록을 쓸 땐 YAML 앵커(`&paths`/`*paths`)로 DRY.
 - **2-pass 충실 재현**: CI 스모크는 반드시 `-m "not serial"` → `-m serial`
-  2-pass로 돈다. 단일 패스(`pytest -q`)는 serial 테스트(공유 Redis 상태/순서
+  2-pass로 돈다. 단일 패스(`pytest -q`)는 serial 테스트(순서·시간
   민감)를 섞어 깨뜨린다. (test-reliability-engineer 참조)
 - **fail-fast 백스톱**: 잡에 `timeout-minutes`, 테스트엔
   `--timeout=180 --timeout-method=thread`로 행(hang) 테스트를 이름과 함께 실패.

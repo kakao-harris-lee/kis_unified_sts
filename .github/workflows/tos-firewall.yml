@@ -234,7 +234,7 @@ jobs:
       #   tos/tests          119.8s serial -> 48.4s   (9657 tests, 0 failures)
       #   tos/runtime/tests  338.3s serial -> 93.7s   (3697 passed both ways)
       # The suites are hermetic by construction (tos/tests: no .env, no
-      # network, no Redis; tos/runtime/tests: loopback + tmp_path only, with
+      # network; tos/runtime/tests: loopback + tmp_path only, with
       # autouse network/write guards in its conftest), so the usual
       # cross-worker hazard — external shared state — does not exist here.
       # xdist workers talk to the controller over execnet PIPES, not sockets,
@@ -277,7 +277,7 @@ jobs:
       # tools/tos_size_budget.py) and the EV-L3 crash/restart battery under
       # tests/tos_l3/. They
       # need no runtime stack (imports are stdlib + pytest + pyyaml only —
-      # already installed above) and no Redis, so they live here rather than in
+      # already installed above), so they live here rather than in
       # the legacy `test` job in .github/workflows/test.yml, which is now
       # path-gated away from tos/doc changes and would otherwise be the only
       # thing gating a tos-only PR.

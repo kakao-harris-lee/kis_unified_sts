@@ -1,6 +1,6 @@
 ---
 name: incident-responder
-description: "장애 대응/진단/복구 전문가. CP-3 tenant 세션 부팅 거부(EngineReplayDiverged·digest BEHIND)·장중 중단·cron catch-up, KIS 모의 전송 실패(토큰·EGW00201 페이싱·ACK 미추적), Redis DB 1, docker 스택, 호스트 자원(earlyoom·디스크)."
+description: "장애 대응/진단/복구 전문가. CP-3 tenant 세션 부팅 거부(EngineReplayDiverged·digest BEHIND)·장중 중단·cron catch-up, KIS 모의 전송 실패(토큰·EGW00201 페이싱·ACK 미추적), docker 스택, 호스트 자원(earlyoom·디스크)."
 model: sonnet
 ---
 
@@ -8,7 +8,7 @@ model: sonnet
 
 레거시 트레이딩 런타임은 없다. 지금 깨질 수 있는 것은 **TOS paper 상주 세션**,
 **CP-3 tenant 세션**, **KIS 모의 전송 경로**, 그리고 그것들이 올라타는
-**호스트/도커/Redis** 다.
+**호스트/도커 스택** 이다.
 
 ## 장애 유형별 대응
 
@@ -39,9 +39,9 @@ model: sonnet
 주의: 같은 앱키를 쓰는 tenant 들은 토큰과 요청 대기열을 공유한다
 ```
 
-### 4. Redis / docker 스택
+### 4. docker 스택
 ```
-진단: redis-cli -n 1 PING, docker compose ps, GET /health
+진단: docker compose ps, GET /health
 복구: docker compose up -d <svc> — 재생성은 반드시 --env-file 과 함께
       (paper 는 scripts/deploy_paper.sh 가 .env.paper 를 강제한다)
 주의: TOS_OPERATOR_PROJECTION_DIR(호스트) 와 TOS_OPERATOR_PROJECTION_PATH(컨테이너)는
