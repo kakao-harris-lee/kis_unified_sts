@@ -50,7 +50,7 @@ def daily_after_cost_krw(
     # SAFETY: 재생된 거래일 전부를 0 으로 깔고 시작한다 — 거래가 있던 날만 표본에 넣으면 √252 연율화가 «거래한 날» 을 1년치로 세어 Sharpe 를 거래 빈도만큼 부풀리고(20거래일 중 2일 거래에서 33.67 대 4.87), 블록 부트스트랩의 블록도 달력의 연속이 아니게 된다
     totals: dict[str, Decimal] = dict.fromkeys(session_days, Decimal(0))
     traded = 0
-    forced = Decimal(0)
+    forced: dict[str, Decimal] = {}
     for trade in pnl.get("trades") or []:
         if not isinstance(trade, Mapping):
             continue
@@ -59,15 +59,15 @@ def daily_after_cost_krw(
             if HALT_COSTS_UNSET not in halts:
                 halts.append(HALT_COSTS_UNSET)
             continue
-        if trade.get("forced_close"):
-            # SAFETY: 마지막 봉에서 강제 청산된 거래는 체결이 아니라 평가다 — 일별 표본에 넣으면 구간 끝에 열려 있던 포지션의 미실현 손익이 그날의 «실현» 손익으로 서고, 보수 모델에서는 관통도 불리한 틱도 없이 종가에 체결된 셈이 된다(계획 §4.3 «보유 중 평가손익과 미청산은 별도 보고»)
-            forced += net
-            continue
         # SAFETY: 진입한 날에 올린다 — 날을 넘겨 청산된 거래를 청산일에 올리면 그날 포지션을 열지도 않은 세션의 줄에 손익이 서고, 일별 Sharpe 의 표본 하나가 통째로 엉뚱한 날짜에 선다
         day = str(trade.get("entry_time_kst") or "")[:10]
         if len(day) != 10:
             if HALT_COSTS_UNSET not in halts:
                 halts.append(HALT_COSTS_UNSET)
+            continue
+        if trade.get("forced_close"):
+            # SAFETY: 마지막 봉에서 강제 청산된 거래는 체결이 아니라 평가다 — 일별 표본에 넣으면 구간 끝에 열려 있던 포지션의 미실현 손익이 그날의 «실현» 손익으로 서고, 보수 모델에서는 관통도 불리한 틱도 없이 종가에 체결된 셈이 된다(계획 §4.3 «보유 중 평가손익과 미청산은 별도 보고»)
+            forced[day] = forced.get(day, Decimal(0)) + net
             continue
         totals[day] = totals.get(day, Decimal(0)) + net
         traded += 1
@@ -78,7 +78,7 @@ def daily_after_cost_krw(
         daily=[(day, totals[day]) for day in sorted(totals)],
         halts=tuple(halts),
         trades=traded,
-        forced_close_after_cost_krw=forced,
+        forced_close_by_day=tuple((day, forced[day]) for day in sorted(forced)),
     )
 
 
@@ -89,7 +89,12 @@ class DailySample:
     daily: list[tuple[str, Decimal]]
     halts: tuple[str, ...]
     trades: int
-    forced_close_after_cost_krw: Decimal
+    #: 강제 종결된 거래의 진입일별 금액 — 구간을 잘라 보고하려면 날이 있어야 한다.
+    forced_close_by_day: tuple[tuple[str, Decimal], ...]
+
+    @property
+    def forced_close_after_cost_krw(self) -> Decimal:
+        return sum((value for _day, value in self.forced_close_by_day), Decimal(0))
 
 
 def block_bootstrap_totals(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from datetime import date
@@ -185,26 +186,48 @@ def test_the_periods_cut_the_days_the_plan_declares(
 
 
 def _run_of(
-    tree_key: str, daily: dict[str, int], *, halts: tuple[str, ...] = ()
+    tree_key: str,
+    daily: dict[str, int],
+    *,
+    code: str = FIRST_CODE,
+    halts: tuple[str, ...] = (),
+    trips: int = 1,
+    forced: dict[str, int] | None = None,
 ) -> rsa.Run:
+    """한 트리 · 한 창의 실행 — ``forced`` 는 그 날 강제 종결 한 건과 그 금액이다."""
+    forced = forced or {}
     return rsa.Run(
         tree_key=tree_key,
-        code=FIRST_CODE,
-        fill_model_id="next_bar_price",
+        code=code,
+        fill_model_id=NEXT_BAR_MODEL,
         frame_sessions=tuple(sorted(daily)),
         decided_sessions=tuple(sorted(daily)),
-        trades_by_day=dict.fromkeys(daily, 1),
+        trades_by_day={
+            day: trips + (1 if day in forced else 0) for day in sorted(daily)
+        },
         dropped_sessions=(),
         halts=halts,
         daily=tuple((day, Decimal(value)) for day, value in sorted(daily.items())),
+        forced_trades_by_day=dict.fromkeys(forced, 1),
+        forced_by_day={day: Decimal(value) for day, value in forced.items()},
     )
+
+
+def _rows_of(runs: list[rsa.Run]) -> dict[tuple[str, str], dict[str, object]]:
+    return {
+        (str(row["period"]), str(row["series"])): row
+        for row in rsa._metrics_rows(
+            rsa.SamplePlan.model_validate(_plan_document()),
+            runs,
+            rc.load_research_assumptions().daily_metrics,
+        )
+    }
 
 
 def test_combined_is_the_two_directions_of_the_same_day_and_diff_is_the_baseline_gap() -> (
     None
 ):
     """합산은 같은 날 두 방향의 합, 차이는 기준선과의 일별 차 — 손으로 센 값과 같다."""
-    plan = rsa.SamplePlan.model_validate(_plan_document())
     early, late = str(FIRST_DAYS[1]), str(SECOND_DAYS[1])
     runs = [
         _run_of("long", {early: 300, late: -100}),
@@ -218,12 +241,7 @@ def test_combined_is_the_two_directions_of_the_same_day_and_diff_is_the_baseline
     assert series["combined"] == {early: Decimal(350), late: Decimal(-80)}
     assert series["baseline_combined"] == {early: Decimal(150), late: Decimal(-80)}
     assert series["diff"] == {early: Decimal(200), late: Decimal(0)}
-    rows = {
-        (row["period"], row["series"]): row
-        for row in rsa._metrics_rows(
-            plan, runs, rc.load_research_assumptions().daily_metrics
-        )
-    }
+    rows = _rows_of(runs)
     assert rows[("early", "combined")]["days"] == 1
     assert rows[("early", "combined")]["total_after_cost_krw"] == "350"
     assert rows[("both", "diff")]["total_after_cost_krw"] == "200"
@@ -232,23 +250,111 @@ def test_combined_is_the_two_directions_of_the_same_day_and_diff_is_the_baseline
 
 def test_a_halted_run_keeps_its_reason_and_gets_no_metric() -> None:
     """가정이 비어 멈춘 실행이 든 구간은 지표를 내지 않는다 — 0 으로 채우지 않는다."""
-    plan = rsa.SamplePlan.model_validate(_plan_document())
     runs = [
         _run_of("long", {str(FIRST_DAYS[1]): 300}, halts=("SLIPPAGE_UNSET",)),
         _run_of("short", {str(FIRST_DAYS[1]): 50}),
     ]
 
-    rows = {
-        (row["period"], row["series"]): row
-        for row in rsa._metrics_rows(
-            plan, runs, rc.load_research_assumptions().daily_metrics
-        )
-    }
+    rows = _rows_of(runs)
 
     assert rows[("early", "long")]["halts"] == [f"long:{FIRST_CODE}:SLIPPAGE_UNSET"]
     assert "sharpe_daily_annualized" not in rows[("early", "long")]
     assert "total_after_cost_krw" not in rows[("early", "long")]
     assert rows[("early", "short")]["halts"] == []
+
+
+def test_a_window_without_a_round_trip_halts_only_the_periods_it_covers() -> None:
+    """한 창의 왕복이 0건이어도 다른 구간의 그 계열은 지표를 낸다 — 그 창의 날은 0 으로 센다."""
+    early, late = str(FIRST_DAYS[1]), str(SECOND_DAYS[1])
+    runs = [
+        _run_of("long", {early: 300}),
+        _run_of("long", {late: -100}, code=SECOND_CODE),
+        _run_of("short", {early: 0}, trips=0),
+        _run_of("short", {late: 50}, code=SECOND_CODE),
+    ]
+
+    rows = _rows_of(runs)
+
+    assert rows[("early", "short")]["halts"] == [HALT_NO_DAILY_SAMPLE]
+    assert rows[("early", "short")]["days"] == 1
+    assert "total_after_cost_krw" not in rows[("early", "short")]
+    assert rows[("late", "short")]["halts"] == []
+    assert rows[("late", "short")]["total_after_cost_krw"] == "50"
+    assert rows[("both", "short")]["days"] == 2
+    assert rows[("both", "short")]["total_after_cost_krw"] == "50"
+    assert rows[("both", "combined")]["halts"] == []
+
+
+def test_the_forced_close_is_cut_by_period_and_left_out_of_the_round_trip_count() -> (
+    None
+):
+    """강제 종결은 구간마다 따로 센다 — 지표 줄의 왕복은 일별 표본과 같은 기준이다."""
+    early, late = str(FIRST_DAYS[1]), str(SECOND_DAYS[1])
+    runs = [
+        _run_of("long", {early: 300}, forced={early: -999}),
+        _run_of("long", {late: -100}, code=SECOND_CODE),
+        _run_of("short", {early: 50}),
+        _run_of("short", {late: 20}, code=SECOND_CODE),
+        _run_of("baseline_long", {early: 100}),
+        _run_of("baseline_short", {early: 50}),
+    ]
+
+    rows = _rows_of(runs)
+
+    assert rows[("early", "long")]["forced_close_after_cost_krw"] == "-999"
+    assert rows[("early", "long")]["forced_close_trades"] == 1
+    assert rows[("early", "long")]["trades"] == 1
+    assert rows[("late", "long")]["forced_close_after_cost_krw"] == "0"
+    assert rows[("late", "long")]["forced_close_trades"] == 0
+    assert rows[("late", "long")]["trades"] == 1
+    assert rows[("both", "long")]["forced_close_after_cost_krw"] == "-999"
+    for absent in ("trades", "forced_close_trades", "forced_close_after_cost_krw"):
+        assert absent not in rows[("early", "diff")]
+
+
+def test_the_text_table_shows_the_values_the_pass_line_reads() -> None:
+    """합격선이 읽는 값은 텍스트 표의 그 줄에 있다 — 전문 JSON 을 열지 않아도 된다."""
+    runs = [_run_of("long", {str(FIRST_DAYS[1]): 300, str(SECOND_DAYS[1]): -100})]
+    metrics = rsa._metrics_rows(
+        rsa.SamplePlan.model_validate(_plan_document()),
+        runs,
+        rc.load_research_assumptions().daily_metrics,
+    )
+    judgement = rsa.Judgement(
+        plan=rsa.SamplePlan.model_validate(_plan_document()),
+        plan_sha256="",
+        research_config_sha256="",
+        commit="deadbeef",
+        dirty=True,
+        store=rsa.StoreFacts(
+            digest="", codes=(FIRST_CODE,), sessions=2, bars=240, revisions=()
+        ),
+        trees=(),
+        chain=rsa.Chain(windows=(), absent_days=(), thin_days=()),
+        runs=tuple(runs),
+        counts_only=False,
+        metrics=metrics,
+    )
+
+    table = {
+        (cells[1], cells[2]): cells
+        for cells in (
+            [cell.strip() for cell in line.split("|")]
+            for line in rsa.render_text(judgement).splitlines()
+            if line.count("|") == 12
+        )
+    }
+
+    row = next(
+        item for item in metrics if (item["period"], item["series"]) == ("both", "long")
+    )
+    cells = table[("both", "long")]
+    assert cells[4] == str(row["days"])
+    assert cells[5] == str(row["trades"])
+    assert cells[7] == row["mean_daily_krw"]
+    assert cells[8] == row["worst_day_krw"]
+    assert cells[9] == row["mdd_krw"]
+    assert cells[10] == row["block_bootstrap"]["loss_share"]
 
 
 def test_the_research_cost_source_is_the_research_key_once_it_is_set(
@@ -274,10 +380,31 @@ def test_the_research_cost_source_is_the_research_key_once_it_is_set(
         for run in judgement.runs
         if run.fill_model_id != rp.FILL_MODEL_CONSERVATIVE
     } == {rc.FUTURES_SLIPPAGE_RATIO_SOURCE}
-    # 합성 봉은 신호를 내지 않으므로 남는 사유는 «거래 없음» 하나뿐이어야 한다
-    assert {halt for run in judgement.runs for halt in run.halts} == {
+    assert (
+        judgement.research_config_sha256
+        == hashlib.sha256(rc.RESEARCH_CONFIG.read_bytes()).hexdigest()
+    )
+    # 합성 봉은 신호를 내지 않는다 — «거래 없음» 은 창이 아니라 구간에 붙는다
+    assert {halt for run in judgement.runs for halt in run.halts} == set()
+    assert {halt for row in judgement.metrics for halt in row.get("halts") or ()} == {
         HALT_NO_DAILY_SAMPLE
     }
+
+
+def test_the_daily_series_is_written_to_the_file_and_not_to_stdout(
+    plan: Path, store: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """일별 계열은 ``--out`` 의 전문에만 든다 — 표준 출력에는 구간 줄만 간다."""
+    out = tmp_path / "full"
+    assert _run(plan, store, "--json") == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert _run(plan, store, "--out", str(out)) == 0
+    written = json.loads(next(out.glob("*.json")).read_text(encoding="utf-8"))
+
+    assert "daily" not in shown
+    assert all(rsa.DAILY_SERIES not in row for row in shown["metrics"])
+    assert "daily" in written
+    assert all(rsa.DAILY_SERIES in row for row in written["metrics"])
 
 
 @pytest.mark.parametrize(
