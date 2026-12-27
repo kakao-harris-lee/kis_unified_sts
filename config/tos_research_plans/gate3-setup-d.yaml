@@ -1,0 +1,50 @@
+# Gate 3 판정 계획 — Setup D(VWAP 되돌림) 독립 표본.
+#
+# 이 파일은 사전 등록 문서 `docs/plans/2026-12-26-tos-gate3-setup-d-preregistration.md` 의
+# §3(구간) · §2(표본) 을 기계가 읽는 꼴로 옮긴 것이다. 그 문서는 운영자가 2026-12-27 에
+# 승인했고, **승인 뒤에는 선언 · 구간 · 가정 · 합격선을 바꾸지 않는다** — 이 파일도 바꾸지
+# 않는다. 바꿔야 할 사정이 생기면 문서를 먼저 고치고 그 PR 에서 함께 옮긴다.
+#
+# 쓰는 법: `python -m tools.tos_cp3.research_sample --plan config/tos_research_plans/gate3-setup-d.yaml
+#   --data-root <연구용 저장본> [--counts-only] [--out <저장소 밖 디렉터리>]`
+
+schema: tos.cp3.research-sample-plan/1
+
+# 원장이 아는 상품 이름(`data_manifest.select_codes`)과 만기 규칙의 이름(`get_front_month_code`).
+product: kospi200_mini
+expiry_product: mini
+
+# 선언 둘과 사전 등록 §5 의 기준선 둘 — 기준선은 선언과 진입 조건만 다르다.
+trees:
+  long: config/tos_research_tenants/cp3-research-d-long
+  short: config/tos_research_tenants/cp3-research-d-short
+  baseline_long: config/tos_research_tenants/cp3-research-d-baseline-long
+  baseline_short: config/tos_research_tenants/cp3-research-d-baseline-short
+
+# 표본 범위(문서 §2): 프레임의 첫 · 마지막 세션. 창마다 첫 세션은 웜업이라 결정 세션은
+# 2025-12-17 부터다. 세션당 330봉은 기본 밀도 기준이다.
+first_session: 2025-12-16
+last_session: 2026-12-24
+next_bar_fill_field: close_x100
+min_bars_per_day: 330
+
+# 구간(문서 §3) — 겹치지 않고 양 끝을 포함한다. 판정은 `independent` 에서만 하고, 설계 ·
+# 회색은 참고로만 읽는다(최악 손실은 네 구간 전부에서 본다).
+periods:
+  - name: design # 설계 — 임계값을 고르고 검증한 구간
+    first_day: 2025-12-16
+    last_day: 2026-04-30
+  - name: gray # 회색 — 설계 때 이미 있던 데이터이고 진입 조건을 두 번 바꾼 구간
+    first_day: 2026-05-01
+    last_day: 2026-07-01
+  - name: oos # 독립 앞 — 진입 조건이 마지막으로 바뀐 2026-07-01 의 다음 거래일부터
+    first_day: 2026-07-02
+    last_day: 2026-09-15
+  - name: holdout # holdout — 가장 최근 60 결정 세션, 일관성 선 E2 가 보는 구간
+    first_day: 2026-09-16
+    last_day: 2026-12-24
+
+# 승인된 판정 구간 = 독립 앞 + holdout = 109 결정 세션. 다른 묶음은 적지 않는다 —
+# 등록된 선이 읽는 구간만 낸다(판정 뒤의 분해는 탐색이고 판정을 바꾸지 않는다).
+groups:
+  independent: [oos, holdout]
