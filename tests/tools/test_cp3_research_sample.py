@@ -36,6 +36,9 @@ TREES = {
 
 NEXT_BAR_MODEL = "next_bar_price"
 
+#: 사전 등록 문서 §3 을 옮긴 계획 — 판정이 실제로 읽는 파일이다.
+COMMITTED_PLAN = "config/tos_research_plans/gate3-setup-d.yaml"
+
 METRIC_KEYS = (
     "total_after_cost_krw",
     "mean_daily_krw",
@@ -471,6 +474,39 @@ def test_a_plan_that_does_not_fit_the_sample_is_refused(
     assert _run(path, store, "--counts-only") == 2
 
     assert fragment in capsys.readouterr().err
+
+
+def test_the_committed_plan_is_the_pre_registered_one() -> None:
+    """커밋된 계획이 사전 등록 문서 §2 · §3 그대로인지 — 승인 뒤에는 바꾸지 않는다.
+
+    문서와 파일이 어긋나면 판정이 «등록되지 않은 구간» 에서 수를 내게 된다. 날짜 · 구간 이름 ·
+    묶음 · 트리 넷을 여기서 고정한다(문서: `docs/plans/2026-12-26-tos-gate3-setup-d-preregistration.md`).
+    """
+    plan = rsa.load_plan(rsa.REPO_ROOT / COMMITTED_PLAN)
+
+    assert (plan.product, plan.expiry_product) == ("kospi200_mini", "mini")
+    assert (plan.first_session, plan.last_session) == (
+        date(2025, 12, 16),
+        date(2026, 12, 24),
+    )
+    assert (plan.next_bar_fill_field, plan.min_bars_per_day) == ("close_x100", 330)
+    assert [
+        (period.name, period.first_day, period.last_day) for period in plan.periods
+    ] == [
+        ("design", date(2025, 12, 16), date(2026, 4, 30)),
+        ("gray", date(2026, 5, 1), date(2026, 7, 1)),
+        ("oos", date(2026, 7, 2), date(2026, 9, 15)),
+        ("holdout", date(2026, 9, 16), date(2026, 12, 24)),
+    ]
+    assert plan.groups == {"independent": ["oos", "holdout"]}
+    assert [key for key, _tree in plan.trees.pairs()] == [
+        "long",
+        "short",
+        "baseline_long",
+        "baseline_short",
+    ]
+    for _key, tree in plan.trees.pairs():
+        assert (rsa._tree_path(tree) / "fields.yaml").is_file()
 
 
 def test_the_production_store_root_is_refused(
