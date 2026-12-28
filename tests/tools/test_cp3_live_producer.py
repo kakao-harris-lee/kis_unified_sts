@@ -225,6 +225,7 @@ class FakeQuotes:
         self.market, self.clock, self.page_size = market, clock, page_size
         self.calls = 0
         self.history_calls = 0
+        self.opens = 0
         self.http = None
         self.last_received_kst = clock.now()
         self.fail_next = 0
@@ -290,6 +291,11 @@ class FakeQuotes:
         self._receive()
         return self._visible(day)
 
+    def handed_out(self) -> FakeQuotes:
+        """What the factory answers, counted: a reopened transport is observable."""
+        self.opens += 1
+        return self
+
 
 def _tenant_calendar():
     return calendar_mod.load_runtime_calendar(
@@ -349,7 +355,7 @@ def _build(tmp_path: Path, market: Market, **overrides: Any):
         journal_path=tmp_path / "session" / "journal.jsonl",
         tenant_tree=TENANT_TREE,
         clock=producer_mod.Clock(now=clock.now, sleep=clock.sleep),
-        quotes_factory=lambda _config, _log: quotes,
+        quotes_factory=lambda _config, _log: quotes.handed_out(),
     )
     return producer, clock, quotes
 
@@ -1754,6 +1760,7 @@ def test_a_boot_whose_first_broker_contact_fails_waits_and_then_produces(
 
     assert [e["attempt"] for e in _stage(producer, BOOT_RETRY_STAGE)] == [1, 2]
     assert _journal_rows(producer.journal_path), "the producer published nothing"
+    assert quotes.opens == 3, "the transport was not reopened before each retry"
 
     clean_dir = tmp_path / "clean"
     clean_dir.mkdir()

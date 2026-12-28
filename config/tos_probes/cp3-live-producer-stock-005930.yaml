@@ -55,8 +55,10 @@ attempts: 3
 retry_pause_s: 2.0
 pace_s: 1.1
 # 부팅의 첫 브로커 접촉(씨앗 조회)의 다시 시도 — 값도 근거도 선물 설정과 같다.
-# SAFETY: 2026-12-28 에 이 잎을 포함한 주식 셋이 바로 이 단계에서 끝났다(#1540).
-boot_retry_window_s: 300
+# 창 안의 실제 시도 수와 가장 늦은 성공의 끝 시각 계산은 그 파일의 주석이 정본이다.
+# SAFETY: 창이 짧으면 브로커가 몇 분 흔들린 날 이 잎의 하루가 통째로 없다(#1540).
+boot_retry_window_s: 450
+# SAFETY: 60 초 아래로 내리면 다시 시도가 자기 발급 한도를 깎아 스스로 실패한다.
 boot_retry_pause_s: 65
 max_pages: 20
 # B1a 의 DEFAULT_MIN_BARS_PER_DAY 와 같아야 한다(로더가 단언). 주식 정규장은 390 분

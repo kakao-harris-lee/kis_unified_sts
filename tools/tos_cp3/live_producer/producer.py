@@ -184,10 +184,7 @@ class LiveProducer:
 
     def _open_quotes(self) -> None:
         """Open the transport this boot attempt uses, closing the one before it."""
-        # SAFETY: a new auth manager re-reads the token-cache FILE, which get_token() only
-        # does once per manager. Without that re-read a retry spends another once-a-minute
-        # issuance slot instead of taking the token a sibling leaf on the same app key has
-        # already written (#1540: three stock leaves, one real stock key, one cache).
+        # SAFETY: re-reads the token cache file; a retry must not burn an issuance slot.
         previous = getattr(self, "quotes", None)
         http = getattr(previous, "http", None)
         if http is not None:
@@ -202,9 +199,7 @@ class LiveProducer:
         attempt = 0
         while True:
             attempt += 1
-            # SAFETY: a fresh assembler and digest map per attempt — a half-filled seed
-            # from the failed attempt would reach the manifest as days this session did
-            # not actually read.
+            # SAFETY: a kept assembler would manifest days this attempt never read.
             self.raw_digests.clear()
             self.assembler = StitchedSeed(
                 instrument=self.instrument,
@@ -227,9 +222,7 @@ class LiveProducer:
                 resume = self._now_naive() + timedelta(
                     seconds=self.config.boot_retry_pause_s
                 )
-                # SAFETY: only the transport failure waits. A broker refusal (rt_cd != 0),
-                # a seed window that cannot fill, a gate refusal and a capped pagination
-                # end the boot now — waiting cannot change any of them.
+                # SAFETY: an rt_cd refusal must not wait out the window.
                 if str(exc) != TRANSPORT_ERROR or resume > deadline:
                     raise
                 self.log.event(
