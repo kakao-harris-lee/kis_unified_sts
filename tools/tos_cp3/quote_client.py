@@ -65,6 +65,11 @@ def market_allowlist(market: str) -> tuple[ReadOnlyCall, ...]:
 
 BAND_FETCH_STAGE = "band_fetch"
 
+# SAFETY: the producer's boot retry matches on THIS name to tell a transport failure
+# from a broker refusal; a copy of the string in the caller could drift and make the
+# boot retry either swallow an rt_cd refusal or give up on an outage (#1540).
+TRANSPORT_ERROR = "auth_http_or_json_error"
+
 
 def _band_payload_or_none(raw: bytes) -> dict | None:
     """Parse EXACTLY the bytes that were hashed, or ``None``."""
@@ -202,7 +207,7 @@ class Quotes:
                     return [r for r in rows if isinstance(r, dict)]
                 error = "broker_response"
             except (httpx.HTTPError, requests.RequestException, ValueError):
-                error = "auth_http_or_json_error"
+                error = TRANSPORT_ERROR
                 self.recorder.event(
                     {"started_kst": started, "error": error, "params": params}
                 )
