@@ -274,13 +274,16 @@ def stage(tmp_path: Path) -> Iterator[_Stage]:
             os.kill(int(pid_file.read_text().strip()), signal.SIGKILL)
 
 
+@pytest.mark.parametrize(
+    "args", [(_SYMBOL,), (_SYMBOL, "--keep-leaf")], ids=["archive", "keep-leaf"]
+)
 def test_a_symbol_that_is_not_flat_keeps_the_leaf_and_the_approval(
-    stage: _Stage,
+    stage: _Stage, args: tuple[str, ...]
 ) -> None:
     """flat check rc 3 (held, or an order still working) — nothing is touched."""
-    result = stage.run(FAKE_FLAT_RC="3")
+    result = stage.run(*args, FAKE_FLAT_RC="3")
     assert result.returncode == 2, result.stdout + result.stderr
-    assert stage.leaf.is_dir()
+    assert (stage.leaf / "evidence.sqlite3").read_text(encoding="utf-8") == "leaf"
     assert stage.archived() == []
     assert stage.approval.is_file()
     assert stage.sessions() == []

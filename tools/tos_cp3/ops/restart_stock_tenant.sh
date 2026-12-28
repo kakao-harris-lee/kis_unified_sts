@@ -97,7 +97,7 @@ SYM=
 TAG=
 KEEP_LEAF=0
 EXPECT_FP=${CP3_EXPECT_ACCOUNT_FP:-}
-USAGE="사용법: $0 <6자리 종목> [태그] [--keep-leaf] [--expect-account-fingerprint <지문>]"
+USAGE="사용법: $0 <6자리 종목> [태그 | --keep-leaf] [--expect-account-fingerprint <지문>]"
 while [ $# -gt 0 ]; do
   case "$1" in
   --expect-account-fingerprint)
@@ -253,10 +253,16 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$REPO "$PY" -P \
   -m tools.tos_cp3.ops.mock_flat_check "$SYM" \
   --expect-account-fingerprint "$EXPECT_FP" --env-file "$ENV_MOCK" \
   --transport-yaml "$TRANSPORT_CONFIG" || rc=$?
-[ "$rc" = 0 ] ||
+if [ "$rc" != 0 ]; then
+  # SAFETY: `--keep-leaf` 에서는 mock_flatten 을 권하지 않는다 — 그 보유는 이 잎이 아는 포지션일 수 있고, 손으로 팔면 브로커 0주 · 잎 1주로 갈라져 보유 증명이 나오지 않아 그 잎의 청산이 영영 막힌다 (실제 사례 12-03 005930 · docs/plans/2026-12-09-tos-window1-gate-record.md §4 의 4 — 깨끗한 날 0/5, 잎을 바꿔야 풀렸다)
+  [ "$KEEP_LEAF" = 0 ] ||
+    die 2 "평탄하지 않거나(보유 · 미체결 주문) 읽지 못했다 (mock_flat_check rc=$rc) — 잎과 승인을 그대로 두고 재시작하지 않았다.
+--keep-leaf 에서는 mock_flatten 으로 풀지 않는다: 그 보유는 이 잎이 아는 포지션일 수 있고, 손으로 팔면 잎과 브로커가 어긋나 그 잎의 청산이 막힌다.
+보유나 미체결을 안은 채 같은 잎으로 다시 띄우는 것은 런북 §7.2-f 의 손 시작 블록(RUN=2)이고, 그것은 운영자 결정이다"
   die 2 "평탄하지 않거나(보유 · 미체결 주문) 읽지 못했다 (mock_flat_check rc=$rc) — 잎을 그대로 두고 재시작하지 않았다.
 보유가 있으면 먼저: PYTHONPATH=$REPO $PY -P -m tools.tos_cp3.ops.mock_flatten $SYM --expect-account-fingerprint <지문> --env-file $ENV_MOCK --transport-yaml $TRANSPORT_CONFIG
 미체결 주문이 남아 있으면 모의투자 HTS 에서 취소한다 — 런타임에 취소가 없다(#948)"
+fi
 
 # ── 4. 잎 보관 (옮긴다 · 지우지 않는다) ───────────────────────────────────
 if [ "$KEEP_LEAF" = 1 ]; then
