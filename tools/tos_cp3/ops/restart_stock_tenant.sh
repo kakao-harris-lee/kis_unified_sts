@@ -8,7 +8,9 @@
 # 사용법:
 #   CP3_EXPECT_ACCOUNT_FP=<지문> bash tools/tos_cp3/ops/restart_stock_tenant.sh <종목> [태그]
 #   bash tools/tos_cp3/ops/restart_stock_tenant.sh <종목> [태그] --expect-account-fingerprint <지문>
+#   bash tools/tos_cp3/ops/restart_stock_tenant.sh <종목> --keep-leaf
 # <태그> 는 보관되는 잎 이름에만 들어간다(기본 restart) — 왜 치웠는지가 디렉터리 이름에 남는다.
+# --keep-leaf 는 4단계(잎 보관)만 건너뛴다 — 같은 날 같은 잎으로 다시 띄운다. 태그와 함께 줄 수 없다.
 #
 # 무엇을 하는가 (하나라도 어긋나면 멈추고, 그때까지 치운 것은 없다):
 #   1. 지문·종목·주 체크아웃 확인, fetch, **그날 리비전 판정**(운영 구간 고정 — 런북 §7.2-e-1).
@@ -21,6 +23,8 @@
 #      증거 사슬의 것도 아니게 된다. 보유는 mock_flatten.py 로, 미체결 주문은 모의투자 HTS 에서
 #      취소한 뒤(런타임에 취소가 없다 · #948) 이 스크립트를 다시 돌린다.
 #   4. 잎을 `<data>/archive/<종목>.<태그>-<날짜>-<시각>` 으로 **옮긴다**(지우지 않는다).
+#      `--keep-leaf` 면 이 단계만 건너뛰고 잎을 그대로 둔다 — 다음 run 이 그 잎을 잇는다.
+#      이을 잎이 없으면 1 에서 이미 rc 2 로 거부했다(그 경우 다음 run 은 genesis 다).
 #   5. 1 에서 정한 리비전의 새 detached 워크트리 · 다음 run 번호 · 그날 정지 시각(달력에서 읽는다).
 #   6. **러너를 띄우기 전에** 상시 승인 파일을 approvals-archive/ 로 옮긴다. 런타임은 부팅 시점에
 #      그 경로에 있던 것을 결속하므로(bind_at_boot), 나중에 쓰면 `digest_changed_since_bound` 로
@@ -91,8 +95,9 @@ die() { log "FAIL rc=$1 — $2"; exit "$1"; }
 # ── 1. 인자 · 지문 · 종목 ──────────────────────────────────────────────────
 SYM=
 TAG=
+KEEP_LEAF=0
 EXPECT_FP=${CP3_EXPECT_ACCOUNT_FP:-}
-USAGE="사용법: $0 <6자리 종목> [태그] [--expect-account-fingerprint <지문>]"
+USAGE="사용법: $0 <6자리 종목> [태그 | --keep-leaf] [--expect-account-fingerprint <지문>]"
 while [ $# -gt 0 ]; do
   case "$1" in
   --expect-account-fingerprint)
@@ -100,6 +105,7 @@ while [ $# -gt 0 ]; do
     EXPECT_FP=$2
     shift 2
     ;;
+  --keep-leaf) KEEP_LEAF=1; shift ;;
   -h | --help) echo "$USAGE"; exit 0 ;;
   -*) echo "알 수 없는 선택지 '$1'. $USAGE" >&2; exit 2 ;;
   *)
@@ -111,6 +117,11 @@ while [ $# -gt 0 ]; do
     ;;
   esac
 done
+# SAFETY: 태그는 보관 디렉터리 이름에만 쓰인다 — `--keep-leaf` 와 함께 받으면 조용히 버려져, 운영자는 왜 치웠는지 이름에 남겼다고 믿는데 잎은 치워지지도 않는다
+if [ "$KEEP_LEAF" = 1 ] && [ -n "$TAG" ]; then
+  echo "ERROR: --keep-leaf 와 태그 '$TAG' 는 함께 쓸 수 없다 — 태그는 보관되는 잎 이름에만 쓰인다. $USAGE" >&2
+  exit 2
+fi
 TAG=${TAG:-restart}
 case "$SYM" in
 [0-9][0-9][0-9][0-9][0-9][0-9]) ;;
@@ -148,6 +159,11 @@ LC=stock$SUF
 [ -f "$ENV_MOCK" ] || die 2 "$ENV_MOCK 가 없다 (TOS_ENV_MOCK)"
 [ -d "$ST/cp3-sessions" ] || die 2 "$ST/cp3-sessions 가 없다 (CP3_DAILY_STATE=$ST)"
 
+DATA_PARENT=$ST/cp3-setup-d-stock-$SYM-data
+# SAFETY: 이을 잎이 없는 `--keep-leaf` 는 다음 run 을 genesis 로 만든다 — 같은 잎을 잇겠다고 말한 운영자가 새 증거 사슬을 받는다. 아직 아무것도 멈추지 않은 자리에서 거부한다
+[ "$KEEP_LEAF" = 0 ] || [ -d "$DATA_PARENT/$SYM" ] ||
+  die 2 "--keep-leaf 인데 잎 $DATA_PARENT/$SYM 이 없다 — 이을 잎이 없으면 다음 run 은 genesis 다. 아무것도 멈추지 않았다"
+
 # 정지 상한도 **세션 러너가 정본이다** — 120 을 여기에 또 적지 않는다. 읽는 것은 **이 스크립트가
 # 있는 트리**의 러너다(돌고 있는 세션은 그날 리비전의 워크트리에서 떴으므로 다른 판일 수 있다).
 # 상한은 계약이 아니라 기다림의 바닥이고, 두 판이 갈라졌다면 그 사실 자체가 손볼 거리다.
@@ -183,7 +199,6 @@ log "그날 리비전 $SESSION_REF"
 
 TODAY=$(TZ=Asia/Seoul date +%F)
 D=${TODAY//-/}
-DATA_PARENT=$ST/cp3-setup-d-stock-$SYM-data
 CUSTODY_ROOT=$ST/cp3-setup-d-stock$SUF-custody
 TRANSPORT_CONFIG=$ST/cp3-setup-d-stock$SUF-ops/kis_mock_transport.yaml
 PRODUCER_REL=config/tos_probes/cp3-live-producer-stock-$SYM.yaml
@@ -238,13 +253,21 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$REPO "$PY" -P \
   -m tools.tos_cp3.ops.mock_flat_check "$SYM" \
   --expect-account-fingerprint "$EXPECT_FP" --env-file "$ENV_MOCK" \
   --transport-yaml "$TRANSPORT_CONFIG" || rc=$?
-[ "$rc" = 0 ] ||
+if [ "$rc" != 0 ]; then
+  # SAFETY: `--keep-leaf` 에서는 mock_flatten 을 권하지 않는다 — 그 보유는 이 잎이 아는 포지션일 수 있고, 손으로 팔면 브로커 0주 · 잎 1주로 갈라져 보유 증명이 나오지 않아 그 잎의 청산이 영영 막힌다 (실제 사례 12-03 005930 · docs/plans/2026-12-09-tos-window1-gate-record.md §4 의 4 — 깨끗한 날 0/5, 잎을 바꿔야 풀렸다)
+  [ "$KEEP_LEAF" = 0 ] ||
+    die 2 "평탄하지 않거나(보유 · 미체결 주문) 읽지 못했다 (mock_flat_check rc=$rc) — 잎과 승인을 그대로 두고 재시작하지 않았다.
+--keep-leaf 에서는 mock_flatten 으로 풀지 않는다: 그 보유는 이 잎이 아는 포지션일 수 있고, 손으로 팔면 잎과 브로커가 어긋나 그 잎의 청산이 막힌다.
+보유나 미체결을 안은 채 같은 잎으로 다시 띄우는 것은 런북 §7.2-f 의 손 시작 블록(RUN=2)이고, 그것은 운영자 결정이다"
   die 2 "평탄하지 않거나(보유 · 미체결 주문) 읽지 못했다 (mock_flat_check rc=$rc) — 잎을 그대로 두고 재시작하지 않았다.
 보유가 있으면 먼저: PYTHONPATH=$REPO $PY -P -m tools.tos_cp3.ops.mock_flatten $SYM --expect-account-fingerprint <지문> --env-file $ENV_MOCK --transport-yaml $TRANSPORT_CONFIG
 미체결 주문이 남아 있으면 모의투자 HTS 에서 취소한다 — 런타임에 취소가 없다(#948)"
+fi
 
 # ── 4. 잎 보관 (옮긴다 · 지우지 않는다) ───────────────────────────────────
-if [ -d "$DATA_PARENT/$SYM" ]; then
+if [ "$KEEP_LEAF" = 1 ]; then
+  log "잎 유지: $DATA_PARENT/$SYM (다음 run 이 이 잎을 잇는다)"
+elif [ -d "$DATA_PARENT/$SYM" ]; then
   mkdir -p "$DATA_PARENT/archive"
   ARCHIVED=$DATA_PARENT/archive/$SYM.$TAG-$D-$(TZ=Asia/Seoul date +%H%M%S)
   [ -e "$ARCHIVED" ] && die 1 "$ARCHIVED 이 이미 있다 — 덮어쓰지 않는다"
