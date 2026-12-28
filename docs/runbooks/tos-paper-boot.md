@@ -683,9 +683,17 @@ MAIN=/home/deploy/project/kis_unified_sts
 # 밖에서 돌리면 `tools.broker_probes` import 가 ModuleNotFoundError 로 죽는다(cd $MAIN 도 같다).
 export CP3_EXPECT_ACCOUNT_FP=$(set -a; . $MAIN/.env.mock; set +a; PYTHONPATH=$MAIN $MAIN/.venv/bin/python -c \
   "import os;from tools.broker_probes.common import account_fingerprint;print(account_fingerprint(os.environ['KIS_STOCK_ACCOUNT_NO']))")
-bash $MAIN/tools/tos_cp3/ops/restart_stock_tenant.sh <종목> [태그]   # 정지 → 평탄 확인 → 잎 보관 → origin/main 새 run
+bash $MAIN/tools/tos_cp3/ops/restart_stock_tenant.sh <종목> [태그]     # 정지 → 평탄 확인 → 잎 보관 → 그날 리비전 새 run
+bash $MAIN/tools/tos_cp3/ops/restart_stock_tenant.sh <종목> --keep-leaf  # 같은 잎으로 — 4단계(보관)만 건너뛴다
 ```
 
+- **같은 잎이냐 새 잎이냐.** `--keep-leaf` 는 4단계만 건너뛰고 다음 run 이 **그 잎을 잇는다** —
+  그날 런타임이 뜨기 전에 끝났거나(2026-12-28 아침 세 tenant 가 생산자의 토큰 발급 실패로 `rc=3`)
+  잎이 멀쩡할 때 쓴다. **운영 구간 중에는 이쪽이다**: 게이트가 구간 중 잎 보관·교체를 금한다
+  (`docs/plans/2026-12-01-tos-risk-first-gates.md` «구간 중 바꾸지 않는 것»). 잎이 걸렸을 때
+  (`EngineReplayDiverged` · 결정 계약이 바뀐 날 §7.2-f-1)만 보관이고, 구간 중이면 그것은 그 게이트
+  문서의 사고 처리·운영자 재정의를 따른다. 이을 잎이 없으면 **아무것도 멈추기 전에** rc 2 로
+  거부하고(없는 잎을 잇겠다는 것은 genesis 다), 태그와 함께 주면 rc 2 다(태그는 보관 이름에만 쓰인다).
 - **잎은 평탄할 때만 보관한다.** 스크립트는 보관 전에 `tools/tos_cp3/ops/mock_flat_check.py`
   (GET 전용)로 **둘 다** 읽는다 — 그 종목 보유(주식잔고조회 `VTTC8434R`)와 **그날 아직 책에
   남아 있는 주문**(주식일별주문체결조회 `VTTC0081R` · `CCLD_DVSN=00` 전체). 둘 다 **끝까지 걷고**,

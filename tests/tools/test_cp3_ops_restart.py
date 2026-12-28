@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -308,6 +309,43 @@ def test_the_happy_path_archives_then_starts_then_writes_the_approval(
     calls = stage.py_log.read_text(encoding="utf-8").splitlines()
     assert "mock_flat_check" in calls[0]
     assert "write-standing-approval" in calls[-1]
+
+
+def _refused_before_the_restart_began(stage: _Stage) -> None:
+    """Nothing stopped, nothing moved, nothing started: the gate is in step 1."""
+    assert stage.sessions() == []
+    assert stage.approval.is_file()
+    assert stage.archived() == []
+    assert not stage.worktree_rev.exists()
+    assert not stage.py_log.exists()
+
+
+def test_keep_leaf_starts_the_next_run_on_the_same_leaf(stage: _Stage) -> None:
+    """Step 4 only: the leaf stays where it is and the rest of the restart runs."""
+    result = stage.run(_SYMBOL, "--keep-leaf")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (stage.leaf / "evidence.sqlite3").read_text(encoding="utf-8") == "leaf"
+    assert not (stage.data_parent / "archive").exists()
+    session = stage.sessions()[0]
+    assert session.name == f"stock-r1-{stage.date}"
+    assert not stage.approval.exists()
+    assert (session / "approval-saw-render-ok").read_text(encoding="utf-8") == "yes\n"
+
+
+def test_keep_leaf_without_a_leaf_to_continue_is_refused(stage: _Stage) -> None:
+    """No leaf means the next run is genesis — the opposite of what was asked for."""
+    shutil.rmtree(stage.leaf)
+    result = stage.run(_SYMBOL, "--keep-leaf")
+    assert result.returncode == 2, result.stdout + result.stderr
+    _refused_before_the_restart_began(stage)
+
+
+def test_keep_leaf_with_a_tag_is_refused(stage: _Stage) -> None:
+    """A tag names an archive directory; keeping the leaf makes none."""
+    result = stage.run(_SYMBOL, "token-retry", "--keep-leaf")
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert stage.leaf.is_dir()
+    _refused_before_the_restart_began(stage)
 
 
 def test_a_failed_approval_write_prints_the_command_that_recovers_it(
