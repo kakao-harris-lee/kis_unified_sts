@@ -65,9 +65,7 @@ def market_allowlist(market: str) -> tuple[ReadOnlyCall, ...]:
 
 BAND_FETCH_STAGE = "band_fetch"
 
-# SAFETY: the producer's boot retry matches on THIS name to tell a transport failure
-# from a broker refusal; a copy of the string in the caller could drift and make the
-# boot retry either swallow an rt_cd refusal or give up on an outage (#1540).
+# SAFETY: the boot retry matches this name; a copy in the caller could drift.
 TRANSPORT_ERROR = "auth_http_or_json_error"
 
 
