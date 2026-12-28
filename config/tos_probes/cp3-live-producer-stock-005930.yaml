@@ -54,6 +54,10 @@ request_timeout_s: 10
 attempts: 3
 retry_pause_s: 2.0
 pace_s: 1.1
+# 부팅의 첫 브로커 접촉(씨앗 조회)의 다시 시도 — 값도 근거도 선물 설정과 같다.
+# SAFETY: 2026-12-28 에 이 잎을 포함한 주식 셋이 바로 이 단계에서 끝났다(#1540).
+boot_retry_window_s: 300
+boot_retry_pause_s: 65
 max_pages: 20
 # B1a 의 DEFAULT_MIN_BARS_PER_DAY 와 같아야 한다(로더가 단언). 주식 정규장은 390 분
 # (15:20~15:30 은 종가 단일가)이라 005930 은 통과한다.

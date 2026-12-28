@@ -228,6 +228,7 @@ class FakeQuotes:
         self.http = None
         self.last_received_kst = clock.now()
         self.fail_next = 0
+        self.fail_error = quote_client.TRANSPORT_ERROR
         self.hold_until: dict[datetime, float] = {}
         self.band_calls = 0
         self.band_fail_next = 0
@@ -261,7 +262,7 @@ class FakeQuotes:
         self.last_received_kst = self.clock.now()
         if self.fail_next:
             self.fail_next -= 1
-            raise RuntimeError("auth_http_or_json_error")
+            raise RuntimeError(self.fail_error)
 
     def page(self, symbol: str, day: date, cursor: str = "") -> list[dict]:
         self.poll_started.append(self.clock.now())
@@ -1732,6 +1733,74 @@ def test_item5_a_transport_failure_is_counted_and_the_minute_continues(
     producer.finish()
     assert producer.counters.fetch_error == 1
     assert producer.counters.published > 1
+
+
+BOOT_RETRY_STAGE = "boot_seed_retry"
+
+
+@pytest.mark.serial
+def test_a_boot_whose_first_broker_contact_fails_waits_and_then_produces(
+    tmp_path: Path, market: Market
+) -> None:
+    """#1540: the 2026-12-28 outage shape — the seed query fails, then succeeds."""
+    retried_dir = tmp_path / "retried"
+    retried_dir.mkdir()
+    producer, _clock, quotes = _build(retried_dir, market)
+    quotes.fail_next = 2
+
+    producer.boot()
+    producer.run_session()
+    producer.finish()
+
+    assert [e["attempt"] for e in _stage(producer, BOOT_RETRY_STAGE)] == [1, 2]
+    assert _journal_rows(producer.journal_path), "the producer published nothing"
+
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    clean, _clock2, _quotes2 = _build(clean_dir, market)
+    clean.boot()
+    assert (
+        producer.manifest.sha256 == clean.manifest.sha256
+    ), "the retried boot's seed differs from a boot that never retried"
+
+
+def test_a_boot_whose_broker_never_returns_ends_with_the_same_error(
+    tmp_path: Path, market: Market
+) -> None:
+    """Past the window the producer dies exactly as it did before (runner ABORT)."""
+    producer, clock, quotes = _build(
+        tmp_path, market, boot_retry_window_s=200.0, boot_retry_pause_s=65.0
+    )
+    quotes.fail_next = 99
+    started = clock.moment
+
+    with pytest.raises(RuntimeError) as caught:
+        producer.boot()
+
+    assert str(caught.value) == quote_client.TRANSPORT_ERROR
+    assert not producer.journal_path.exists()
+    assert [event["attempt"] for event in _stage(producer, BOOT_RETRY_STAGE)] == [
+        1,
+        2,
+        3,
+    ]
+    assert (clock.moment - started).total_seconds() < 200.0
+
+
+def test_a_broker_refusal_at_boot_is_not_waited_out(
+    tmp_path: Path, market: Market
+) -> None:
+    """``rt_cd`` != 0 is a refusal: waiting cannot change it, so nothing waits."""
+    producer, clock, quotes = _build(tmp_path, market)
+    quotes.fail_next, quotes.fail_error = 1, "broker_response"
+    started = clock.moment
+
+    with pytest.raises(RuntimeError) as caught:
+        producer.boot()
+
+    assert str(caught.value) == "broker_response"
+    assert _stage(producer, BOOT_RETRY_STAGE) == []
+    assert (clock.moment - started).total_seconds() < producer.config.boot_retry_pause_s
 
 
 @pytest.mark.serial

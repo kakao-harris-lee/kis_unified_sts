@@ -35,6 +35,8 @@ _REQUIRED: tuple[tuple[str, type], ...] = (
     ("attempts", int),
     ("retry_pause_s", float),
     ("pace_s", float),
+    ("boot_retry_window_s", float),
+    ("boot_retry_pause_s", float),
     ("max_pages", int),
     ("min_bars_per_day", int),
     ("max_seed_calendar_days", int),
@@ -99,6 +101,8 @@ class LiveProducerConfig:
     attempts: int
     retry_pause_s: float
     pace_s: float
+    boot_retry_window_s: float
+    boot_retry_pause_s: float
     max_pages: int
     min_bars_per_day: int
     max_seed_calendar_days: int

@@ -71,7 +71,7 @@ from tools.tos_cp3.produce_fields import (  # noqa: E402
     resolve_contract_spec,
     resolve_open_anchor,
 )
-from tools.tos_cp3.quote_client import KST  # noqa: E402
+from tools.tos_cp3.quote_client import KST, TRANSPORT_ERROR  # noqa: E402
 from tools.tos_cp3.stitch import (  # noqa: E402
     STITCH_FILENAME,
     StitchManifest,
@@ -175,28 +175,74 @@ class LiveProducer:
         self.journal = ObservationJournal(
             self.journal_path, clock=lambda: int(self.clock.now().timestamp() * 1000)
         )
-        self.quotes = self.quotes_factory(self.config, self.log)
-
-        self.assembler = StitchedSeed(
-            instrument=self.instrument,
-            target=self.target,
-            product=self.config.front_month_product,
-            fetch_day=self._fetch_day,
-        )
-        self.seed = build_seed(
-            target=self.target,
-            calendar=self.calendar,
-            document=self.document,
-            grids=self.grids,
-            min_bars_per_day=self.config.min_bars_per_day,
-            max_calendar_days=self.config.max_seed_calendar_days,
-            fetch_day=self._fetch_day,
-            assembler=self.assembler,
-        )
+        self._open_quotes()
+        self.seed = self._build_seed()
         self._store_unadjusted_seed()
         self.manifest = self._write_manifest()
         self.log.event({"stage": "seed", **self._seed_lineage()})
         self._boot_today()
+
+    def _open_quotes(self) -> None:
+        """Open the transport this boot attempt uses, closing the one before it."""
+        # SAFETY: a new auth manager re-reads the token-cache FILE, which get_token() only
+        # does once per manager. Without that re-read a retry spends another once-a-minute
+        # issuance slot instead of taking the token a sibling leaf on the same app key has
+        # already written (#1540: three stock leaves, one real stock key, one cache).
+        previous = getattr(self, "quotes", None)
+        http = getattr(previous, "http", None)
+        if http is not None:
+            http.close()
+        self.quotes = self.quotes_factory(self.config, self.log)
+
+    def _build_seed(self) -> Seed:
+        """The boot's first broker contact, retried while the broker is unreachable."""
+        deadline = self._now_naive() + timedelta(
+            seconds=self.config.boot_retry_window_s
+        )
+        attempt = 0
+        while True:
+            attempt += 1
+            # SAFETY: a fresh assembler and digest map per attempt — a half-filled seed
+            # from the failed attempt would reach the manifest as days this session did
+            # not actually read.
+            self.raw_digests.clear()
+            self.assembler = StitchedSeed(
+                instrument=self.instrument,
+                target=self.target,
+                product=self.config.front_month_product,
+                fetch_day=self._fetch_day,
+            )
+            try:
+                return build_seed(
+                    target=self.target,
+                    calendar=self.calendar,
+                    document=self.document,
+                    grids=self.grids,
+                    min_bars_per_day=self.config.min_bars_per_day,
+                    max_calendar_days=self.config.max_seed_calendar_days,
+                    fetch_day=self._fetch_day,
+                    assembler=self.assembler,
+                )
+            except RuntimeError as exc:
+                resume = self._now_naive() + timedelta(
+                    seconds=self.config.boot_retry_pause_s
+                )
+                # SAFETY: only the transport failure waits. A broker refusal (rt_cd != 0),
+                # a seed window that cannot fill, a gate refusal and a capped pagination
+                # end the boot now — waiting cannot change any of them.
+                if str(exc) != TRANSPORT_ERROR or resume > deadline:
+                    raise
+                self.log.event(
+                    {
+                        "stage": "boot_seed_retry",
+                        "attempt": attempt,
+                        "why": str(exc),
+                        "resume": str(resume),
+                        "deadline": str(deadline),
+                    }
+                )
+                self.clock.sleep(self.config.boot_retry_pause_s)
+                self._open_quotes()
 
     def _fetch_day(self, day: date, contract: str) -> list[dict]:
         """One day's raw rows, fingerprinted for the manifest as they arrive."""
