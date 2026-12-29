@@ -29,6 +29,7 @@ SYMBOL = "000660"
 OFF_TREE = "cp3-setup-d-stock-005930"
 
 FUTURES_TREE = "cp3-setup-d-long"
+FUTURES_RESEARCH_TREE = "config/tos_research_tenants/cp3-research-d-long"
 FUTURES_SYMBOL = "A05610"
 FUTURES_BARS_CSV = (
     REPO_ROOT / "tests" / "fixtures" / "tos" / "replay" / "bars" / "A05610.csv.gz"
@@ -62,8 +63,8 @@ def shipped_bindings() -> dict[str, Any]:
     return dict(document["strategies"]["setup_d_long.strategy"]["bindings"])
 
 
-#: 이 가격대(5,000,000~19,999,999 ×100)의 호가 단위. 기본 걸음은 이 격자 위에 있어야 한다 —
-#: 트리의 기준가 칸이 `close_tick_x100`(#1390) 이라 격자 아래 걸음은 포지션 가격에 보이지 않는다.
+# SAFETY: 이 가격대(5,000,000~19,999,999 ×100)의 호가 단위. 기본 걸음은 이 격자 위에 있어야 한다 —
+# 트리의 기준가 칸이 `close_tick_x100`(#1390) 이라 격자 아래 걸음은 포지션 가격에 보이지 않는다.
 TICK_WON = 100.0
 
 
@@ -271,6 +272,42 @@ def test_the_conservative_scenario_halts_while_an_assumption_is_unset(
             "--bars-csv",
             str(FUTURES_BARS_CSV),
             "--conservative-fill",
+        ]
+    )
+
+    assert code == 2
+
+
+def test_a_futures_research_run_halts_when_its_own_slippage_is_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """연구 값이 비어 있으면 단위와 뜻이 다른 공용 값으로 돌지 않고 거부한다."""
+    _read_assumptions_from(
+        monkeypatch,
+        _assumptions_without(tmp_path, "cost_assumptions", "futures_slippage_ratio"),
+    )
+    execution = yaml.safe_load(hp._EXECUTION_CONFIG.read_text(encoding="utf-8"))
+    execution["cost_assumptions"]["hypothetical_slippage"] = 0.01
+    execution_path = tmp_path / "execution.yaml"
+    execution_path.write_text(yaml.safe_dump(execution), encoding="utf-8")
+    build = hp.build_hypothetical_pnl
+
+    def with_shared_costs(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs["config_path"] = execution_path
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(hp, "build_hypothetical_pnl", with_shared_costs)
+
+    code = rp.main(
+        [
+            "--tree",
+            FUTURES_RESEARCH_TREE,
+            "--symbol",
+            FUTURES_SYMBOL,
+            "--bars-csv",
+            str(FUTURES_BARS_CSV),
+            "--next-bar-fill-field",
+            "close_x100",
         ]
     )
 
