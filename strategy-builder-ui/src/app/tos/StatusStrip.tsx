@@ -31,10 +31,12 @@ interface StatusStripProps {
   symbols: SymbolsRead;
   /** Read for its window alone — the journal itself is rendered by DaysJournal. */
   days: DaysRead;
+  /** Whether the session listing is pending, failed, or has resolved (including to an empty list). */
+  sessionState: 'loading' | 'error' | 'ready';
   /**
-   * The trading day of the session the lower sections describe, or `null` while
-   * the listing has not resolved one. Only the DAY is needed here; which
-   * session it is belongs to the picker.
+   * The trading day of the session the lower sections describe, or `null` when
+   * the resolved listing selected no session. Only the DAY is needed here;
+   * which session it is belongs to the picker.
    */
   sessionDay: string | null;
   /**
@@ -240,6 +242,7 @@ export default function StatusStrip({
   symbols,
   days,
   sessionDay,
+  sessionState,
   stateLabel,
 }: StatusStripProps) {
   const board = status.document;
@@ -262,11 +265,13 @@ export default function StatusStrip({
   const supportingReads = [
     { label: '종목 기록', state: symbols.state },
     { label: '거래 일지', state: days.state },
+    { label: '세션 목록', state: sessionState },
   ];
   const failedReads = supportingReads.filter((read) => read.state !== 'ready' && read.state !== 'loading');
   const loadingReads = supportingReads.filter((read) => read.state === 'loading');
   const displayedVerdict = verdict === 'clear' && failedReads.length > 0 ? 'unknown' : verdict;
-  const clearPending = displayedVerdict === 'clear' && loadingReads.length > 0;
+  const clearPending =
+    status.state === 'ready' && displayedVerdict === 'clear' && loadingReads.length > 0;
   const issues = orderedIssues(board);
   const groups = groupIssues(issues);
   const blockedLevel = board?.levels?.blocked ?? '막힘';

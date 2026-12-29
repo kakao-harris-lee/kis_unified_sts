@@ -881,12 +881,13 @@ export function positionAbsentLabel(entry: TosDaysPositionAbsent): string {
 }
 
 /**
- * Whether the evening's broker read and TOS's own ledger disagree about
- * «is stock still held».
+ * Whether the evening's broker read and TOS's own ledger disagree about how
+ * much stock is still held.
  *
- * `tools/tos_cp3/day_report.py::_end_check_disagrees`, restated: a `not_flat`
- * with no shares (an open order only) is not a disagreement — both records say
- * «주식은 없다», and that day is already not clean on `not_flat` alone.
+ * `tools/tos_cp3/day_report.py::_end_check_disagrees`, restated: `flat` splits
+ * from positive evidence, while `not_flat` splits from an unknown broker
+ * quantity or one different from the evidence. An open order with zero shares
+ * on both sides still agrees.
  */
 export function endCheckDisagrees(day: TosDaysDay): boolean {
   const check = day.end_check;
@@ -894,7 +895,7 @@ export function endCheckDisagrees(day: TosDaysDay): boolean {
   const holding = day.holding_at_close;
   if (check.outcome === END_CHECK_FLAT) return holding != null && holding > 0;
   if (check.outcome === END_CHECK_NOT_FLAT) {
-    return check.holding_qty != null && check.holding_qty > 0 && holding === 0;
+    return check.holding_qty == null || check.holding_qty !== holding;
   }
   return false;
 }

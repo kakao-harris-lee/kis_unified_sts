@@ -12,7 +12,7 @@ import {
 } from '@/lib/dashboard/tos';
 import { tosBarsApi, type TosBarsDocument, type TosSessionEntry } from '@/lib/dashboard/tosBars';
 import { tosDaysApi, type TosDaysDocument } from '@/lib/dashboard/tosDays';
-import { tosStatusApi } from '@/lib/dashboard/tosStatus';
+import { tosStatusApi, type TosStatusDocument } from '@/lib/dashboard/tosStatus';
 import { tosSymbolsApi } from '@/lib/dashboard/tosSymbols';
 import { tosFixture } from '@/test/tosFixture';
 import {
@@ -96,6 +96,7 @@ function mount(
   /** Rewrites the bars document the page reads, before the page renders. */
   rewriteBars?: (document: TosBarsDocument) => TosBarsDocument,
   days: TosDaysDocument = daysDocument(),
+  options: { status?: TosStatusDocument; sessions?: 'empty' | 'error' } = {},
 ) {
   // Only when a response is asked for: a test that set its own rejection on
   // `getProjection` must keep it.
@@ -111,15 +112,22 @@ function mount(
       },
     }));
   }
-  vi.mocked(tosBarsApi.listSessions).mockResolvedValue({
-    available: true,
-    reason: null,
-    truncated: false,
-    sessions: [
-      entry({ session: 'long-20261125', kind: 'futures', direction: 'LONG' }),
-      entry({ session: 'stock-r1-20261125', kind: 'stock', run: 1 }),
-    ],
-  });
+  if (options.sessions === 'error') {
+    vi.mocked(tosBarsApi.listSessions).mockRejectedValue(new Error('offline'));
+  } else {
+    vi.mocked(tosBarsApi.listSessions).mockResolvedValue({
+      available: true,
+      reason: null,
+      truncated: false,
+      sessions:
+        options.sessions === 'empty'
+          ? []
+          : [
+              entry({ session: 'long-20261125', kind: 'futures', direction: 'LONG' }),
+              entry({ session: 'stock-r1-20261125', kind: 'stock', run: 1 }),
+            ],
+    });
+  }
   vi.mocked(tosBarsApi.getBars).mockImplementation(async (session: string) => {
     const resolved = session === 'latest' ? 'long-20261125' : session;
     const base = resolved.startsWith('long') ? futuresBarsDocument() : stockBarsDocument();
@@ -142,7 +150,7 @@ function mount(
     available: true,
     reason: null,
     age_seconds: 20,
-    document: statusDocument(),
+    document: options.status ?? statusDocument(),
   });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   render(
@@ -253,6 +261,27 @@ describe('TOS 운영 페이지', () => {
     const strip = within(screen.getByRole('region', { name: '지금 상태' }));
     expect(strip.getByText('막힘 0 · 확인 2')).toBeInTheDocument();
     expect(strip.getByText('5/5일 달성')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['error', '알 수 없음', 'amber', 'emerald'],
+    ['empty', '이상 없음', 'emerald', 'amber'],
+  ] as const)('distinguishes a %s session listing from a clean board', async (sessions, value, tone, otherTone) => {
+    const clean = statusDocument();
+    clean.checks = 0;
+    clean.issues = [];
+    mount(
+      {},
+      undefined,
+      daysDocument({ window: { from: '2026-11-21', to: '2026-11-25' } }),
+      { status: clean, sessions },
+    );
+    const strip = screen.getByRole('region', { name: '지금 상태' });
+    const board = within(strip).getByText('상태판').closest('li');
+    if (!board) throw new Error('status chip not found');
+    await waitFor(() => expect(board).toHaveTextContent(value));
+    expect(board.querySelector('span')?.className).toContain(tone);
+    expect(board.querySelector('span')?.className).not.toContain(otherTone);
   });
 
   it('bands unclosed items right under the status strip, each linked to its row', async () => {

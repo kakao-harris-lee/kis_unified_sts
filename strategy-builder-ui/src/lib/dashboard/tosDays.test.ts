@@ -332,6 +332,19 @@ describe('warning days', () => {
 });
 
 describe('the evening’s end check', () => {
+  it.each([
+    ['flat with evidence still held', 1, 'flat', 0],
+    ['not_flat with different quantities', 5, 'not_flat', 1],
+    ['not_flat with an unknown broker quantity', 5, 'not_flat', null],
+  ] as const)('matches the Python disagreement rule for %s', (_name, holding, outcome, brokerQty) => {
+    expect(
+      endCheckDisagrees({
+        holding_at_close: holding,
+        end_check: { outcome, holding_qty: brokerQty, open_order_count: 0 },
+      }),
+    ).toBe(true);
+  });
+
   it('stays silent on a flat evening that agrees with the ledger', () => {
     expect(
       endCheckNote({

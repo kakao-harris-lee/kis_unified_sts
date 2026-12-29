@@ -175,9 +175,11 @@ export default function TosPage() {
         symbols={symbols}
         days={days}
         // The day the lower sections are about. The listing is what names it —
-        // a bars document carries no date of its own — so it is null until the
-        // listing lands, which the strip reads as «no day», not as a mismatch.
+        // a bars document carries no date of its own. A resolved listing with
+        // no selected session has no day; its read state stays separate so an
+        // empty list does not masquerade as a failed one.
         sessionDay={selectedEntry?.date ?? null}
+        sessionState={sessions.failed ? 'error' : sessions.response ? 'ready' : 'loading'}
         stateLabel={labels[state]}
       />
 
