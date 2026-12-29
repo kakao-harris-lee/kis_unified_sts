@@ -63,6 +63,7 @@ function mount(
     symbols?: SymbolsRead;
     days?: DaysRead;
     sessionDay?: string | null;
+    sessionState?: 'loading' | 'error' | 'ready';
   } = {},
 ) {
   render(
@@ -74,6 +75,7 @@ function mount(
       symbols={reads.symbols ?? symbols()}
       days={reads.days ?? daysRead()}
       sessionDay={reads.sessionDay === undefined ? TODAY : reads.sessionDay}
+      sessionState={reads.sessionState ?? 'ready'}
       stateLabel="아직 상태 파일이 없습니다"
     />,
   );
@@ -192,6 +194,20 @@ describe('상태 띠', () => {
     expect(board.querySelector('span')?.className).toContain('slate');
     expect(board.querySelector('span')?.className).not.toContain('amber');
     expect(strip().querySelector('[class*="amber"]')).toBeNull();
+  });
+
+  it('keeps a failed board refresh amber while the journal is still loading', () => {
+    const clean = statusDocument();
+    clean.checks = 0;
+    clean.issues = [];
+    mount('recent', {}, {
+      status: status(clean, { state: 'error' }),
+      days: daysRead(null, { state: 'loading' }),
+    });
+    const board = chip('상태판');
+    expect(board).toHaveTextContent('조회 연결 오류');
+    expect(board.querySelector('span')?.className).toContain('amber');
+    expect(board.querySelector('span')?.className).not.toContain('slate');
   });
 
   it('keeps 이상 없음 outside the export window, where nothing should rewrite it', () => {
