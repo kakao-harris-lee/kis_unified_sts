@@ -277,6 +277,7 @@ BROKEN_MAPS: dict[str, bytes | None] = {
     "쓰기실패": None,
     "깨진_JSON": "{출처 지도가 아니다".encode(),
     "UTF-8이_아닌_지도": b'{"schema": "tos-collected-revisions/1", "parts": {"\xff": ""}}',
+    "schema가_다른_지도": b'{"schema": "tos-collected-revisions/2", "parts": {}}',
 }
 
 
