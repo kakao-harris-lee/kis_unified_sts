@@ -15,13 +15,17 @@ const projection = tosFixture();
 /** The day every fixture below names, so a day notice is opt-in per test. */
 const TODAY = '2026-11-25';
 
-function symbols(document: TosSymbolsDocument | null = symbolsDocument()): SymbolsRead {
+function symbols(
+  document: TosSymbolsDocument | null = symbolsDocument(),
+  overrides: Partial<SymbolsRead> = {},
+): SymbolsRead {
   return {
     state: document ? 'ready' : 'missing',
     document,
-    response: { available: true, reason: null, age_seconds: 42, document },
+    response: { available: document != null, reason: null, age_seconds: 42, document },
     authError: false,
     dataUpdatedAt: Date.now(),
+    ...overrides,
   };
 }
 
@@ -39,13 +43,15 @@ function status(
 }
 
 function daysRead(
-  document: TosDaysDocument = daysDocument({ window: { from: '2026-11-21', to: TODAY } }),
+  document: TosDaysDocument | null = daysDocument({ window: { from: '2026-11-21', to: TODAY } }),
+  overrides: Partial<DaysRead> = {},
 ): DaysRead {
   return {
-    state: 'ready',
+    state: document ? 'ready' : 'missing',
     document,
-    response: { available: true, reason: null, age_seconds: 120, document },
+    response: { available: document != null, reason: null, age_seconds: 120, document },
     authError: false,
+    ...overrides,
   };
 }
 
@@ -145,6 +151,47 @@ describe('상태 띠', () => {
     clean.issues = [];
     mount('recent', {}, { status: status(clean) });
     expect(chip('상태판')).toHaveTextContent('이상 없음');
+    expect(chip('상태판').querySelector('span')?.className).toContain('emerald');
+  });
+
+  it.each([
+    ['종목 기록', 'symbols'],
+    ['거래 일지', 'days'],
+  ] as const)('treats a failed %s read as unknown instead of a clean board', (label, key) => {
+    const clean = statusDocument();
+    clean.checks = 0;
+    clean.issues = [];
+    mount('recent', {}, {
+      status: status(clean),
+      symbols: key === 'symbols' ? symbols(null, { state: 'error' }) : symbols(),
+      days: key === 'days' ? daysRead(null, { state: 'error' }) : daysRead(),
+    });
+    const board = chip('상태판');
+    expect(board).toHaveTextContent('알 수 없음');
+    expect(board).toHaveTextContent(`${label} 확인 불가`);
+    expect(board).not.toHaveTextContent('이상 없음');
+    expect(board.querySelector('span')?.className).toContain('amber');
+  });
+
+  it.each([
+    ['종목 기록', 'symbols'],
+    ['거래 일지', 'days'],
+  ] as const)('keeps a pending %s read neutral on the first load', (label, key) => {
+    const clean = statusDocument();
+    clean.checks = 0;
+    clean.issues = [];
+    mount('recent', {}, {
+      status: status(clean),
+      symbols: key === 'symbols' ? symbols(null, { state: 'loading' }) : symbols(),
+      days: key === 'days' ? daysRead(null, { state: 'loading' }) : daysRead(),
+    });
+    const board = chip('상태판');
+    expect(board).toHaveTextContent('불러오는 중');
+    expect(board).toHaveTextContent(`${label} 불러오는 중`);
+    expect(board).not.toHaveTextContent('이상 없음');
+    expect(board.querySelector('span')?.className).toContain('slate');
+    expect(board.querySelector('span')?.className).not.toContain('amber');
+    expect(strip().querySelector('[class*="amber"]')).toBeNull();
   });
 
   it('keeps 이상 없음 outside the export window, where nothing should rewrite it', () => {

@@ -259,6 +259,14 @@ export default function StatusStrip({
     boardVerdict(board, new Date(), status.state === 'ready' ? (boardAge ?? null) : undefined),
     mismatch,
   );
+  const supportingReads = [
+    { label: '종목 기록', state: symbols.state },
+    { label: '거래 일지', state: days.state },
+  ];
+  const failedReads = supportingReads.filter((read) => read.state !== 'ready' && read.state !== 'loading');
+  const loadingReads = supportingReads.filter((read) => read.state === 'loading');
+  const displayedVerdict = verdict === 'clear' && failedReads.length > 0 ? 'unknown' : verdict;
+  const clearPending = displayedVerdict === 'clear' && loadingReads.length > 0;
   const issues = orderedIssues(board);
   const groups = groupIssues(issues);
   const blockedLevel = board?.levels?.blocked ?? '막힘';
@@ -279,18 +287,20 @@ export default function StatusStrip({
     value:
       status.state !== 'ready'
         ? BOARD_STATES[status.state]
-        : verdict === 'clear'
-          ? '이상 없음'
-          : verdict === 'stale'
+        : displayedVerdict === 'clear'
+          ? clearPending
+            ? '불러오는 중'
+            : '이상 없음'
+          : displayedVerdict === 'stale'
             ? '오늘 문서 아님'
-            : verdict === 'stopped'
+            : displayedVerdict === 'stopped'
               ? `갱신 멈춤 · ${lastWrittenPhrase(boardAge)}`
-              : verdict === 'unknown'
+              : displayedVerdict === 'unknown'
                 ? '알 수 없음'
                 : // The board counted nothing, and the sections below it are not
                   // all about the same day. Saying «이상 없음» here would let
                   // yesterday's journal and symbol rows read as this morning's.
-                  verdict === 'mixed'
+                  displayedVerdict === 'mixed'
                   ? '문서 기준일 다름'
                   : counts,
     // The gate asks for two separate things, and the day fact is the one that
@@ -311,10 +321,17 @@ export default function StatusStrip({
         mismatch.length
           ? mismatch.map((entry) => `${AS_OF_LABELS[entry.key]} ${entry.day}`).join(' · ')
           : null,
+        ...failedReads.map((read) => `${read.label} 확인 불가`),
+        ...loadingReads.map((read) => `${read.label} 불러오는 중`),
       ]
         .filter((part): part is string => part !== null)
         .join(' · ') || null,
-    tone: status.state === 'loading' ? 'neutral' : status.state !== 'ready' ? 'warn' : VERDICT_TONES[verdict],
+    tone:
+      status.state === 'loading' || clearPending
+        ? 'neutral'
+        : status.state !== 'ready'
+          ? 'warn'
+          : VERDICT_TONES[displayedVerdict],
   });
 
   // 2. The tenant sessions, by phase — the board covers all five trees, which
@@ -410,7 +427,7 @@ export default function StatusStrip({
   //    yesterday's row for this morning's trading. On a normal day the chip is
   //    absent rather than repeating what the board already said.
   const symbolsToday = isTodaysDocument(symbols.document);
-  if (symbolsToday !== true) {
+  if (symbols.state !== 'loading' && symbolsToday !== true) {
     facts.push({
       key: 'day',
       label: '종목 기록 기준일',
