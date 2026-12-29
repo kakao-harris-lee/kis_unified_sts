@@ -236,7 +236,10 @@ export function useSessionsList(): SessionsRead {
     queryKey: SESSIONS_KEY,
     queryFn: tosBarsApi.listSessions,
     retry: false,
-    refetchInterval: (query) => (query.state.status === 'error' ? config.pollIntervalMs : false),
+    refetchInterval: (query) =>
+      query.state.status === 'error' || query.state.data?.available === false
+        ? config.pollIntervalMs
+        : false,
   });
   const response = query.data;
   const sessions = response?.available && Array.isArray(response.sessions) ? response.sessions : [];

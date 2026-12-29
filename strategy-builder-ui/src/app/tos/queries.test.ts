@@ -52,8 +52,23 @@ function renderSessionsList() {
 }
 
 describe('세션 목록 조회', () => {
-  it('recovers on the next configured interval after a failed request', async () => {
-    const listSessions = vi.spyOn(tosBarsApi, 'listSessions').mockRejectedValueOnce(new Error('offline'));
+  it.each([
+    {
+      outcome: 'a failed request',
+      firstResponse: () => Promise.reject(new Error('offline')),
+    },
+    {
+      outcome: 'an unavailable listing',
+      firstResponse: () =>
+        Promise.resolve<TosSessionsResponse>({
+          available: false,
+          reason: 'directory_missing',
+          truncated: false,
+          sessions: [],
+        }),
+    },
+  ])('recovers on the next configured interval after $outcome', async ({ firstResponse }) => {
+    const listSessions = vi.spyOn(tosBarsApi, 'listSessions').mockImplementationOnce(firstResponse);
     const { result } = renderSessionsList();
     await waitFor(() => expect(result.current.failed).toBe(true));
 
@@ -77,6 +92,11 @@ describe('세션 목록 조회', () => {
     await waitFor(() => expect(result.current.response).toEqual(response));
     expect(result.current.failed).toBe(false);
     expect(result.current.sessions).toEqual(response.sessions);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(config.pollIntervalMs * 2);
+    });
+    expect(listSessions).toHaveBeenCalledTimes(2);
   });
 
   it('does not refetch a successful listing when the interval elapses', async () => {
