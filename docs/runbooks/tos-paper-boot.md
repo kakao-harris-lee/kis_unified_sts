@@ -443,9 +443,10 @@ PREFLIGHT origin/main is 7 commit(s) ahead of the pin
 `close_price_field_key`). 세션이 끝나면 세션 래퍼가 고정된 워크트리의 코드로 봉 문서를 한 번
 더 쓰므로 마감 뒤에는 채워진다 — **장중에 `restart_stock_tenant.sh` 로 다시 띄운 세션은
 예외다**: 재시작이 남기는 것은 종료 점검 대기자뿐이고(점검만 돌리고 내보내기는 없다), 장중
-cron 은 `session.log.run-rc` 가 생긴 세션을 건너뛴다. 그런 날은 마감 뒤 **메인 체크아웃을 ff 한
-다음** `sts tos export-bars <세션 이름> --out-dir <장중 cron 과 같은 값>` 을 한 번 손으로 돌린다
-— 손 명령도 메인 체크아웃의 코드로 돌므로, ff 전에는 같은 거부로 rc 2 이고 문서를 쓰지 않는다.
+cron 은 `session.log.run-rc` 가 생긴 세션을 건너뛴다. 그런 날은 마감 뒤
+`sts tos export-bars <세션 이름> --out-dir <장중 cron 과 같은 값>` 을 한 번 손으로 돌린다 — 손
+명령도 메인 체크아웃의 코드로 돌므로, **고정을 먼저 옮긴 경우라면** 메인 체크아웃을 ff 한
+다음에 돌린다(ff 전에는 같은 거부로 rc 2 이고 문서를 쓰지 않는다).
 세션과 주문에는 닿지 않고 cron 도 붉어지지 않는다 — 스크립트는 `exit 0` 으로 끝나고 로그에 그
 세션의 `rc=` 줄 하나만 남으므로, 알아채려면 그 줄을 봐야 한다. 모든 세션이 걸리지는 않는다:
 **봉 내보내기 경로에서** `construction.yaml` 을 **남는 키까지 거부하며** 읽는 것은
