@@ -1,6 +1,9 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { barsQueryOptions, isLiveSession } from './queries';
-import type { TosSessionEntry } from '@/lib/dashboard/tosBars';
+import { barsQueryOptions, isLiveSession, useSessionsList } from './queries';
+import { tosBarsApi, type TosSessionEntry, type TosSessionsResponse } from '@/lib/dashboard/tosBars';
 import type { TosSymbolRow } from '@/lib/dashboard/tosSymbols';
 import config from '@/config/tos-control-plane.json';
 
@@ -24,11 +27,70 @@ function row(status: string | null): TosSymbolRow {
   };
 }
 
+let client: QueryClient;
+
 beforeEach(() => {
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.setSystemTime(new Date('2026-11-25T02:00:00Z')); // 11:00 KST
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  client.clear();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function listing(): TosSessionsResponse {
+  return { available: true, reason: null, truncated: false, sessions: [entry()] };
+}
+
+function renderSessionsList() {
+  return renderHook(() => useSessionsList(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+}
+
+describe('세션 목록 조회', () => {
+  it('recovers on the next configured interval after a failed request', async () => {
+    const listSessions = vi.spyOn(tosBarsApi, 'listSessions').mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderSessionsList();
+    await waitFor(() => expect(result.current.failed).toBe(true));
+
+    let resolveSecond!: (response: TosSessionsResponse) => void;
+    listSessions.mockImplementationOnce(
+      () =>
+        new Promise<TosSessionsResponse>((resolve) => {
+          resolveSecond = resolve;
+        }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(config.pollIntervalMs);
+    });
+
+    expect(listSessions).toHaveBeenCalledTimes(2);
+
+    const response = listing();
+    await act(async () => {
+      resolveSecond(response);
+    });
+    await waitFor(() => expect(result.current.response).toEqual(response));
+    expect(result.current.failed).toBe(false);
+    expect(result.current.sessions).toEqual(response.sessions);
+  });
+
+  it('does not refetch a successful listing when the interval elapses', async () => {
+    const listSessions = vi.spyOn(tosBarsApi, 'listSessions').mockResolvedValue(listing());
+    const { result } = renderSessionsList();
+    await waitFor(() => expect(result.current.response?.available).toBe(true));
+    expect(listSessions).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(config.pollIntervalMs * 2);
+    });
+    expect(listSessions).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('장중 갱신 대상인가', () => {
   it('polls today’s session while nothing says it has settled', () => {
