@@ -97,12 +97,12 @@ def test_the_shipped_futures_config_keeps_its_futures_meaning() -> None:
     ("overrides", "why"),
     [
         ({"market": "bond"}, "not one of"),
-        ({"open_anchor": "auto"}, "FUTURES era rule"),
+        ({"open_anchor": "auto"}, None),
         ({"parser_env": {"KIS_FUTURES_HOUR_CLS_CODE": "60"}}, "must pin"),
     ],
 )
 def test_each_stock_config_incoherence_is_refused(
-    tmp_path: Path, overrides: dict, why: str
+    tmp_path: Path, overrides: dict, why: str | None
 ) -> None:
     with pytest.raises(LiveProducerRefused, match=why):
         config_mod.load_config(

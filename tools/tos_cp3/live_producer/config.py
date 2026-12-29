@@ -157,12 +157,12 @@ def _assert_market(path: Path, values: dict[str, Any]) -> None:
             f"{path}: market={market!r} rolls, so front_month_product must name "
             "the product get_front_month_code is asked for"
         )
-    # SAFETY: 'auto' resolves the FUTURES era open (08:45); a stock tenant taking it
+    # SAFETY: 'auto' resolves the FUTURES open (08:45); a stock tenant taking it
     # shifts every minutes_since_open by 15 minutes with no other refusal.
     if values["open_anchor"] == "auto" and market != "futures":
         raise LiveProducerRefused(
-            f"{path}: open_anchor 'auto' is the FUTURES era rule (08:45 after "
-            f"2026-06-28); market={market!r} must name its open as HH:MM"
+            f"{path}: open_anchor 'auto' resolves the FUTURES open (08:45); "
+            f"market={market!r} must name its open as HH:MM"
         )
 
 
