@@ -166,6 +166,9 @@ FLAT_RELEASE_REFUSED_ISSUE = "잔고 평탄 해제를 시도했으나 원장이 
 
 END_CHECK_LEFT_ISSUE = "세션 종료 점검 — 마감 뒤 평탄이 증명되지 않았다"
 END_CHECK_CARRIED_ISSUE = "세션 종료 점검 — 앞 거래일의 남은 것이 이 거래일로 넘어왔다"
+END_CHECK_CARRIED_UNCONFIRMED_ISSUE = (
+    "세션 종료 점검 — 앞 거래일에 남은 것이 있었고 그 뒤 평탄이 확인되지 않았다"
+)
 END_CHECK_CARRIED_UNKNOWN_ISSUE = (
     "세션 종료 점검 — 앞 거래일의 평탄을 확인하지 못한 채 이 거래일을 열었다"
 )
@@ -2120,10 +2123,15 @@ def end_check_issues(
             continue
         if previous["outcome"] == day_report.END_CHECK_NOT_FLAT:
             # SAFETY: 이월된 거래일을 «막힘» 으로 올린다 — #1446(2026-12-23 청산 지정가가 미체결로 걸려 1주가 다음 거래일로 넘어갔고 상태판에는 한 줄도 서지 않았다)
+            issue = (
+                END_CHECK_CARRIED_UNCONFIRMED_ISSUE
+                if unknown_seen
+                else END_CHECK_CARRIED_ISSUE
+            )
             issues.append(
                 (
                     BLOCK,
-                    f"{END_CHECK_CARRIED_ISSUE} · {other.day} 의 마지막 실행"
+                    f"{issue} · {other.day} 의 마지막 실행"
                     f" {other.name}: {day_report._end_check_phrase(previous)}",
                 )
             )
