@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -14,6 +15,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+import duckdb
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -247,6 +249,10 @@ def _absorb(
             float(row["futs_prpr"]),
             int(row["cntg_vol"]),
         )
+        if not all(math.isfinite(value) for value in bar):
+            raise IngestRefusal(
+                f"{record.code} {day}: 행의 가격과 거래량은 유한한 수여야 한다"
+            )
         held = entry.minutes.get(stamp)
         if held is None:
             entry.minutes[stamp] = bar
@@ -262,7 +268,14 @@ def _refuse_changed_days(out_root: Path, days: Sequence[Day]) -> None:
     for day in days:
         if not _day_dirs(out_root, day.key):
             continue
-        held = store.get_minute_bars(day.key.code, start=day.key.day, end=day.key.day)
+        try:
+            held = store.get_minute_bars(
+                day.key.code, start=day.key.day, end=day.key.day
+            )
+        except duckdb.InvalidInputException as exc:
+            raise IngestRefusal(
+                f"{day.key.code} {day.key.day}: 저장된 봉을 읽지 못했다 — 새 뿌리에 짓는다"
+            ) from exc
         if held.to_dict("records") != day.rows:
             # SAFETY: replace_minute_day 는 기존 하루를 통째로 지운다 — 더 작거나 다른 수집본으로 덮어 독립 표본의 기존 봉이 조용히 사라지는 것을 막는다
             raise IngestRefusal(
@@ -291,6 +304,10 @@ def plan_build(
             except KeyError as exc:
                 raise IngestRefusal(
                     f"{directory / record.file}: 행에 필드가 없다 — {exc}"
+                ) from exc
+            except (ValueError, OverflowError) as exc:
+                raise IngestRefusal(
+                    f"{directory / record.file}: 행의 가격이나 거래량이 수가 아니다 — {exc}"
                 ) from exc
     if write:
         read_collected(out_root)

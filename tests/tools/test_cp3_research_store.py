@@ -382,3 +382,50 @@ def test_a_row_with_a_missing_field_is_refused_without_writing(
         == 2
     )
     assert not out_root.exists()
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [pytest.param("empty", id="empty"), pytest.param("truncated", id="truncated")],
+)
+def test_a_damaged_existing_part_is_refused_without_touching_the_store(
+    tmp_path: Path,
+    kis_capture: Callable[..., Path],
+    kis_minute_rows: Callable[..., list[dict[str, str]]],
+    corruption: str,
+) -> None:
+    capture = kis_capture(
+        tmp_path / "capture",
+        [(MINI, BUSINESS_DAY, kis_minute_rows("20261002", minutes=5))],
+    )
+    out_root = tmp_path / "research_kis"
+    argv = ["--capture", str(capture), "--out-root", str(out_root), "--write"]
+    assert rs.main(argv) == 0
+    part = next(_day_dir(out_root, BUSINESS_DAY).glob("*.parquet"))
+    payload = part.read_bytes()
+    part.write_bytes(b"" if corruption == "empty" else payload[: len(payload) // 2])
+    before = _file_bytes(out_root)
+
+    assert rs.main(argv) == 2
+    assert _file_bytes(out_root) == before
+
+
+@pytest.mark.parametrize(
+    "price", [pytest.param("", id="empty"), pytest.param("nan", id="nan")]
+)
+def test_an_invalid_price_is_refused_without_writing(
+    tmp_path: Path,
+    kis_capture: Callable[..., Path],
+    kis_minute_rows: Callable[..., list[dict[str, str]]],
+    price: str,
+) -> None:
+    rows = kis_minute_rows("20261002", minutes=5)
+    rows[0]["futs_prpr"] = price
+    capture = kis_capture(tmp_path / "capture", [(MINI, BUSINESS_DAY, rows)])
+    out_root = tmp_path / "research_kis"
+
+    assert (
+        rs.main(["--capture", str(capture), "--out-root", str(out_root), "--write"])
+        == 2
+    )
+    assert not out_root.exists()
