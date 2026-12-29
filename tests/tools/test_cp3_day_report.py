@@ -3106,14 +3106,15 @@ def test_m3_flat_while_the_evidence_holds_shares_is_the_finding(
     assert any(dr.END_CHECK_DISAGREEMENT in note.text for note in blocking)
 
 
-def test_m3_not_flat_shares_while_the_evidence_says_zero_is_the_finding(
-    world: World,
+@pytest.mark.parametrize("holding_qty", [2, None])
+def test_m3_not_flat_with_an_unknown_or_different_count_is_the_finding(
+    world: World, holding_qty: int | None
 ) -> None:
     write_end_check(
         world,
         "20261203",
         outcome=dr.END_CHECK_NOT_FLAT,
-        holding_qty=2,
+        holding_qty=holding_qty,
         open_order_count=0,
     )
     document, notes = _build(world)
