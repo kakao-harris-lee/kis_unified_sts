@@ -19,9 +19,11 @@
 * 세션마다 **종료 점검** — 래퍼가 그 저녁 브로커에 물어 쓴 ``session_end_check.json``
   (:func:`end_check_issues`). 마감 뒤 보유·미체결이 남았거나 평탄한지 확인하지 못했으면
   «확인», 앞 거래일의 **마지막 실행**이 보유·미체결을 남긴 채 끝났으면 받은 세션에
-  «막힘» 이다(#1446). 앞 실행은 세션 이름이 아니라 ``tree_id`` 로 묶는다 — 주식 이름에는
-  실행 번호가 들어 있다(:func:`_earlier_last_runs`). 기록은 일지와 같은 리더로 읽고,
-  기록이 없는 세션(선물 tenant 는 물어볼 브로커가 없다)은 아무 줄도 내지 않는다.
+  «막힘», 평탄한지 확인하지 못했으면 받은 세션에 «확인» 이다(#1446 · #1523). 앞 실행은
+  세션 이름이 아니라 ``tree_id`` 로 묶는다 — 주식 이름에는 실행 번호가 들어 있다
+  (:func:`_earlier_last_runs`). 기록이 없는 날은 건너뛰고 더 앞날을 본다. 기록은 일지와
+  같은 리더로 읽고, 자기 기록이 없는 세션(선물 tenant 는 물어볼 브로커가 없다)은 자기
+  종료 점검 줄을 내지 않는다.
 * **계좌마다의 계좌 위험 판정** — 판의 맨 위 블록(설계
   ``docs/plans/2026-12-05-tos-account-risk-design.md`` §4.6-2). 판정 · 기준 · 사유 ·
   수치는 ``sts tos account-risk verdict`` 와 **같은 문서**에서 고르고
@@ -163,6 +165,9 @@ FLAT_RELEASE_REFUSED_ISSUE = "잔고 평탄 해제를 시도했으나 원장이 
 
 END_CHECK_LEFT_ISSUE = "세션 종료 점검 — 마감 뒤 평탄이 증명되지 않았다"
 END_CHECK_CARRIED_ISSUE = "세션 종료 점검 — 앞 거래일의 남은 것이 이 거래일로 넘어왔다"
+END_CHECK_CARRIED_UNKNOWN_ISSUE = (
+    "세션 종료 점검 — 앞 거래일의 평탄을 확인하지 못한 채 이 거래일을 열었다"
+)
 
 STREAK_ROW_MISSING = "일지에 그 날의 행이 없다"
 STREAK_NOT_CLEAN = "일지가 깨끗한 날로 세지 않았다"
@@ -2097,17 +2102,7 @@ def _earlier_last_runs(
 def end_check_issues(
     session: TenantSession, *, earlier: Sequence[TenantSession] = ()
 ) -> list[tuple[str, str]]:
-    """세션 종료 점검(래퍼의 ``session_end_check.json``) 줄 — 기록이 없으면 아무 줄도 없다.
-
-    마감 뒤 보유·미체결이 남았거나 평탄한지 확인하지 못했으면 «확인», 그 남은 것이 앞
-    거래일에서 이 세션으로 넘어왔으면 «막힘». 기록은 일지와 **같은 리더**
-    (:func:`tools.tos_cp3.day_report.read_end_check`)로 읽는다 — 한 저녁을 판과 일지가
-    다르게 읽지 않게.
-
-    ``earlier`` 는 같은 트리의 앞선 거래일마다 그 날의 마지막 실행(가까운 날 먼저)이다.
-    기록을 가진 첫 날이 그 트리가 마지막으로 점검받은 저녁이고, 기록이 없는 날(선물 ·
-    점검 전 · 휴장일)은 건너뛴다.
-    """
+    """자기 점검의 ``not_flat``·``unknown``은 «확인», 앞날의 ``not_flat``은 받은 세션에 «막힘», ``unknown``은 받은 세션에 «확인»."""
     from tools.tos_cp3 import day_report
 
     issues: list[tuple[str, str]] = []
@@ -2127,6 +2122,14 @@ def end_check_issues(
                 (
                     BLOCK,
                     f"{END_CHECK_CARRIED_ISSUE} · {other.day} 의 마지막 실행"
+                    f" {other.name}: {day_report._end_check_phrase(previous)}",
+                )
+            )
+        elif previous["outcome"] == day_report.END_CHECK_UNKNOWN:
+            issues.append(
+                (
+                    WARN,
+                    f"{END_CHECK_CARRIED_UNKNOWN_ISSUE} · {other.day} 의 마지막 실행"
                     f" {other.name}: {day_report._end_check_phrase(previous)}",
                 )
             )

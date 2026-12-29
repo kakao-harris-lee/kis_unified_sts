@@ -3180,6 +3180,43 @@ def _carried_lines(board: dict) -> list[str]:
 
 
 @pytest.mark.parametrize(
+    "previous",
+    [
+        pytest.param((("long-20261022", dr.END_CHECK_UNKNOWN),), id="previous-unknown"),
+        pytest.param(
+            (
+                ("long-20261022", dr.END_CHECK_UNKNOWN),
+                ("long-20261015", dr.END_CHECK_NOT_FLAT),
+            ),
+            id="not-flat-then-unknown",
+        ),
+    ],
+)
+def test_an_unknown_previous_end_check_warns_the_receiving_session(
+    state: Path,
+    cfg: sb.BoardConfig,
+    previous: tuple[tuple[str, str], ...],
+):
+    for name, outcome in previous:
+        day = name[-8:]
+        unknown = outcome == dr.END_CHECK_UNKNOWN
+        _end_check_file(
+            state / SESSIONS / name,
+            trading_date=f"{day[:4]}-{day[4:6]}-{day[6:]}",
+            outcome=outcome,
+            rc=2 if unknown else 3,
+            holding_qty=None if unknown else 1,
+            open_order_count=None if unknown else 0,
+        )
+    _end_check_file(state / SESSIONS / "long-20261023")
+    issues = sb.end_check_issues(
+        _tenant_session(state, "long-20261023", cfg),
+        earlier=[_tenant_session(state, name, cfg) for name, _ in previous],
+    )
+    assert [level for level, _ in issues] == [sb.WARN]
+
+
+@pytest.mark.parametrize(
     ("previous", "qty", "orders", "tail"),
     [
         pytest.param("long-20261022", 1, None, "미체결 모름", id="previous-day"),
