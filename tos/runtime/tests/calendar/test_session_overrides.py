@@ -132,6 +132,7 @@ SHIPPED_EXAM_DAY = datetime.date(2026, 11, 19)
 SHIPPED_REGULAR_DAY = datetime.date(2026, 11, 18)
 SHIPPED_NOV_EXPIRY = datetime.date(2026, 11, 12)
 SHIPPED_EXAM_DAY_2027 = datetime.date(2027, 11, 18)
+SHIPPED_NEW_YEAR_DAY_2027 = datetime.date(2027, 1, 4)
 
 _SHIPPED_TREES = (
     "paper",
@@ -146,36 +147,58 @@ def _shipped(tree: str):
     return load_calendar_config(root / tree / "calendar.yaml")
 
 
-def test_shipped_tenant_calendars_carry_the_exam_day_override() -> None:
-    """The four shipped trees declare the two exam days (#924) and nothing else."""
+def test_shipped_tenant_calendars_carry_the_dated_overrides() -> None:
+    """The four shipped trees declare the two exam days and 2027-01-04 (#924), nothing else."""
     for tree in _SHIPPED_TREES:
         loaded = _shipped(tree)
         assert sorted(str(k) for k in loaded.session_overrides) == [
             SHIPPED_EXAM_DAY.isoformat(),
+            SHIPPED_NEW_YEAR_DAY_2027.isoformat(),
             SHIPPED_EXAM_DAY_2027.isoformat(),
         ], tree
 
 
 @pytest.mark.parametrize("tree", _SHIPPED_TREES)
-def test_the_2027_exam_day_moves_both_classes_the_same_way(tree: str) -> None:
-    """2027-11-18 (2028학년도 수능) carries the same +1h windows as 2026-11-19."""
+@pytest.mark.parametrize(
+    ("day", "windows"),
+    [
+        (
+            SHIPPED_EXAM_DAY_2027,
+            {
+                "krx-stock": [
+                    ("PRE_OPEN", "09:30:00", "09:40:00"),
+                    ("CONTINUOUS", "10:00:00", "16:30:00"),
+                    ("AFTER_HOURS", "16:40:00", "17:00:00"),
+                ],
+                "krx-index-futures": [("CONTINUOUS", "09:45:00", "16:45:00")],
+            },
+        ),
+        (
+            SHIPPED_NEW_YEAR_DAY_2027,
+            {
+                "krx-stock": [
+                    ("PRE_OPEN", "09:30:00", "09:40:00"),
+                    ("CONTINUOUS", "10:00:00", "15:30:00"),
+                    ("AFTER_HOURS", "15:40:00", "16:00:00"),
+                ],
+                "krx-index-futures": [("CONTINUOUS", "09:45:00", "15:45:00")],
+            },
+        ),
+    ],
+)
+def test_a_2027_override_day_moves_both_classes(
+    tree: str, day: datetime.date, windows: dict
+) -> None:
+    """2027-11-18 (2028학년도 수능) moves open and close; 2027-01-04 moves only the open."""
     cfg = _shipped(tree)
-    assert SHIPPED_EXAM_DAY_2027 not in cfg.holidays
-    windows = {
+    assert day not in cfg.holidays
+    assert {
         cls: [
             (w.phase, w.start.isoformat(), w.end.isoformat())
-            for w in cfg.windows_on(SHIPPED_EXAM_DAY_2027, cls)
+            for w in cfg.windows_on(day, cls)
         ]
         for cls in ("krx-stock", "krx-index-futures")
-    }
-    assert windows == {
-        "krx-stock": [
-            ("PRE_OPEN", "09:30:00", "09:40:00"),
-            ("CONTINUOUS", "10:00:00", "16:30:00"),
-            ("AFTER_HOURS", "16:40:00", "17:00:00"),
-        ],
-        "krx-index-futures": [("CONTINUOUS", "09:45:00", "16:45:00")],
-    }, tree
+    } == windows, tree
 
 
 @pytest.mark.parametrize("tree", _SHIPPED_TREES)

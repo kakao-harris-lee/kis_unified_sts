@@ -626,32 +626,49 @@ def test_real_tenant_calendars_carry_the_krx_year_end_close() -> None:
         assert "2026-12-31" in holidays, tree
 
 
-def test_real_tenant_calendars_carry_the_exam_day_override() -> None:
-    """#924: the wrapper derives the stop time from the tree's own calendar, so the"""
+@pytest.mark.parametrize(
+    ("producer_rel", "day", "stop"),
+    [
+        ("config/tos_probes/cp3-live-producer.yaml", "2026-11-19", "16:50"),
+        ("config/tos_probes/cp3-live-producer.yaml", "2026-11-18", "15:50"),
+        ("config/tos_probes/cp3-live-producer.yaml", "2027-01-04", "15:50"),
+        (
+            "config/tos_probes/cp3-live-producer-stock-005930.yaml",
+            "2026-11-19",
+            "16:35",
+        ),
+        (
+            "config/tos_probes/cp3-live-producer-stock-005930.yaml",
+            "2026-11-18",
+            "15:35",
+        ),
+        (
+            "config/tos_probes/cp3-live-producer-stock-005930.yaml",
+            "2027-01-04",
+            "15:35",
+        ),
+    ],
+)
+def test_real_tenant_calendar_stop_time_follows_that_days_close(
+    producer_rel: str, day: str, stop: str
+) -> None:
+    """#924: the wrapper derives the stop time from the tree's own calendar, so a dated"""
+    session = session_day.load_producer_session(
+        _REPO_ROOT / producer_rel, repo_root=_REPO_ROOT
+    )
+    assert session.stop_at(date.fromisoformat(day), after_close_min=5) == stop
+
+
+def test_real_tenant_calendars_carry_every_dated_override() -> None:
+    """Every shipped tree declares the same dated overrides — a tree that misses one boots"""
     for tree in ("cp3-setup-d-long", "cp3-setup-d-short", "cp3-setup-d-stock-005930"):
         path = _REPO_ROOT / "config" / "tos_runtime" / tree / "calendar.yaml"
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert sorted(str(k) for k in data["session_overrides"]) == [
             "2026-11-19",
+            "2027-01-04",
             "2027-11-18",
         ], tree
-
-    def _stop(producer_rel: str, day: str) -> str:
-        session = session_day.load_producer_session(
-            _REPO_ROOT / producer_rel, repo_root=_REPO_ROOT
-        )
-        return session.stop_at(date.fromisoformat(day), after_close_min=5)
-
-    assert _stop("config/tos_probes/cp3-live-producer.yaml", "2026-11-19") == "16:50"
-    assert _stop("config/tos_probes/cp3-live-producer.yaml", "2026-11-18") == "15:50"
-    assert (
-        _stop("config/tos_probes/cp3-live-producer-stock-005930.yaml", "2026-11-19")
-        == "16:35"
-    )
-    assert (
-        _stop("config/tos_probes/cp3-live-producer-stock-005930.yaml", "2026-11-18")
-        == "15:35"
-    )
 
 
 def test_open_day_runs_the_runner_with_every_tenant_value(env: Env) -> None:

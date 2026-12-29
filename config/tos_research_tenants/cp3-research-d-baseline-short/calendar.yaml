@@ -77,6 +77,16 @@ session_overrides:
         - {phase: AFTER_HOURS, start: "16:40", end: "17:00", crosses_midnight: false}
       krx-index-futures:
         - {phase: CONTINUOUS,  start: "09:45", end: "16:45", crosses_midnight: false}
+  # SAFETY: 개장만 한 시간 늦고 마감은 그대로인 날이다 — 이 창을 빼면 개장 지연이 0 으로 읽혀 그날 tenant 세션이 전부 러너의 첫 행 대기 상한(600초)에서 실제 개장 전에 ABORT 한다(봉 0 · 결정 0 · 송신 0).
+  "2027-01-04":
+    reason: "2027 연초 개장일 — 한국거래소 2026-12-17 안내 「2026년 연말 시장운영 일정 및 2027년 연초 개장일 매매거래시간」 · 증권시장 정규장 10:00~15:30 · 장 개시 전 시간외 종가매매 09:30~09:40 · 코스피200 선물 등 파생상품 09:45~15:45 — 개장만 +1h 이고 마감은 그대로다"
+    sessions:
+      krx-stock:
+        - {phase: PRE_OPEN,    start: "09:30", end: "09:40", crosses_midnight: false}
+        - {phase: CONTINUOUS,  start: "10:00", end: "15:30", crosses_midnight: false}
+        - {phase: AFTER_HOURS, start: "15:40", end: "16:00", crosses_midnight: false}
+      krx-index-futures:
+        - {phase: CONTINUOUS,  start: "09:45", end: "15:45", crosses_midnight: false}
   # SAFETY: 수능일은 휴장이 아니라 「늦게 여는 날」이다 — 이 창을 빼면 그날 09:00~10:00 을 세션으로 읽어 봉이 오지 않는 1시간을 stale 로 채운다. 시행일은 확정(교육부 2025-06-01 발표)이고 +1h 폭은 2026-11-19 KRX 공지와 같은 값으로 선반영했다 — KRX 2027 거래시간 임시변경 공지가 나오면 대조할 것.
   "2027-11-18":
     reason: "2028학년도 수능 — 교육부 2025-06-01 발표 시행일 2027-11-18(목) · 거래시간은 2026-11-19 KRX 공지와 같은 폭(주식·지수선물 개장·종료 각 +1h)으로 선반영, KRX 2027 공지 대조 전 잠정"
