@@ -55,6 +55,16 @@ def test_rows_use_filename_order_and_status_variants(tmp_path: Path) -> None:
             "첫 줄 이어지는 줄",
             id="ends-at-a-heading",
         ),
+        pytest.param(
+            "**상태: 첫 줄\n이어지는 줄** 꼬리\n",
+            "첫 줄 이어지는 줄 꼬리",
+            id="bold-closing-on-a-later-line",
+        ),
+        pytest.param(
+            "> 상태: 첫 줄\n> 이어지는 줄\n",
+            "첫 줄 이어지는 줄",
+            id="inside-a-block-quote",
+        ),
     ],
 )
 def test_a_status_paragraph_is_read_whole(

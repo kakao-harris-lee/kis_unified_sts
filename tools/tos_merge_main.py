@@ -102,10 +102,12 @@ def _abort_merge(repo_root: Path, branch: str, reason: str, paths: list[str]) ->
 def _pin_field_only(repo_root: Path, main_ref: str, path: str) -> bool:
     """True when the resolved pin differs from ``main_ref``'s in the digest line alone."""
     diff = _git_out(repo_root, "diff", main_ref, "--", path)
+    # SAFETY: a `---` body line reads as `----`, so the file header goes by position and never by prefix -- a dropped YAML document marker would otherwise pass as a digest-line-only difference
+    _, _, body = diff.partition("\n@@")
     return all(
         line[1:].startswith(_PIN_FIELD)
-        for line in diff.split("\n")
-        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+        for line in body.split("\n")
+        if line.startswith(("+", "-"))
     )
 
 
@@ -146,7 +148,8 @@ def _merge(repo_root: Path, main_ref: str, branch: str) -> int:
             return _abort_merge(
                 repo_root,
                 branch,
-                f"{main_ref} changed more of a digest pin than its {_PIN_FIELD} line",
+                f"{branch} and {main_ref} differ in a digest pin beyond its "
+                f"{_PIN_FIELD} line",
                 lost,
             )
         print(f"tos_merge_main: resolved {len(unmerged)} digest pin conflict(s)")
@@ -175,8 +178,8 @@ def _merge_main(repo_root: Path, *, remote: str, push: bool) -> int:
         return _merge_and_carry(
             repo_root, branch=branch, old_head=old_head, remote=remote, push=push
         )
-    except (MergeMainError, OSError):
-        # SAFETY: a failure once the merge is under way would otherwise leave MERGE_HEAD and a half-merged tree on the branch for the next command to commit
+    except (MergeMainError, OSError, KeyboardInterrupt):
+        # SAFETY: a failure or a Ctrl-C once the merge is under way would otherwise leave MERGE_HEAD and a half-merged tree on the branch for the next command to commit
         _restore(repo_root, old_head)
         raise
 

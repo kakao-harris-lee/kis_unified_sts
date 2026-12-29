@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tools import tos_merge_main
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TOOL = _REPO_ROOT / "tools" / "tos_merge_main.py"
 _TREES = ("paper", "cp3-setup-d-long", "cp3-setup-d-short")
@@ -185,23 +187,63 @@ def test_a_conflict_outside_the_pins_aborts_and_leaves_the_branch_alone(
     assert not (world.repo / ".git/MERGE_HEAD").exists()
 
 
-def test_main_changing_another_field_of_a_conflicted_pin_aborts(world: World) -> None:
-    """`--ours` takes the whole file, so main's other field would go without a trace."""
+def _another_field(pin: str) -> str:
+    return _DEPENDENCY_LINE.sub(
+        f'expected_dependency_set_digest: "{"b" * 64}"', pin, count=1
+    )
+
+
+def _document_marker(pin: str) -> str:
+    return f"---\n{pin}"
+
+
+@pytest.mark.parametrize(
+    "widen",
+    [
+        pytest.param(_another_field, id="another-field"),
+        pytest.param(_document_marker, id="yaml-document-marker"),
+    ],
+)
+def test_main_changing_more_of_a_conflicted_pin_aborts(
+    world: World, widen: Callable[[str], str]
+) -> None:
+    """`--ours` takes the whole file, so main's other line would go without a trace."""
     world.commit_on_branch("tos/src/tos/__init__.py", "BRANCH = 1\n", rederive=True)
     old_head = world.sha()
     world.commit_on_main(
         "tos/runtime/src/tos_runtime/__init__.py", "MAIN = 1\n", rederive=True
     )
     pin = (world.upstream / _PIN_REL).read_text(encoding="utf-8")
-    widened = _DEPENDENCY_LINE.sub(
-        f'expected_dependency_set_digest: "{"b" * 64}"', pin, count=1
-    )
+    widened = widen(pin)
     assert widened != pin
     world.commit_on_main(_PIN_REL, widened, rederive=False)
 
     refused = world.merge_main("--push")
 
     assert refused.returncode != 0, refused.stdout + refused.stderr
+    _assert_the_branch_is_exactly_as_it_was(world, old_head)
+
+
+def test_an_interrupt_mid_merge_leaves_no_merge_in_progress(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C after `git merge --no-commit` must still put the branch back."""
+    world.commit_on_branch("tos/src/tos/__init__.py", "BRANCH = 1\n", rederive=False)
+    old_head = world.sha()
+    world.commit_on_main(
+        "tos/runtime/src/tos_runtime/__init__.py", "MAIN = 1\n", rederive=True
+    )
+    merged = tos_merge_main._merge
+
+    def interrupt(*args: object, **kwargs: object) -> int:
+        merged(*args, **kwargs)  # type: ignore[arg-type]
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(tos_merge_main, "_merge", interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        tos_merge_main._merge_main(world.repo, remote="origin", push=False)
+
     _assert_the_branch_is_exactly_as_it_was(world, old_head)
 
 

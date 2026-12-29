@@ -21,6 +21,7 @@ _STATUS_INLINE = re.compile(
     r"(?P<status>.*?)\s*$"
 )
 _PARAGRAPH_END = re.compile(r"^\s*$|^\s*(?:[-*+]|#{1,6}|\d+[.)])\s")
+_QUOTE_MARK = re.compile(r"^\s*>\s*")
 
 
 class PlansIndexError(RuntimeError):
@@ -36,15 +37,15 @@ class PlanRow:
 
 def _status_paragraph(match: re.Match[str], rest: list[str]) -> str:
     """The whole status paragraph: its own line plus the lines that continue it."""
-    status = match.group("status")
-    if match.group("bold") and not match.group("closed"):
-        status = status.replace("**", "", 1)
-    parts = [status]
+    parts = [match.group("status")]
     for line in rest:
         if _PARAGRAPH_END.match(line):
             break
-        parts.append(line.strip())
-    return " ".join(part for part in parts if part)
+        parts.append(_QUOTE_MARK.sub("", line).strip())
+    status = " ".join(part for part in parts if part)
+    if match.group("bold") and not match.group("closed"):
+        status = status.replace("**", "", 1)
+    return status
 
 
 def _read_plan(path: Path) -> PlanRow:
