@@ -8,6 +8,7 @@ from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 
+import duckdb
 import pytest
 import yaml
 
@@ -386,12 +387,17 @@ def test_a_row_with_a_missing_field_is_refused_without_writing(
 
 @pytest.mark.parametrize(
     "corruption",
-    [pytest.param("empty", id="empty"), pytest.param("truncated", id="truncated")],
+    [
+        pytest.param("empty", id="empty"),
+        pytest.param("truncated", id="truncated"),
+        pytest.param("unreadable", id="unreadable"),
+    ],
 )
 def test_a_damaged_existing_part_is_refused_without_touching_the_store(
     tmp_path: Path,
     kis_capture: Callable[..., Path],
     kis_minute_rows: Callable[..., list[dict[str, str]]],
+    monkeypatch: pytest.MonkeyPatch,
     corruption: str,
 ) -> None:
     capture = kis_capture(
@@ -402,8 +408,15 @@ def test_a_damaged_existing_part_is_refused_without_touching_the_store(
     argv = ["--capture", str(capture), "--out-root", str(out_root), "--write"]
     assert rs.main(argv) == 0
     part = next(_day_dir(out_root, BUSINESS_DAY).glob("*.parquet"))
-    payload = part.read_bytes()
-    part.write_bytes(b"" if corruption == "empty" else payload[: len(payload) // 2])
+    if corruption == "unreadable":
+
+        def unreadable(*args: object, **kwargs: object) -> None:
+            raise duckdb.IOException("synthetic unreadable part")
+
+        monkeypatch.setattr(rs.ParquetMarketDataStore, "get_minute_bars", unreadable)
+    else:
+        payload = part.read_bytes()
+        part.write_bytes(b"" if corruption == "empty" else payload[: len(payload) // 2])
     before = _file_bytes(out_root)
 
     assert rs.main(argv) == 2
@@ -411,13 +424,18 @@ def test_a_damaged_existing_part_is_refused_without_touching_the_store(
 
 
 @pytest.mark.parametrize(
-    "price", [pytest.param("", id="empty"), pytest.param("nan", id="nan")]
+    "price",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("nan", id="nan"),
+        pytest.param(None, id="null"),
+    ],
 )
 def test_an_invalid_price_is_refused_without_writing(
     tmp_path: Path,
     kis_capture: Callable[..., Path],
     kis_minute_rows: Callable[..., list[dict[str, str]]],
-    price: str,
+    price: str | None,
 ) -> None:
     rows = kis_minute_rows("20261002", minutes=5)
     rows[0]["futs_prpr"] = price

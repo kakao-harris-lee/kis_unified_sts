@@ -15,7 +15,6 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-import duckdb
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +27,7 @@ from shared.storage.market_data_store import (  # noqa: E402
     ParquetMarketDataStore,
 )
 from tools.tos_cp3.ingest_session_bars import (  # noqa: E402
+    READ_ERRORS,
     TIMEFRAME,
     TOKEN_COMMIT,
     BarKey,
@@ -272,7 +272,7 @@ def _refuse_changed_days(out_root: Path, days: Sequence[Day]) -> None:
             held = store.get_minute_bars(
                 day.key.code, start=day.key.day, end=day.key.day
             )
-        except duckdb.InvalidInputException as exc:
+        except READ_ERRORS as exc:
             raise IngestRefusal(
                 f"{day.key.code} {day.key.day}: 저장된 봉을 읽지 못했다 — 새 뿌리에 짓는다"
             ) from exc
@@ -305,7 +305,7 @@ def plan_build(
                 raise IngestRefusal(
                     f"{directory / record.file}: 행에 필드가 없다 — {exc}"
                 ) from exc
-            except (ValueError, OverflowError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise IngestRefusal(
                     f"{directory / record.file}: 행의 가격이나 거래량이 수가 아니다 — {exc}"
                 ) from exc
