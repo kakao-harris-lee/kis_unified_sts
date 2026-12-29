@@ -12,7 +12,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import IO, Annotated, Any, get_args
+from typing import IO, Annotated, Any, Final, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -114,7 +114,8 @@ MISSING = "-"
 
 COLLECTED_NAME = "collected.json"
 
-COLLECTED_SCHEMA = "tos-collected-revisions/1"
+_CollectedSchema = Literal["tos-collected-revisions/1"]
+COLLECTED_SCHEMA: Final[str] = get_args(_CollectedSchema)[0]
 
 TOKEN_COMMIT = "commit:"
 
@@ -135,7 +136,7 @@ class CollectedMap(BaseModel):
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
-    schema_id: str = Field(alias="schema")
+    schema_id: _CollectedSchema = Field(alias="schema")
     parts: dict[str, CollectionToken]
 
 
