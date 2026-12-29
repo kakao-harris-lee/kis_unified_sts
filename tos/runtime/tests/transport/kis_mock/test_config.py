@@ -101,7 +101,9 @@ def test_an_absent_field_refuses(tmp_path: Path) -> None:
     raw = _valid_raw()
     del raw["endpoint_rest_base"]
     path = _write(tmp_path, raw)
-    with pytest.raises(KisMockTransportConfigError, match="missing entry"):
+    with pytest.raises(
+        KisMockTransportConfigError, match=r"endpoint_rest_base: Field required"
+    ):
         _load(path)
 
 
@@ -307,7 +309,10 @@ def test_a_non_positive_numeric_field_refuses(tmp_path: Path) -> None:
     raw = _valid_raw()
     raw["min_send_interval_ms"] = 0
     path = _write(tmp_path, raw)
-    with pytest.raises(KisMockTransportConfigError, match="positive"):
+    with pytest.raises(
+        KisMockTransportConfigError,
+        match=r"min_send_interval_ms: Input should be greater than 0",
+    ):
         _load(path)
 
 
@@ -315,7 +320,10 @@ def test_a_non_int_min_send_interval_refuses(tmp_path: Path) -> None:
     raw = _valid_raw()
     raw["min_send_interval_ms"] = 1100.5
     path = _write(tmp_path, raw)
-    with pytest.raises(KisMockTransportConfigError, match="must be an int"):
+    with pytest.raises(
+        KisMockTransportConfigError,
+        match=r"min_send_interval_ms: Input should be a valid integer",
+    ):
         _load(path)
 
 
@@ -323,7 +331,10 @@ def test_a_non_bool_allow_plaintext_refuses(tmp_path: Path) -> None:
     raw = _valid_raw()
     raw["allow_plaintext_for_tests"] = "false"
     path = _write(tmp_path, raw)
-    with pytest.raises(KisMockTransportConfigError, match="must be a bool"):
+    with pytest.raises(
+        KisMockTransportConfigError,
+        match=r"allow_plaintext_for_tests: Input should be a valid boolean",
+    ):
         _load(path)
 
 
@@ -371,7 +382,8 @@ def test_a_non_positive_price_scale_refuses(tmp_path: Path) -> None:
     raw = _valid_raw()
     raw["price_scale"] = scale
     with pytest.raises(
-        KisMockTransportConfigError, match="price_scale must be positive"
+        KisMockTransportConfigError,
+        match=r"price_scale: Input should be greater than 0",
     ):
         _load(_write(tmp_path, raw))
 
@@ -422,7 +434,10 @@ def test_a_non_positive_refresh_margin_refuses(tmp_path: Path) -> None:
     raw = _valid_raw()
     raw["token_cache_path"] = "/var/lib/tos/stock-mock.json"
     raw["token_cache_refresh_margin_s"] = margin
-    with pytest.raises(KisMockTransportConfigError, match="must be positive"):
+    with pytest.raises(
+        KisMockTransportConfigError,
+        match=r"token_cache_refresh_margin_s: Input should be greater than 0",
+    ):
         _load(_write(tmp_path, raw))
 
 
@@ -468,7 +483,10 @@ def test_a_non_positive_shared_rate_refuses(tmp_path: Path) -> None:
     raw = _valid_raw()
     raw["shared_pacer_path"] = "/var/lib/tos/stock-mock.pace"
     raw["shared_max_rps"] = rate
-    with pytest.raises(KisMockTransportConfigError, match="must be positive"):
+    with pytest.raises(
+        KisMockTransportConfigError,
+        match=r"shared_max_rps: Input should be greater than 0",
+    ):
         _load(_write(tmp_path, raw))
 
 
@@ -483,3 +501,48 @@ def test_a_real_cancel_tr_id_refuses(tmp_path: Path) -> None:
     config = _load(_write(tmp_path, raw))
     assert config.tr_id_cancel == "VTTC0013U"
     assert config.cancel_path == raw["cancel_path"]
+
+
+def test_an_unknown_top_level_key_refuses(tmp_path: Path) -> None:
+    """A misspelled key was silently dropped before #1478 — the leaf the operator meant to set stayed at this loader's own default."""
+    raw = _valid_raw()
+    raw["tr_id_BUY"] = "VTTC0012U"
+    with pytest.raises(
+        KisMockTransportConfigError, match="Extra inputs are not permitted"
+    ):
+        _load(_write(tmp_path, raw))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("request_timeout_s", 10), ("shared_window_margin_s", 1)]
+)
+def test_an_int_for_a_second_valued_field_loads_as_a_float(
+    tmp_path: Path, field: str, value: int
+) -> None:
+    """Every live stock tenant writes `request_timeout_s: 10` (setup_stock_mock_once.sh), so an int for a float leaf must stay admissible."""
+    raw = _valid_raw()
+    raw[field] = value
+    assert getattr(_load(_write(tmp_path, raw)), field) == float(value)
+
+
+@pytest.mark.parametrize(
+    ("declared", "declared_value", "nulled"),
+    [
+        ("token_cache_refresh_margin_s", 600, "token_cache_path"),
+        ("shared_max_rps", 2.0, "shared_pacer_path"),
+        (
+            "cancel_path",
+            "/uapi/domestic-stock/v1/trading/order-rvsecncl",
+            "tr_id_cancel",
+        ),
+    ],
+)
+def test_an_explicitly_null_optional_half_is_named_tbd_not_off(
+    tmp_path: Path, declared: str, declared_value: Any, nulled: str
+) -> None:
+    """A null half is an operator decision nobody made, never "this setting is off" — absence is the only way to turn one off."""
+    raw = _valid_raw()
+    raw[declared] = declared_value
+    raw[nulled] = None
+    with pytest.raises(KisMockTransportConfigError, match="named-TBD"):
+        _load(_write(tmp_path, raw))

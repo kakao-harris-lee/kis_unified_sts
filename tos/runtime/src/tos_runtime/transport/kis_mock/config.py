@@ -6,15 +6,29 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
+from pydantic import (
+    AfterValidator,
+    BeforeValidator,
+    Field,
+    ValidationError,
+    model_validator,
+)
 
-from tos_runtime._named_tbd import reject_named_tbd
 from tos_runtime.transport.endpoint import real_host_problem
 from tos_runtime.transport.kis_mock.shared_pacer import (
     DEFAULT_SHARED_WINDOW_MARGIN_S,
+)
+from tos_runtime.venue._policy_primitives import (
+    EmptyOrFilledStr,
+    FilledStr,
+    NonEmptyStr,
+    PolicyDocumentModel,
+    PositiveInt,
+    render_validation_error,
 )
 
 __all__ = [
@@ -26,11 +40,15 @@ __all__ = [
     "load_kis_mock_transport_config",
 ]
 
-_VALID_MODES = ("dry_run", "live")
-
 _FORBIDDEN_TR_PREFIXES = ("T", "STTN", "CTF")
 
 _TR_ID_PATTERN = re.compile(r"^V[A-Z]{3}\d{4}[A-Z]$")
+
+_PAIRED_SETTINGS: tuple[tuple[str, str], ...] = (
+    ("token_cache_path", "token_cache_refresh_margin_s"),
+    ("shared_pacer_path", "shared_max_rps"),
+    ("cancel_path", "tr_id_cancel"),
+)
 
 DYNAMIC_FIELD_SOURCES: frozenset[str] = frozenset(
     {"account", "instrument", "quantity", "price"}
@@ -83,114 +101,147 @@ class KisMockTransportConfig:
     tr_id_cancel: str | None = None
 
 
-def _require_present(raw: Any, field: str, path: Path) -> Any:
-    if not isinstance(raw, dict) or field not in raw:
-        raise KisMockTransportConfigError(
-            f"{path}: KIS MOCK transport config missing entry {field!r} — refusing to start"
-        )
-    value = raw[field]
+def _refuse_null(value: Any) -> Any:
+    # SAFETY: a null leaf is this repo's named-TBD marker, not a type slip — strict mode's own "Input should be a valid string" would send an operator to correct a type where the only honest fix is to attest the value nobody has chosen yet
     if value is None:
-        raise KisMockTransportConfigError(
-            f"{path}: {field!r} is still null (named-TBD) — refusing to start until an "
-            "operator attests a concrete value"
+        raise ValueError(
+            "is still null (named-TBD) — refusing to start until an operator attests a "
+            "concrete value"
         )
     return value
 
 
-def _require_str(raw: Any, field: str, path: Path) -> str:
-    value = _require_present(raw, field, path)
-    if not isinstance(value, str) or not value:
-        raise KisMockTransportConfigError(
-            f"{path}: {field!r} must be a non-empty string, got {value!r}"
-        )
-    reject_named_tbd(
-        value, field=field, context=str(path), error_cls=KisMockTransportConfigError
-    )
+def _widen_yaml_number(value: Any) -> Any:
+    # SAFETY: every live stock tenant writes an int for a second-valued leaf ("request_timeout_s: 10", setup_stock_mock_once.sh) and strict mode refuses an int for a float field — without this widening those tenants would refuse to boot on a config nobody changed
+    value = _refuse_null(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return float(value)
     return value
 
 
-def _require_int(raw: Any, field: str, path: Path) -> int:
-    value = _require_present(raw, field, path)
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise KisMockTransportConfigError(
-            f"{path}: {field!r} must be an int, got {value!r}"
-        )
-    return value
-
-
-def _require_float(raw: Any, field: str, path: Path) -> float:
-    value = _require_present(raw, field, path)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise KisMockTransportConfigError(
-            f"{path}: {field!r} must be a number, got {value!r}"
-        )
-    return float(value)
-
-
-def _require_bool(raw: Any, field: str, path: Path) -> bool:
-    value = _require_present(raw, field, path)
-    if not isinstance(value, bool):
-        raise KisMockTransportConfigError(
-            f"{path}: {field!r} must be a bool, got {value!r}"
-        )
-    return value
-
-
-def _require_str_mapping(
-    raw: Any, field: str, path: Path, *, allow_empty_value: bool = False
-) -> dict[str, str]:
-    """Require ``raw[field]`` to be a non-empty mapping of non-empty string keys to string"""
-    block = _require_present(raw, field, path)
-    if not isinstance(block, dict) or not block:
-        raise KisMockTransportConfigError(
-            f"{path}: {field!r} must be a non-empty mapping, got {block!r}"
-        )
-    result: dict[str, str] = {}
-    for key, value in block.items():
-        if not isinstance(key, str) or not key:
-            raise KisMockTransportConfigError(
-                f"{path}: {field!r} has a non-string or empty key {key!r}"
-            )
-        if value is None or not isinstance(value, str):
-            raise KisMockTransportConfigError(
-                f"{path}: {field!r}[{key!r}] is still null (named-TBD) or not a string — "
-                "refusing to start until an operator attests a concrete value"
-            )
-        if not value and not allow_empty_value:
-            raise KisMockTransportConfigError(
-                f"{path}: {field!r}[{key!r}] is empty — refusing to start until an operator "
-                "attests a concrete value"
-            )
-        reject_named_tbd(
-            value,
-            field=f"{field}[{key!r}]",
-            context=str(path),
-            error_cls=KisMockTransportConfigError,
-        )
-        result[key] = value
-    return result
-
-
-def _validate_tr_id(value: str, field: str, path: Path) -> str:
+def _refuse_real_order_tr_id(value: str) -> str:
+    # SAFETY: a 실전 TR id in this MOCK-only transport's config sends a real order against the real account; the prefixes are refused by name and every other shape generically, so a config cannot smuggle one past the loader (review F7)
     for forbidden in _FORBIDDEN_TR_PREFIXES:
         if value.startswith(forbidden):
-            raise KisMockTransportConfigError(
-                f"{path}: {field}={value!r} carries the {forbidden!r} prefix — that is a "
-                "real-order (or real-night) TR id convention (module docstring); this MOCK-only "
-                "transport admits only 'V'-prefixed TR ids"
+            raise ValueError(
+                f"{value!r} carries the {forbidden!r} prefix — that is a real-order (or "
+                "real-night) TR id convention (module docstring); this MOCK-only transport "
+                "admits only 'V'-prefixed TR ids"
             )
     if not _TR_ID_PATTERN.match(value):
-        raise KisMockTransportConfigError(
-            f"{path}: {field}={value!r} does not match the KIS mock order TR id shape "
-            "('V' + 3 letters + 4 digits + 1 letter, e.g. VTTC0012U — module docstring, "
-            "review F7) — refusing to start"
+        raise ValueError(
+            f"{value!r} does not match the KIS mock order TR id shape ('V' + 3 letters + "
+            "4 digits + 1 letter, e.g. VTTC0012U — module docstring, review F7)"
         )
     return value
+
+
+def _resolve_shared_absolute_path(value: str) -> str:
+    # SAFETY: every process sharing this app key must resolve this setting to the SAME file — a relative path names a different one per working directory, so two tenants would each believe they alone hold the token / pace file and the app key's counted rate would be split in two
+    try:
+        resolved = Path(value).expanduser()
+    except RuntimeError as exc:
+        raise ValueError(
+            f"{value!r} starts with '~' and this process has no home directory to expand "
+            "it against — name the absolute path"
+        ) from exc
+    if not resolved.is_absolute():
+        raise ValueError(
+            f"{value!r} is not absolute — every process sharing this app key must name "
+            "the SAME file, and a relative path names a different one per working directory"
+        )
+    return str(resolved)
+
+
+AttestedStr = Annotated[FilledStr, BeforeValidator(_refuse_null)]
+
+AttestedStrOrEmpty = Annotated[EmptyOrFilledStr, BeforeValidator(_refuse_null)]
+
+AttestedPositiveInt = Annotated[PositiveInt, BeforeValidator(_refuse_null)]
+
+AttestedPositiveFloat = Annotated[
+    float, Field(gt=0), BeforeValidator(_widen_yaml_number)
+]
+
+AttestedNumber = Annotated[float, BeforeValidator(_widen_yaml_number)]
+
+AttestedBool = Annotated[bool, BeforeValidator(_refuse_null)]
+
+MockOrderTrId = Annotated[AttestedStr, AfterValidator(_refuse_real_order_tr_id)]
+
+SharedAbsolutePath = Annotated[
+    AttestedStr, AfterValidator(_resolve_shared_absolute_path)
+]
+
+AttestedStrMap = Annotated[
+    dict[NonEmptyStr, AttestedStr], Field(min_length=1), BeforeValidator(_refuse_null)
+]
+
+AttestedStrOrEmptyMap = Annotated[
+    dict[NonEmptyStr, AttestedStrOrEmpty],
+    Field(min_length=1),
+    BeforeValidator(_refuse_null),
+]
+
+# SAFETY: the optional halves take `| None` for "the key is absent", so the null-refusal sits OUTSIDE the union — inside it the None arm would match and a `token_cache_path: null` would load as "sharing is off" instead of "an operator still owes this value"
+OptionalSharedAbsolutePath = Annotated[
+    SharedAbsolutePath | None, BeforeValidator(_refuse_null)
+]
+
+OptionalAttestedPositiveInt = Annotated[
+    AttestedPositiveInt | None, BeforeValidator(_refuse_null)
+]
+
+OptionalAttestedPositiveFloat = Annotated[
+    AttestedPositiveFloat | None, BeforeValidator(_refuse_null)
+]
+
+OptionalAttestedStr = Annotated[AttestedStr | None, BeforeValidator(_refuse_null)]
+
+OptionalMockOrderTrId = Annotated[MockOrderTrId | None, BeforeValidator(_refuse_null)]
+
+
+class KisMockTransportDocument(PolicyDocumentModel):
+    """``kis_mock_transport.yaml`` — the declared shape of the MOCK-only order transport's boot config."""
+
+    mode: Annotated[Literal["dry_run", "live"], BeforeValidator(_refuse_null)]
+    endpoint_rest_base: AttestedStr
+    order_path: AttestedStr
+    token_path: AttestedStr
+    tr_id_buy: MockOrderTrId
+    tr_id_sell: MockOrderTrId
+    field_map: AttestedStrMap
+    static_body_fields: AttestedStrOrEmptyMap
+    price_scale: AttestedPositiveInt
+    min_send_interval_ms: AttestedPositiveInt
+    app_key_request_wait_budget_ms: AttestedPositiveInt
+    token_reissue_min_interval_s: AttestedPositiveInt
+    request_timeout_s: AttestedPositiveFloat
+    allow_plaintext_for_tests: AttestedBool
+    token_cache_path: OptionalSharedAbsolutePath = None
+    token_cache_refresh_margin_s: OptionalAttestedPositiveInt = None
+    shared_pacer_path: OptionalSharedAbsolutePath = None
+    shared_max_rps: OptionalAttestedPositiveFloat = None
+    shared_window_margin_s: AttestedNumber = DEFAULT_SHARED_WINDOW_MARGIN_S
+    cancel_path: OptionalAttestedStr = None
+    tr_id_cancel: OptionalMockOrderTrId = None
+
+    @model_validator(mode="after")
+    def _refuse_half_a_paired_setting(self) -> KisMockTransportDocument:
+        # SAFETY: half of a two-key setting leaves the missing half to this loader to invent — a cancel path with no TR id, or a shared pace file with no rate, would each boot on a default nobody attested
+        for first, second in _PAIRED_SETTINGS:
+            if (getattr(self, first) is None) != (getattr(self, second) is None):
+                raise ValueError(
+                    f"{first!r} and {second!r} are one setting — declaring one without "
+                    "the other would leave the missing half to this loader to invent; "
+                    "declare both or neither"
+                )
+        return self
 
 
 def _validate_field_map_and_static_fields(
-    field_map: dict[str, str], static_body_fields: dict[str, str], path: Path
-) -> tuple[dict[str, str], dict[str, str]]:
+    field_map: Mapping[str, str], static_body_fields: Mapping[str, str], path: Path
+) -> None:
     """(review F1) The two configs together must cover exactly the nine KIS wire fields."""
     unknown = sorted(set(field_map) - DYNAMIC_FIELD_SOURCES)
     if unknown:
@@ -202,9 +253,9 @@ def _validate_field_map_and_static_fields(
     if len(combined) != len(set(combined)):
         raise KisMockTransportConfigError(
             f"{path}: field_map and static_body_fields map two different sources onto the "
-            f"same KIS wire field name (field_map={field_map!r}, "
-            f"static_body_fields={static_body_fields!r}) — a body cannot carry the same key "
-            "twice"
+            f"same KIS wire field name (field_map={dict(field_map)!r}, "
+            f"static_body_fields={dict(static_body_fields)!r}) — a body cannot carry the "
+            "same key twice"
         )
     present = frozenset(combined)
     if present != KIS_ORDER_CASH_WIRE_FIELDS:
@@ -214,7 +265,6 @@ def _validate_field_map_and_static_fields(
             f"{path}: field_map + static_body_fields do not cover exactly the nine KIS "
             f"order_cash fields (N-17 memo) — missing={missing!r} unexpected={unexpected!r}"
         )
-    return field_map, static_body_fields
 
 
 def _validate_endpoint(
@@ -283,98 +333,6 @@ def _read_yaml_mapping(path: Path) -> dict[str, Any]:
     return raw
 
 
-def _require_positive_int(raw: Any, field: str, path: Path) -> int:
-    value = _require_int(raw, field, path)
-    if value <= 0:
-        raise KisMockTransportConfigError(
-            f"{path}: {field} must be positive, got {value!r}"
-        )
-    return value
-
-
-def _require_positive_float(raw: Any, field: str, path: Path) -> float:
-    value = _require_float(raw, field, path)
-    if value <= 0:
-        raise KisMockTransportConfigError(
-            f"{path}: {field} must be positive, got {value!r}"
-        )
-    return value
-
-
-def _require_shared_absolute_path(raw: Any, field: str, path: Path) -> str:
-    """A path every process that shares this app key must resolve to the SAME file."""
-    raw_path = _require_str(raw, field, path)
-    try:
-        resolved = Path(raw_path).expanduser()
-    except RuntimeError as exc:
-        raise KisMockTransportConfigError(
-            f"{path}: {field}={raw_path!r} starts with '~' and this process has no home "
-            "directory to expand it against — name the absolute path"
-        ) from exc
-    if not resolved.is_absolute():
-        raise KisMockTransportConfigError(
-            f"{path}: {field}={raw_path!r} is not absolute — every process sharing this app "
-            "key must name the SAME file, and a relative path names a different one per "
-            "working directory"
-        )
-    return str(resolved)
-
-
-def _require_paired_keys(raw: Any, fields: tuple[str, str], path: Path) -> bool:
-    """Whether this optional two-key setting is declared. Half of it is a refusal: the"""
-    present = [field for field in fields if isinstance(raw, dict) and field in raw]
-    if not present:
-        return False
-    if len(present) != len(fields):
-        raise KisMockTransportConfigError(
-            f"{path}: {fields[0]!r} and {fields[1]!r} are one setting — declaring one "
-            "without the other would leave the missing half to this loader to invent; "
-            "declare both or neither"
-        )
-    return True
-
-
-def _load_token_cache(raw: Any, path: Path) -> tuple[str | None, int | None]:
-    """The optional shared-token-cache pair (path + early-refresh margin)."""
-    fields = ("token_cache_path", "token_cache_refresh_margin_s")
-    if not _require_paired_keys(raw, fields, path):
-        return None, None
-    return (
-        _require_shared_absolute_path(raw, fields[0], path),
-        _require_positive_int(raw, fields[1], path),
-    )
-
-
-def _load_shared_pacer(raw: Any, path: Path) -> tuple[str | None, float | None]:
-    """The optional cross-process pacer pair (grant file + aggregate rate for the app key)."""
-    fields = ("shared_pacer_path", "shared_max_rps")
-    if not _require_paired_keys(raw, fields, path):
-        return None, None
-    return (
-        _require_shared_absolute_path(raw, fields[0], path),
-        _require_positive_float(raw, fields[1], path),
-    )
-
-
-def _load_cancel(raw: Any, path: Path) -> tuple[str | None, str | None]:
-    """The optional 취소 전송 pair (``order_rvsecncl`` path + 모의 TR id); absent = cancel off."""
-    fields = ("cancel_path", "tr_id_cancel")
-    if not _require_paired_keys(raw, fields, path):
-        return None, None
-    return (
-        _require_str(raw, fields[0], path),
-        _validate_tr_id(_require_str(raw, fields[1], path), fields[1], path),
-    )
-
-
-def _load_shared_window_margin(raw: Any, path: Path) -> float:
-    """How much slack the shared gate leaves on top of the counted second (issue #1155)."""
-    field = "shared_window_margin_s"
-    if not isinstance(raw, dict) or field not in raw:
-        return DEFAULT_SHARED_WINDOW_MARGIN_S
-    return _require_float(raw, field, path)
-
-
 def load_kis_mock_transport_config(
     path: Path,
     *,
@@ -383,69 +341,42 @@ def load_kis_mock_transport_config(
 ) -> KisMockTransportConfig:
     """Load + fail-closed-validate the KIS MOCK transport config from ``path``."""
     raw = _read_yaml_mapping(path)
-
-    mode = _require_str(raw, "mode", path)
-    if mode not in _VALID_MODES:
+    try:
+        document = KisMockTransportDocument.model_validate(raw)
+    except ValidationError as exc:
         raise KisMockTransportConfigError(
-            f"{path}: mode={mode!r} must be one of {_VALID_MODES!r}"
-        )
-
-    allow_plaintext_for_tests = _require_bool(raw, "allow_plaintext_for_tests", path)
-    endpoint_rest_base = _require_str(raw, "endpoint_rest_base", path)
+            render_validation_error(exc, path, "KIS MOCK transport config")
+        ) from exc
     _validate_endpoint(
-        endpoint_rest_base,
+        document.endpoint_rest_base,
         instance_mock_rest_base=instance_mock_rest_base,
         instance_real_rest_base=instance_real_rest_base,
-        allow_plaintext_for_tests=allow_plaintext_for_tests,
+        allow_plaintext_for_tests=document.allow_plaintext_for_tests,
         path=path,
     )
-
-    order_path = _require_str(raw, "order_path", path)
-    token_path = _require_str(raw, "token_path", path)
-    tr_id_buy = _validate_tr_id(_require_str(raw, "tr_id_buy", path), "tr_id_buy", path)
-    tr_id_sell = _validate_tr_id(
-        _require_str(raw, "tr_id_sell", path), "tr_id_sell", path
+    _validate_field_map_and_static_fields(
+        document.field_map, document.static_body_fields, path
     )
-    field_map, static_body_fields = _validate_field_map_and_static_fields(
-        _require_str_mapping(raw, "field_map", path),
-        _require_str_mapping(raw, "static_body_fields", path, allow_empty_value=True),
-        path,
-    )
-
-    price_scale = _require_positive_int(raw, "price_scale", path)
-    min_send_interval_ms = _require_positive_int(raw, "min_send_interval_ms", path)
-    app_key_request_wait_budget_ms = _require_positive_int(
-        raw, "app_key_request_wait_budget_ms", path
-    )
-    token_reissue_min_interval_s = _require_positive_int(
-        raw, "token_reissue_min_interval_s", path
-    )
-    request_timeout_s = _require_positive_float(raw, "request_timeout_s", path)
-    token_cache_path, token_cache_refresh_margin_s = _load_token_cache(raw, path)
-    shared_pacer_path, shared_max_rps = _load_shared_pacer(raw, path)
-    shared_window_margin_s = _load_shared_window_margin(raw, path)
-    cancel_path, tr_id_cancel = _load_cancel(raw, path)
-
     return KisMockTransportConfig(
-        mode=mode,  # type: ignore[arg-type]  # narrowed by the membership check above
-        endpoint_rest_base=endpoint_rest_base,
-        order_path=order_path,
-        token_path=token_path,
-        tr_id_buy=tr_id_buy,
-        tr_id_sell=tr_id_sell,
-        field_map=field_map,
-        static_body_fields=static_body_fields,
-        price_scale=price_scale,
-        min_send_interval_ms=min_send_interval_ms,
-        app_key_request_wait_budget_ms=app_key_request_wait_budget_ms,
-        token_reissue_min_interval_s=token_reissue_min_interval_s,
-        request_timeout_s=request_timeout_s,
-        allow_plaintext_for_tests=allow_plaintext_for_tests,
-        token_cache_path=token_cache_path,
-        token_cache_refresh_margin_s=token_cache_refresh_margin_s,
-        shared_pacer_path=shared_pacer_path,
-        shared_max_rps=shared_max_rps,
-        shared_window_margin_s=shared_window_margin_s,
-        cancel_path=cancel_path,
-        tr_id_cancel=tr_id_cancel,
+        mode=document.mode,
+        endpoint_rest_base=document.endpoint_rest_base,
+        order_path=document.order_path,
+        token_path=document.token_path,
+        tr_id_buy=document.tr_id_buy,
+        tr_id_sell=document.tr_id_sell,
+        field_map=dict(document.field_map),
+        static_body_fields=dict(document.static_body_fields),
+        price_scale=document.price_scale,
+        min_send_interval_ms=document.min_send_interval_ms,
+        app_key_request_wait_budget_ms=document.app_key_request_wait_budget_ms,
+        token_reissue_min_interval_s=document.token_reissue_min_interval_s,
+        request_timeout_s=document.request_timeout_s,
+        allow_plaintext_for_tests=document.allow_plaintext_for_tests,
+        token_cache_path=document.token_cache_path,
+        token_cache_refresh_margin_s=document.token_cache_refresh_margin_s,
+        shared_pacer_path=document.shared_pacer_path,
+        shared_max_rps=document.shared_max_rps,
+        shared_window_margin_s=document.shared_window_margin_s,
+        cancel_path=document.cancel_path,
+        tr_id_cancel=document.tr_id_cancel,
     )

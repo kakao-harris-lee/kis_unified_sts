@@ -136,6 +136,9 @@ NonEmptyStr = Annotated[str, Field(min_length=1)]
 
 FilledStr = Annotated[str, Field(min_length=1), AfterValidator(_refuse_named_tbd)]
 
+# SAFETY: an EXPLICITLY empty string is an attested value for the KIS wire fields whose own SDK defaults them to "" (SLL_TYPE, CNDT_PRIC) — only the template's own TBD marker is the unfilled decision this family refuses
+EmptyOrFilledStr = Annotated[str, AfterValidator(_refuse_named_tbd)]
+
 FilledStrNonBlank = Annotated[FilledStr, AfterValidator(_refuse_blank)]
 
 OptionalFilledStr = Annotated[str | None, AfterValidator(_refuse_named_tbd_optional)]
