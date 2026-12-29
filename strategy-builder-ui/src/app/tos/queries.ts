@@ -232,7 +232,12 @@ export interface SessionsRead {
 
 /** The exported sessions, newest first, as the route ordered them. */
 export function useSessionsList(): SessionsRead {
-  const query = useQuery({ queryKey: SESSIONS_KEY, queryFn: tosBarsApi.listSessions, retry: false });
+  const query = useQuery({
+    queryKey: SESSIONS_KEY,
+    queryFn: tosBarsApi.listSessions,
+    retry: false,
+    refetchInterval: (query) => (query.state.status === 'error' ? config.pollIntervalMs : false),
+  });
   const response = query.data;
   const sessions = response?.available && Array.isArray(response.sessions) ? response.sessions : [];
   return {
