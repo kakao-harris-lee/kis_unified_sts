@@ -75,14 +75,6 @@ def bars() -> pd.DataFrame:
 
 
 @pytest.fixture(scope="module")
-def anchor() -> produce_fields.OpenAnchor:
-    """The open anchor the producer resolves for this window — the configured open."""
-    return produce_fields.resolve_open_anchor(
-        cli_value="auto", first_session=SESSIONS[0], last_session=SESSIONS[-1]
-    )
-
-
-@pytest.fixture(scope="module")
 def document() -> Any:
     """The shipped futures declaration — the producer's only field source."""
     return load_fields_file(
