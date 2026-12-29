@@ -2727,12 +2727,18 @@ def test_a4_the_ceiling_covers_the_whole_check_not_each_attempt(env: Env) -> Non
 
 
 def test_a4_a_zero_ceiling_does_not_disable_the_checks_timeout(env: Env) -> None:
+    """남은 예산은 래퍼의 `SECONDS` 차이다 — 시차로 초를 넘겨도 상한 그대로여야 한다 (#1502)."""
     _data_parents(env)
+    pinned_seconds = env.tmp / "pinned-seconds.sh"
+    # SAFETY: `unset` 이 `SECONDS` 의 특수 성질을 벗긴다 — 그래야 두 읽기 사이에 초가 넘어가도 599s 를 보지 않는다
+    _write(pinned_seconds, "unset SECONDS\nSECONDS=0\n")
     r = env.daily(
         "STOCK",
         CP3_DAILY_TODAY=_OPEN_DAY,
         CP3_EXPECT_ACCOUNT_FP=_FP,
         CP3_DAILY_FLAT_CHECK_CEILING_S="0",
+        CP3_DAILY_FLAT_CHECK_STAGGER_S="1",
+        BASH_ENV=str(pinned_seconds),
         FAKE_FLAT_STDOUT=_flat_out(*_FLAT_LINES),
     )
     assert r.returncode == 0, r.stdout
