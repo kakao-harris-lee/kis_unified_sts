@@ -1228,8 +1228,11 @@ sts tos ingest-bars --since 2026-11-01 --json
   `tools/tos_cp3/live_producer/frame.py::raw_minute`(= `quote_client.raw_stamp`) 그대로다.
 - 같은 분이 쪽 경계에서 두 번 오면 **먼저 온 것**을 남기고, 겹친 분 수와 그중 값이 다른
   분 수를 출력에 적는다.
-- 아무것도 쓰지 않고 끝나는 거부 셋: `--out-root` 가 운영 저장본 뿌리 · 쪽의 `rt_cd` 가
-  `0` 이 아님 · 쪽 바이트의 digest 가 `manifest.jsonl` 과 다름.
+- 아무것도 쓰지 않고 끝나는 거부: `--out-root` 가 운영 저장본 뿌리 · 쪽의 `rt_cd` 가
+  `0` 이 아님 · 쪽 바이트의 digest 가 `manifest.jsonl` 과 다름 · 행에 필드가 빠짐.
+- `--write` 는 계획 단계에서 `collected.json` 을 읽고, 읽을 수 없거나 선언과 다르면 거부한다.
+  이미 있는 (월물, 날)은 저장된 봉과 이번에 쓸 봉이 다를 때도 거부한다. 새 날을 더하거나 같은
+  내용을 다시 쓰는 것은 허용한다.
 - 출력의 `digest` 는 담은 행 전체의 해시다 — 같은 수집본으로 다시 지으면 같아야 한다.
 
 ```bash

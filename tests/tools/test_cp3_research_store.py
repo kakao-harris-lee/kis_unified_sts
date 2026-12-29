@@ -1,4 +1,4 @@
-"""연구용 저장본 짓기 — 영업일 도장, 출처 지도, 그리고 닫히는 실패 셋."""
+"""연구용 저장본 짓기 — 영업일 도장, 출처 지도, 그리고 닫히는 실패."""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def test_bars_are_dated_by_business_date_and_the_ledger_reads_their_origin(
 
     assert report["pages"] == 3
     assert report["rows"] == 75
-    # 겹친 30분은 먼저 온 쪽이 남고, 나머지 25분이 둘째 날이다
+    # SAFETY: 겹친 30분은 먼저 온 쪽이 남고 나머지 25분이 둘째 날이어야 한다 — 중복을 더하면 표본의 봉 수와 값이 부푼다
     assert report["bars"] == 55
     assert report["written_bars"] == 55
     assert report["code_days"] == 2
@@ -288,4 +288,97 @@ def test_a_capture_without_a_commit_is_refused(
     )
 
     assert "출처 토큰" in capsys.readouterr().err
+    assert not out_root.exists()
+
+
+def _file_bytes(root: Path) -> dict[Path, bytes]:
+    return {
+        path: path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()
+    }
+
+
+def test_a_changed_existing_day_is_refused_without_touching_the_store(
+    tmp_path: Path,
+    kis_capture: Callable[..., Path],
+    kis_minute_rows: Callable[..., list[dict[str, str]]],
+) -> None:
+    initial = kis_capture(
+        tmp_path / "initial",
+        [(MINI, BUSINESS_DAY, kis_minute_rows("20261002", minutes=30))],
+    )
+    out_root = tmp_path / "research_kis"
+    assert (
+        rs.main(["--capture", str(initial), "--out-root", str(out_root), "--write"])
+        == 0
+    )
+    before = _file_bytes(out_root)
+    smaller = kis_capture(
+        tmp_path / "smaller",
+        [(MINI, BUSINESS_DAY, kis_minute_rows("20261002", minutes=20))],
+    )
+
+    assert (
+        rs.main(["--capture", str(smaller), "--out-root", str(out_root), "--write"])
+        == 2
+    )
+    assert _file_bytes(out_root) == before
+
+
+def test_adding_a_new_day_preserves_the_existing_day_bytes(
+    tmp_path: Path,
+    kis_capture: Callable[..., Path],
+    kis_minute_rows: Callable[..., list[dict[str, str]]],
+) -> None:
+    initial = kis_capture(
+        tmp_path / "initial",
+        [(MINI, BUSINESS_DAY, kis_minute_rows("20261002", minutes=5))],
+    )
+    out_root = tmp_path / "research_kis"
+    assert (
+        rs.main(["--capture", str(initial), "--out-root", str(out_root), "--write"])
+        == 0
+    )
+    before = _file_bytes(_day_dir(out_root, BUSINESS_DAY))
+    added = kis_capture(
+        tmp_path / "added",
+        [(MINI, SECOND_DAY, kis_minute_rows("20261006", minutes=5))],
+    )
+
+    assert (
+        rs.main(["--capture", str(added), "--out-root", str(out_root), "--write"]) == 0
+    )
+    assert _file_bytes(_day_dir(out_root, BUSINESS_DAY)) == before
+    assert _day_dir(out_root, SECOND_DAY).is_dir()
+
+
+def test_a_broken_collected_map_is_refused_before_bars_are_written(
+    capture: Path, tmp_path: Path
+) -> None:
+    out_root = tmp_path / "research_kis"
+    out_root.mkdir()
+    collected = out_root / ing.COLLECTED_NAME
+    collected.write_text("{", encoding="utf-8")
+
+    assert (
+        rs.main(["--capture", str(capture), "--out-root", str(out_root), "--write"])
+        == 2
+    )
+    assert list(out_root.rglob("*.parquet")) == []
+    assert collected.read_bytes() == b"{"
+
+
+def test_a_row_with_a_missing_field_is_refused_without_writing(
+    tmp_path: Path,
+    kis_capture: Callable[..., Path],
+    kis_minute_rows: Callable[..., list[dict[str, str]]],
+) -> None:
+    rows = kis_minute_rows("20261002", minutes=5)
+    rows[0].pop("futs_prpr")
+    capture = kis_capture(tmp_path / "capture", [(MINI, BUSINESS_DAY, rows)])
+    out_root = tmp_path / "research_kis"
+
+    assert (
+        rs.main(["--capture", str(capture), "--out-root", str(out_root), "--write"])
+        == 2
+    )
     assert not out_root.exists()

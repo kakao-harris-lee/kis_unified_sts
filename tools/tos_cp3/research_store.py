@@ -256,8 +256,25 @@ def _absorb(
             counts["conflicting_minutes"] += 1
 
 
-def plan_build(captures: Sequence[Path], out_root: Path) -> Build:
-    """수집본을 전부 읽어 담을 내용을 정한다 — 쓰지는 않는다."""
+def _refuse_changed_days(out_root: Path, days: Sequence[Day]) -> None:
+    """이미 있는 날은 저장된 봉과 이번 계획이 같을 때만 다시 쓴다."""
+    store = ParquetMarketDataStore(root=out_root, asset_class=ASSET_CLASS)
+    for day in days:
+        if not _day_dirs(out_root, day.key):
+            continue
+        held = store.get_minute_bars(day.key.code, start=day.key.day, end=day.key.day)
+        if held.to_dict("records") != day.rows:
+            # SAFETY: replace_minute_day 는 기존 하루를 통째로 지운다 — 더 작거나 다른 수집본으로 덮어 독립 표본의 기존 봉이 조용히 사라지는 것을 막는다
+            raise IngestRefusal(
+                f"{day.key.code} {day.key.day}: 저장된 봉과 이번 계획이 다르다 — "
+                "새 뿌리에 짓는다"
+            )
+
+
+def plan_build(
+    captures: Sequence[Path], out_root: Path, *, write: bool = False
+) -> Build:
+    """수집본을 읽어 담을 내용과 쓰기 거부를 정한다 — 쓰지는 않는다."""
     if not captures:
         raise IngestRefusal("--capture 로 수집 디렉터리를 하나 이상 준다")
     refuse_production_root(out_root)
@@ -269,7 +286,15 @@ def plan_build(captures: Sequence[Path], out_root: Path) -> Build:
             rows = _page_rows(directory, record)
             counts["pages"] += 1
             counts["rows"] += len(rows)
-            _absorb(days, rows, record=record, token=token, counts=counts)
+            try:
+                _absorb(days, rows, record=record, token=token, counts=counts)
+            except KeyError as exc:
+                raise IngestRefusal(
+                    f"{directory / record.file}: 행에 필드가 없다 — {exc}"
+                ) from exc
+    if write:
+        read_collected(out_root)
+        _refuse_changed_days(out_root, tuple(days.values()))
     counts["existing_code_days"] = sum(1 for key in days if _day_dirs(out_root, key))
     return Build(
         out_root=out_root,
@@ -413,7 +438,7 @@ def run(
     as_json: bool = False,
 ) -> str:
     """한 번의 실행 — 읽고, 대조하고, (``write`` 면) 담는다."""
-    build = plan_build(captures, out_root)
+    build = plan_build(captures, out_root, write=write)
     if write:
         build = write_build(build)
     return render_json(build) if as_json else render_text(build)
