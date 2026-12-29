@@ -3180,15 +3180,36 @@ def _carried_lines(board: dict) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "previous",
+    ("previous", "levels"),
     [
-        pytest.param((("long-20261022", dr.END_CHECK_UNKNOWN),), id="previous-unknown"),
+        pytest.param(
+            (("long-20261022", dr.END_CHECK_UNKNOWN),),
+            [sb.WARN],
+            id="previous-unknown",
+        ),
         pytest.param(
             (
                 ("long-20261022", dr.END_CHECK_UNKNOWN),
                 ("long-20261015", dr.END_CHECK_NOT_FLAT),
             ),
+            [sb.WARN, sb.BLOCK],
             id="not-flat-then-unknown",
+        ),
+        pytest.param(
+            (
+                ("long-20261022", dr.END_CHECK_UNKNOWN),
+                ("long-20261015", dr.END_CHECK_FLAT),
+            ),
+            [sb.WARN],
+            id="flat-then-unknown",
+        ),
+        pytest.param(
+            (
+                ("long-20261022", dr.END_CHECK_UNKNOWN),
+                ("long-20261015", dr.END_CHECK_UNKNOWN),
+            ),
+            [sb.WARN],
+            id="unknown-twice",
         ),
     ],
 )
@@ -3196,6 +3217,7 @@ def test_an_unknown_previous_end_check_warns_the_receiving_session(
     state: Path,
     cfg: sb.BoardConfig,
     previous: tuple[tuple[str, str], ...],
+    levels: list[str],
 ):
     for name, outcome in previous:
         day = name[-8:]
@@ -3213,7 +3235,7 @@ def test_an_unknown_previous_end_check_warns_the_receiving_session(
         _tenant_session(state, "long-20261023", cfg),
         earlier=[_tenant_session(state, name, cfg) for name, _ in previous],
     )
-    assert [level for level, _ in issues] == [sb.WARN]
+    assert [level for level, _ in issues] == levels
 
 
 @pytest.mark.parametrize(

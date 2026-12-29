@@ -19,7 +19,8 @@
 * 세션마다 **종료 점검** — 래퍼가 그 저녁 브로커에 물어 쓴 ``session_end_check.json``
   (:func:`end_check_issues`). 마감 뒤 보유·미체결이 남았거나 평탄한지 확인하지 못했으면
   «확인», 앞 거래일의 **마지막 실행**이 보유·미체결을 남긴 채 끝났으면 받은 세션에
-  «막힘», 평탄한지 확인하지 못했으면 받은 세션에 «확인» 이다(#1446 · #1523). 앞 실행은
+  «막힘» 이다. 앞 거래일의 점검이 조회 실패였으면 받은 세션에 «확인» 이 서고, 그 앞의
+  마지막으로 알려진 점검이 ``not_flat`` 이면 «막힘» 도 그대로 선다(#1446 · #1523). 앞 실행은
   세션 이름이 아니라 ``tree_id`` 로 묶는다 — 주식 이름에는 실행 번호가 들어 있다
   (:func:`_earlier_last_runs`). 기록이 없는 날은 건너뛰고 더 앞날을 본다. 기록은 일지와
   같은 리더로 읽고, 자기 기록이 없는 세션(선물 tenant 는 물어볼 브로커가 없다)은 자기
@@ -2102,10 +2103,11 @@ def _earlier_last_runs(
 def end_check_issues(
     session: TenantSession, *, earlier: Sequence[TenantSession] = ()
 ) -> list[tuple[str, str]]:
-    """자기 점검의 ``not_flat``·``unknown``은 «확인», 앞날의 ``not_flat``은 받은 세션에 «막힘», ``unknown``은 받은 세션에 «확인»."""
+    """자기 점검의 ``not_flat``·``unknown``은 «확인», 앞날의 가장 가까운 ``unknown``은 받은 세션에 «확인»을 남기고 더 앞의 첫 알려진 점검이 ``not_flat``이면 «막힘»도 낸다."""
     from tools.tos_cp3 import day_report
 
     issues: list[tuple[str, str]] = []
+    unknown_seen = False
     record, _error = day_report.read_end_check(session)
     if record is not None and record["outcome"] != day_report.END_CHECK_FLAT:
         issues.append(
@@ -2126,13 +2128,17 @@ def end_check_issues(
                 )
             )
         elif previous["outcome"] == day_report.END_CHECK_UNKNOWN:
-            issues.append(
-                (
-                    WARN,
-                    f"{END_CHECK_CARRIED_UNKNOWN_ISSUE} · {other.day} 의 마지막 실행"
-                    f" {other.name}: {day_report._end_check_phrase(previous)}",
+            # SAFETY: `unknown` 에서 멈추면 조회 실패 한 번이 그 앞의 이월을 «확인» 으로 내린다
+            if not unknown_seen:
+                issues.append(
+                    (
+                        WARN,
+                        f"{END_CHECK_CARRIED_UNKNOWN_ISSUE} · {other.day} 의 마지막 실행"
+                        f" {other.name}: {day_report._end_check_phrase(previous)}",
+                    )
                 )
-            )
+                unknown_seen = True
+            continue
         break
     return issues
 
