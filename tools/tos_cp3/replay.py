@@ -814,8 +814,9 @@ def _research_slippage(
         return None
     try:
         ratio = load_research_assumptions().cost_assumptions.futures_slippage_ratio
-    except ResearchConfigError:
-        return None
+    except ResearchConfigError as exc:
+        # SAFETY: 읽지 못한 연구 설정을 공용 슬리피지로 대신하지 않는다 — 설정 오류를 방치한 비용으로 알파 판정이 도는 것을 막는다
+        raise ReplayError(str(exc)) from exc
     # SAFETY: 연구 값이 없으면 단위와 뜻이 다른 공용 키로 돌지 않고 SLIPPAGE_UNSET 으로 거부한다 — 대시보드 · 계좌 위험의 가정으로 알파 판정이 도는 것을 막는다
     if ratio is None:
         raise ReplayError(

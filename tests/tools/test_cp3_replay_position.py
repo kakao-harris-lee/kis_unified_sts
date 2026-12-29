@@ -278,14 +278,19 @@ def test_the_conservative_scenario_halts_while_an_assumption_is_unset(
     assert code == 2
 
 
-def test_a_futures_research_run_halts_when_its_own_slippage_is_unset(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("research_config", ["unset", "missing", "malformed"])
+def test_a_futures_research_run_halts_without_its_own_slippage(
+    research_config: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """연구 값이 비어 있으면 단위와 뜻이 다른 공용 값으로 돌지 않고 거부한다."""
-    _read_assumptions_from(
-        monkeypatch,
-        _assumptions_without(tmp_path, "cost_assumptions", "futures_slippage_ratio"),
-    )
+    """연구 값을 읽을 수 없으면 단위와 뜻이 다른 공용 값으로 돌지 않고 거부한다."""
+    research_path = tmp_path / "tos_research.yaml"
+    if research_config == "unset":
+        research_path = _assumptions_without(
+            tmp_path, "cost_assumptions", "futures_slippage_ratio"
+        )
+    elif research_config == "malformed":
+        research_path.write_text("cost_assumptions: [", encoding="utf-8")
+    _read_assumptions_from(monkeypatch, research_path)
     execution = yaml.safe_load(hp._EXECUTION_CONFIG.read_text(encoding="utf-8"))
     execution["cost_assumptions"]["hypothetical_slippage"] = 0.01
     execution_path = tmp_path / "execution.yaml"
