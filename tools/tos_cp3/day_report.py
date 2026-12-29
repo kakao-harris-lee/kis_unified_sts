@@ -2101,7 +2101,7 @@ def _end_check_disagrees(end_check: dict[str, Any] | None, holding: int) -> bool
         return holding > 0
     if end_check["outcome"] == END_CHECK_NOT_FLAT:
         qty = end_check["holding_qty"]
-        # SAFETY: 수를 보지 않고 «둘 다 0 이 아니다» 로 넘기면 브로커 1 주 · 원장 5 주가 일치로 지나가고(12-21~12-23 이 그렇게 가려졌다 · #1489), 수를 모르는 «평탄하지 않다» 를 일치로 넘기면 몇 주가 남았는지 아무도 모르는 날이 깨끗한 날로 지나간다(#1497)
+        # SAFETY: 수를 보지 않고 «둘 다 0 이 아니다» 로 넘기면 브로커 1 주 · 원장 5 주가 일치로 지나가고(12-21~12-23 이 그렇게 가려졌다 · #1489), 수를 모르는 «평탄하지 않다» 를 일치로 넘기면 계좌 위험 판정이 아무 사유 없이 지나간다(#1497)
         return qty is None or qty != holding
     return False
 
