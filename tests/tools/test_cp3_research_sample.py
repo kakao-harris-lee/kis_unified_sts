@@ -20,7 +20,6 @@ from tools.tos_cp3 import research_sample as rsa
 from tools.tos_cp3 import research_store as rs
 from tools.tos_cp3.research_metrics import HALT_NO_DAILY_SAMPLE
 
-#: 2026-01-08 이 1월물 만기(둘째 목요일)라 그 다음 거래일부터 근월물이 2월물이다.
 FIRST_CODE = "A05601"
 
 SECOND_CODE = "A05602"
@@ -36,7 +35,6 @@ TREES = {
 
 NEXT_BAR_MODEL = "next_bar_price"
 
-#: 사전 등록 문서 §3 을 옮긴 계획 — 판정이 실제로 읽는 파일이다.
 COMMITTED_PLAN = "config/tos_research_plans/gate3-setup-d.yaml"
 
 METRIC_KEYS = (
@@ -295,7 +293,7 @@ def test_the_forced_close_is_cut_by_period_and_left_out_of_the_round_trip_count(
     early, late = str(FIRST_DAYS[1]), str(SECOND_DAYS[1])
     runs = [
         _run_of("long", {early: 300}, forced={early: -999}),
-        _run_of("long", {late: -100}, code=SECOND_CODE),
+        _run_of("long", {late: -100}, code=SECOND_CODE, forced={late: 222}),
         _run_of("short", {early: 50}),
         _run_of("short", {late: 20}, code=SECOND_CODE),
         _run_of("baseline_long", {early: 100}),
@@ -307,10 +305,10 @@ def test_the_forced_close_is_cut_by_period_and_left_out_of_the_round_trip_count(
     assert rows[("early", "long")]["forced_close_after_cost_krw"] == "-999"
     assert rows[("early", "long")]["forced_close_trades"] == 1
     assert rows[("early", "long")]["trades"] == 1
-    assert rows[("late", "long")]["forced_close_after_cost_krw"] == "0"
-    assert rows[("late", "long")]["forced_close_trades"] == 0
+    assert rows[("late", "long")]["forced_close_after_cost_krw"] == "222"
+    assert rows[("late", "long")]["forced_close_trades"] == 1
     assert rows[("late", "long")]["trades"] == 1
-    assert rows[("both", "long")]["forced_close_after_cost_krw"] == "-999"
+    assert rows[("both", "long")]["forced_close_after_cost_krw"] == "-777"
     for absent in ("trades", "forced_close_trades", "forced_close_after_cost_krw"):
         assert absent not in rows[("early", "diff")]
 
@@ -387,11 +385,32 @@ def test_the_research_cost_source_is_the_research_key_once_it_is_set(
         judgement.research_config_sha256
         == hashlib.sha256(rc.RESEARCH_CONFIG.read_bytes()).hexdigest()
     )
-    # 합성 봉은 신호를 내지 않는다 — «거래 없음» 은 창이 아니라 구간에 붙는다
     assert {halt for run in judgement.runs for halt in run.halts} == set()
     assert {halt for row in judgement.metrics for halt in row.get("halts") or ()} == {
         HALT_NO_DAILY_SAMPLE
     }
+
+
+def test_the_source_digests_are_captured_before_replay(
+    plan: Path, store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """리플레이 중에 계획이 바뀌어도 머리는 실행 전에 캡처한 지문을 유지한다."""
+    before = hashlib.sha256(plan.read_bytes()).hexdigest()
+    original_run_one = rsa._run_one
+
+    def run_then_change_plan(*args: object, **kwargs: object) -> rsa.Run:
+        run = original_run_one(*args, **kwargs)
+        plan.write_bytes(plan.read_bytes() + b"\n")
+        return run
+
+    monkeypatch.setattr(rsa, "_run_one", run_then_change_plan)
+
+    judgement = rsa.judge(
+        rsa.load_plan(plan), plan_path=plan, data_root=store, counts_only=True
+    )
+
+    assert judgement.plan_sha256 == before
+    assert judgement.plan_sha256 != hashlib.sha256(plan.read_bytes()).hexdigest()
 
 
 def test_the_daily_series_is_written_to_the_file_and_not_to_stdout(
@@ -477,11 +496,7 @@ def test_a_plan_that_does_not_fit_the_sample_is_refused(
 
 
 def test_the_committed_plan_is_the_pre_registered_one() -> None:
-    """커밋된 계획이 사전 등록 문서 §2 · §3 그대로인지 — 승인 뒤에는 바꾸지 않는다.
-
-    문서와 파일이 어긋나면 판정이 «등록되지 않은 구간» 에서 수를 내게 된다. 날짜 · 구간 이름 ·
-    묶음 · 트리 넷을 여기서 고정한다(문서: `docs/plans/2026-12-26-tos-gate3-setup-d-preregistration.md`).
-    """
+    """커밋된 계획이 사전 등록 문서 §2 · §3 그대로인지 — 승인 뒤에는 바꾸지 않는다."""
     plan = rsa.load_plan(rsa.REPO_ROOT / COMMITTED_PLAN)
 
     assert (plan.product, plan.expiry_product) == ("kospi200_mini", "mini")
@@ -504,6 +519,12 @@ def test_the_committed_plan_is_the_pre_registered_one() -> None:
         "short",
         "baseline_long",
         "baseline_short",
+    ]
+    assert [tree for _key, tree in plan.trees.pairs()] == [
+        "config/tos_research_tenants/cp3-research-d-long",
+        "config/tos_research_tenants/cp3-research-d-short",
+        "config/tos_research_tenants/cp3-research-d-baseline-long",
+        "config/tos_research_tenants/cp3-research-d-baseline-short",
     ]
     for _key, tree in plan.trees.pairs():
         assert (rsa._tree_path(tree) / "fields.yaml").is_file()
