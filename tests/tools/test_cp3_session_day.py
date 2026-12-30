@@ -84,68 +84,109 @@ def test_override_day_window_and_regular_fallback(tmp_path: Path) -> None:
 SHIPPED_EXAM_DAY = date(2026, 11, 19)
 SHIPPED_REGULAR_DAY = date(2026, 11, 18)
 SHIPPED_EXAM_DAY_2027 = date(2027, 11, 18)
+SHIPPED_NEW_YEAR_DAY_2027 = date(2027, 1, 4)
+
+_EXAM_STOCK_WINDOWS = {
+    "PRE_OPEN": ("09:30:00", "09:40:00"),
+    "CONTINUOUS": ("10:00:00", "16:30:00"),
+    "AFTER_HOURS": ("16:40:00", "17:00:00"),
+}
+
+_FUTURES_PRODUCER = "config/tos_probes/cp3-live-producer.yaml"
+_STOCK_PRODUCER = "config/tos_probes/cp3-live-producer-stock-005930.yaml"
 
 
-def test_the_shipped_calendar_carries_the_exam_day_override() -> None:
-    """The shipped futures producer reads 2026-11-19 (#924) out of its tree's calendar."""
-    session = session_day.load_producer_session(
-        _REPO_ROOT / "config/tos_probes/cp3-live-producer.yaml", repo_root=_REPO_ROOT
+def _shipped(producer_rel: str) -> session_day.ProducerSession:
+    return session_day.load_producer_session(
+        _REPO_ROOT / producer_rel, repo_root=_REPO_ROOT
     )
-    assert sorted(str(k) for k in session.calendar["session_overrides"]) == [
+
+
+def test_the_shipped_calendars_carry_every_dated_override_and_keep_regular_days() -> (
+    None
+):
+    """The shipped producers read the dated overrides (#924) out of their tree's calendar."""
+    futures = _shipped(_FUTURES_PRODUCER)
+    assert sorted(str(k) for k in futures.calendar["session_overrides"]) == [
         SHIPPED_EXAM_DAY.isoformat(),
+        SHIPPED_NEW_YEAR_DAY_2027.isoformat(),
         SHIPPED_EXAM_DAY_2027.isoformat(),
     ]
-    for exam_day in (SHIPPED_EXAM_DAY, SHIPPED_EXAM_DAY_2027):
-        exam = session.window(exam_day)
-        assert (exam.start.isoformat(), exam.end.isoformat(), exam.overridden) == (
-            "09:45:00",
-            "16:45:00",
-            True,
-        ), exam_day
-        assert session.stop_at(exam_day, after_close_min=5) == "16:50", exam_day
-        assert session.open_delay_s(exam_day) == 3600, exam_day
-    regular = session.window(SHIPPED_REGULAR_DAY)
+    regular = futures.window(SHIPPED_REGULAR_DAY)
     assert (regular.start.isoformat(), regular.end.isoformat(), regular.overridden) == (
         "08:45:00",
         "15:45:00",
         False,
     )
-    assert session.stop_at(SHIPPED_REGULAR_DAY, after_close_min=5) == "15:50"
-    assert session.open_delay_s(SHIPPED_REGULAR_DAY) == 0
-    assert session.stop_at(REGULAR, after_close_min=5) == "15:50"
+    assert futures.stop_at(SHIPPED_REGULAR_DAY, after_close_min=5) == "15:50"
+    assert futures.open_delay_s(SHIPPED_REGULAR_DAY) == 0
+    assert futures.stop_at(REGULAR, after_close_min=5) == "15:50"
 
-
-def test_the_shipped_stock_calendar_carries_the_exam_day_override() -> None:
-    """Same entry, read through the STOCK producer config: all three stock phases move,"""
-    session = session_day.load_producer_session(
-        _REPO_ROOT / "config/tos_probes/cp3-live-producer-stock-005930.yaml",
-        repo_root=_REPO_ROOT,
-    )
-    assert session.stop_at(SHIPPED_EXAM_DAY, after_close_min=5) == "16:35"
-    assert session.stop_at(SHIPPED_REGULAR_DAY, after_close_min=5) == "15:35"
-    assert session.open_delay_s(SHIPPED_EXAM_DAY) == 3600
-    assert session.stop_at(SHIPPED_EXAM_DAY_2027, after_close_min=5) == "16:35"
-    assert session.open_delay_s(SHIPPED_EXAM_DAY_2027) == 3600
-    windows = {
-        w.phase: (w.start.isoformat(), w.end.isoformat())
-        for w in session_day.windows_on(session.calendar, "krx-stock", SHIPPED_EXAM_DAY)
-    }
-    assert windows == {
-        "PRE_OPEN": ("09:30:00", "09:40:00"),
-        "CONTINUOUS": ("10:00:00", "16:30:00"),
-        "AFTER_HOURS": ("16:40:00", "17:00:00"),
-    }
-    regular = {
+    stock = _shipped(_STOCK_PRODUCER)
+    assert stock.stop_at(SHIPPED_REGULAR_DAY, after_close_min=5) == "15:35"
+    assert stock.open_delay_s(SHIPPED_REGULAR_DAY) == 0
+    assert {
         w.phase: (w.start.isoformat(), w.end.isoformat())
         for w in session_day.windows_on(
-            session.calendar, "krx-stock", SHIPPED_REGULAR_DAY
+            stock.calendar, "krx-stock", SHIPPED_REGULAR_DAY
         )
-    }
-    assert regular == {
+    } == {
         "PRE_OPEN": ("08:30:00", "08:40:00"),
         "CONTINUOUS": ("09:00:00", "15:30:00"),
         "AFTER_HOURS": ("15:40:00", "16:00:00"),
     }
+
+
+@pytest.mark.parametrize(
+    ("day", "close", "stop"),
+    [
+        (SHIPPED_EXAM_DAY, "16:45:00", "16:50"),
+        (SHIPPED_EXAM_DAY_2027, "16:45:00", "16:50"),
+        (SHIPPED_NEW_YEAR_DAY_2027, "15:45:00", "15:50"),
+    ],
+)
+def test_a_shipped_override_opens_the_futures_session_an_hour_late(
+    day: date, close: str, stop: str
+) -> None:
+    """Every shipped override moves the futures open to 09:45; only the exam days move the close."""
+    session = _shipped(_FUTURES_PRODUCER)
+    window = session.window(day)
+    assert (window.start.isoformat(), window.end.isoformat(), window.overridden) == (
+        "09:45:00",
+        close,
+        True,
+    )
+    assert session.stop_at(day, after_close_min=5) == stop
+    assert session.open_delay_s(day) == 3600
+
+
+@pytest.mark.parametrize(
+    ("day", "windows", "stop"),
+    [
+        (SHIPPED_EXAM_DAY, _EXAM_STOCK_WINDOWS, "16:35"),
+        (SHIPPED_EXAM_DAY_2027, _EXAM_STOCK_WINDOWS, "16:35"),
+        (
+            SHIPPED_NEW_YEAR_DAY_2027,
+            {
+                "PRE_OPEN": ("09:30:00", "09:40:00"),
+                "CONTINUOUS": ("10:00:00", "15:30:00"),
+                "AFTER_HOURS": ("15:40:00", "16:00:00"),
+            },
+            "15:35",
+        ),
+    ],
+)
+def test_a_shipped_override_moves_every_stock_phase(
+    day: date, windows: dict[str, tuple[str, str]], stop: str
+) -> None:
+    """Read through the STOCK producer config: all three stock phases come from that day's entry."""
+    session = _shipped(_STOCK_PRODUCER)
+    assert {
+        w.phase: (w.start.isoformat(), w.end.isoformat())
+        for w in session_day.windows_on(session.calendar, "krx-stock", day)
+    } == windows
+    assert session.stop_at(day, after_close_min=5) == stop
+    assert session.open_delay_s(day) == 3600
 
 
 def test_band_open_follows_the_override(tmp_path: Path) -> None:
