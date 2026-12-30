@@ -336,7 +336,9 @@ export default function StatusStrip({
         ? 'neutral'
         : status.state !== 'ready'
           ? 'warn'
-          : VERDICT_TONES[displayedVerdict],
+          : displayedVerdict === 'mixed' && failedReads.length > 0
+            ? 'warn'
+            : VERDICT_TONES[displayedVerdict],
   });
 
   // 2. The tenant sessions, by phase — the board covers all five trees, which

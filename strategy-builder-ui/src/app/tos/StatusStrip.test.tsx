@@ -311,6 +311,24 @@ describe('상태 띠', () => {
     expect(chip('종목 기록 기준일')).toHaveTextContent('2026-11-18 · 오늘 아님');
   });
 
+  it.each([
+    ['failed', 'amber'],
+    ['successful', 'slate'],
+  ] as const)('sets the mixed-board tone with a %s journal read', (outcome, tone) => {
+    const clean = statusDocument();
+    clean.checks = 0;
+    clean.issues = [];
+    mount('recent', {}, {
+      status: status(clean),
+      days:
+        outcome === 'failed'
+          ? daysRead(null, { state: 'error' })
+          : daysRead(daysDocument({ window: { from: '2026-11-17', to: '2026-11-24' } })),
+      sessionDay: outcome === 'failed' ? '2026-11-24' : TODAY,
+    });
+    expect(chip('상태판').querySelector('span')?.className).toContain(tone);
+  });
+
   it('names which document is about which day when they do not share one', () => {
     // The board counted nothing, so the chip would otherwise read «이상 없음»
     // while the journal below it describes a day that ended four days ago.
