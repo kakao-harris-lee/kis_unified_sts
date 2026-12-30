@@ -9,7 +9,7 @@ from tos.brokercap import mock_order_without_position_or_cash
 from tos.egressgw import OrderConstructionStage
 
 from tos_runtime.brokercap import BrokerScopesConfig
-from tos_runtime.compose._attempt_arm import attempt_position_effect
+from tos_runtime.compose._attempt_arm import CLOSE_EFFECT, attempt_position_effect
 from tos_runtime.compose._kis_credential_wiring import (
     KisCredentialSessionsCell,
     kis_mock_credential_session,
@@ -32,6 +32,11 @@ __all__ = ["BrokerFactsWiring", "build_broker_facts"]
 FlagReader = Callable[[], bool | None]
 
 
+def _closes_position(construction_stage: OrderConstructionStage) -> bool:
+    """Whether THIS attempt's arm positively CLOSES a position (no arm, or an OPEN: ``False``)."""
+    return attempt_position_effect(construction_stage) == CLOSE_EFFECT
+
+
 class BrokerFactsWiring:
     """The (possibly absent) mock-account source plus the readers compose hands on."""
 
@@ -49,8 +54,15 @@ class BrokerFactsWiring:
 
         return _read
 
-    def tradability(self, own: FlagReader) -> FlagReader:
-        return self._pick(own, lambda facts: facts.tradability_facts_current())
+    def tradability(
+        self, own: FlagReader, *, construction_stage: OrderConstructionStage
+    ) -> FlagReader:
+        return self._pick(
+            own,
+            lambda facts: facts.tradability_facts_current(
+                closes_position=_closes_position(construction_stage)
+            ),
+        )
 
     def account(
         self, own: FlagReader, *, construction_stage: OrderConstructionStage
@@ -62,15 +74,20 @@ class BrokerFactsWiring:
             lambda facts: facts.account_facts_current(
                 opens_new_risk=(
                     attempt_position_effect(construction_stage) == OPEN_EFFECT
-                )
+                ),
+                closes_position=_closes_position(construction_stage),
             ),
         )
 
-    def generation(self) -> bool | None:
+    def generation(self, *, construction_stage: OrderConstructionStage) -> FlagReader:
         """``broker_constraint_generation_current``'s mock-class source; ``None`` otherwise"""
-        if not self.enabled or self.source is None:
-            return None
-        return self.source.generation_current()
+        # SAFETY: 세 리더가 같은 시도 안에서 «청산인가» 를 같은 식으로 알아야 한다 — 이 리더가 먼저 불리므로, 이것만 모르면 청산의 재읽기가 일어나지 않는다 (#1546)
+        return self._pick(
+            lambda: None,
+            lambda facts: facts.generation_current(
+                closes_position=_closes_position(construction_stage)
+            ),
+        )
 
 
 def build_broker_facts(

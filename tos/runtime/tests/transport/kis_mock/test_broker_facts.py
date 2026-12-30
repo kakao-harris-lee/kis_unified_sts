@@ -6,11 +6,13 @@ import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs
 
 import pytest
 import yaml
+from tos_runtime.compose._broker_facts_wiring import BrokerFactsWiring
 from tos_runtime.transport.kis_mock.broker_facts import (
     BROKER_FACTS_OBSERVED_KIND,
     BrokerFactsConfigError,
@@ -333,15 +335,17 @@ def test_a_refused_balance_records_the_brokers_own_fault_code() -> None:
     assert row["account_ok"] is False
 
 
+_LEDGER_LIMITED = {
+    "rt_cd": "1",
+    "msg_cd": "EGW00215",
+    "msg1": "원장에서 허용 가능한 초당 거래건수를 초과하였습니다.",
+}
+
+
 def test_egw00215_is_recorded_and_retried_exactly_like_egw00201() -> None:
     """#1169: EGW00215 is the mock ACCOUNT ledger's per-second limit, a bucket of its own —"""
-    ledger_limited = {
-        "rt_cd": "1",
-        "msg_cd": "EGW00215",
-        "msg1": "원장에서 허용 가능한 초당 거래건수를 초과하였습니다.",
-    }
     client = _Client(
-        VTTC8434R=[ledger_limited, _OK_BALANCE],
+        VTTC8434R=[_LEDGER_LIMITED, _OK_BALANCE],
         FHKST01010100=[_quote("N"), _quote("N")],
     )
     facts, _, sink = _facts(client)
@@ -437,3 +441,88 @@ def test_an_unreadable_account_number_records_no_fault_fields() -> None:
     row = sink.rows[0][1]
     assert row["reason"] == "account_not_kis_8_2"
     assert "balance_msg_cd" not in row
+
+
+def _balance_gets(client: _Client) -> int:
+    return [call["tr_id"] for call in client.calls].count("VTTC8434R")
+
+
+def test_a_close_reads_the_refused_balance_once_more() -> None:
+    """#1546: 12-29 10:21 005930 — one EGW00215 on the exit's balance read threw that bar's"""
+    client = _Client(
+        VTTC8434R=[_LEDGER_LIMITED, _OK_BALANCE],
+        FHKST01010100=[_quote("N"), _quote("N")],
+    )
+    facts, _, sink = _facts(client)
+    assert facts.generation_current(closes_position=True) is True
+    assert (
+        facts.account_facts_current(opens_new_risk=False, closes_position=True) is True
+    )
+    assert _balance_gets(client) == 2
+    assert [row["reason"] for _, row in sink.rows] == [
+        "balance_rt_cd_not_ok",
+        "ok",
+    ]
+
+
+def test_a_close_refused_twice_stays_refused_without_a_third_read() -> None:
+    client = _Client(
+        VTTC8434R=[_LEDGER_LIMITED, _LEDGER_LIMITED],
+        FHKST01010100=[_quote("N"), _quote("N")],
+    )
+    facts, _, sink = _facts(client)
+    assert facts.generation_current(closes_position=True) is False
+    assert (
+        facts.account_facts_current(opens_new_risk=False, closes_position=True) is False
+    )
+    assert _balance_gets(client) == 2
+    assert len(sink.rows) == 2
+
+
+def test_an_entry_does_not_read_the_refused_balance_again() -> None:
+    client = _Client(VTTC8434R=[_LEDGER_LIMITED], FHKST01010100=[_quote("N")])
+    facts, _, sink = _facts(client)
+    assert facts.account_facts_current(opens_new_risk=True) is False
+    assert _balance_gets(client) == 1
+    assert len(sink.rows) == 1
+
+
+def test_a_close_whose_balance_read_raised_is_not_read_again() -> None:
+    """Only a refusal the broker answered is read again — a transport fault is not (#1546)."""
+    client = _Client(
+        VTTC8434R=[KisMockClientError("down")], FHKST01010100=[_quote("N")]
+    )
+    facts, _, sink = _facts(client)
+    assert facts.generation_current(closes_position=True) is False
+    assert _balance_gets(client) == 1
+    assert [row["reason"] for _, row in sink.rows] == ["KisMockClientError"]
+
+
+@pytest.mark.parametrize(
+    ("position_effect", "balance_gets"),
+    [("CLOSE", 2), ("OPEN", 1), (None, 1)],
+)
+def test_the_generation_reader_read_first_asks_again_only_for_a_close(
+    position_effect: str | None, balance_gets: int
+) -> None:
+    """``compose/context.py`` reads ``generation`` before the other two, so all three readers"""
+    client = _Client(
+        VTTC8434R=[_LEDGER_LIMITED, _OK_BALANCE],
+        FHKST01010100=[_quote("N"), _quote("N")],
+    )
+    facts, _, _ = _facts(client)
+    wiring = BrokerFactsWiring()
+    wiring.enabled = True
+    wiring.source = facts
+    arm = (
+        None
+        if position_effect is None
+        else SimpleNamespace(position_effect=position_effect)
+    )
+    stage = SimpleNamespace(attempt=arm)
+    generation = wiring.generation(construction_stage=stage)  # type: ignore[arg-type]
+    account = wiring.account(lambda: None, construction_stage=stage)  # type: ignore[arg-type]
+    closes = position_effect == "CLOSE"
+    assert generation() is closes
+    assert account() is closes
+    assert _balance_gets(client) == balance_gets

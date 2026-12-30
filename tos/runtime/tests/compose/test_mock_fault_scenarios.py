@@ -32,7 +32,10 @@ from tos_runtime.posttrade.unsent_release import (
 )
 from tos_runtime.riskstate.held_position import HeldPositionRefresh
 from tos_runtime.riskstate.service import RiskStateService
-from tos_runtime.transport.kis_mock.broker_facts import BROKER_FACTS_CONFIG_NAME
+from tos_runtime.transport.kis_mock.broker_facts import (
+    BROKER_FACTS_CONFIG_NAME,
+    BROKER_FACTS_OBSERVED_KIND,
+)
 
 from ..transport.kis_mock._fake_kis_server import FakeKisServer
 from . import _fixtures as fx
@@ -442,14 +445,14 @@ def test_b_a_balance_rt_cd_not_ok_mid_session_after_two_round_trips(
         _close(tenant.runtime)
 
 
-def test_c_http_500_on_the_balance_get_for_a_close_then_the_close_is_retried(
+def test_c_http_500_twice_on_the_balance_get_for_a_close_then_the_close_is_retried(
     config_dir_with_risk_state: Path,
     data_dir: Path,
     custody_root: Path,
     monkeypatch: pytest.MonkeyPatch,
     server: FakeKisServer,
 ) -> None:
-    """2026-11-20: a 모의 REST 500 on the item-12 balance read is the other measured way the"""
+    """2026-11-20: a 모의 REST 500 on the item-12 balance read is the other measured way the item-12 facts go away — a close reads once more inside the same attempt (#1546), so this refusal shape needs the read refused twice in a row."""
     tenant = _boot_tenant(
         config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch
     )
@@ -457,7 +460,7 @@ def test_c_http_500_on_the_balance_get_for_a_close_then_the_close_is_retried(
         opened = tenant.open_fills(seq=1)
 
         tenant.next_bar()
-        tenant.broker.script(Call.FACTS_BALANCE, FaultKind.HTTP_500)
+        tenant.broker.script(Call.FACTS_BALANCE, FaultKind.HTTP_500, FaultKind.HTTP_500)
         close_event = fx.crossing_event(seq=2, close=fx.UPPER_BAND + 1_000)
         tenant.propose(close_event)
         tenant.broker_holds(opened)
@@ -474,6 +477,44 @@ def test_c_http_500_on_the_balance_get_for_a_close_then_the_close_is_retried(
 
         tenant.next_bar()
         assert tenant.open_fills(seq=4) == opened
+    finally:
+        _close(tenant.runtime)
+
+
+def test_c_one_http_500_on_the_balance_get_does_not_cost_that_bars_close(
+    config_dir_with_risk_state: Path,
+    data_dir: Path,
+    custody_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    server: FakeKisServer,
+) -> None:
+    """Issue #1546: on 2026-12-29 one refused balance read (EGW00215) threw that bar's close away and 005930 was held 42 more minutes — the close's facts read now asks once more and the send goes out on the same bar."""
+    tenant = _boot_tenant(
+        config_dir_with_risk_state, data_dir, custody_root, server, monkeypatch
+    )
+    try:
+        opened = tenant.open_fills(seq=1)
+
+        tenant.next_bar()
+        close_event = fx.crossing_event(seq=2, close=fx.UPPER_BAND + 1_000)
+        tenant.propose(close_event)
+        tenant.broker_holds(opened)
+        tenant.settle()
+
+        tenant.broker.script(Call.FACTS_BALANCE, FaultKind.HTTP_500)
+        tenant.broker.order_ack(tenant.next_odno())
+        posts_before = tenant.order_posts()
+        result = tenant.transmit(close_event)
+
+        assert result.flow is not None and result.flow.handed_off is True, _diagnose(
+            tenant
+        )
+        assert tenant.order_posts() == posts_before + 1, _diagnose(tenant)
+        assert tenant.broker.pending(Call.FACTS_BALANCE) == ()
+        reasons = [
+            row["reason"] for row in _rows(tenant.runtime, BROKER_FACTS_OBSERVED_KIND)
+        ]
+        assert reasons[-2:] == ["balance_rt_cd_not_ok", "ok"], reasons
     finally:
         _close(tenant.runtime)
 

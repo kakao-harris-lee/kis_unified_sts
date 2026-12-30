@@ -297,7 +297,8 @@ def compose_paper_runtime(
         tradability_facts_current_reader=broker_facts.tradability(
             lambda: session_facts_owner.tradability_facts_current(
                 broker_reaching=is_broker_reaching(boot.broker_scopes.active_scope),
-            )
+            ),
+            construction_stage=construction_stages.construction_stage,
         ),
         account_facts_current_reader=broker_facts.account(
             lambda: session_facts_owner.account_facts_current(
@@ -305,7 +306,9 @@ def compose_paper_runtime(
             ),
             construction_stage=construction_stages.construction_stage,
         ),
-        mock_generation_reader=broker_facts.generation,
+        mock_generation_reader=broker_facts.generation(
+            construction_stage=construction_stages.construction_stage
+        ),
         observed_session_phase_reader=session_phase_reader,
         egress_coordinates=boot.egress_coordinates,
         broker_scopes=boot.broker_scopes,
