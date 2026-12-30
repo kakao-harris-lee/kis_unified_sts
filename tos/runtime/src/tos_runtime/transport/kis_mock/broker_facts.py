@@ -22,6 +22,7 @@ from tos_runtime.transport.kis_mock.token import (
 __all__ = [
     "BALANCE_HOLDS_UNLEDGERED_POSITION",
     "BALANCE_QUANTITY_UNREADABLE",
+    "BALANCE_RT_CD_NOT_OK",
     "BROKER_FACTS_CONFIG_NAME",
     "BROKER_FACTS_OBSERVED_KIND",
     "BrokerFactsConfig",
@@ -36,6 +37,7 @@ BROKER_FACTS_OBSERVED_KIND = "BROKER_FACTS_OBSERVED"
 
 BALANCE_HOLDS_UNLEDGERED_POSITION = "balance_holds_unledgered_position"
 BALANCE_QUANTITY_UNREADABLE = "balance_quantity_unreadable"
+BALANCE_RT_CD_NOT_OK = "balance_rt_cd_not_ok"
 
 _KEYS = (
     "balance_tr_id",
@@ -180,30 +182,37 @@ class KisMockBrokerFacts:
         self._instrument = instrument
         self._observation: BrokerFactsObservation | None = None
 
-    def account_facts_current(self, *, opens_new_risk: bool) -> bool | None:
-        observation = self._current()
+    def account_facts_current(
+        self, *, opens_new_risk: bool, closes_position: bool = False
+    ) -> bool | None:
+        observation = self._current(closes_position=closes_position)
         if observation is None:
             return None
         if opens_new_risk and observation.open_refusal is not None:
             return False
         return observation.account_ok
 
-    def tradability_facts_current(self) -> bool | None:
-        observation = self._current()
+    def tradability_facts_current(
+        self, *, closes_position: bool = False
+    ) -> bool | None:
+        observation = self._current(closes_position=closes_position)
         if observation is None or observation.tradable is None:
             return None
         return observation.tradable
 
-    def generation_current(self) -> bool | None:
-        observation = self._current()
+    def generation_current(self, *, closes_position: bool = False) -> bool | None:
+        observation = self._current(closes_position=closes_position)
         if observation is None:
             return None
         return observation.account_ok and observation.tradable is not None
 
-    def _current(self) -> BrokerFactsObservation | None:
+    def _current(self, *, closes_position: bool) -> BrokerFactsObservation | None:
         observation = self._observation
         if observation is None or self._expired(observation):
             observation = self.refresh()
+            if closes_position and observation.reason == BALANCE_RT_CD_NOT_OK:
+                # SAFETY: 청산 시도에서 브로커가 답한 잔고 거절 한 번이 그 봉의 청산을 통째로 버린다 — 12-29 10:21 005930 의 EGW00215 는 다음 신호까지 42분을 더 보유하게 했고, 그 실패가 15:15~15:18 네 봉에 겹치면 보유가 다음 거래일로 넘어간다; 두 번째 읽기가 최종이라 루프는 없다 (#1546)
+                observation = self.refresh()
             if self._expired(observation):
                 return None
         return observation
@@ -283,7 +292,7 @@ class KisMockBrokerFacts:
             # SAFETY: 코드 없이는 EGW00201(호출 한도)과 다른 거절을 증거로 가를 수 없다 — 11-23 09:16:08 005930 의 SEND_REFUSED_BEFORE_TRANSPORT 가 그 경우다 (#1161)
             return (
                 False,
-                "balance_rt_cd_not_ok",
+                BALANCE_RT_CD_NOT_OK,
                 None,
                 kis_fault_fields(body, prefix="balance_"),
             )
