@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { barsQueryOptions, isLiveSession, useSessionsList } from './queries';
+import { barsQueryOptions, isLiveSession, SESSIONS_KEY, useSessionsList } from './queries';
 import { tosBarsApi, type TosSessionEntry, type TosSessionsResponse } from '@/lib/dashboard/tosBars';
 import type { TosSymbolRow } from '@/lib/dashboard/tosSymbols';
 import config from '@/config/tos-control-plane.json';
@@ -52,6 +52,53 @@ function renderSessionsList() {
 }
 
 describe('세션 목록 조회', () => {
+  it('keeps a never-successful read failed while the next interval refetch is pending', async () => {
+    let rejectFirst!: (reason: Error) => void;
+    const listSessions = vi.spyOn(tosBarsApi, 'listSessions').mockImplementationOnce(
+      () =>
+        new Promise<TosSessionsResponse>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    const { result } = renderSessionsList();
+    expect(client.getQueryState(SESSIONS_KEY)?.status).toBe('pending');
+    expect(result.current.failed).toBe(false);
+    expect(result.current.response).toBeUndefined();
+
+    await act(async () => {
+      rejectFirst(new Error('offline'));
+    });
+    await waitFor(() => expect(result.current.failed).toBe(true));
+    expect(client.getQueryState(SESSIONS_KEY)?.status).toBe('error');
+
+    let resolveSecond!: (response: TosSessionsResponse) => void;
+    listSessions.mockImplementationOnce(
+      () =>
+        new Promise<TosSessionsResponse>((resolve) => {
+          resolveSecond = resolve;
+        }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(config.pollIntervalMs);
+    });
+
+    expect(listSessions).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(SESSIONS_KEY)).toMatchObject({
+      status: 'pending',
+      error: null,
+      errorUpdateCount: 1,
+    });
+    expect(result.current.failed).toBe(true);
+
+    const response = listing();
+    await act(async () => {
+      resolveSecond(response);
+    });
+    await waitFor(() => expect(result.current.response).toEqual(response));
+    expect(client.getQueryState(SESSIONS_KEY)?.status).toBe('success');
+    expect(result.current.failed).toBe(false);
+  });
+
   it.each([
     {
       outcome: 'a failed request',

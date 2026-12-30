@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
+import { useQuery, type UseQueryOptions, type UseQueryResult } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import config from '@/config/tos-control-plane.json';
 import {
@@ -105,6 +105,17 @@ export function isLiveSession(
   return sessionPhase(row?.session) !== 'settled';
 }
 
+function queryConnectionFailed(
+  query: Pick<UseQueryResult, 'dataUpdatedAt' | 'errorUpdateCount' | 'fetchStatus' | 'isError'>,
+): boolean {
+  // Without data, a refetch resets status/error but retains the accumulated error count.
+  return (
+    query.isError ||
+    query.fetchStatus === 'paused' ||
+    (query.dataUpdatedAt === 0 && query.errorUpdateCount > 0)
+  );
+}
+
 function authFailed(error: unknown): boolean {
   const status = isAxiosError(error) ? error.response?.status : undefined;
   return status === 401 || status === 403;
@@ -122,7 +133,7 @@ export interface BarsRead {
 export function useBarsDocument(session: string, refetchMs?: number): BarsRead {
   const query = useQuery(barsQueryOptions(session, refetchMs));
   const response = query.data;
-  const state = barsState(response, query.isError || query.fetchStatus === 'paused');
+  const state = barsState(response, queryConnectionFailed(query));
   return {
     state,
     // The same acceptance predicate the banner uses — see isAcceptedBarsDocument.
@@ -151,7 +162,7 @@ export function useSymbolsDocument(): SymbolsRead {
   });
   const response = query.data;
   return {
-    state: symbolsState(response, query.isError || query.fetchStatus === 'paused'),
+    state: symbolsState(response, queryConnectionFailed(query)),
     document: response?.available && isAcceptedSymbolsDocument(response.document) ? response.document : null,
     response,
     authError: authFailed(query.error),
@@ -182,7 +193,7 @@ export function useDaysDocument(): DaysRead {
   });
   const response = query.data;
   return {
-    state: daysState(response, query.isError || query.fetchStatus === 'paused'),
+    state: daysState(response, queryConnectionFailed(query)),
     // The same acceptance predicate the banner uses — see isAcceptedDaysDocument.
     document: response?.available && isAcceptedDaysDocument(response.document) ? response.document : null,
     response,
@@ -214,7 +225,7 @@ export function useStatusDocument(): StatusRead {
   });
   const response = query.data;
   return {
-    state: statusState(response, query.isError || query.fetchStatus === 'paused'),
+    state: statusState(response, queryConnectionFailed(query)),
     // The same acceptance predicate the banner uses — see isAcceptedStatusDocument.
     document: response?.available && isAcceptedStatusDocument(response.document) ? response.document : null,
     response,
@@ -247,6 +258,6 @@ export function useSessionsList(): SessionsRead {
     response,
     sessions,
     truncated: response?.truncated === true,
-    failed: query.isError || response?.available === false,
+    failed: queryConnectionFailed(query) || response?.available === false,
   };
 }
