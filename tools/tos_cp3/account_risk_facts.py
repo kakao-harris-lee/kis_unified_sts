@@ -252,7 +252,9 @@ def collect(
             lots.extend(tenant_lots)
     else:
         # SAFETY: FIFO 는 계좌의 **모든** tenant 의 잎을 한 번에 맞춘다(설계 §4.2) — tenant 마다 따로 맞추면 한 종목을 두 tenant 가 다루는 날 한쪽의 청산이 짝을 찾지 못한다
-        closes, lots = _realized(tenants, eval_key=eval_key, flags=flags)
+        closes, lots = _realized(
+            tenants, records=records, eval_key=eval_key, flags=flags
+        )
     for tenant in tenants:
         marks.extend(
             mark
@@ -550,9 +552,104 @@ def _leaf_order_key(entry: tuple[str, LeafFacts]) -> tuple[bool, int, bool, str,
     )
 
 
+def _off_ledger_fifo(
+    reports: Sequence[perf.LeafReport],
+    records: Sequence[account_risk.OperatorRecord],
+    *,
+    records_by_order: Mapping[int, Sequence[dict[str, Any]]],
+    tenant_by_order: Mapping[int, str],
+    eval_key: tuple[date, time],
+    flags: list[account_risk.Incompleteness],
+) -> tuple[
+    list[perf.LeafReport],
+    dict[str, dict[tuple[int, int], tuple[perf.Fill, Decimal, date]]],
+]:
+    """기록의 순간에 열린 이름 붙인 lot 만 뒤 FIFO 입력에서 뺀다."""
+    written = sorted(
+        (
+            record
+            for record in records
+            if isinstance(record, account_risk.OffLedgerClose)
+            and (record.trading_date, record.bar_time) <= eval_key
+        ),
+        key=lambda record: (record.trading_date, record.bar_time),
+    )
+    removed: dict[str, dict[tuple[int, int], tuple[perf.Fill, Decimal, date]]] = {}
+    if not written:
+        return list(reports), removed
+    retained: dict[tuple[int, int], Decimal] = {}
+
+    def adjusted(
+        order: int,
+        report: perf.LeafReport,
+        moment: tuple[date, time] | None,
+    ) -> perf.LeafReport:
+        fills = []
+        for fill in report.fills:
+            if moment is not None and not _fill_within(
+                fill, records_by_order.get(order, ()), moment
+            ):
+                continue
+            key = (fill.leaf_order, fill.seq)
+            quantity = retained.get(key)
+            if quantity is None:
+                fills.append(fill)
+            elif quantity > _ZERO:
+                fills.append(replace(fill, quantity=quantity))
+        return replace(report, fills=fills)
+
+    for record in written:
+        moment = (record.trading_date, record.bar_time)
+        matched = perf.match_symbols(
+            [adjusted(order, report, moment) for order, report in enumerate(reports)]
+        )
+        closed = account_risk.off_ledger_closed((record,), as_of=moment)
+        for symbol, report in sorted(matched.items()):
+            candidates: list[tuple[_LotView, perf.Fill, Decimal, date]] = []
+            for index, (fill, left) in enumerate(report.open_lot_fills):
+                entry_day = _fill_day(
+                    fill,
+                    flags=flags,
+                    tenant=tenant_by_order.get(fill.leaf_order, ""),
+                )
+                if entry_day is None:
+                    continue
+                candidates.append(
+                    (
+                        _LotView(
+                            instrument=symbol,
+                            entry_trading_date=entry_day,
+                            quantity=int(left),
+                            index=index,
+                        ),
+                        fill,
+                        left,
+                        entry_day,
+                    )
+                )
+            still = {
+                view.index
+                for view in account_risk.still_open_lots(
+                    [candidate[0] for candidate in candidates], closed
+                )
+                if isinstance(view, _LotView)
+            }
+            for view, fill, left, entry_day in candidates:
+                if view.index in still:
+                    continue
+                key = (fill.leaf_order, fill.seq)
+                retained[key] = fill.quantity - left
+                removed.setdefault(symbol, {})[key] = (fill, left, entry_day)
+    return (
+        [adjusted(order, report, None) for order, report in enumerate(reports)],
+        removed,
+    )
+
+
 def _realized(
     tenants: Sequence[TenantFacts],
     *,
+    records: Sequence[account_risk.OperatorRecord],
     eval_key: tuple[date, time],
     flags: list[account_risk.Incompleteness],
 ) -> tuple[list[_Close], list[_Lot]]:
@@ -588,9 +685,18 @@ def _realized(
         tenant = by_name.get(tenant_by_order.get(order, ""))
         return None if tenant is None else tenant.unit_value
 
+    fifo_reports, removed = _off_ledger_fifo(
+        reports,
+        records,
+        records_by_order=records_by_order,
+        tenant_by_order=tenant_by_order,
+        eval_key=eval_key,
+        flags=flags,
+    )
     closes: list[_Close] = []
     lots: list[_Lot] = []
-    for symbol, report in sorted(perf.match_symbols(reports).items()):
+    for symbol, report in sorted(perf.match_symbols(fifo_reports).items()):
+        ordered_lots: list[tuple[tuple[int, int, int], _Lot]] = []
         by_sell: dict[tuple[int, int], list[perf.ClosedLot]] = {}
         for closed in report.closed_lots:
             by_sell.setdefault((closed.sell.leaf_order, closed.sell.seq), []).append(
@@ -639,18 +745,41 @@ def _realized(
             entry_time = _fill_bar_time(
                 buy, records_by_order, flags=flags, tenant=owner(buy.leaf_order)
             )
-            lots.append(
-                _Lot(
-                    instrument=symbol,
-                    entry_trading_date=entry_day,
-                    entry_bar_time=entry_time or _UNKNOWN_ENTRY_TIME,
-                    quantity=buy.quantity,
-                    entry_price=buy.price,
-                    unit_value=unit_of(buy.leaf_order),
-                    direction=LONG,
-                    exits=tuple(sorted(consumed.get(buy_key, []))),
+            ordered_lots.append(
+                (
+                    (buy.leaf_order, buy.seq, 0),
+                    _Lot(
+                        instrument=symbol,
+                        entry_trading_date=entry_day,
+                        entry_bar_time=entry_time or _UNKNOWN_ENTRY_TIME,
+                        quantity=buy.quantity,
+                        entry_price=buy.price,
+                        unit_value=unit_of(buy.leaf_order),
+                        direction=LONG,
+                        exits=tuple(sorted(consumed.get(buy_key, []))),
+                    ),
                 )
             )
+        for (order, seq), (buy, left, entry_day) in removed.get(symbol, {}).items():
+            entry_time = _fill_bar_time(
+                buy, records_by_order, flags=flags, tenant=owner(order)
+            )
+            ordered_lots.append(
+                (
+                    (order, seq, 1),
+                    _Lot(
+                        instrument=symbol,
+                        entry_trading_date=entry_day,
+                        entry_bar_time=entry_time or _UNKNOWN_ENTRY_TIME,
+                        quantity=left,
+                        entry_price=buy.price,
+                        unit_value=unit_of(order),
+                        direction=LONG,
+                    ),
+                )
+            )
+        # SAFETY: 뺀 lot 을 원래 체결 순서에 놓는다 — 기록 뒤에 진입한 같은 날 · 같은 수량의 lot 을 ``_off_ledger`` 가 대신 닫는다
+        lots.extend(lot for _key, lot in sorted(ordered_lots, key=lambda item: item[0]))
         _fifo_flags(report, symbol=symbol, flags=flags)
     return closes, lots
 
