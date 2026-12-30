@@ -2231,6 +2231,145 @@ def test_an_off_ledger_close_of_one_of_two_identical_lots_is_applied_once(
     assert verdict.state == ar.NEW_RISK_DENIED
 
 
+@pytest.mark.parametrize(
+    "later_identical_lot", [False, True], ids=["fifo-chain", "later-identical-lot"]
+)
+def test_an_off_ledger_close_changes_fifo_at_its_own_moment(
+    world: World, later_identical_lot: bool
+) -> None:
+    """기록이 A 를 뺀 뒤 B · C 가 차례로 닫히고, 뒤에 진입한 같은 날 lot 은 남는다."""
+    bars = [
+        Bar(D7, "1500"),
+        Bar(D8, "0915", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
+        Bar(
+            D8,
+            "1116",
+            send=("b-buy", "BUY", ENTRY_KRW + 10_000),
+            ack="2",
+            fill_krw=ENTRY_KRW + 10_000,
+        ),
+    ]
+    if not later_identical_lot:
+        bars.extend(
+            [
+                Bar(
+                    D8,
+                    "1300",
+                    send=("b-sell", "SELL", ENTRY_KRW + 20_000),
+                    ack="3",
+                    fill_krw=ENTRY_KRW + 20_000,
+                ),
+                Bar(
+                    D9,
+                    "0930",
+                    send=("c-buy", "BUY", ENTRY_KRW + 20_000),
+                    ack="4",
+                    fill_krw=ENTRY_KRW + 20_000,
+                ),
+                Bar(
+                    D9,
+                    "1000",
+                    send=("c-sell", "SELL", ENTRY_KRW + 30_000),
+                    ack="5",
+                    fill_krw=ENTRY_KRW + 30_000,
+                ),
+            ]
+        )
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    days = (D7, D8) if later_identical_lot else (D7, D8, D9)
+    for day in days:
+        end_check = HOLDING() if later_identical_lot and day == D8 else FLAT
+        write_marks(
+            world,
+            session=write_day(world, day=day, end_check=end_check),
+            day=day,
+            bars=bars,
+            prices={bar.minute: ENTRY_KRW + 5_000 for bar in bars if bar.day == day},
+        )
+    write_account_config(world)
+    record = flatten(trading_date=DAY8, bar_time=dt.time(11, 13), lots=((DAY8, 1),))
+    evaluated_at = (
+        dt.datetime(2026, 12, 8, 11, 20) if later_identical_lot else AFTER_CLOSE
+    )
+
+    found = facts(
+        world,
+        evaluated_at=evaluated_at,
+        day_closed=not later_identical_lot,
+        records=(record,),
+    )
+
+    if later_identical_lot:
+        assert found.open_lots == (
+            ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
+            ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
+        )
+        assert found.bars[-1].unrealized == Decimal(-5_000)
+        assert (
+            len(
+                ar.still_open_lots(
+                    found.open_lots,
+                    ar.off_ledger_closed(
+                        found.records, as_of=(found.evaluated_day, found.evaluated_at)
+                    ),
+                )
+            )
+            == 1
+        )
+        return
+    assert found.closed_trades == (
+        ar.ClosedTrade(DAY8, dt.time(13, 0), Decimal(10_000)),
+        ar.ClosedTrade(DAY9, dt.time(10, 0), Decimal(10_000)),
+    )
+    assert found.open_lots == (
+        ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1),
+    )
+    verdict = ar.verdict(found)
+    assert verdict.numbers.oldest_open_lot_holding_days is None
+    assert ar.SESSION_END_CHECK_MISSING not in codes(verdict)
+    assert verdict.state == ar.OPEN_ALLOWED
+
+
+def test_a_sell_after_an_off_ledger_close_has_no_lot_to_close(world: World) -> None:
+    """기록이 뺀 lot 을 뒤의 매도가 다시 닫지 못하고 짝 없는 매도 사유가 된다."""
+    bars = [
+        Bar(D7, "1500"),
+        Bar(D8, "0915", send=("a-buy", "BUY", ENTRY_KRW), ack="1", fill_krw=ENTRY_KRW),
+        Bar(
+            D8,
+            "1300",
+            send=("a-sell", "SELL", ENTRY_KRW + 20_000),
+            ack="2",
+            fill_krw=ENTRY_KRW + 20_000,
+        ),
+    ]
+    write_tenant_tree(world)
+    write_tenant_leaf(world, bars)
+    for day in (D7, D8):
+        write_marks(
+            world,
+            session=write_day(world, day=day),
+            day=day,
+            bars=bars,
+            prices={bar.minute: ENTRY_KRW + 5_000 for bar in bars if bar.day == day},
+        )
+    write_account_config(world)
+    record = flatten(trading_date=DAY8, bar_time=dt.time(11, 13), lots=((DAY8, 1),))
+
+    verdict = ar.verdict(
+        facts(
+            world,
+            evaluated_at=dt.datetime(2026, 12, 8, 16, 0),
+            day_closed=True,
+            records=(record,),
+        )
+    )
+
+    assert arf.UNMATCHED_SELL_FILL in codes(verdict)
+    assert verdict.state == ar.UNKNOWN
+
+
 def test_a_close_after_the_evaluated_moment_is_cut_in_both_layers(
     world: World,
 ) -> None:
