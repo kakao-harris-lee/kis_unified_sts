@@ -170,6 +170,7 @@ class _Lot:
     unit_value: Decimal | None
     direction: str
     exits: tuple[tuple[tuple[date, time], Decimal], ...] = ()
+    off_ledger_removed: bool = False
 
     def remaining(self, key: tuple[date, time]) -> Decimal:
         """``key`` 시점에 남아 있던 수량."""
@@ -336,6 +337,7 @@ def collect(
                 instrument=lot.instrument,
                 entry_trading_date=lot.entry_trading_date,
                 quantity=int(lot.remaining(eval_key)),
+                off_ledger_removed=lot.off_ledger_removed,
             )
             for lot in sorted(
                 open_lots,
@@ -474,6 +476,7 @@ def _off_ledger(
             instrument=lot.instrument,
             entry_trading_date=lot.entry_trading_date,
             quantity=int(lot.remaining(eval_key)),
+            off_ledger_removed=lot.off_ledger_removed,
             index=index,
         )
         for index, lot in open_now
@@ -764,6 +767,14 @@ def _realized(
             entry_time = _fill_bar_time(
                 buy, records_by_order, flags=flags, tenant=owner(order)
             )
+            if buy.price is None:
+                flags.append(
+                    account_risk.Incompleteness(
+                        reason=account_risk.PNL_UNKNOWN_DAY,
+                        trading_date=entry_day,
+                        detail=f"{symbol}: 가격을 모르는 체결이 있다",
+                    )
+                )
             ordered_lots.append(
                 (
                     (order, seq, 1),
@@ -775,6 +786,7 @@ def _realized(
                         entry_price=buy.price,
                         unit_value=unit_of(order),
                         direction=LONG,
+                        off_ledger_removed=True,
                     ),
                 )
             )

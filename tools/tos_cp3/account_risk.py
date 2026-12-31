@@ -158,6 +158,7 @@ class OpenLot:
     instrument: str
     entry_trading_date: date
     quantity: int
+    off_ledger_removed: bool = False
 
 
 @dataclass(frozen=True)
@@ -998,7 +999,13 @@ def still_open_lots(
     remaining = dict(closed)
     out: list[OpenLot] = []
     for lot in sorted(
-        lots, key=lambda item: (item.instrument, item.entry_trading_date, item.quantity)
+        lots,
+        key=lambda item: (
+            item.instrument,
+            item.entry_trading_date,
+            not item.off_ledger_removed,
+            item.quantity,
+        ),
     ):
         key = (lot.instrument, lot.entry_trading_date)
         available = remaining.get(key, 0)
