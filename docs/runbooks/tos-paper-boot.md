@@ -1339,6 +1339,8 @@ cd $MAIN   # 아래 네 줄 모두 `--write` 를 더하면 실제로 한 줄이 
 #    (원 단위 정수). 같은 날 · 같은 사유로 두 번 쓸 수 없다. 승인 하나는 그 날 **그 사유의
 #    표지를 모두** 지운다(잎이 낸 것과 금액 없는 ② 가 같은 날에 겹쳐도 한 번에) — 그래서
 #    금액은 그 날 모르는 손익의 **합계**를 적는다.
+#    ② 기록이 그 날의 금액을 이미 갖고 있으면 승인 금액에 그것을 다시 넣지 않는다 — 둘 다
+#    실현에 더해진다. 그 기록만이 그 날의 모르는 손익이면 승인 금액은 0 이다.
 .venv/bin/python -m cli.main tos account-risk record past-day-ack \
   --account stock-mock --date 2026-12-08 --flag-reason PNL_UNKNOWN_DAY \
   --realized -5000 --reason "체결 명세로 손으로 셌다"

@@ -2453,10 +2453,54 @@ def test_a_later_identical_lot_does_not_take_the_removed_lots_place(
     )
 
 
+@pytest.mark.parametrize(
+    "buy_quantity, second_buy_minute, record_specs, expected_exits, expected_unrealized, expected_open",
+    [
+        pytest.param(
+            3,
+            "1400",
+            ((dt.time(11, 13), 3),),
+            {
+                dt.time(9, 15): (((DAY8, dt.time(11, 13, 1)), Decimal(3)),),
+                dt.time(14, 0): (),
+            },
+            Decimal(-5_000),
+            [ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1)],
+            id="different-quantities",
+        ),
+        pytest.param(
+            1,
+            "1200",
+            ((dt.time(10, 0), 1), (dt.time(14, 0), 1)),
+            {
+                dt.time(9, 15): (((DAY8, dt.time(10, 0, 1)), Decimal(1)),),
+                dt.time(12, 0): (((DAY8, dt.time(14, 0, 1)), Decimal(1)),),
+            },
+            Decimal(0),
+            [],
+            id="separate-record-moments",
+        ),
+        pytest.param(
+            2,
+            None,
+            ((dt.time(10, 0), 1), (dt.time(14, 0), 1)),
+            {dt.time(9, 15): (((DAY8, dt.time(14, 0, 1)), Decimal(2)),)},
+            Decimal(0),
+            [],
+            id="split-lot-closes-when-fully-covered",
+        ),
+    ],
+)
 def test_the_lot_removed_at_the_record_moment_is_the_one_closed_later(
     world: World,
+    buy_quantity: int,
+    second_buy_minute: str | None,
+    record_specs: tuple[tuple[dt.time, int], ...],
+    expected_exits: dict[dt.time, tuple[tuple[tuple[dt.date, dt.time], Decimal], ...]],
+    expected_unrealized: Decimal,
+    expected_open: list[ar.OpenLot],
 ) -> None:
-    """수량이 다른 뒤 lot 이 있어도 기록의 순간에 뺀 A 를 닫고 D 를 남긴다."""
+    """기록이 뺀 lot 을 그 기록 직후에 닫고, 나눠 덮인 lot 은 다 덮인 직후에 닫는다."""
     bars = [
         Bar(D7, "1500"),
         Bar(
@@ -2465,33 +2509,32 @@ def test_the_lot_removed_at_the_record_moment_is_the_one_closed_later(
             send=("a-buy", "BUY", ENTRY_KRW),
             ack="1",
             fill_krw=ENTRY_KRW,
-            qty=3,
+            qty=buy_quantity,
         ),
-        Bar(D8, "1113"),
-        Bar(
-            D8,
-            "1400",
-            send=("d-buy", "BUY", ENTRY_KRW + 10_000),
-            ack="2",
-            fill_krw=ENTRY_KRW + 10_000,
-        ),
-        Bar(D9, "1500"),
+        Bar(D8, record_specs[0][0].strftime("%H%M")),
     ]
+    if second_buy_minute is not None:
+        bars.append(
+            Bar(
+                D8,
+                second_buy_minute,
+                send=("later-buy", "BUY", ENTRY_KRW + 10_000),
+                ack="2",
+                fill_krw=ENTRY_KRW + 10_000,
+            )
+        )
+    bars.extend(Bar(D8, at.strftime("%H%M")) for at, _quantity in record_specs[1:])
+    bars.append(Bar(D9, "1500"))
     write_tenant_tree(world)
     write_tenant_leaf(world, bars)
-    for day, end_check, prices in (
-        (D7, FLAT, {"1500": ENTRY_KRW}),
-        (
-            D8,
-            HOLDING(),
-            {
-                "0915": ENTRY_KRW,
-                "1113": ENTRY_KRW + 5_000,
-                "1400": ENTRY_KRW + 10_000,
-            },
-        ),
-        (D9, HOLDING(), {"1500": ENTRY_KRW + 5_000}),
-    ):
+    for day, end_check in ((D7, FLAT), (D8, HOLDING()), (D9, HOLDING())):
+        prices = {bar.minute: ENTRY_KRW + 5_000 for bar in bars if bar.day == day}
+        if day == D7:
+            prices = {"1500": ENTRY_KRW}
+        elif day == D8:
+            prices["0915"] = ENTRY_KRW
+            if second_buy_minute is not None:
+                prices[second_buy_minute] = ENTRY_KRW + 10_000
         write_marks(
             world,
             session=write_day(world, day=day, end_check=end_check),
@@ -2500,21 +2543,27 @@ def test_the_lot_removed_at_the_record_moment_is_the_one_closed_later(
             prices=prices,
         )
     write_account_config(world)
-    record = flatten(trading_date=DAY8, bar_time=dt.time(11, 13), lots=((DAY8, 3),))
+    records = tuple(
+        flatten(trading_date=DAY8, bar_time=at, lots=((DAY8, quantity),))
+        for at, quantity in record_specs
+    )
     eval_key = (DAY9, dt.time(16, 0))
 
     found = facts(
         world,
         evaluated_at=AFTER_CLOSE,
         day_closed=True,
-        records=(record,),
+        records=records,
     )
 
-    assert found.bars[-1].unrealized == Decimal(-5_000)
-    assert ar.still_open_lots(
-        found.open_lots,
-        ar.off_ledger_closed(found.records, as_of=eval_key),
-    ) == [ar.OpenLot(instrument=SYMBOL, entry_trading_date=DAY8, quantity=1)]
+    assert found.bars[-1].unrealized == expected_unrealized
+    assert (
+        ar.still_open_lots(
+            found.open_lots,
+            ar.off_ledger_closed(found.records, as_of=eval_key),
+        )
+        == expected_open
+    )
     assert ar.OFF_LEDGER_LOTS_UNMATCHED not in codes(ar.verdict(found))
 
     tenant = arf.read_tenant(
@@ -2528,12 +2577,11 @@ def test_the_lot_removed_at_the_record_moment_is_the_one_closed_later(
     )
     flags: list[ar.Incompleteness] = []
     _closes, ledger_lots = arf._realized(
-        (tenant,), records=(record,), eval_key=eval_key, flags=flags
+        (tenant,), records=records, eval_key=eval_key, flags=flags
     )
-    measured = arf._off_ledger(ledger_lots, (record,), eval_key=eval_key)
+    measured = arf._off_ledger(ledger_lots, records, eval_key=eval_key)
     by_entry = {lot.entry_bar_time: lot for lot in measured}
-    assert by_entry[dt.time(9, 15)].exits == (((DAY8, dt.time(11, 13, 1)), Decimal(3)),)
-    assert by_entry[dt.time(14, 0)].exits == ()
+    assert {at: lot.exits for at, lot in by_entry.items()} == expected_exits
 
 
 def test_a_sell_after_an_off_ledger_close_has_no_lot_to_close(world: World) -> None:

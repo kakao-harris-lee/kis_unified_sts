@@ -170,7 +170,7 @@ class _Lot:
     unit_value: Decimal | None
     direction: str
     exits: tuple[tuple[tuple[date, time], Decimal], ...] = ()
-    off_ledger_removed: bool = False
+    off_ledger_removed_at: tuple[date, time] | None = None
 
     def remaining(self, key: tuple[date, time]) -> Decimal:
         """``key`` 시점에 남아 있던 수량."""
@@ -337,7 +337,7 @@ def collect(
                 instrument=lot.instrument,
                 entry_trading_date=lot.entry_trading_date,
                 quantity=int(lot.remaining(eval_key)),
-                off_ledger_removed=lot.off_ledger_removed,
+                off_ledger_removed=lot.off_ledger_removed_at is not None,
             )
             for lot in sorted(
                 open_lots,
@@ -476,7 +476,7 @@ def _off_ledger(
             instrument=lot.instrument,
             entry_trading_date=lot.entry_trading_date,
             quantity=int(lot.remaining(eval_key)),
-            off_ledger_removed=lot.off_ledger_removed,
+            off_ledger_removed=lot.off_ledger_removed_at is not None,
             index=index,
         )
         for index, lot in open_now
@@ -490,15 +490,13 @@ def _off_ledger(
     for index, lot in open_now:
         if index in still:
             continue
+        closed_at = when[(lot.instrument, lot.entry_trading_date)]
+        if lot.off_ledger_removed_at is not None:
+            # SAFETY: 기록이 뺀 lot 은 그 기록 직후에 닫는다 — 같은 키의 늦은 기록까지 남기면 이미 뺀 lot 의 미실현이 기록의 실현 손익과 함께 세어진다
+            closed_at = _after(*lot.off_ledger_removed_at)
         out[index] = replace(
             lot,
-            exits=(
-                *lot.exits,
-                (
-                    when[(lot.instrument, lot.entry_trading_date)],
-                    lot.remaining(eval_key),
-                ),
-            ),
+            exits=(*lot.exits, (closed_at, lot.remaining(eval_key))),
         )
     return out
 
@@ -565,7 +563,10 @@ def _off_ledger_fifo(
     flags: list[account_risk.Incompleteness],
 ) -> tuple[
     list[perf.LeafReport],
-    dict[str, dict[tuple[int, int], tuple[perf.Fill, Decimal, date]]],
+    dict[
+        str,
+        dict[tuple[int, int], tuple[perf.Fill, Decimal, date, tuple[date, time]]],
+    ],
 ]:
     """기록의 순간에 열린 이름 붙인 lot 만 뒤 FIFO 입력에서 뺀다."""
     written = sorted(
@@ -577,7 +578,10 @@ def _off_ledger_fifo(
         ),
         key=lambda record: (record.trading_date, record.bar_time),
     )
-    removed: dict[str, dict[tuple[int, int], tuple[perf.Fill, Decimal, date]]] = {}
+    removed: dict[
+        str,
+        dict[tuple[int, int], tuple[perf.Fill, Decimal, date, tuple[date, time]]],
+    ] = {}
     if not written:
         return list(reports), removed
     retained: dict[tuple[int, int], Decimal] = {}
@@ -642,7 +646,7 @@ def _off_ledger_fifo(
                     continue
                 key = (fill.leaf_order, fill.seq)
                 retained[key] = fill.quantity - left
-                removed.setdefault(symbol, {})[key] = (fill, left, entry_day)
+                removed.setdefault(symbol, {})[key] = (fill, left, entry_day, moment)
     return (
         [adjusted(order, report, None) for order, report in enumerate(reports)],
         removed,
@@ -763,7 +767,9 @@ def _realized(
                     ),
                 )
             )
-        for (order, seq), (buy, left, entry_day) in removed.get(symbol, {}).items():
+        for (order, seq), (buy, left, entry_day, removed_at) in removed.get(
+            symbol, {}
+        ).items():
             entry_time = _fill_bar_time(
                 buy, records_by_order, flags=flags, tenant=owner(order)
             )
@@ -786,7 +792,7 @@ def _realized(
                         entry_price=buy.price,
                         unit_value=unit_of(order),
                         direction=LONG,
-                        off_ledger_removed=True,
+                        off_ledger_removed_at=removed_at,
                     ),
                 )
             )
